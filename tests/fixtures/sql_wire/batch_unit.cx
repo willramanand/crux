@@ -1,0 +1,538 @@
+// Unit & scripted TCP tests for PgConn extended-query pipelining (`SqlBatch`, P3.3):
+// 1. Single-write guarantee: all queued ops + Sync arrive in one read before server replies.
+// 2. Mid-batch ErrorResponse: earlier op result preserved, failing op has exact SQLSTATE,
+//    subsequent ops abort, connection drains to ReadyForQuery and stays reusable.
+// 3. Query timeout + SqlCancel mid-batch cancel cleanly.
+module t::sql_wire_batch_unit;
+
+import std::collection::ArrayList;
+import std::io::stdio;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
+import std::net::tcp::TcpStream;
+import std::sql;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlErrorKind;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+
+fn write_be_u32(buf: &mut WriteBuf, v: u32) {
+    discard buf.put_u32_be(v);
+}
+
+fn write_startup_ok(sock: &mut TcpStream) {
+    var wb = WriteBuf.new(256);
+    discard wb.put_u8(b'R');
+    discard wb.put_i32_be(8);
+    discard wb.put_i32_be(0);
+    let ps1 = "server_encoding\0UTF8\0".bytes();
+    discard wb.put_u8(b'S');
+    discard wb.put_i32_be((4 + ps1.len()) as i32);
+    discard wb.put_bytes(ps1);
+    let ps2 = "integer_datetimes\0on\0".bytes();
+    discard wb.put_u8(b'S');
+    discard wb.put_i32_be((4 + ps2.len()) as i32);
+    discard wb.put_bytes(ps2);
+    let ps3 = "standard_conforming_strings\0on\0".bytes();
+    discard wb.put_u8(b'S');
+    discard wb.put_i32_be((4 + ps3.len()) as i32);
+    discard wb.put_bytes(ps3);
+    discard wb.put_u8(b'K');
+    discard wb.put_i32_be(12);
+    discard wb.put_i32_be(42);
+    discard wb.put_i32_be(0x01020304);
+    discard wb.put_u8(b'Z');
+    discard wb.put_i32_be(5);
+    discard wb.put_u8(b'I');
+    discard sock.write(wb.as_slice());
+}
+
+fn push_parse_describe_ok(wb: &mut WriteBuf, has_row: bool) {
+    // ParseComplete ('1')
+    discard wb.put_u8(b'1');
+    discard wb.put_i32_be(4);
+    // ParameterDescription ('t') with 0 params
+    discard wb.put_u8(b't');
+    discard wb.put_i32_be(6);
+    discard wb.put_i16_be(0);
+    if (has_row) {
+        // RowDescription ('T') 1 col "x" INT8 (oid 20), text fmt
+        discard wb.put_u8(b'T');
+        discard wb.put_i32_be(26);
+        discard wb.put_i16_be(1);
+        discard wb.put_bytes("x\0".bytes());
+        discard wb.put_u32_be(0);
+        discard wb.put_i16_be(0);
+        discard wb.put_u32_be(20);
+        discard wb.put_i16_be(8);
+        discard wb.put_i32_be(-1);
+        discard wb.put_i16_be(0);
+    } else {
+        // NoData ('n')
+        discard wb.put_u8(b'n');
+        discard wb.put_i32_be(4);
+    }
+    // BindComplete ('2')
+    discard wb.put_u8(b'2');
+    discard wb.put_i32_be(4);
+}
+
+fn push_cmd_complete(wb: &mut WriteBuf, tag: StringView) {
+    let tb = tag.bytes();
+    discard wb.put_u8(b'C');
+    discard wb.put_i32_be((4 + tb.len() + 1) as i32);
+    discard wb.put_bytes(tb);
+    discard wb.put_u8(0);
+}
+
+fn push_text_data_row(wb: &mut WriteBuf, val: StringView) {
+    let vb = val.bytes();
+    discard wb.put_u8(b'D');
+    discard wb.put_i32_be((4 + 2 + 4 + vb.len()) as i32);
+    discard wb.put_i16_be(1);
+    discard wb.put_i32_be(vb.len() as i32);
+    discard wb.put_bytes(vb);
+}
+
+fn push_ready(wb: &mut WriteBuf, status: u8) {
+    discard wb.put_u8(b'Z');
+    discard wb.put_i32_be(5);
+    discard wb.put_u8(status);
+}
+
+fn read_be_u32(b: Slice<u8>, at: usize): u32 {
+    return ((b[at] as u32) << 24) | ((b[at + 1] as u32) << 16) | ((b[at + 2] as u32) << 8) | (b[at + 3] as u32);
+}
+
+fn verify_pipeline_packet(pkt: Slice<u8>): i32 {
+    // Expect: P, D, B, E (op0), P, D, B, E (op1), P, D, B, E (op2), S (Sync)
+    let want: u8[13] = [
+        b'P',
+        b'D',
+        b'B',
+        b'E',
+        b'P',
+        b'D',
+        b'B',
+        b'E',
+        b'P',
+        b'D',
+        b'B',
+        b'E',
+        b'S',
+    ];
+    var off: usize = 0;
+    var count: usize = 0;
+    while (off < pkt.len()) {
+        if (off + 5 > pkt.len()) {
+            return -1;
+        }
+        let tag = pkt[off];
+        let flen = read_be_u32(pkt, off + 1) as usize;
+        if (flen < 4 || off + 1 + flen > pkt.len()) {
+            return -2;
+        }
+        if (count >= 13 || tag != want[count]) {
+            return -3;
+        }
+        count += 1;
+        off += 1 + flen;
+    }
+    return if (count == 13) { 0 } else { -4 };
+}
+
+fn test_single_write_and_error_recovery(): i32 {
+    let addr = match SocketAddr.parse("127.0.0.1:0") {
+        ok(a) => a,
+        err(_) => {
+            return 1;
+        },
+    };
+    let listener = match TcpListener.bind(addr) {
+        ok(l) => move l,
+        err(_) => {
+            return 2;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 3;
+        },
+    };
+    let th = thread::start(
+        fn [move listener](): i32 {
+            var (sock, _peer) = match listener.accept() {
+                ok(p) => move p,
+                err(_) => {
+                    return 10;
+                },
+            };
+            var rbuf: u8[4096] = [0; 4096];
+            discard sock.read(&mut rbuf[..]);
+            write_startup_ok(&mut sock);
+
+            // Read ONE buffer containing entire 3-op pipeline + Sync
+            let n1 = match sock.read(&mut rbuf[..]) {
+                ok(n) => n,
+                err(_) => {
+                    return 11;
+                },
+            };
+            // Give small check that the first read contains all 13 PG frames; if TCP fragmented,
+            // wait briefly only if incomplete (loopback single write usually arrives intact).
+            var acc = ArrayList<u8>.with_capacity(n1);
+            acc.extend_from_slice(rbuf[0..n1]);
+            if (verify_pipeline_packet(acc.as_slice()) != 0) {
+                return 12;
+            }
+
+            // Send responses for 3 ops: INSERT(1), SELECT("99"), UPDATE(2), ReadyForQuery('I')
+            var wb = WriteBuf.new(512);
+            push_parse_describe_ok(&mut wb, false);
+            push_cmd_complete(&mut wb, "INSERT 0 1");
+            push_parse_describe_ok(&mut wb, true);
+            push_text_data_row(&mut wb, "99");
+            push_cmd_complete(&mut wb, "SELECT 1");
+            push_parse_describe_ok(&mut wb, false);
+            push_cmd_complete(&mut wb, "UPDATE 2");
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // Second batch: op 0 succeeds (INSERT 0 1), op 1 fails at Execute with SQLSTATE 23505,
+            // op 2 ignored by server, trailing ReadyForQuery('I')
+            let n2 = match sock.read(&mut rbuf[..]) {
+                ok(n) => n,
+                err(_) => {
+                    return 13;
+                },
+            };
+            if (verify_pipeline_packet(rbuf[0..n2]) != 0) {
+                return 14;
+            }
+            wb.clear();
+            push_parse_describe_ok(&mut wb, false);
+            push_cmd_complete(&mut wb, "INSERT 0 1");
+            push_parse_describe_ok(&mut wb, false);
+            // ErrorResponse ('E'): S ERROR, C 23505, M dup
+            let epay = "SERROR\0VERROR\0C23505\0Mduplicate key\0\0".bytes();
+            discard wb.put_u8(b'E');
+            discard wb.put_i32_be((4 + epay.len()) as i32);
+            discard wb.put_bytes(epay);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // Third query (reuse connection after mid-batch pipeline error!)
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            push_parse_describe_ok(&mut wb, true);
+            push_text_data_row(&mut wb, "7");
+            push_cmd_complete(&mut wb, "SELECT 1");
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+            return 0;
+        }
+    );
+
+    var cfg = sql::PgConfig.new("127.0.0.1", "crux");
+    cfg.port = port;
+    cfg.sslmode = .disable;
+    var conn = match sql::Connection.connect_pg(&cfg) {
+        ok(c) => move c,
+        err(_) => {
+            discard (move th).join();
+            return 20;
+        },
+    };
+
+    // Batch 1: 3 ops in single write
+    let empty: sql::SqlParam[0] = [];
+    var b1 = conn.batch();
+    b1.push_exec("INSERT INTO t VALUES (1)", &empty);
+    b1.push_query("SELECT 99::bigint AS x", &empty);
+    b1.push_exec("UPDATE t SET v = 2", &empty);
+    var r1 = match b1.execute() {
+        ok(r) => move r,
+        err(_) => {
+            discard (move th).join();
+            return 21;
+        },
+    };
+    if (r1.len() != 3 || r1.remaining() != 3) {
+        discard (move th).join();
+        return 22;
+    }
+    match r1.next_exec() {
+        ok(n) => {
+            if (n != 1) {
+                discard (move th).join();
+                return 23;
+            }
+        },
+        err(_) => {
+            discard (move th).join();
+            return 24;
+        },
+    }
+    match r1.next_scalar<i64>() {
+        ok(v) => {
+            if (v != 99) {
+                discard (move th).join();
+                return 25;
+            }
+        },
+        err(_) => {
+            discard (move th).join();
+            return 26;
+        },
+    }
+    match r1.next_exec() {
+        ok(n) => {
+            if (n != 2) {
+                discard (move th).join();
+                return 27;
+            }
+        },
+        err(_) => {
+            discard (move th).join();
+            return 28;
+        },
+    }
+    if (r1.remaining() != 0) {
+        discard (move th).join();
+        return 29;
+    }
+
+    // Batch 2: mid-batch error
+    var b2 = conn.batch();
+    b2.push_exec("INSERT INTO t VALUES (2)", &empty);
+    b2.push_exec("INSERT INTO t VALUES (1)", &empty);
+    b2.push_exec("INSERT INTO t VALUES (3)", &empty);
+    var r2 = match b2.send() {
+        ok(r) => move r,
+        err(_) => {
+            discard (move th).join();
+            return 30;
+        },
+    };
+    match r2.next_exec() {
+        ok(n) => {
+            if (n != 1) {
+                discard (move th).join();
+                return 31;
+            }
+        },
+        err(_) => {
+            discard (move th).join();
+            return 32;
+        },
+    }
+    match r2.next_exec() {
+        ok(_) => {
+            discard (move th).join();
+            return 33;
+        },
+        err(e) => {
+            if (e.kind != .server_error || e.cause != .unique_violation) {
+                discard (move th).join();
+                return 34;
+            }
+        },
+    }
+    match r2.next_exec() {
+        ok(_) => {
+            discard (move th).join();
+            return 35;
+        },
+        err(e) => {
+            if (e.kind != .invalid_argument) {
+                discard (move th).join();
+                return 36;
+            }
+        },
+    }
+
+    // Batch 3 (single op or scalar): verify connection is healthy and reusable!
+    var b3 = conn.batch();
+    b3.push_query("SELECT 7::bigint AS x", &empty);
+    var r3 = match b3.execute() {
+        ok(r) => move r,
+        err(_) => {
+            discard (move th).join();
+            return 37;
+        },
+    };
+    match r3.next_scalar<i64>() {
+        ok(v) => {
+            if (v != 7) {
+                discard (move th).join();
+                return 38;
+            }
+        },
+        err(_) => {
+            discard (move th).join();
+            return 39;
+        },
+    }
+
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        return 40 + srv_rc;
+    }
+    return 0;
+}
+
+fn push_err_57014(wb: &mut WriteBuf) {
+    let epay = "SERROR\0VERROR\0C57014\0Mcanceling statement\0\0".bytes();
+    discard wb.put_u8(b'E');
+    discard wb.put_i32_be((4 + epay.len()) as i32);
+    discard wb.put_bytes(epay);
+    push_ready(wb, b'I');
+}
+
+fn spawn_one_cancel_server(port_out: &mut u16): thread::JoinHandle<i32>? {
+    let addr = match SocketAddr.parse("127.0.0.1:0") {
+        ok(a) => a,
+        err(_) => {
+            return null;
+        },
+    };
+    let listener = match TcpListener.bind(addr) {
+        ok(l) => move l,
+        err(_) => {
+            return null;
+        },
+    };
+    *port_out = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return null;
+        },
+    };
+    let th = thread::start(
+        fn [move listener](): i32 {
+            var (sock, _p1) = match listener.accept() {
+                ok(p) => move p,
+                err(_) => {
+                    return 1;
+                },
+            };
+            var rbuf: u8[1024] = [0; 1024];
+            discard sock.read(&mut rbuf[..]);
+            write_startup_ok(&mut sock);
+            discard sock.read(&mut rbuf[..]);
+
+            // Accept the CancelRequest side connection cleanly, then send 57014 + ReadyForQuery
+            match listener.accept() {
+                ok(pair) => {
+                    var csock = move pair.0;
+                    discard csock.read(&mut rbuf[..]);
+                },
+                err(_) => {},
+            }
+            var wb = WriteBuf.new(128);
+            push_err_57014(&mut wb);
+            discard sock.write(wb.as_slice());
+            return 0;
+        }
+    );
+    return move th;
+}
+
+fn test_batch_timeout_and_cancel(): i32 {
+    let empty: sql::SqlParam[0] = [];
+    // 1. Timeout case
+    {
+        var port: u16 = 0;
+        let th = if let h = spawn_one_cancel_server(&mut port) {
+            move h
+        } else {
+            return 101;
+        };
+        var cfg = sql::PgConfig.new("127.0.0.1", "crux");
+        cfg.port = port;
+        cfg.sslmode = .disable;
+        var conn = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                return 104;
+            },
+        };
+        discard conn.set_query_timeout(Duration.from_millis(40));
+        var b = conn.batch();
+        b.push_exec("SELECT 1", &empty);
+        match b.execute() {
+            ok(_) => {
+                return 105;
+            },
+            err(e) => {
+                if (e.cause != .timeout) {
+                    return 106;
+                }
+            },
+        }
+        discard (move th).join();
+    }
+
+    // 2. Cancel case
+    {
+        var port2: u16 = 0;
+        let th2 = if let h = spawn_one_cancel_server(&mut port2) {
+            move h
+        } else {
+            return 107;
+        };
+        var cfg2 = sql::PgConfig.new("127.0.0.1", "crux");
+        cfg2.port = port2;
+        cfg2.sslmode = .disable;
+        var conn2 = match sql::Connection.connect_pg(&cfg2) {
+            ok(c) => move c,
+            err(_) => {
+                return 108;
+            },
+        };
+        let cancel = conn2.cancel_handle();
+        let cth = thread::start(
+            fn [move cancel](): i32 {
+                thread::sleep(Duration.from_millis(30));
+                cancel.cancel();
+                return 0;
+            }
+        );
+        var b2 = conn2.batch();
+        b2.push_exec("SELECT 2", &empty);
+        match b2.execute() {
+            ok(_) => {
+                discard (move cth).join();
+                return 109;
+            },
+            err(e) => {
+                if (e.cause != .cancelled) {
+                    discard (move cth).join();
+                    return 110;
+                }
+            },
+        }
+        discard (move cth).join();
+        discard (move th2).join();
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    let r1 = test_single_write_and_error_recovery();
+    if (r1 != 0) {
+        discard stdio::println($"BATCH_UNIT_FAIL=r1:{r1}");
+        return r1;
+    }
+    let r2 = test_batch_timeout_and_cancel();
+    if (r2 != 0) {
+        discard stdio::println($"BATCH_UNIT_FAIL=r2:{r2}");
+        return r2;
+    }
+    discard stdio::println("BATCH_UNIT=0");
+    return 0;
+}

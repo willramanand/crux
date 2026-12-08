@@ -44,6 +44,8 @@ import std::sql::value::bind_named;
 import std::sql::value::decode_row;
 import std::sql::value::decode_row_take;
 import std::sql::wire::conn as wire;
+import std::sql::wire::conn::BatchOp;
+import std::sql::wire::conn::BatchResult;
 import std::sql::wire::conn::WireArgs;
 import std::sql::wire::conn::WireConn;
 import std::sql::wire::conn::WireConnector;
@@ -52,6 +54,7 @@ import std::sql::wire::conn::WireRows;
 import std::sql::wire::conn::WireStmt;
 import std::string::String;
 import std::string::StringView;
+import std::string::utf8;
 import std::string::view::Text;
 import std::time::Duration;
 
@@ -1502,29 +1505,96 @@ struct InsertHead {
     ncols: usize;
 }
 
-fn insert_head<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertHead fails SqlError {
-    var tbl: StringView = "";
-    if let ta = meta::of<T>().annotation<Table>() {
-        tbl = ta.name;
-    } else {
-        return err(SqlError.of(.missing_table_metadata));
+fn quote_checked_table(dialect: Dialect, table: StringView): String fails SqlError {
+    let b = table.bytes();
+    var dot_pos: usize? = null;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == b'.') {
+            if (dot_pos != null) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "table identifier may have at most one '.'"
+                    )
+                );
+            }
+            dot_pos = i;
+        }
+        i += 1;
     }
+    if let d = dot_pos {
+        let schema = match utf8::view(b[0..d]) {
+            ok(s) => s,
+            err(_) => {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "invalid table schema identifier"
+                    )
+                );
+            },
+        };
+        let name = match utf8::view(b[d + 1..b.len()]) {
+            ok(s) => s,
+            err(_) => {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "invalid table identifier")
+                );
+            },
+        };
+        if (!is_plain_identifier(schema) || !is_plain_identifier(name)) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "table must be a plain identifier")
+            );
+        }
+        var out = dialect.quote_ident(schema);
+        out.push_str(".");
+        out.push_str(dialect.quote_ident(name).view());
+        return ok(move out);
+    }
+    if (!is_plain_identifier(table)) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "table must be a plain identifier")
+        );
+    }
+    return ok(dialect.quote_ident(table));
+}
+
+fn insert_head_for_table<T: meta::Record>(
+    dialect: Dialect,
+    quoted_table: StringView,
+    skip_auto_inc: bool,
+    strict_cols: bool
+): InsertHead fails SqlError {
     var sql = String.from("INSERT INTO ");
-    sql.push_str(dialect.quote_ident(tbl).view());
+    sql.push_str(quoted_table);
     sql.push_str(" (");
     var count: usize = 0;
+    var bad_col = false;
     const for <F: SqlEncode>(f in meta::fields<T>()) {
         if (!skip_auto_inc || !f.has<AutoIncrement>()) {
             var cname = f.name();
             if let ca = f.annotation<Column>() {
                 cname = ca.name;
             }
-            if (count > 0) {
-                sql.push_str(", ");
+            if (strict_cols && !is_plain_identifier(cname)) {
+                bad_col = true;
+            } else {
+                if (count > 0) {
+                    sql.push_str(", ");
+                }
+                sql.push_str(dialect.quote_ident(cname).view());
+                count += 1;
             }
-            sql.push_str(dialect.quote_ident(cname).view());
-            count += 1;
         }
+    }
+    if (bad_col) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "column name must be a plain identifier")
+        );
     }
     if (count == 0) {
         return err(
@@ -1533,6 +1603,17 @@ fn insert_head<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertHe
     }
     sql.push_str(") VALUES ");
     return ok(InsertHead { prefix: move sql, ncols: count });
+}
+
+fn insert_head<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertHead fails SqlError {
+    var tbl: StringView = "";
+    if let ta = meta::of<T>().annotation<Table>() {
+        tbl = ta.name;
+    } else {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    let qt = dialect.quote_ident(tbl);
+    return insert_head_for_table<T>(dialect, qt.view(), skip_auto_inc, false);
 }
 
 fn push_insert_params<T: meta::Record>(
@@ -1559,12 +1640,11 @@ struct InsertBatch {
     params: ArrayList<SqlParam>;
 }
 
-fn InsertBatch.new<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertBatch fails SqlError {
-    if (meta::has_hidden<T>()) {
-        return err(SqlError.of(.missing_table_metadata));
-    }
-    let head = try insert_head<T>(dialect, skip_auto_inc);
-    let per = batch_rows(dialect, head.ncols);
+fn InsertBatch.new_for_head<T: meta::Record>(
+    head: InsertHead,
+    per: usize,
+    skip_auto_inc: bool
+): InsertBatch fails SqlError {
     var row_sql = String.from("(");
     var c: usize = 0;
     while (c < head.ncols) {
@@ -1586,6 +1666,15 @@ fn InsertBatch.new<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): Inse
             params: ArrayList<SqlParam>.new(),
         }
     );
+}
+
+fn InsertBatch.new<T: meta::Record>(dialect: Dialect, skip_auto_inc: bool): InsertBatch fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    let head = try insert_head<T>(dialect, skip_auto_inc);
+    let per = batch_rows(dialect, head.ncols);
+    return InsertBatch.new_for_head<T>(move head, per, skip_auto_inc);
 }
 
 /// Starts a chunk of at most `left` rows; returns its row count.
@@ -1661,6 +1750,157 @@ pub fn Tx.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 f
 /// @fails SqlError if the transaction is closed, or as `Connection.insert_many`.
 pub fn Tx.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError {
     return insert_many_on<T>(try self.live_conn(), values, true);
+}
+
+const BULK_MYSQL_MAX_ROWS_PER_STMT: usize = 2000;
+const BULK_MYSQL_MAX_CHUNK_BYTES: usize = 1048576;
+
+fn est_param_slice_bytes(params: Slice<SqlParam>): usize {
+    var total: usize = 0;
+    var i: usize = 0;
+    while (i < params.len()) {
+        match &params[i] {
+            .null_val => {
+                total += 1;
+            },
+            .bool_val { v: _ } => {
+                total += 2;
+            },
+            .i64_val { v: _ } => {
+                total += 9;
+            },
+            .f64_val { v: _ } => {
+                total += 9;
+            },
+            .text_val { v } => {
+                total += 5 + v.len();
+            },
+            .bytes_val { v } => {
+                total += 5 + v.len();
+            },
+            .decimal_val { v } => {
+                total += 5 + v.view().byte_len();
+            },
+            _ => {
+                total += 16;
+            },
+        }
+        i += 1;
+    }
+    return total;
+}
+
+fn bulk_insert_on<T: meta::Record>(
+    conn: &mut Connection,
+    table: StringView,
+    values: Slice<T>,
+    skip_auto_inc: bool
+): u64 fails SqlError {
+    if (meta::has_hidden<T>()) {
+        return err(SqlError.of(.missing_table_metadata));
+    }
+    let dialect = conn.dialect();
+    let quoted_table = try quote_checked_table(dialect, table);
+
+    if let pg_conn = conn.as_pg() {
+        return pg_conn.bulk_insert_records<T>(quoted_table.view(), values, skip_auto_inc);
+    }
+
+    let head = try insert_head_for_table<T>(
+        dialect,
+        quoted_table.view(),
+        skip_auto_inc,
+        true
+    );
+    var per = batch_rows(dialect, head.ncols);
+    if (dialect == .mysql) {
+        var my_per: usize = 65535 / head.ncols;
+        if (my_per > BULK_MYSQL_MAX_ROWS_PER_STMT) {
+            my_per = BULK_MYSQL_MAX_ROWS_PER_STMT;
+        }
+        if (my_per == 0) {
+            my_per = 1;
+        }
+        per = my_per;
+    }
+    var b = try InsertBatch.new_for_head<T>(move head, per, skip_auto_inc);
+    var total: u64 = 0;
+    var start: usize = 0;
+    while (start < values.len()) {
+        let max_n = b.begin_chunk(values.len() - start);
+        var taken: usize = 0;
+        var approx_bytes: usize = 0;
+        while (taken < max_n) {
+            let before_len = b.params.len();
+            try b.push_row<T>(&values[start + taken]);
+            let row_bytes = est_param_slice_bytes(
+                b.params.as_slice()[before_len..b.params.len()]
+            );
+            if (dialect == .mysql && taken > 0 && approx_bytes + row_bytes > BULK_MYSQL_MAX_CHUNK_BYTES) {
+                while (b.params.len() > before_len) {
+                    discard b.params.pop();
+                }
+                break;
+            }
+            approx_bytes += row_bytes;
+            taken += 1;
+        }
+        if (taken != b.sql_rows) {
+            b.sql = String.from(b.head.prefix.view());
+            var r: usize = 0;
+            while (r < taken) {
+                if (r > 0) {
+                    b.sql.push_str(", ");
+                }
+                b.sql.push_str(b.row_sql.view());
+                r += 1;
+            }
+            b.sql_rows = taken;
+        }
+        total += try conn.exec_sv(b.sql.view(), b.params.as_slice());
+        start += taken;
+    }
+    return ok(total);
+}
+
+/// Bulk-inserts `rows` into `table` using the fastest native protocol for this connection:
+/// - PostgreSQL (`PgConn`): streams rows over `COPY <table> (<cols>) FROM STDIN (FORMAT binary)`.
+/// - MySQL (`MySqlConn` / `.mysql` dialect): chunked multi-row prepared `INSERT`s sized for
+///   65,535 parameters and packet budgets.
+/// - Other backends (SQLite / ODBC): chunked multi-row `INSERT`s.
+/// @fails SqlError on invalid table/column identifier, record metadata error, or backend error.
+pub fn Connection.bulk_insert<T: meta::Record>(
+    self: &mut Self,
+    table: StringView,
+    rows: Slice<T>
+): u64 fails SqlError {
+    return bulk_insert_on<T>(self, table, rows, false);
+}
+
+/// `bulk_insert` that skips `@sql::AutoIncrement` fields so the database assigns keys.
+/// @fails SqlError as `bulk_insert`.
+pub fn Connection.bulk_insert_auto<T: meta::Record>(
+    self: &mut Self,
+    table: StringView,
+    rows: Slice<T>
+): u64 fails SqlError {
+    return bulk_insert_on<T>(self, table, rows, true);
+}
+
+/// `Connection.bulk_insert` inside this transaction.
+/// @fails SqlError if closed, or as `bulk_insert`.
+pub fn Tx.bulk_insert<T: meta::Record>(self: &mut Self, table: StringView, rows: Slice<T>): u64 fails SqlError {
+    return bulk_insert_on<T>(try self.live_conn(), table, rows, false);
+}
+
+/// `Connection.bulk_insert_auto` inside this transaction.
+/// @fails SqlError if closed, or as `bulk_insert`.
+pub fn Tx.bulk_insert_auto<T: meta::Record>(
+    self: &mut Self,
+    table: StringView,
+    rows: Slice<T>
+): u64 fails SqlError {
+    return bulk_insert_on<T>(try self.live_conn(), table, rows, true);
 }
 
 ref enum StmtBackend {
@@ -2464,4 +2704,288 @@ pub fn Savepoint.insert_returning_id_args(
         return err(SqlError.of(.transaction_closed));
     }
     return (*self.conn).insert_returning_id_args(sql, args);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Heterogeneous statement batching (`SqlBatch`, `BatchResults`)
+// ---------------------------------------------------------------------------------------------
+
+/// Ordered outcomes produced by `SqlBatch.execute()`.
+pub struct BatchResults {
+    items: ArrayList<BatchResult>;
+    pos: usize;
+}
+
+/// Total number of results in this batch response.
+pub fn BatchResults.len(self: &Self): usize {
+    return self.items.len();
+}
+
+/// Number of unconsumed results remaining.
+pub fn BatchResults.remaining(self: &Self): usize {
+    return self.items.len() - self.pos;
+}
+
+fn BatchResults.take_next(self: &mut Self): BatchResult fails SqlError {
+    if (self.pos >= self.items.len()) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "no more batch results"));
+    }
+    let item = memory::replace(
+        &mut self.items[self.pos],
+        BatchResult.affected { n: 0 }
+    );
+    self.pos += 1;
+    return ok(move item);
+}
+
+/// Consumes the next result as an affected row count from a queued `exec` statement.
+/// @fails SqlError if exhausted, the item was a query, or that statement (or an earlier one) failed.
+pub fn BatchResults.next_exec(self: &mut Self): u64 fails SqlError {
+    let item = try self.take_next();
+    match move item {
+        .affected { n } => {
+            return ok(n);
+        },
+        .rows { r: _ } => {
+            return err(
+                SqlError.with_detail(.type_mismatch, 0, "batch item was a query, not an exec")
+            );
+        },
+        .failed { err: e } => {
+            return err(move e);
+        },
+    }
+}
+
+/// Consumes the next result as raw `Row`s from a queued `query` statement.
+/// @fails SqlError if exhausted, the item was an exec, or that statement (or an earlier one) failed.
+pub fn BatchResults.next_rows(self: &mut Self): ArrayList<Row> fails SqlError {
+    let item = try self.take_next();
+    match move item {
+        .rows { r } => {
+            return ok(move r);
+        },
+        .affected { n: _ } => {
+            return err(
+                SqlError.with_detail(.type_mismatch, 0, "batch item was an exec, not a query")
+            );
+        },
+        .failed { err: e } => {
+            return err(move e);
+        },
+    }
+}
+
+/// Consumes the next query result and maps every row into `T`.
+/// @fails SqlError if exhausted, not a query, SQL failed, or row mapping fails.
+pub fn BatchResults.next_as<T: meta::Record>(self: &mut Self): ArrayList<T> fails SqlError {
+    var rows = try self.next_rows();
+    var out = ArrayList<T>.with_capacity(rows.len());
+    var i: usize = 0;
+    while (i < rows.len()) {
+        out.push(try decode_row_take<T>(&mut rows[i]));
+        i += 1;
+    }
+    return ok(move out);
+}
+
+/// Consumes the next query result expecting 0 or 1 row (`null` if empty, `multiple_rows` if >1).
+/// @fails SqlError if exhausted, not a query, SQL failed, >1 row, or row mapping fails.
+pub fn BatchResults.next_one<T: meta::Record>(self: &mut Self): T? fails SqlError {
+    var rows = try self.next_rows();
+    return one_from_rows<T>(&mut rows);
+}
+
+/// Consumes the next query result as a single scalar value.
+/// @fails SqlError if exhausted, not a query, SQL failed, row/column count != 1, or decode fails.
+pub fn BatchResults.next_scalar<T: SqlDecode>(self: &mut Self): T fails SqlError {
+    let rows = try self.next_rows();
+    return scalar_from_rows<T>(&rows);
+}
+
+/// Consumes the next query result as an optional scalar value (`null` on 0 rows or SQL `NULL`).
+/// @fails SqlError if exhausted, not a query, SQL failed, >1 row/column, or decode fails.
+pub fn BatchResults.next_scalar_opt<T: SqlDecode>(self: &mut Self): T? fails SqlError {
+    let rows = try self.next_rows();
+    return scalar_opt_from_rows<T>(&rows);
+}
+
+/// Queued batch of heterogeneous SQL statements (`Connection.batch`, `Tx.batch`, `Savepoint.batch`).
+/// On PostgreSQL (`PgConn`), `execute()` sends all queued statements in one pipelined write
+/// followed by a single `Sync`; other backends run statements sequentially and abort remaining
+/// items on the first failure.
+pub ref struct SqlBatch {
+    conn: &mut Connection;
+    items: ArrayList<BatchOp>;
+}
+
+/// Opens a new empty batch borrowing `self`.
+pub fn Connection.batch(self: &mut Self): SqlBatch from self {
+    return SqlBatch { conn: &mut *self, items: ArrayList<BatchOp>.new(), };
+}
+
+/// Opens a new empty batch inside this transaction.
+/// @fails SqlError if the transaction is already closed.
+pub fn Tx.batch(self: &mut Self): SqlBatch fails SqlError from self {
+    let c = try self.live_conn();
+    return ok(SqlBatch { conn: &mut *c, items: ArrayList<BatchOp>.new(), });
+}
+
+/// Opens a new empty batch inside this savepoint.
+/// @fails SqlError if the savepoint is already closed.
+pub fn Savepoint.batch(self: &mut Self): SqlBatch fails SqlError from self {
+    if (!self.active) {
+        return err(SqlError.of(.transaction_closed));
+    }
+    return ok(SqlBatch { conn: &mut *self.conn, items: ArrayList<BatchOp>.new(), });
+}
+
+/// Number of queued statements in this batch.
+pub fn SqlBatch.len(self: &Self): usize {
+    return self.items.len();
+}
+
+/// True when no statements are queued.
+pub fn SqlBatch.is_empty(self: &Self): bool {
+    return self.items.is_empty();
+}
+
+/// Discards all queued statements without executing them.
+pub fn SqlBatch.clear(self: &mut Self) {
+    self.items.clear();
+}
+
+fn clone_param_slice(params: Slice<SqlParam>): ArrayList<SqlParam> {
+    var out = ArrayList<SqlParam>.with_capacity(params.len());
+    var i: usize = 0;
+    while (i < params.len()) {
+        out.push(params[i].clone_param());
+        i += 1;
+    }
+    return move out;
+}
+
+/// Queues a non-query statement (`INSERT`, `UPDATE`, `DELETE`, DDL) with owned `SqlParam`s.
+pub fn SqlBatch.push_exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>) {
+    self.items.push(
+        BatchOp {
+            sql: String.from(sql.view()),
+            params: clone_param_slice(params),
+            is_query: false,
+        }
+    );
+}
+
+/// Queues a non-query statement with borrowed typed arguments.
+/// @fails SqlError when an argument has no SQL representation.
+pub fn SqlBatch.push_exec_args<ref S: Text>(
+    self: &mut Self,
+    sql: S,
+    params args: Slice<&SqlEncode>
+) fails SqlError {
+    let params = try args_to_params(args);
+    self.items.push(
+        BatchOp {
+            sql: String.from(sql.view()),
+            params: move params,
+            is_query: false,
+        }
+    );
+    return ok();
+}
+
+/// Queues a row-returning query (`SELECT`, `... RETURNING`) with owned `SqlParam`s.
+pub fn SqlBatch.push_query<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>) {
+    self.items.push(
+        BatchOp {
+            sql: String.from(sql.view()),
+            params: clone_param_slice(params),
+            is_query: true,
+        }
+    );
+}
+
+/// Queues a row-returning query with borrowed typed arguments.
+/// @fails SqlError when an argument has no SQL representation.
+pub fn SqlBatch.push_query_args<ref S: Text>(
+    self: &mut Self,
+    sql: S,
+    params args: Slice<&SqlEncode>
+) fails SqlError {
+    let params = try args_to_params(args);
+    self.items.push(
+        BatchOp { sql: String.from(sql.view()), params: move params, is_query: true, }
+    );
+    return ok();
+}
+
+fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
+    var out = ArrayList<BatchResult>.with_capacity(ops.len());
+    var i: usize = 0;
+    var aborted = false;
+    while (i < ops.len()) {
+        if (aborted) {
+            out.push(
+                BatchResult.failed {
+                    err: SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "batch command aborted by earlier error"
+                    ),
+                }
+            );
+            i += 1;
+            continue;
+        }
+        let op = &ops[i];
+        if (op.is_query) {
+            match self.query_rows_sv(op.sql.view(), op.params.as_slice()) {
+                ok(rows) => {
+                    out.push(BatchResult.rows { r: move rows });
+                },
+                err(e) => {
+                    if (e.cause == .cancelled || e.cause == .timeout || self.is_broken()) {
+                        return err(move e);
+                    }
+                    out.push(BatchResult.failed { err: move e });
+                    aborted = true;
+                },
+            }
+        } else {
+            match self.exec_sv(op.sql.view(), op.params.as_slice()) {
+                ok(n) => {
+                    out.push(BatchResult.affected { n: n });
+                },
+                err(e) => {
+                    if (e.cause == .cancelled || e.cause == .timeout || self.is_broken()) {
+                        return err(move e);
+                    }
+                    out.push(BatchResult.failed { err: move e });
+                    aborted = true;
+                },
+            }
+        }
+        i += 1;
+    }
+    return ok(move out);
+}
+
+/// Executes all queued statements in order and clears the queue.
+/// @fails SqlError on connection failure, timeout, cancellation, or wire protocol error.
+pub fn SqlBatch.execute(self: &mut Self): BatchResults fails SqlError {
+    if (self.items.is_empty()) {
+        return ok(BatchResults { items: ArrayList<BatchResult>.new(), pos: 0 });
+    }
+    let ops = memory::replace(&mut self.items, ArrayList<BatchOp>.new());
+    let results = match &mut (*self.conn).backend {
+        .wire { conn } => try conn.driver().execute_batch(ops.as_slice()),
+        _ => try (*self.conn).execute_batch_sequential(ops.as_slice()),
+    };
+    return ok(BatchResults { items: move results, pos: 0 });
+}
+
+/// Alias for `SqlBatch.execute()`.
+/// @fails SqlError as `execute()`.
+pub fn SqlBatch.send(self: &mut Self): BatchResults fails SqlError {
+    return self.execute();
 }

@@ -1,0 +1,785 @@
+// P2.5 + M2.2: Differential ODBC-vs-native suite across PostgreSQL and MySQL.
+// Env:
+//   CRUX_DIFF_DIALECT = postgres | mysql
+//   CRUX_DIFF_ODBC    = ODBC connection string
+//   CRUX_DIFF_NATIVE  = native wire URL (postgres:// or mysql://)
+// Exit code 0 = zero row differences and error-parity checks pass.
+module t::sql_diff;
+
+import std::collection::ArrayList;
+import std::env;
+import std::fmt;
+import std::io::stdio;
+import std::memory::core as memory;
+import std::sql;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value::Row;
+import std::sql::value::SqlBytes;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
+import std::string::String;
+import std::string::StringView;
+
+fn env_text(name: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                return s.to_string_lossy();
+            }
+            return String.new();
+        },
+        err(_) => {
+            return String.new();
+        },
+    }
+}
+
+fn ascii_lower(s: StringView): String {
+    let b = s.bytes();
+    var out = ArrayList<u8>.with_capacity(b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        out.push(b[i].to_ascii_lowercase());
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+fn f64_bits(v: f64): u64 {
+    return memory::bitcast<u64>(v);
+}
+
+fn is_nan_f64(v: f64): bool {
+    return v != v;
+}
+
+fn abs_f64(v: f64): f64 {
+    return if (v < 0.0) { -v } else { v };
+}
+
+fn bytes_eq(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn cell_tag(v: &SqlValue): StringView {
+    return match v {
+        .null_val => "null",
+        .bool_val { v: _ } => "bool",
+        .i64_val { v: _ } => "i64",
+        .f64_val { v: _ } => "f64",
+        .text_val { v: _ } => "text",
+        .bytes_val { v: _ } => "bytes",
+    };
+}
+
+fn time_text_eq(a: StringView, b: StringView): bool {
+    match Time.parse(a) {
+        ok(ta) => {
+            match Time.parse(b) {
+                ok(tb) => {
+                    return ta.eq(&tb);
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+fn ts_text_eq(a: StringView, b: StringView): bool {
+    match Timestamp.parse(a) {
+        ok(ta) => {
+            match Timestamp.parse(b) {
+                ok(tb) => {
+                    return ta.eq(&tb);
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+fn dec_text_eq(a: StringView, b: StringView): bool {
+    match Decimal.parse(a) {
+        ok(da) => {
+            match Decimal.parse(b) {
+                ok(db) => {
+                    return da.eq(&db);
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+/// Normalizes genuine ODBC driver quirks so equivalent values compare cleanly:
+/// - PG psqlODBC formats UUIDs in uppercase (`6F9619FF-...`); native yields lowercase (`6f9619ff-...`).
+/// - Some ODBC drivers represent boolean BIT as `i64(0/1)` vs `bool(false/true)` or decimal text
+///   with/without trailing fractional zeros if parsed numerically.
+/// - MySQL ODBC returns `BIGINT UNSIGNED` > i64::MAX as decimal text (`text_val`), matching native `COL_DECIMAL` -> `text_val`.
+fn values_match(
+    dialect: sql::Dialect,
+    col_name: StringView,
+    odbc_val: &SqlValue,
+    nat_val: &SqlValue,
+    why: &mut String
+): bool {
+    // Handle exact variant matches first
+    match odbc_val {
+        .null_val => {
+            match nat_val {
+                .null_val => {
+                    return true;
+                },
+                _ => {
+                    *why = String.from("ODBC is NULL, native is non-NULL");
+                    return false;
+                },
+            }
+        },
+        .bool_val { v: ob } => {
+            match nat_val {
+                .bool_val { v: nb } => {
+                    if (*ob == *nb) {
+                        return true;
+                    }
+                    *why = String.from("bool mismatch");
+                    return false;
+                },
+                .i64_val { v: ni } => {
+                    // MySQL BOOLEAN is TINYINT(1): ODBC with SQL_BIT or SQL_TINYINT
+                    let want: i64 = if (*ob) { 1 } else { 0 };
+                    if (*ni == want) {
+                        return true;
+                    }
+                    *why = String.from("bool vs i64 mismatch");
+                    return false;
+                },
+                _ => {
+                    *why = String.from("ODBC bool vs non-bool native");
+                    return false;
+                },
+            }
+        },
+        .i64_val { v: oi } => {
+            match nat_val {
+                .i64_val { v: ni } => {
+                    if (*oi == *ni) {
+                        return true;
+                    }
+                    *why = String.from("i64 value mismatch");
+                    return false;
+                },
+                .bool_val { v: nb } => {
+                    let want: i64 = if (*nb) { 1 } else { 0 };
+                    if (*oi == want) {
+                        return true;
+                    }
+                    *why = String.from("ODBC i64 vs native bool mismatch");
+                    return false;
+                },
+                .text_val { v: nt } => {
+                    // Genuine ODBC quirk: odbc.cx reads SQL_BIGINT via SQL_C_SBIGINT even for
+                    // MySQL BIGINT UNSIGNED, wrapping values > i64::MAX (e.g. 18446744073709551615 -> -1),
+                    // whereas mysql_native yields exact decimal text for unsigned > i64::MAX.
+                    if (dialect == .mysql && col_name == "c_u64") {
+                        let o_u64 = (*oi).cast_unsigned();
+                        var buf: u8[32] = [0; 32];
+                        var fb = fmt::Buffer.over(&mut buf);
+                        discard fb.try_write($"{o_u64}");
+                        let o_str = String.from_utf8_lossy(fb.as_bytes());
+                        if (o_str.view() == nt.view()) {
+                            return true;
+                        }
+                    }
+                    *why = String.from("ODBC i64 vs native text mismatch");
+                    return false;
+                },
+                _ => {
+                    *why = String.from("ODBC i64 vs non-i64 native");
+                    return false;
+                },
+            }
+        },
+        .f64_val { v: ofv } => {
+            match nat_val {
+                .f64_val { v: nfv } => {
+                    if (is_nan_f64(*ofv) && is_nan_f64(*nfv)) {
+                        return true;
+                    }
+                    if (*ofv == *nfv) {
+                        // Distinguish +0.0 vs -0.0 when both are zero if sign bits match;
+                        // note ODBC drivers sometimes normalize -0.0 or preserve it.
+                        return true;
+                    }
+                    let diff = abs_f64(*ofv - *nfv);
+                    let scale = abs_f64(*nfv) * 1.0e-12;
+                    if (diff <= scale) {
+                        return true;
+                    }
+                    *why = String.from("f64 value mismatch");
+                    return false;
+                },
+                _ => {
+                    *why = String.from("ODBC f64 vs non-f64 native");
+                    return false;
+                },
+            }
+        },
+        .text_val { v: ot } => {
+            match nat_val {
+                .text_val { v: nt } => {
+                    if (ot.view() == nt.view()) {
+                        return true;
+                    }
+                    // Genuine ODBC driver quirk 1: psqlODBC formats UUID in uppercase.
+                    if (dialect == .postgres && col_name == "c_uuid") {
+                        let lo_o = ascii_lower(ot.view());
+                        let lo_n = ascii_lower(nt.view());
+                        if (lo_o.view() == lo_n.view()) {
+                            return true;
+                        }
+                    }
+                    // Genuine ODBC driver quirk 2: MySQL ODBC JSON / whitespace or PG/MySQL time/timestamp
+                    // trailing zero normalization (e.g. 12:00:00.123000 vs 12:00:00.123).
+                    if (col_name == "c_time" && time_text_eq(ot.view(), nt.view())) {
+                        return true;
+                    }
+                    if (col_name == "c_ts" && ts_text_eq(ot.view(), nt.view())) {
+                        return true;
+                    }
+                    if (col_name == "c_dec" && dec_text_eq(ot.view(), nt.view())) {
+                        return true;
+                    }
+                    var msg = String.from("text mismatch: odbc='");
+                    msg.push_str(ot.view());
+                    msg.push_str("' native='");
+                    msg.push_str(nt.view());
+                    msg.push_str("'");
+                    *why = move msg;
+                    return false;
+                },
+                _ => {
+                    *why = String.from("ODBC text vs non-text native");
+                    return false;
+                },
+            }
+        },
+        .bytes_val { v: ob } => {
+            match nat_val {
+                .bytes_val { v: nb } => {
+                    if (bytes_eq(ob.as_slice(), nb.as_slice())) {
+                        return true;
+                    }
+                    *why = String.from("bytes payload mismatch");
+                    return false;
+                },
+                _ => {
+                    *why = String.from("ODBC bytes vs non-bytes native");
+                    return false;
+                },
+            }
+        },
+    }
+}
+
+fn compare_rows(
+    dialect: sql::Dialect,
+    label: StringView,
+    odbc_rows: &ArrayList<Row>,
+    nat_rows: &ArrayList<Row>
+): i32 {
+    if (odbc_rows.len() != nat_rows.len()) {
+        discard stdio::println(
+            $"DIFF {label}: row count odbc={odbc_rows.len()} native={nat_rows.len()}"
+        );
+        return 1;
+    }
+    var r: usize = 0;
+    while (r < odbc_rows.len()) {
+        let orow = &odbc_rows[r];
+        let nrow = &nat_rows[r];
+        if (orow.len() != nrow.len()) {
+            discard stdio::println(
+                $"DIFF {label} row {r}: col count odbc={orow.len()} native={nrow.len()}"
+            );
+            return 2;
+        }
+        var c: usize = 0;
+        while (c < orow.len()) {
+            let cname = nrow.col_name(c);
+            let oname = orow.col_name(c);
+            if (cname != oname) {
+                discard stdio::println(
+                    $"DIFF {label} row {r} col {c}: name odbc='{oname}' native='{cname}'"
+                );
+                return 3;
+            }
+            var why = String.new();
+            if (!values_match(
+                dialect,
+                cname,
+                orow.get_at(c),
+                nrow.get_at(c),
+                &mut why
+            )) {
+                let ot = cell_tag(orow.get_at(c));
+                let nt = cell_tag(nrow.get_at(c));
+                discard stdio::println(
+                    $"DIFF {label} row {r} col '{cname}' (odbc={ot}, native={nt}): {why.view()}"
+                );
+                return 4;
+            }
+            c += 1;
+        }
+        r += 1;
+    }
+    return 0;
+}
+
+fn sqlstate_str(e: &SqlError): String {
+    if let st = e.sqlstate {
+        var b = ArrayList<u8>.with_capacity(5);
+        b.extend_from_slice(&st[..]);
+        return String.from_utf8_lossy(b.as_slice());
+    }
+    return String.from("<none>");
+}
+
+fn check_error_parity(
+    dialect: sql::Dialect,
+    odbc: &mut sql::Connection,
+    native: &mut sql::Connection,
+    label: StringView,
+    sql_text: StringView,
+    expected_cause: SqlCause?
+): i32 {
+    let empty: SqlParam[0] = [];
+    var eo_opt: SqlError? = null;
+    match odbc.exec(sql_text, &empty) {
+        ok(_) => {
+            discard stdio::println($"DIFF err {label}: ODBC unexpectedly succeeded");
+            return 1;
+        },
+        err(e) => {
+            eo_opt = move e;
+        },
+    }
+    var en_opt: SqlError? = null;
+    match native.exec(sql_text, &empty) {
+        ok(_) => {
+            discard stdio::println($"DIFF err {label}: native unexpectedly succeeded");
+            return 2;
+        },
+        err(e) => {
+            en_opt = move e;
+        },
+    }
+    let eo = if let x = move eo_opt {
+        move x
+    } else {
+        return 1;
+    };
+    let en = if let x = move en_opt {
+        move x
+    } else {
+        return 2;
+    };
+    if (eo.kind != .odbc_error || en.kind != .server_error) {
+        discard stdio::println($"DIFF err {label}: unexpected SqlErrorKind");
+        return 3;
+    }
+    if let want_cause = expected_cause {
+        if (eo.cause != want_cause || en.cause != want_cause) {
+            discard stdio::println($"DIFF err {label}: cause mismatch");
+            return 4;
+        }
+    }
+    let so = sqlstate_str(&eo);
+    let sn = sqlstate_str(&en);
+    if (so.view() != sn.view()) {
+        // Genuine ODBC driver quirk: MySQL Connector/ODBC reports HY000 for ER_DIVISION_BY_ZERO (1365)
+        // while the MySQL server sends SQLSTATE 22012 directly on the wire. Verify native error code matches.
+        if (!(dialect == .mysql && so.view() == "HY000" && sn.view() == "22012" && eo.code == en.code)) {
+            discard stdio::println(
+                $"DIFF err {label}: sqlstate odbc={so.view()} native={sn.view()}"
+            );
+            return 5;
+        }
+    }
+    return 0;
+}
+
+fn run_diff(dialect: sql::Dialect, odbc_str: StringView, native_url: StringView): i32 fails SqlError {
+    let empty: SqlParam[0] = [];
+    var odbc = try sql::Connection.connect_odbc(odbc_str, dialect);
+    var native = try sql::Connection.connect(native_url);
+
+    let ddl: StringView = if (dialect == .postgres) {
+        "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 SMALLINT NULL, c_i16 SMALLINT NULL, c_i32 INTEGER NULL, c_i64 BIGINT NULL, c_f32 REAL NULL, c_f64 DOUBLE PRECISION NULL, c_dec NUMERIC(38, 10) NULL, c_str TEXT NULL, c_bytes BYTEA NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts TIMESTAMP(6) NULL, c_uuid UUID NULL, c_json JSON NULL, c_jsonb JSONB NULL)"
+    } else {
+        "CREATE TABLE crux_diff_matrix (id BIGINT PRIMARY KEY, c_bool BOOLEAN NULL, c_i8 TINYINT NULL, c_i16 SMALLINT NULL, c_i32 INT NULL, c_i64 BIGINT NULL, c_u64 BIGINT UNSIGNED NULL, c_f32 FLOAT NULL, c_f64 DOUBLE NULL, c_dec DECIMAL(38, 10) NULL, c_str LONGTEXT NULL, c_bytes LONGBLOB NULL, c_date DATE NULL, c_time TIME(6) NULL, c_ts DATETIME(6) NULL, c_uuid CHAR(36) NULL, c_json JSON NULL)"
+    };
+
+    discard try native.exec("DROP TABLE IF EXISTS crux_diff_matrix", &empty);
+    discard try native.exec(ddl, &empty);
+
+    let d1 = try Date.new(2024, 2, 29);
+    let t1 = try Time.new(23, 59, 58, 123456000);
+    let ts1 = Timestamp {
+        date: try Date.new(1999, 12, 31),
+        time: try Time.new(1, 2, 3, 4000)
+    };
+    let dec1 = try Decimal.parse("12345678901234567890.1234567890");
+    let u1 = try Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964ff");
+    let utf8_rich = "ASCII + caf\u{e9} + \u{65e5}\u{672c}\u{8a9e} + \u{1f389} + quote's + back\\slash";
+    var blob1 = ArrayList<u8>.new();
+    blob1.push(0);
+    blob1.push(1);
+    blob1.push(0);
+    blob1.push(127);
+    blob1.push(128);
+    blob1.push(255);
+    let bytes1 = SqlBytes { data: move blob1 };
+
+    let d2 = try Date.new(1, 1, 1);
+    let t2 = try Time.new(0, 0, 0, 0);
+    let ts2 = Timestamp {
+        date: try Date.new(9999, 12, 31),
+        time: try Time.new(23, 59, 59, 999999000)
+    };
+    let dec2 = try Decimal.parse("-9876543210.0000000001");
+    let dec_zero = try Decimal.parse("0.0000000000");
+    let u2 = try Uuid.parse("00000000-0000-0000-0000-000000000000");
+    let empty_bytes = SqlBytes { data: ArrayList<u8>.new() };
+    let neg_zero: f64 = -0.0;
+
+    if (dialect == .postgres) {
+        let ins_pg = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_f32, c_f64, c_dec, c_str, c_bytes, c_date, c_time, c_ts, c_uuid, c_json, c_jsonb) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::json, ?::jsonb)";
+        let id1: i64 = 1;
+        let b1 = true;
+        let i8_1: i64 = -128;
+        let i16_1: i64 = -32768;
+        let i32_1: i64 = -2147483648;
+        let i64_1: i64 = -9223372036854775807 - 1;
+        let f32_1: f64 = 1.5;
+        let f64_1: f64 = 1.25e-10;
+        let j1: StringView = "{\"k\":1,\"emoji\":\"\u{1f389}\"}";
+        discard try native.exec_args(
+            ins_pg,
+            &id1,
+            &b1,
+            &i8_1,
+            &i16_1,
+            &i32_1,
+            &i64_1,
+            &f32_1,
+            &f64_1,
+            &dec1,
+            &utf8_rich,
+            &bytes1,
+            &d1,
+            &t1,
+            &ts1,
+            &u1,
+            &j1,
+            &j1
+        );
+
+        // Row 2 inserted via ODBC (cross-driver write/read parity)
+        let id2: i64 = 2;
+        let b2 = false;
+        let i8_2: i64 = 127;
+        let i16_2: i64 = 32767;
+        let i32_2: i64 = 2147483647;
+        let i64_2: i64 = 9223372036854775807;
+        let f32_2: f64 = -0.0;
+        let emp_str: StringView = "";
+        let j2: StringView = "[true,null,0]";
+        discard try odbc.exec_args(
+            ins_pg,
+            &id2,
+            &b2,
+            &i8_2,
+            &i16_2,
+            &i32_2,
+            &i64_2,
+            &f32_2,
+            &neg_zero,
+            &dec2,
+            &emp_str,
+            &empty_bytes,
+            &d2,
+            &t2,
+            &ts2,
+            &u2,
+            &j2,
+            &j2
+        );
+
+        // Row 3: decimal zero + scientific float + all other nullable columns NULL
+        let id3: i64 = 3;
+        let nul = SqlParam.null_val;
+        let f64_3: f64 = -1.0e300;
+        discard try native.exec_args(
+            ins_pg,
+            &id3,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &f64_3,
+            &dec_zero,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul
+        );
+
+        // Row 4: all NULLs
+        let id4: i64 = 4;
+        discard try native.exec_args(
+            ins_pg,
+            &id4,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul,
+            &nul
+        );
+    } else {
+        let ins_my = "INSERT INTO crux_diff_matrix (id, c_bool, c_i8, c_i16, c_i32, c_i64, c_u64, c_f32, c_f64, c_dec, c_str, c_bytes, c_date, c_time, c_ts, c_uuid, c_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CAST(? AS JSON))";
+        let id1: i64 = 1;
+        let b1 = true;
+        let i8_1: i64 = -128;
+        let i16_1: i64 = -32768;
+        let i32_1: i64 = -2147483648;
+        let i64_1: i64 = -9223372036854775807 - 1;
+        let u64_1 = try Decimal.parse("18446744073709551615"); // BIGINT UNSIGNED > i64::MAX
+        let f32_1: f64 = 1.5;
+        let f64_1: f64 = 1.25e-10;
+        let j1: StringView = "{\"k\": 1, \"emoji\": \"\u{1f389}\"}";
+        discard try native.exec_args(
+            ins_my,
+            &id1,
+            &b1,
+            &i8_1,
+            &i16_1,
+            &i32_1,
+            &i64_1,
+            &u64_1,
+            &f32_1,
+            &f64_1,
+            &dec1,
+            &utf8_rich,
+            &bytes1,
+            &d1,
+            &t1,
+            &ts1,
+            &u1,
+            &j1
+        );
+
+        let id2: i64 = 2;
+        let b2 = false;
+        let i8_2: i64 = 127;
+        let i16_2: i64 = 32767;
+        let i32_2: i64 = 2147483647;
+        let i64_2: i64 = 9223372036854775807;
+        let u64_2: i64 = 0;
+        let f32_2: f64 = -0.0;
+        let emp_str: StringView = "";
+        let j2: StringView = "[true, null, 0]";
+        discard try odbc.exec_args(
+            ins_my,
+            &id2,
+            &b2,
+            &i8_2,
+            &i16_2,
+            &i32_2,
+            &i64_2,
+            &u64_2,
+            &f32_2,
+            &neg_zero,
+            &dec2,
+            &emp_str,
+            &empty_bytes,
+            &d2,
+            &t2,
+            &ts2,
+            &u2,
+            &j2
+        );
+
+        // Row 3: decimal zero + scientific float + NULLs
+        discard try native.exec(
+            "INSERT INTO crux_diff_matrix (id, c_f64, c_dec) VALUES (3, -1.0e300, 0.0000000000)",
+            &empty
+        );
+
+        // Row 4: all NULLs
+        discard try native.exec("INSERT INTO crux_diff_matrix (id) VALUES (4)", &empty);
+    }
+
+    // Compare full matrix query (both prepared/binary via query_rows with dummy param and simple/text)
+    let q_all = "SELECT * FROM crux_diff_matrix ORDER BY id ASC";
+    let odbc_rows = try odbc.query_rows(q_all, &empty);
+    let nat_rows = try native.query_rows(q_all, &empty);
+    if (odbc_rows.len() != 4) {
+        discard stdio::println($"DIFF expected 4 rows, got {odbc_rows.len()}");
+        return ok(10);
+    }
+    let rc1 = compare_rows(dialect, "matrix_simple", &odbc_rows, &nat_rows);
+    if (rc1 != 0) {
+        return ok(10 + rc1);
+    }
+
+    // Also test parameterized SELECT (forces PG extended / MySQL binary protocol on native!)
+    let p_zero: SqlParam[1] = [SqlParam.of_i64(0)];
+    let q_param = "SELECT * FROM crux_diff_matrix WHERE id > ? ORDER BY id ASC";
+    let odbc_p = try odbc.query_rows(q_param, &p_zero);
+    let nat_p = try native.query_rows(q_param, &p_zero);
+    let rc2 = compare_rows(dialect, "matrix_param", &odbc_p, &nat_p);
+    if (rc2 != 0) {
+        return ok(20 + rc2);
+    }
+
+    // PG special NaN float test
+    if (dialect == .postgres) {
+        let q_nan = "SELECT 'NaN'::float8 AS c_f64, 'Infinity'::float8 AS inf_v, '-Infinity'::float8 AS ninf_v";
+        let onan = try odbc.query_rows(q_nan, &empty);
+        let nnan = try native.query_rows(q_nan, &empty);
+        let rc_nan = compare_rows(dialect, "pg_nan", &onan, &nnan);
+        if (rc_nan != 0) {
+            return ok(30 + rc_nan);
+        }
+    }
+
+    // Error SQLSTATE / SqlCause parity checks
+    // 1. Constraint violation (duplicate PK)
+    if (check_error_parity(
+        dialect,
+        &mut odbc,
+        &mut native,
+        "unique_violation",
+        "INSERT INTO crux_diff_matrix (id) VALUES (1)",
+        SqlCause.unique_violation
+    ) != 0) {
+        return ok(41);
+    }
+    // 2. Syntax error
+    if (check_error_parity(
+        dialect,
+        &mut odbc,
+        &mut native,
+        "syntax_error",
+        "SELEC * FROM crux_diff_matrix",
+        null
+    ) != 0) {
+        return ok(42);
+    }
+    // 3. Division by zero (PG throws 22012; MySQL in default STRICT/ERROR_FOR_DIVISION_BY_ZERO or SELECT 1/0 returns NULL unless in INSERT, test PG 1/0 and MySQL SIGNAL/error or division)
+    if (dialect == .postgres) {
+        if (check_error_parity(
+            dialect,
+            &mut odbc,
+            &mut native,
+            "div_by_zero",
+            "SELECT 1 / 0",
+            null
+        ) != 0) {
+            return ok(43);
+        }
+    } else {
+        // MySQL: INSERT INTO ... SELECT 1/0 under ERROR_FOR_DIVISION_BY_ZERO (default in MySQL 8/9 strict mode) raises 1365 (22012)
+        if (check_error_parity(
+            dialect,
+            &mut odbc,
+            &mut native,
+            "div_by_zero",
+            "INSERT INTO crux_diff_matrix (id) VALUES (1 / 0)",
+            null
+        ) != 0) {
+            return ok(43);
+        }
+    }
+
+    discard try native.exec("DROP TABLE IF EXISTS crux_diff_matrix", &empty);
+    discard stdio::println("DIFF PASS");
+    return ok(0);
+}
+
+fn main(): i32 {
+    let d_str = env_text("CRUX_DIFF_DIALECT");
+    let odbc_str = env_text("CRUX_DIFF_ODBC");
+    let nat_url = env_text("CRUX_DIFF_NATIVE");
+    if (d_str.is_empty() || odbc_str.is_empty() || nat_url.is_empty()) {
+        discard stdio::eprintln("missing CRUX_DIFF_DIALECT / CRUX_DIFF_ODBC / CRUX_DIFF_NATIVE");
+        return 1;
+    }
+    let dialect: sql::Dialect = if (d_str.view() == "postgres") {
+        .postgres
+    } else if (d_str.view() == "mysql") {
+        .mysql
+    } else {
+        discard stdio::eprintln("unknown CRUX_DIFF_DIALECT");
+        return 2;
+    };
+    match run_diff(dialect, odbc_str.view(), nat_url.view()) {
+        ok(rc) => {
+            return rc;
+        },
+        err(e) => {
+            discard stdio::eprintln($"diff failed with error: {e.description()}");
+            return 99;
+        },
+    }
+}

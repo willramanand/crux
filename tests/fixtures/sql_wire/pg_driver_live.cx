@@ -19,6 +19,11 @@ import std::time::Duration;
 
 static NOTICE_SEEN: Atomic<i32> = Atomic<i32>.new(0);
 
+struct MultiPair {
+    pub a: i64;
+    pub b: i64;
+}
+
 fn on_pg_notice(fields: &ErrorFields) {
     if (fields.message.view().contains("crux notice payload")) {
         NOTICE_SEEN.store(1);
@@ -63,12 +68,16 @@ fn run_live(): i32 fails sql::SqlError {
             return ok(2);
         }
         if let enc = pg.server_param("server_encoding") {
-            if (enc != "UTF8") { return ok(3); }
+            if (enc != "UTF8") {
+                return ok(3);
+            }
         } else {
             return ok(4);
         }
         if let scs = pg.server_param("standard_conforming_strings") {
-            if (scs != "on") { return ok(5); }
+            if (scs != "on") {
+                return ok(5);
+            }
         } else {
             return ok(6);
         }
@@ -85,11 +94,21 @@ fn run_live(): i32 fails sql::SqlError {
 
     // 3. LRU statement cache bounded at capacity=3
     let one_i64: sql::SqlParam[1] = [sql::SqlParam.of_i64(1)];
-    if ((try c.scalar<i64>("SELECT $1::int8 + 10", &one_i64)) != 11) { return ok(9); }
-    if ((try c.scalar<i64>("SELECT $1::int8 + 20", &one_i64)) != 21) { return ok(10); }
-    if ((try c.scalar<i64>("SELECT $1::int8 + 30", &one_i64)) != 31) { return ok(11); }
-    if ((try c.scalar<i64>("SELECT $1::int8 + 40", &one_i64)) != 41) { return ok(12); }
-    if ((try c.scalar<i64>("SELECT $1::int8 + 50", &one_i64)) != 51) { return ok(13); }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 10", &one_i64)) != 11) {
+        return ok(9);
+    }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 20", &one_i64)) != 21) {
+        return ok(10);
+    }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 30", &one_i64)) != 31) {
+        return ok(11);
+    }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 40", &one_i64)) != 41) {
+        return ok(12);
+    }
+    if ((try c.scalar<i64>("SELECT $1::int8 + 50", &one_i64)) != 51) {
+        return ok(13);
+    }
     let prep_count = try c.scalar<i64>("SELECT COUNT(*) FROM pg_prepared_statements", &empty);
     if (prep_count > 3) {
         discard stdio::eprintln($"  stmt cache exceeded capacity 3: count={prep_count}");
@@ -135,7 +154,9 @@ fn run_live(): i32 fails sql::SqlError {
     // 6. PG-specific types & edge errors
     {
         {
-            var st_f = try c.prepare("SELECT 'NaN'::float8, 'Infinity'::float8, '-Infinity'::float8");
+            var st_f = try c.prepare(
+                "SELECT 'NaN'::float8, 'Infinity'::float8, '-Infinity'::float8"
+            );
             var cur_f = try st_f.cursor(&empty);
             if let rr = try cur_f.next_ref() {
                 let nan_v = try rr.get<f64>(0);
@@ -150,12 +171,24 @@ fn run_live(): i32 fails sql::SqlError {
         }
 
         match c.scalar<sql::Decimal>("SELECT 'NaN'::numeric", &empty) {
-            ok(_) => { return ok(21); },
-            err(e) => { if (e.kind != .type_mismatch) { return ok(22); } },
+            ok(_) => {
+                return ok(21);
+            },
+            err(e) => {
+                if (e.kind != .type_mismatch) {
+                    return ok(22);
+                }
+            },
         }
         match c.scalar<sql::Timestamp>("SELECT 'infinity'::timestamp", &empty) {
-            ok(_) => { return ok(23); },
-            err(e) => { if (e.kind != .type_mismatch) { return ok(24); } },
+            ok(_) => {
+                return ok(23);
+            },
+            err(e) => {
+                if (e.kind != .type_mismatch) {
+                    return ok(24);
+                }
+            },
         }
         {
             var st_m = try c.prepare(
@@ -169,8 +202,9 @@ fn run_live(): i32 fails sql::SqlError {
                 let oidv = try rr.get<i64>(3);
                 let arrtxt = try rr.text(4);
                 let ivtxt = try rr.text(5);
-                if (jtxt != "{\"a\":1}" || !jbtxt.contains("\"b\"") || xtxt != "<a>hi</a>"
-                    || oidv != 12345 || arrtxt != "{1,2,3}" || !ivtxt.contains("1 day")) {
+                if (jtxt != "{\"a\":1}" || !jbtxt.contains("\"b\"") || xtxt != "<a>hi</a>" || oidv != 12345 || arrtxt != "{1,2,3}" || !ivtxt.contains(
+                    "1 day"
+                )) {
                     return ok(25);
                 }
             } else {
@@ -180,8 +214,14 @@ fn run_live(): i32 fails sql::SqlError {
         // int2 range check on bind
         let too_big: sql::SqlParam[1] = [sql::SqlParam.of_i64(40000)];
         match c.scalar<i64>("SELECT $1::smallint", &too_big) {
-            ok(_) => { return ok(26); },
-            err(e) => { if (e.kind != .narrowing_overflow) { return ok(27); } },
+            ok(_) => {
+                return ok(26);
+            },
+            err(e) => {
+                if (e.kind != .narrowing_overflow) {
+                    return ok(27);
+                }
+            },
         }
     }
 
@@ -205,7 +245,9 @@ fn run_live(): i32 fails sql::SqlError {
 
     // 8. Flipping standard_conforming_strings to off MUST mark connection broken
     match c.exec("SET standard_conforming_strings = off", &empty) {
-        ok(_) => { return ok(29); },
+        ok(_) => {
+            return ok(29);
+        },
         err(e) => {
             if (e.kind != .protocol_error) {
                 return ok(30);
@@ -216,7 +258,9 @@ fn run_live(): i32 fails sql::SqlError {
         return ok(31);
     }
     match c.scalar<i64>("SELECT 1", &empty) {
-        ok(_) => { return ok(32); },
+        ok(_) => {
+            return ok(32);
+        },
         err(_) => {},
     }
 
@@ -240,6 +284,28 @@ fn run_live(): i32 fails sql::SqlError {
                 return ok(33);
             }
         }
+        // Multi-result next_as<T> with different column order across result sets
+        {
+            var st_mp = try c2.prepare("SELECT 1 AS a, 2 AS b; SELECT 20 AS b, 10 AS a");
+            var cur_mp = try st_mp.cursor(&empty);
+            if let r1 = try cur_mp.next_as<MultiPair>() {
+                if (r1.a != 1 || r1.b != 2) {
+                    return ok(53);
+                }
+            } else {
+                return ok(53);
+            }
+            if let r2 = try cur_mp.next_as<MultiPair>() {
+                if (r2.a != 10 || r2.b != 20) {
+                    return ok(54);
+                }
+            } else {
+                return ok(54);
+            }
+            if ((try cur_mp.next_as<MultiPair>()) != null) {
+                return ok(55);
+            }
+        }
 
         // 10. Live special temporal values: -infinity, +infinity, BC date, exact 24:00:00 time
         {
@@ -248,12 +314,38 @@ fn run_live(): i32 fails sql::SqlError {
             );
             var cur_t = try st_t.cursor(&empty);
             if let rr = try cur_t.next_ref() {
-                if ((try rr.text(0)) != "-infinity") { return ok(34); }
-                if ((try rr.text(1)) != "0044-03-15 BC") { return ok(35); }
-                if ((try rr.text(2)) != "24:00:00") { return ok(36); }
-                if ((try rr.text(3)) != "-infinity") { return ok(37); }
-                match rr.get<sql::Date>(0) { ok(_) => { return ok(38); }, err(e) => { if (e.kind != .type_mismatch) { return ok(38); } } }
-                match rr.get<sql::Time>(2) { ok(_) => { return ok(39); }, err(e) => { if (e.kind != .type_mismatch) { return ok(39); } } }
+                if ((try rr.text(0)) != "-infinity") {
+                    return ok(34);
+                }
+                if ((try rr.text(1)) != "0044-03-15 BC") {
+                    return ok(35);
+                }
+                if ((try rr.text(2)) != "24:00:00") {
+                    return ok(36);
+                }
+                if ((try rr.text(3)) != "-infinity") {
+                    return ok(37);
+                }
+                match rr.get<sql::Date>(0) {
+                    ok(_) => {
+                        return ok(38);
+                    },
+                    err(e) => {
+                        if (e.kind != .type_mismatch) {
+                            return ok(38);
+                        }
+                    }
+                }
+                match rr.get<sql::Time>(2) {
+                    ok(_) => {
+                        return ok(39);
+                    },
+                    err(e) => {
+                        if (e.kind != .type_mismatch) {
+                            return ok(39);
+                        }
+                    }
+                }
             } else {
                 return ok(40);
             }
@@ -262,44 +354,84 @@ fn run_live(): i32 fails sql::SqlError {
 
     // 11. Scripted FATAL ErrorResponse (57P01) + immediate EOF preserves SQLSTATE & marks broken
     {
-        let addr = match SocketAddr.parse("127.0.0.1:0") { ok(a) => a, err(_) => { return ok(41); } };
-        let listener = match TcpListener.bind(addr) { ok(l) => move l, err(_) => { return ok(42); } };
-        let local = match listener.local_addr() { ok(a) => a, err(_) => { return ok(43); } };
+        let addr = match SocketAddr.parse("127.0.0.1:0") {
+            ok(a) => a,
+            err(_) => {
+                return ok(41);
+            }
+        };
+        let listener = match TcpListener.bind(addr) {
+            ok(l) => move l,
+            err(_) => {
+                return ok(42);
+            }
+        };
+        let local = match listener.local_addr() {
+            ok(a) => a,
+            err(_) => {
+                return ok(43);
+            }
+        };
         let port = local.port;
-        let th = thread::start(fn [move listener](): i32 {
-            var (sock, _peer) = match listener.accept() { ok(p) => move p, err(_) => { return 1; } };
-            var rbuf: u8[512] = [0; 512];
-            discard sock.read(&mut rbuf[..]);
-            var wb = WriteBuf.new(512);
-            // AuthOk ('R', 0)
-            discard wb.put_u8(b'R'); discard wb.put_i32_be(8); discard wb.put_i32_be(0);
-            // ParameterStatus server_encoding=UTF8, integer_datetimes=on, standard_conforming_strings=on
-            let ps1 = "server_encoding\0UTF8\0".bytes();
-            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps1.len()) as i32); discard wb.put_bytes(ps1);
-            let ps2 = "integer_datetimes\0on\0".bytes();
-            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps2.len()) as i32); discard wb.put_bytes(ps2);
-            let ps3 = "standard_conforming_strings\0on\0".bytes();
-            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps3.len()) as i32); discard wb.put_bytes(ps3);
-            // BackendKeyData (pid=1, 4-byte secret)
-            discard wb.put_u8(b'K'); discard wb.put_i32_be(12); discard wb.put_i32_be(1); discard wb.put_i32_be(0x01020304);
-            // ReadyForQuery('I')
-            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
-            discard sock.write(wb.as_slice());
+        let th = thread::start(
+            fn [move listener](): i32 {
+                var (sock, _peer) = match listener.accept() {
+                    ok(p) => move p,
+                    err(_) => {
+                        return 1;
+                    }
+                };
+                var rbuf: u8[512] = [0; 512];
+                discard sock.read(&mut rbuf[..]);
+                var wb = WriteBuf.new(512);
+                // AuthOk ('R', 0)
+                discard wb.put_u8(b'R');
+                discard wb.put_i32_be(8);
+                discard wb.put_i32_be(0);
+                // ParameterStatus server_encoding=UTF8, integer_datetimes=on, standard_conforming_strings=on
+                let ps1 = "server_encoding\0UTF8\0".bytes();
+                discard wb.put_u8(b'S');
+                discard wb.put_i32_be((4 + ps1.len()) as i32);
+                discard wb.put_bytes(ps1);
+                let ps2 = "integer_datetimes\0on\0".bytes();
+                discard wb.put_u8(b'S');
+                discard wb.put_i32_be((4 + ps2.len()) as i32);
+                discard wb.put_bytes(ps2);
+                let ps3 = "standard_conforming_strings\0on\0".bytes();
+                discard wb.put_u8(b'S');
+                discard wb.put_i32_be((4 + ps3.len()) as i32);
+                discard wb.put_bytes(ps3);
+                // BackendKeyData (pid=1, 4-byte secret)
+                discard wb.put_u8(b'K');
+                discard wb.put_i32_be(12);
+                discard wb.put_i32_be(1);
+                discard wb.put_i32_be(0x01020304);
+                // ReadyForQuery('I')
+                discard wb.put_u8(b'Z');
+                discard wb.put_i32_be(5);
+                discard wb.put_u8(b'I');
+                discard sock.write(wb.as_slice());
 
-            discard sock.read(&mut rbuf[..]);
-            wb.clear();
-            // FATAL 57P01 ErrorResponse followed immediately by EOF (no ReadyForQuery)
-            let ef = "SFATAL\0VFATAL\0C57P01\0Mterminating connection due to admin command\0\0".bytes();
-            discard wb.put_u8(b'E'); discard wb.put_i32_be((4 + ef.len()) as i32); discard wb.put_bytes(ef);
-            discard sock.write(wb.as_slice());
-            return 0;
-        });
+                discard sock.read(&mut rbuf[..]);
+                wb.clear();
+                // FATAL 57P01 ErrorResponse followed immediately by EOF (no ReadyForQuery)
+                let ef = "SFATAL\0VFATAL\0C57P01\0Mterminating connection due to admin command\0\0".bytes();
+                discard wb.put_u8(b'E');
+                discard wb.put_i32_be((4 + ef.len()) as i32);
+                discard wb.put_bytes(ef);
+                discard sock.write(wb.as_slice());
+                return 0;
+            }
+        );
         var scfg = sql::PgConfig.new("127.0.0.1", "crux");
         scfg.port = port;
         scfg.sslmode = .disable;
         var sc = try sql::Connection.connect_pg(&scfg);
         match sc.exec("SELECT 1; SELECT 1", &empty) {
-            ok(_) => { discard (move th).join(); return ok(44); },
+            ok(_) => {
+                discard (move th).join();
+                return ok(44);
+            },
             err(e) => {
                 if (e.kind != .server_error || !e.sqlstate_is("57P01")) {
                     discard (move th).join();
@@ -316,47 +448,97 @@ fn run_live(): i32 fails sql::SqlError {
 
     // 12. Scripted malformed DataRow marks connection broken immediately
     {
-        let addr = match SocketAddr.parse("127.0.0.1:0") { ok(a) => a, err(_) => { return ok(47); } };
-        let listener = match TcpListener.bind(addr) { ok(l) => move l, err(_) => { return ok(48); } };
-        let local = match listener.local_addr() { ok(a) => a, err(_) => { return ok(49); } };
+        let addr = match SocketAddr.parse("127.0.0.1:0") {
+            ok(a) => a,
+            err(_) => {
+                return ok(47);
+            }
+        };
+        let listener = match TcpListener.bind(addr) {
+            ok(l) => move l,
+            err(_) => {
+                return ok(48);
+            }
+        };
+        let local = match listener.local_addr() {
+            ok(a) => a,
+            err(_) => {
+                return ok(49);
+            }
+        };
         let port = local.port;
-        let th = thread::start(fn [move listener](): i32 {
-            var (sock, _peer) = match listener.accept() { ok(p) => move p, err(_) => { return 1; } };
-            var rbuf: u8[512] = [0; 512];
-            discard sock.read(&mut rbuf[..]);
-            var wb = WriteBuf.new(512);
-            discard wb.put_u8(b'R'); discard wb.put_i32_be(8); discard wb.put_i32_be(0);
-            let ps1 = "server_encoding\0UTF8\0".bytes();
-            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps1.len()) as i32); discard wb.put_bytes(ps1);
-            let ps2 = "integer_datetimes\0on\0".bytes();
-            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps2.len()) as i32); discard wb.put_bytes(ps2);
-            let ps3 = "standard_conforming_strings\0on\0".bytes();
-            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps3.len()) as i32); discard wb.put_bytes(ps3);
-            discard wb.put_u8(b'K'); discard wb.put_i32_be(12); discard wb.put_i32_be(1); discard wb.put_i32_be(0x01020304);
-            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
-            discard sock.write(wb.as_slice());
+        let th = thread::start(
+            fn [move listener](): i32 {
+                var (sock, _peer) = match listener.accept() {
+                    ok(p) => move p,
+                    err(_) => {
+                        return 1;
+                    }
+                };
+                var rbuf: u8[512] = [0; 512];
+                discard sock.read(&mut rbuf[..]);
+                var wb = WriteBuf.new(512);
+                discard wb.put_u8(b'R');
+                discard wb.put_i32_be(8);
+                discard wb.put_i32_be(0);
+                let ps1 = "server_encoding\0UTF8\0".bytes();
+                discard wb.put_u8(b'S');
+                discard wb.put_i32_be((4 + ps1.len()) as i32);
+                discard wb.put_bytes(ps1);
+                let ps2 = "integer_datetimes\0on\0".bytes();
+                discard wb.put_u8(b'S');
+                discard wb.put_i32_be((4 + ps2.len()) as i32);
+                discard wb.put_bytes(ps2);
+                let ps3 = "standard_conforming_strings\0on\0".bytes();
+                discard wb.put_u8(b'S');
+                discard wb.put_i32_be((4 + ps3.len()) as i32);
+                discard wb.put_bytes(ps3);
+                discard wb.put_u8(b'K');
+                discard wb.put_i32_be(12);
+                discard wb.put_i32_be(1);
+                discard wb.put_i32_be(0x01020304);
+                discard wb.put_u8(b'Z');
+                discard wb.put_i32_be(5);
+                discard wb.put_u8(b'I');
+                discard sock.write(wb.as_slice());
 
-            discard sock.read(&mut rbuf[..]);
-            wb.clear();
-            // RowDescription with 1 column ("x", oid=23, fmt=0)
-            discard wb.put_u8(b'T'); discard wb.put_i32_be(26); discard wb.put_i16_be(1);
-            discard wb.put_bytes("x\0".bytes());
-            discard wb.put_u32_be(0); discard wb.put_i16_be(0); discard wb.put_u32_be(23);
-            discard wb.put_i16_be(4); discard wb.put_i32_be(-1); discard wb.put_i16_be(0);
-            // DataRow claiming 2 columns instead of 1 (protocol_error in decode_data_row!)
-            discard wb.put_u8(b'D'); discard wb.put_i32_be(16); discard wb.put_i16_be(2);
-            discard wb.put_i32_be(1); discard wb.put_u8(b'1');
-            discard wb.put_i32_be(1); discard wb.put_u8(b'2');
-            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
-            discard sock.write(wb.as_slice());
-            return 0;
-        });
+                discard sock.read(&mut rbuf[..]);
+                wb.clear();
+                // RowDescription with 1 column ("x", oid=23, fmt=0)
+                discard wb.put_u8(b'T');
+                discard wb.put_i32_be(26);
+                discard wb.put_i16_be(1);
+                discard wb.put_bytes("x\0".bytes());
+                discard wb.put_u32_be(0);
+                discard wb.put_i16_be(0);
+                discard wb.put_u32_be(23);
+                discard wb.put_i16_be(4);
+                discard wb.put_i32_be(-1);
+                discard wb.put_i16_be(0);
+                // DataRow claiming 2 columns instead of 1 (protocol_error in decode_data_row!)
+                discard wb.put_u8(b'D');
+                discard wb.put_i32_be(16);
+                discard wb.put_i16_be(2);
+                discard wb.put_i32_be(1);
+                discard wb.put_u8(b'1');
+                discard wb.put_i32_be(1);
+                discard wb.put_u8(b'2');
+                discard wb.put_u8(b'Z');
+                discard wb.put_i32_be(5);
+                discard wb.put_u8(b'I');
+                discard sock.write(wb.as_slice());
+                return 0;
+            }
+        );
         var scfg = sql::PgConfig.new("127.0.0.1", "crux");
         scfg.port = port;
         scfg.sslmode = .disable;
         var sc = try sql::Connection.connect_pg(&scfg);
         match sc.query_rows("SELECT 1; SELECT 1", &empty) {
-            ok(_) => { discard (move th).join(); return ok(50); },
+            ok(_) => {
+                discard (move th).join();
+                return ok(50);
+            },
             err(e) => {
                 if (e.kind != .protocol_error) {
                     discard (move th).join();
@@ -377,7 +559,9 @@ fn run_live(): i32 fails sql::SqlError {
 
 fn main(): i32 {
     match run_live() {
-        ok(rc) => { return rc; },
+        ok(rc) => {
+            return rc;
+        },
         err(e) => {
             discard stdio::eprintln($"unexpected error: {e.detail.view()}");
             return 99;

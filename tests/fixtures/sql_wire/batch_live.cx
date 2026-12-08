@@ -1,0 +1,307 @@
+// Live & cross-backend tests for `SqlBatch` + `BatchResults` across SQLite, PostgreSQL (55432),
+// and MySQL (53306). Exercises:
+// - Empty batch
+// - Mixed DDL + parameterized exec/exec_args + query/query_args
+// - next_exec, next_rows, next_as<T>, next_one<T>, next_scalar<T>, next_scalar_opt<T>
+// - PG warm-cache + uncached mixed pipelining (binary + text result decoding parity)
+// - Tx.batch commit & rollback
+// - Mid-batch error recovery and connection reuse
+module t::sql_batch_live;
+
+import std::env;
+import std::io::stdio;
+import std::sql;
+import std::sql::error::SqlErrorKind;
+import std::string::String;
+import std::string::StringView;
+
+struct Item {
+    pub id: i64;
+    pub label: String;
+    pub active: bool;
+}
+
+fn env_text(name: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                return s.to_string_lossy();
+            }
+            return String.new();
+        },
+        err(_) => {
+            return String.new();
+        },
+    }
+}
+
+fn exercise_backend(conn: &mut sql::Connection, is_pg: bool): i32 fails sql::SqlError {
+    let empty: sql::SqlParam[0] = [];
+    // 1. Empty batch
+    {
+        var eb = conn.batch();
+        let er = try eb.execute();
+        if (er.len() != 0 || er.remaining() != 0) {
+            return ok(10);
+        }
+    }
+
+    discard conn.exec("DROP TABLE IF EXISTS batch_items", &empty);
+    let create_sql = if (is_pg) {
+        "CREATE TABLE batch_items (id INT PRIMARY KEY, label TEXT NOT NULL, active BOOLEAN NOT NULL)"
+    } else {
+        "CREATE TABLE batch_items (id INT PRIMARY KEY, label VARCHAR(64) NOT NULL, active BOOLEAN NOT NULL)"
+    };
+    discard try conn.exec(create_sql, &empty);
+
+    // 2. Heterogeneous batch: 2 parameterized inserts, 1 update, 4 query variants
+    var b = conn.batch();
+    let p1 = sql::SqlParam.of_i64(1);
+    let s1 = String.from("alpha");
+    let a1 = true;
+    try b.push_exec_args(
+        "INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)",
+        &p1,
+        &s1,
+        &a1
+    );
+    let ins2: sql::SqlParam[3] = [
+        sql::SqlParam.of_i64(2),
+        sql::SqlParam.of_text("beta"),
+        sql::SqlParam.of_bool(false)
+    ];
+    b.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins2);
+    let ins3: sql::SqlParam[3] = [
+        sql::SqlParam.of_i64(3),
+        sql::SqlParam.of_text("gamma"),
+        sql::SqlParam.of_bool(true)
+    ];
+    b.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins3);
+    let upd2: sql::SqlParam[2] = [
+        sql::SqlParam.of_text("beta_updated"),
+        sql::SqlParam.of_i64(2)
+    ];
+    b.push_exec("UPDATE batch_items SET label = ? WHERE id = ?", &upd2);
+    b.push_query("SELECT id, label, active FROM batch_items ORDER BY id", &empty);
+    let qid: i64 = 2;
+    try b.push_query_args("SELECT id, label, active FROM batch_items WHERE id = ?", &qid);
+    b.push_query("SELECT COUNT(*) FROM batch_items", &empty);
+    let q999: sql::SqlParam[1] = [sql::SqlParam.of_i64(999)];
+    b.push_query("SELECT label FROM batch_items WHERE id = ?", &q999);
+    b.push_query("SELECT id, label, active FROM batch_items WHERE id = 1", &empty);
+
+    var res = try b.execute();
+    if (res.len() != 9 || res.remaining() != 9) {
+        return ok(11);
+    }
+    if ((try res.next_exec()) != 1) {
+        return ok(12);
+    }
+    if ((try res.next_exec()) != 1) {
+        return ok(13);
+    }
+    if ((try res.next_exec()) != 1) {
+        return ok(14);
+    }
+    if ((try res.next_exec()) != 1) {
+        return ok(15);
+    }
+
+    let items = try res.next_as<Item>();
+    if (items.len() != 3 || items[0].label != "alpha" || items[1].label != "beta_updated" || items[1].active || !items[2].active) {
+        return ok(16);
+    }
+    if let one = try res.next_one<Item>() {
+        if (one.id != 2 || one.label != "beta_updated") {
+            return ok(17);
+        }
+    } else {
+        return ok(18);
+    }
+    if ((try res.next_scalar<i64>()) != 3) {
+        return ok(19);
+    }
+    if ((try res.next_scalar_opt<String>()) != null) {
+        return ok(20);
+    }
+    let raw_rows = try res.next_rows();
+    if (raw_rows.len() != 1) {
+        return ok(21);
+    }
+    if (res.remaining() != 0) {
+        return ok(22);
+    }
+
+    // 3. Warm statement cache pass (especially exercises PG cached binary + uncached text mix)
+    let p0: sql::SqlParam[1] = [sql::SqlParam.of_i64(0)];
+    discard try conn.scalar<i64>("SELECT COUNT(*) FROM batch_items WHERE id > ?", &p0);
+    var wb = conn.batch();
+    let wp1: sql::SqlParam[1] = [sql::SqlParam.of_i64(1)];
+    wb.push_query("SELECT COUNT(*) FROM batch_items WHERE id > ?", &wp1);
+    wb.push_query("SELECT id, label, active FROM batch_items ORDER BY id", &empty);
+    let ins4: sql::SqlParam[3] = [
+        sql::SqlParam.of_i64(4),
+        sql::SqlParam.of_text("delta"),
+        sql::SqlParam.of_bool(false)
+    ];
+    wb.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins4);
+    var wres = try wb.send();
+    if ((try wres.next_scalar<i64>()) != 2) {
+        return ok(23);
+    }
+    let witems = try wres.next_as<Item>();
+    if (witems.len() != 3) {
+        return ok(24);
+    }
+    if ((try wres.next_exec()) != 1) {
+        return ok(25);
+    }
+
+    // 4. Tx.batch + rollback + commit
+    {
+        var tx = try conn.begin();
+        var tb = try tx.batch();
+        let ins5: sql::SqlParam[3] = [
+            sql::SqlParam.of_i64(5),
+            sql::SqlParam.of_text("temp"),
+            sql::SqlParam.of_bool(true)
+        ];
+        tb.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins5);
+        tb.push_query("SELECT COUNT(*) FROM batch_items", &empty);
+        var tr = try tb.execute();
+        if ((try tr.next_exec()) != 1) {
+            return ok(26);
+        }
+        if ((try tr.next_scalar<i64>()) != 5) {
+            return ok(27);
+        }
+        // drop tx -> auto rollback
+    }
+    if ((try conn.scalar<i64>("SELECT COUNT(*) FROM batch_items", &empty)) != 4) {
+        return ok(28);
+    }
+
+    // 5. Mid-batch duplicate PK error + connection reuse
+    {
+        var eb2 = conn.batch();
+        let ins6: sql::SqlParam[3] = [
+            sql::SqlParam.of_i64(6),
+            sql::SqlParam.of_text("ok6"),
+            sql::SqlParam.of_bool(true)
+        ];
+        eb2.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins6);
+        let ins_dup: sql::SqlParam[3] = [
+            sql::SqlParam.of_i64(1),
+            sql::SqlParam.of_text("dup1"),
+            sql::SqlParam.of_bool(true)
+        ];
+        eb2.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins_dup);
+        let ins7: sql::SqlParam[3] = [
+            sql::SqlParam.of_i64(7),
+            sql::SqlParam.of_text("never7"),
+            sql::SqlParam.of_bool(true)
+        ];
+        eb2.push_exec("INSERT INTO batch_items (id, label, active) VALUES (?, ?, ?)", &ins7);
+        var er2 = try eb2.execute();
+        if ((try er2.next_exec()) != 1) {
+            return ok(29);
+        }
+        match er2.next_exec() {
+            ok(_) => {
+                return ok(30);
+            },
+            err(e) => {
+                if (e.cause != .unique_violation) {
+                    return ok(31);
+                }
+            },
+        }
+        match er2.next_exec() {
+            ok(_) => {
+                return ok(32);
+            },
+            err(e) => {
+                if (e.kind != .invalid_argument) {
+                    return ok(33);
+                }
+            },
+        }
+    }
+
+    // Verify connection is still usable after mid-batch error and op #3 did NOT run.
+    // On PostgreSQL, an entire extended-query pipeline before Sync runs in one implicit transaction,
+    // so op #1 rolls back with op #2's error (4 rows); sequential backends keep committed op #1 (5 rows).
+    let want_after: i64 = if (is_pg) { 4 } else { 5 };
+    if ((try conn.scalar<i64>("SELECT COUNT(*) FROM batch_items", &empty)) != want_after) {
+        return ok(34);
+    }
+    discard conn.exec("DROP TABLE IF EXISTS batch_items", &empty);
+    return ok(0);
+}
+
+fn main(): i32 {
+    // 1. SQLite
+    {
+        var sq = match sql::Connection.open_sqlite_memory() {
+            ok(c) => move c,
+            err(_) => {
+                return 1;
+            },
+        };
+        let rc = match exercise_backend(&mut sq, false) {
+            ok(n) => n,
+            err(_) => {
+                return 2;
+            },
+        };
+        if (rc != 0) {
+            discard stdio::println($"BATCH_SQLITE_FAIL={rc}");
+            return rc;
+        }
+    }
+
+    // 2. PostgreSQL (native)
+    let pg_url = env_text("CRUX_PG_CONN");
+    if (!pg_url.is_empty()) {
+        var pg = match sql::Connection.connect(pg_url.view()) {
+            ok(c) => move c,
+            err(_) => {
+                return 3;
+            },
+        };
+        let rc = match exercise_backend(&mut pg, true) {
+            ok(n) => n,
+            err(_) => {
+                return 4;
+            },
+        };
+        if (rc != 0) {
+            discard stdio::println($"BATCH_PG_FAIL={rc}");
+            return 100 + rc;
+        }
+    }
+
+    // 3. MySQL (native)
+    let my_url = env_text("CRUX_MYSQL_CONN");
+    if (!my_url.is_empty()) {
+        var my = match sql::Connection.connect(my_url.view()) {
+            ok(c) => move c,
+            err(_) => {
+                return 5;
+            },
+        };
+        let rc = match exercise_backend(&mut my, false) {
+            ok(n) => n,
+            err(_) => {
+                return 6;
+            },
+        };
+        if (rc != 0) {
+            discard stdio::println($"BATCH_MYSQL_FAIL={rc}");
+            return 200 + rc;
+        }
+    }
+
+    discard stdio::println("BATCH_LIVE=0");
+    return 0;
+}

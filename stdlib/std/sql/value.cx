@@ -4,6 +4,7 @@
 /// Layer: os.
 module std::sql::value;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::memory::core as memory;
 import std::meta;
@@ -691,15 +692,26 @@ pub struct NamedCell {
     pub val: SqlValue;
 }
 
+static NEXT_HEADER_ID: Atomic<u64> = Atomic.new(1);
+
 /// Column names of one result set, built once per query and shared by every `Row` it yields
 /// (one atomic increment per row instead of one name copy per cell).
 pub(std) struct RowHeader {
     names: AtomicShared<ArrayList<String>>;
+    gen_id: u64;
 }
 
 /// Wraps the column names of a result set.
 pub(std) fn RowHeader.new(names: ArrayList<String>): RowHeader {
-    return RowHeader { names: AtomicShared<ArrayList<String>>.new(move names) };
+    return RowHeader {
+        names: AtomicShared<ArrayList<String>>.new(move names),
+        gen_id: NEXT_HEADER_ID.fetch_add_wrapping(1),
+    };
+}
+
+/// Unique identity of this result-set header instance (changes across multi-result sets).
+pub(std) fn RowHeader.id(self: &Self): u64 {
+    return self.gen_id;
 }
 
 /// Number of columns.

@@ -1047,7 +1047,9 @@ fn MySqlConn.handshake_after_initial(
     var machine = move auth_pair.0;
     var init_resp = move auth_pair.1;
 
-    var out = ArrayList<u8>.with_capacity(512);
+    let init_body_bound = 128 + conn.config.user.view().byte_len() + conn.config.database.view().byte_len() + hs.auth_plugin_name.view().byte_len() + init_resp.len();
+    let init_out_cap = init_body_bound + (init_body_bound / packet::MAX_PAYLOAD_SPLIT + 2) * packet::HEADER_LEN;
+    var out = ArrayList<u8>.with_capacity(init_out_cap);
     let out_cap = conn.config.max_packet + 1024;
     match proto::write_handshake_response41_secret(
         &mut out,
@@ -1097,7 +1099,12 @@ fn MySqlConn.handshake_after_initial(
         match move action {
             .send { payload } => {
                 var p = move payload;
-                out.clear();
+                let step_cap = p.len() + (p.len() / packet::MAX_PAYLOAD_SPLIT + 2) * packet::HEADER_LEN;
+                if (out.capacity() < step_cap) {
+                    out = ArrayList<u8>.with_capacity(step_cap);
+                } else {
+                    out.clear();
+                }
                 match proto::write_auth_data_secret(
                     &mut out,
                     &mut conn.seq,
@@ -1415,8 +1422,8 @@ fn MySqlConn.drain_response_after_start(self: &mut Self, is_text: bool, deadline
             return ok();
         },
         .err_pkt { e } => {
-            discard err_pkt_to_sql(&e, &mut self.broken);
-            return ok();
+            self.proto_state.clear_more_results();
+            return err(err_pkt_to_sql(&e, &mut self.broken));
         },
         .local_infile { filename: _ } => {
             try self.refuse_local_infile(deadline);
@@ -1487,8 +1494,8 @@ fn MySqlConn.drain_response_after_start(self: &mut Self, is_text: bool, deadline
                         return ok();
                     },
                     .err_pkt { e } => {
-                        discard err_pkt_to_sql(&e, &mut self.broken);
-                        return ok();
+                        self.proto_state.clear_more_results();
+                        return err(err_pkt_to_sql(&e, &mut self.broken));
                     },
                 }
             }
@@ -1616,8 +1623,10 @@ fn MySqlConn.handle_interrupt(self: &mut Self, is_cancel: bool): SqlError {
                 ok() => {
                     match self.drain_response_after_start(is_text, drain_dl) {
                         ok() => {},
-                        err(_) => {
-                            self.broken = true;
+                        err(e) => {
+                            if (e.kind != .server_error) {
+                                self.broken = true;
+                            }
                         },
                     }
                 },
@@ -2330,6 +2339,9 @@ fn MySqlConn.reprepare_active_stmt(self: &mut Self, handle: u32, deadline: Insta
     }
     if let removed = self.stmt_cache.remove(sql_copy.view()) {
         self.untrack_cached_stmt_id(removed.stmt_id);
+        if (removed.stmt_id != old_sid) {
+            self.queue_or_close_stmt_id(removed.stmt_id);
+        }
     }
     self.queue_or_close_stmt_id(old_sid);
     self.flush_pending_closes();

@@ -36,6 +36,7 @@ import std::sql::wire::boxed::BoxPtr;
 import std::sql::wire::boxed::RawParts;
 import std::sql::wire::boxed::release_boxed;
 import std::sql::wire::boxed::ReleaseFn;
+import std::string::String;
 import std::string::StringView;
 import std::time::Duration;
 
@@ -78,6 +79,20 @@ pub(std) fn WireArgs.bind_all(self: &Self, sink: &mut ParamSink) fails SqlError 
         },
     }
     return ok();
+}
+
+/// One queued operation in a `WireDriver.execute_batch` call.
+pub(std) struct BatchOp {
+    pub sql: String;
+    pub params: ArrayList<SqlParam>;
+    pub is_query: bool;
+}
+
+/// Ordered outcome of one operation in a `WireDriver.execute_batch` call.
+pub(std) enum BatchResult {
+    affected { pub n: u64 },
+    rows { pub r: ArrayList<Row> },
+    failed { pub err: SqlError },
 }
 
 /// One native protocol connection. Statements are server-side prepared statements named by the
@@ -139,6 +154,108 @@ pub(std) interface WireDriver {
     fn cancel_handle(self: &mut Self): SqlCancel;
     /// Clears the timeout and detaches the handed-out `SqlCancel`s (pool return).
     fn reset_controls(self: &mut Self);
+    /// Executes a batch of operations in order. The default implementation executes sequentially
+    /// and aborts remaining entries on the first error; PostgreSQL overrides this with single-write
+    /// extended-protocol pipelining.
+    fn execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
+        var out = ArrayList<BatchResult>.with_capacity(ops.len());
+        var i: usize = 0;
+        var aborted = false;
+        while (i < ops.len()) {
+            if (aborted) {
+                out.push(
+                    BatchResult.failed {
+                        err: SqlError.with_detail(
+                            .invalid_argument,
+                            0,
+                            "batch command aborted by earlier error"
+                        ),
+                    }
+                );
+                i += 1;
+                continue;
+            }
+            let op = &ops[i];
+            match self.prepare(op.sql.view()) {
+                ok(sid) => {
+                    let args = WireArgs.params { p: op.params.as_slice() };
+                    if (op.is_query) {
+                        match self.open_cursor(sid, &args) {
+                            ok() => {
+                                var rows = ArrayList<Row>.new();
+                                var fetch_err: SqlError? = null;
+                                while (true) {
+                                    match self.fetch() {
+                                        ok(has_row) => {
+                                            if (!has_row) {
+                                                break;
+                                            }
+                                            match read_row(self.header(), self.row()) {
+                                                ok(r) => {
+                                                    rows.push(move r);
+                                                },
+                                                err(e) => {
+                                                    fetch_err = move e;
+                                                    break;
+                                                },
+                                            }
+                                        },
+                                        err(e) => {
+                                            fetch_err = move e;
+                                            break;
+                                        },
+                                    }
+                                }
+                                self.close_cursor();
+                                self.close_stmt(sid);
+                                if let fe = move fetch_err {
+                                    if (self.is_broken() || fe.cause == .cancelled || fe.cause == .timeout) {
+                                        return err(move fe);
+                                    }
+                                    out.push(BatchResult.failed { err: move fe });
+                                    aborted = true;
+                                } else {
+                                    out.push(BatchResult.rows { r: move rows });
+                                }
+                            },
+                            err(e) => {
+                                self.close_stmt(sid);
+                                if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
+                                    return err(move e);
+                                }
+                                out.push(BatchResult.failed { err: move e });
+                                aborted = true;
+                            },
+                        }
+                    } else {
+                        match self.execute(sid, &args) {
+                            ok(n) => {
+                                self.close_stmt(sid);
+                                out.push(BatchResult.affected { n: n });
+                            },
+                            err(e) => {
+                                self.close_stmt(sid);
+                                if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
+                                    return err(move e);
+                                }
+                                out.push(BatchResult.failed { err: move e });
+                                aborted = true;
+                            },
+                        }
+                    }
+                },
+                err(e) => {
+                    if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
+                        return err(move e);
+                    }
+                    out.push(BatchResult.failed { err: move e });
+                    aborted = true;
+                },
+            }
+            i += 1;
+        }
+        return ok(move out);
+    }
 }
 
 /// Spellings for `transmute` type arguments (fmt-cx cannot parse reference type arguments yet).
@@ -286,7 +403,8 @@ pub(std) fn WireStmt.cursor(self: &mut Self, args: &WireArgs): WireRows fails Sq
             conn: &mut *self.conn,
             open: true,
             col_map: ArrayList<usize>.new(),
-            map_type: null
+            map_type: null,
+            map_header_id: 0,
         }
     );
 }
@@ -380,6 +498,7 @@ pub(std) ref struct WireRows {
     open: bool;
     col_map: ArrayList<usize>;
     map_type: TypeId?;
+    map_header_id: u64;
 }
 
 drop fn WireRows(self: &mut WireRows) {
@@ -426,18 +545,18 @@ pub(std) fn WireRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlErro
     if (!(try self.advance())) {
         return ok(null);
     }
+    let hdr = (*self.conn).driver_ref().header();
+    let hid = hdr.id();
     let tid = reflect::type_id<T>();
     var fresh = true;
     if let cached = self.map_type {
-        fresh = cached != tid;
+        fresh = cached != tid || self.map_header_id != hid;
     }
     if (fresh) {
         self.map_type = null;
-        try value::build_col_map<T>(
-            (*self.conn).driver_ref().header(),
-            &mut self.col_map
-        );
+        try value::build_col_map<T>(hdr, &mut self.col_map);
         self.map_type = tid;
+        self.map_header_id = hid;
     }
     let v = try value::decode_reader_row<T>(self.reader(), self.col_map.as_slice());
     return ok(move v);
@@ -453,7 +572,7 @@ pub(std) fn WireRows.next_ref(self: &mut Self): WireRowRef? fails SqlError from 
 }
 
 /// `header` + values of the row `rd` reads.
-fn read_row(header: &RowHeader, rd: &ColReader): Row fails SqlError {
+pub(std) fn read_row(header: &RowHeader, rd: &ColReader): Row fails SqlError {
     var row = Row.with_header(header);
     var i: usize = 0;
     while (i < header.len()) {

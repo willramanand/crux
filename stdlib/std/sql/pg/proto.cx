@@ -214,7 +214,9 @@ pub fn ServerParams.apply(self: &mut Self, name: StringView, value: StringView) 
     if (self.entries.len() >= MAX_PARAM_STATUS) {
         return err(proto_err("ParameterStatus count exceeds MAX_PARAM_STATUS"));
     }
-    self.entries.push(ParamStatusEntry { name: String.from(name), value: String.from(value) });
+    self.entries.push(
+        ParamStatusEntry { name: String.from(name), value: String.from(value) }
+    );
     return ok();
 }
 
@@ -279,7 +281,11 @@ pub fn ErrorFields.new(): ErrorFields {
 
 /// True when the error severity is `FATAL` or `PANIC`.
 pub fn ErrorFields.is_fatal(self: &Self): bool {
-    let sev = if (!self.severity_v.is_empty()) { self.severity_v.view() } else { self.severity.view() };
+    let sev = if (!self.severity_v.is_empty()) {
+        self.severity_v.view()
+    } else {
+        self.severity.view()
+    };
     return sev == "FATAL" || sev == "PANIC";
 }
 
@@ -386,7 +392,9 @@ pub fn peek_frame(unread: Slice<u8>): FrameStatus fails SqlError {
     let total_len = 1 + body_plus_len;
     if (unread.len() < total_len) {
         let missing = total_len - unread.len();
-        return ok(FrameStatus.incomplete { hint: buf::clamp_reserve(missing, MAX_FRAME_BYTES) });
+        return ok(
+            FrameStatus.incomplete { hint: buf::clamp_reserve(missing, MAX_FRAME_BYTES) }
+        );
     }
     return ok(FrameStatus.ready { tag: tag, total_len: total_len });
 }
@@ -409,9 +417,11 @@ pub fn next_frame(recv: &mut RecvBuf): FrameStatus fails SqlError {
 /// Extracts affected-row count from a `CommandComplete` tag (`INSERT 0 N`, `UPDATE N`, `DELETE N`,
 /// `MERGE N`, `SELECT N`, `MOVE N`, `FETCH N`, `COPY N`). Returns `0` for DDL or other tags.
 pub fn parse_command_complete_rows(tag: StringView): u64 {
-    let prefix_ok = tag.starts_with("INSERT ") || tag.starts_with("UPDATE ") || tag.starts_with("DELETE ")
-        || tag.starts_with("MERGE ") || tag.starts_with("SELECT ") || tag.starts_with("MOVE ")
-        || tag.starts_with("FETCH ") || tag.starts_with("COPY ");
+    let prefix_ok = tag.starts_with("INSERT ") || tag.starts_with("UPDATE ") || tag.starts_with(
+        "DELETE "
+    ) || tag.starts_with("MERGE ") || tag.starts_with("SELECT ") || tag.starts_with("MOVE ") || tag.starts_with(
+        "FETCH "
+    ) || tag.starts_with("COPY ");
     if (!prefix_ok) {
         return 0;
     }
@@ -785,7 +795,9 @@ pub fn decode_body(tag: u8, body: Slice<u8>, params: &mut ServerParams): Backend
         };
         let rem = rd.remaining();
         if (rem < 4 || rem > MAX_BACKEND_SECRET_BYTES) {
-            return err(proto_err("BackendKeyData secret length out of bounds (expected 4..=256)"));
+            return err(
+                proto_err("BackendKeyData secret length out of bounds (expected 4..=256)")
+            );
         }
         let sec_bytes = match rd.take(rem) {
             ok(s) => s,
@@ -793,7 +805,9 @@ pub fn decode_body(tag: u8, body: Slice<u8>, params: &mut ServerParams): Backend
                 return err(map_buf_err(e, "BackendKeyData secret"));
             },
         };
-        return ok(BackendMsg.backend_key_data { pid: pid, secret: Secret.from_bytes(sec_bytes) });
+        return ok(
+            BackendMsg.backend_key_data { pid: pid, secret: Secret.from_bytes(sec_bytes) }
+        );
     }
     if (tag == b'Z') {
         let st_byte = match rd.read_u8() {
@@ -908,15 +922,21 @@ pub fn decode_body(tag: u8, body: Slice<u8>, params: &mut ServerParams): Backend
     }
     if (tag == b'G') {
         let pair = try decode_copy_response(&mut rd, "CopyInResponse");
-        return ok(BackendMsg.copy_in_response { format: pair.0, col_formats: move pair.1 });
+        return ok(
+            BackendMsg.copy_in_response { format: pair.0, col_formats: move pair.1 }
+        );
     }
     if (tag == b'H') {
         let pair = try decode_copy_response(&mut rd, "CopyOutResponse");
-        return ok(BackendMsg.copy_out_response { format: pair.0, col_formats: move pair.1 });
+        return ok(
+            BackendMsg.copy_out_response { format: pair.0, col_formats: move pair.1 }
+        );
     }
     if (tag == b'W') {
         let pair = try decode_copy_response(&mut rd, "CopyBothResponse");
-        return ok(BackendMsg.copy_both_response { format: pair.0, col_formats: move pair.1 });
+        return ok(
+            BackendMsg.copy_both_response { format: pair.0, col_formats: move pair.1 }
+        );
     }
     if (tag == b'd') {
         return ok(BackendMsg.copy_data { len: rd.remaining() });
@@ -1032,7 +1052,9 @@ pub fn write_ssl_request(buf: &mut WriteBuf) fails SqlError {
 /// Appends a `CancelRequest` (`pid` + 4..=256-byte `secret`).
 pub fn write_cancel_request(buf: &mut WriteBuf, pid: i32, secret: Slice<u8>) fails SqlError {
     if (secret.len() < 4 || secret.len() > MAX_BACKEND_SECRET_BYTES) {
-        return err(SqlError.with_detail(.invalid_argument, 0, "invalid BackendKeyData secret length"));
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "invalid BackendKeyData secret length")
+        );
     }
     let at = match buf.begin_len32_be() {
         ok(p) => p,
@@ -1117,9 +1139,16 @@ pub fn write_query(buf: &mut WriteBuf, sql: StringView) fails SqlError {
 }
 
 /// Appends a `Parse` (`'P'`) message.
-pub fn write_parse(buf: &mut WriteBuf, stmt: StringView, sql: StringView, param_oids: Slice<u32>) fails SqlError {
+pub fn write_parse(
+    buf: &mut WriteBuf,
+    stmt: StringView,
+    sql: StringView,
+    param_oids: Slice<u32>
+) fails SqlError {
     if (param_oids.len() > MAX_PARAMS) {
-        return err(SqlError.with_detail(.invalid_argument, 0, "too many parameter OIDs in Parse"));
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "too many parameter OIDs in Parse")
+        );
     }
     let at = try begin_tagged(buf, b'P', "Parse");
     match buf.put_cstr(stmt.bytes()) {
@@ -1169,7 +1198,9 @@ pub fn write_bind(
     result_formats: Slice<i16>
 ) fails SqlError {
     if (param_formats.len() > MAX_PARAMS || param_values.len() > MAX_PARAMS || result_formats.len() > MAX_COLUMNS) {
-        return err(SqlError.with_detail(.invalid_argument, 0, "too many parameters or formats in Bind"));
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "too many parameters or formats in Bind")
+        );
     }
     let at = try begin_tagged(buf, b'B', "Bind");
     match buf.put_cstr(portal.bytes()) {
@@ -1219,7 +1250,13 @@ pub fn write_bind(
             },
             .bytes { data } => {
                 if (data.len() > MAX_FIELD_BYTES) {
-                    return err(SqlError.with_detail(.invalid_argument, 0, "Bind parameter exceeds 1 GiB"));
+                    return err(
+                        SqlError.with_detail(
+                            .invalid_argument,
+                            0,
+                            "Bind parameter exceeds 1 GiB"
+                        )
+                    );
                 }
                 match buf.put_i32_be(data.len() as i32) {
                     ok() => {},
@@ -1256,9 +1293,17 @@ pub fn write_bind(
     return finish_tagged(buf, at, "Bind");
 }
 
-fn write_kind_name_msg(buf: &mut WriteBuf, tag: u8, kind: u8, name: StringView, what: StringView) fails SqlError {
+fn write_kind_name_msg(
+    buf: &mut WriteBuf,
+    tag: u8,
+    kind: u8,
+    name: StringView,
+    what: StringView
+) fails SqlError {
     if (kind != b'S' && kind != b'P') {
-        return err(SqlError.with_detail(.invalid_argument, 0, "target kind must be 'S' or 'P'"));
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "target kind must be 'S' or 'P'")
+        );
     }
     let at = try begin_tagged(buf, tag, what);
     match buf.put_u8(kind) {
@@ -1375,7 +1420,9 @@ pub fn write_sasl_initial_response(
     }
     if let resp = initial_response {
         if (resp.len() > MAX_FIELD_BYTES) {
-            return err(SqlError.with_detail(.invalid_argument, 0, "SASLInitialResponse too large"));
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "SASLInitialResponse too large")
+            );
         }
         match buf.put_i32_be(resp.len() as i32) {
             ok() => {},
@@ -1492,6 +1539,11 @@ pub fn ProtoState.begin_extended_query_with_desc(self: &mut Self, has_row_desc: 
     }
 }
 
+/// Updates whether the current extended-query portal is known to emit `DataRow`s.
+pub(std) fn ProtoState.set_row_desc(self: &mut Self, has_desc: bool) {
+    self.has_row_desc = has_desc;
+}
+
 /// Validates and applies one decoded `BackendMsg` to the sans-IO state machine.
 /// @fails SqlError (`protocol_error`) on out-of-state messages (marking the state `broken`).
 pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
@@ -1527,7 +1579,11 @@ pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
                     }
                     if (*newest_minor < 0 || *newest_minor > self.requested_minor) {
                         self.phase = .broken;
-                        return err(proto_err("NegotiateProtocolVersion newest_minor out of requested range"));
+                        return err(
+                            proto_err(
+                                "NegotiateProtocolVersion newest_minor out of requested range"
+                            )
+                        );
                     }
                     self.negotiated = true;
                     self.negotiated_minor = *newest_minor;
@@ -1565,11 +1621,19 @@ pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
                     if (self.negotiated_minor == 0) {
                         if (secret.len() != 4) {
                             self.phase = .broken;
-                            return err(proto_err("BackendKeyData secret must be 4 bytes for PostgreSQL 3.0"));
+                            return err(
+                                proto_err(
+                                    "BackendKeyData secret must be 4 bytes for PostgreSQL 3.0"
+                                )
+                            );
                         }
                     } else if (secret.len() < 4 || secret.len() > MAX_BACKEND_SECRET_BYTES) {
                         self.phase = .broken;
-                        return err(proto_err("BackendKeyData secret length out of bounds (expected 4..=256)"));
+                        return err(
+                            proto_err(
+                                "BackendKeyData secret length out of bounds (expected 4..=256)"
+                            )
+                        );
                     }
                     return ok();
                 },
@@ -1590,7 +1654,9 @@ pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
             };
             if (!can_ready) {
                 self.phase = .broken;
-                return err(proto_err("unexpected ReadyForQuery before authentication completed"));
+                return err(
+                    proto_err("unexpected ReadyForQuery before authentication completed")
+                );
             }
             self.tx_status = *status;
             self.has_row_desc = false;
@@ -1702,7 +1768,9 @@ pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
                 },
                 _ => {
                     self.phase = .broken;
-                    return err(proto_err("unexpected ParameterDescription outside extended query"));
+                    return err(
+                        proto_err("unexpected ParameterDescription outside extended query")
+                    );
                 },
             }
         },

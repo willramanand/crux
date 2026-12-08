@@ -44,7 +44,8 @@ DRIVERS = {
     "mssql": ("ODBC Driver 18 for SQL Server", "ODBC Driver 17 for SQL Server"),
     "postgres": ("PostgreSQL Unicode(x64)", "PostgreSQL Unicode"),
     "mysql": ("MariaDB ODBC 3.2 Driver", "MariaDB ODBC 3.1 Driver", "MariaDB ODBC 3.0 Driver",
-              "MySQL ODBC 9.1 Unicode Driver", "MySQL ODBC 8.4 Unicode Driver", "MySQL ODBC 8.0 Unicode Driver"),
+              "MySQL ODBC 9.5 Unicode Driver", "MySQL ODBC 9.1 Unicode Driver",
+              "MySQL ODBC 8.4 Unicode Driver", "MySQL ODBC 8.0 Unicode Driver"),
 }
 
 _DRIVER_CACHE = []

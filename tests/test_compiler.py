@@ -55495,6 +55495,37 @@ fn main(): i32 {
     def test_std_sql_conformance_mysql_native(self):
         self.sql_conformance("mysql_native")
 
+    _SQL_DIFF_EXES = {}
+
+    def sql_diff(self, dialect, odbc_backend, native_backend):
+        odbc_str, odbc_reason = sql_backends.conn_str(odbc_backend)
+        if odbc_str is None:
+            self.skipTest(odbc_reason)
+        nat_url, nat_reason = sql_backends.conn_str(native_backend)
+        if nat_url is None:
+            self.skipTest(nat_reason)
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_conformance" / "diff.cx"
+        for fe in ("cxx", "clynx"):
+            with self.subTest(fe=fe, dialect=dialect):
+                exe = CompilerTests._SQL_DIFF_EXES.get(fe)
+                if exe is None:
+                    exe = RUN / f"sql_diff_{fe}{EXE}"
+                    r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
+                    self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+                    CompilerTests._SQL_DIFF_EXES[fe] = exe
+                env = dict(os.environ, CRUX_DIFF_DIALECT=dialect, CRUX_DIFF_ODBC=odbc_str, CRUX_DIFF_NATIVE=nat_url)
+                run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                     timeout=120 * SCALE, check=False)
+                self.assertEqual(run.returncode, 0, (dialect, fe, run.stdout, run.stderr[-2000:]))
+                self.assertIn("DIFF PASS", run.stdout, (dialect, fe))
+
+    def test_std_sql_diff_postgres(self):
+        self.sql_diff("postgres", "postgres", "pg_native")
+
+    def test_std_sql_diff_mysql(self):
+        self.sql_diff("mysql", "mysql", "mysql_native")
+
     def test_std_sql_conformance_native_skip(self):
         # N0.8: conformance.cx routes sqlserver:// URLs to Connection.connect(url) and
         # prints SKIP cleanly on driver_unavailable until T1 lands (PG and MySQL native drivers are active).
@@ -55624,6 +55655,73 @@ fn main(): i32 {
                                  timeout=60 * SCALE, check=False)
             self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
             self.assertIn("PG_DRIVER_LIVE=0", run.stdout, (fe, run.stdout))
+
+    def test_std_sql_batch_unit(self):
+        # Scripted PG pipelined batch tests: single-write guarantee, mid-batch error recovery, timeout & SqlCancel.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "batch_unit.cx"
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_batch_unit_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                 timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("BATCH_UNIT=0", run.stdout, (fe, run.stdout))
+
+    def test_std_sql_batch_live(self):
+        # Cross-backend SqlBatch tests (SQLite + live PG + live MySQL).
+        pg_conn, _ = sql_backends.conn_str("pg_native")
+        my_conn, _ = sql_backends.conn_str("mysql_native")
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "batch_live.cx"
+        env = dict(os.environ)
+        if pg_conn is not None:
+            env["CRUX_PG_CONN"] = pg_conn
+        if my_conn is not None:
+            env["CRUX_MYSQL_CONN"] = my_conn
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_batch_live_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("BATCH_LIVE=0", run.stdout, (fe, run.stdout))
+
+    def test_std_sql_pg_copy_notify_unit(self):
+        # Scripted PG COPY IN/OUT abort/drop/broken + LISTEN/NOTIFY 1024 / 1 MiB overflow cap tests.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "pg_copy_notify_unit.cx"
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_pg_copy_notify_unit_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                 timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("PG_COPY_NOTIFY_UNIT=0", run.stdout, (fe, run.stdout))
+
+    def test_std_sql_bulk_notify_live(self):
+        # Live P3.4 + M2.5 + P3.5: 100k PG binary COPY + copy_out, 100k MySQL multi-row bulk_insert,
+        # SQLite bulk_insert, and 2-connection PG LISTEN/NOTIFY.
+        pg_conn, _ = sql_backends.conn_str("pg_native")
+        my_conn, _ = sql_backends.conn_str("mysql_native")
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_wire" / "bulk_notify_live.cx"
+        env = dict(os.environ)
+        if pg_conn is not None:
+            env["CRUX_PG_CONN"] = pg_conn
+        if my_conn is not None:
+            env["CRUX_MYSQL_CONN"] = my_conn
+        for fe in ("cxx", "clynx"):
+            exe = RUN / f"sql_bulk_notify_live_{fe}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", "--release", "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=120 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+            self.assertIn("BULK_NOTIFY_LIVE=0", run.stdout, (fe, run.stdout))
 
     def test_std_sql_pg_link_size(self):
         # A6 pay-for-what-you-use: release SQLite-only and ODBC-only Connection binaries must NOT
@@ -55763,6 +55861,100 @@ fn main(): i32 {
                 map_text = map_file.read_text(encoding="utf-8", errors="replace")
                 leaked = [sym for sym in forbidden if sym in map_text]
                 self.assertEqual(leaked, [], (label, leaked))
+
+    def test_std_sql_link_size(self):
+        # Combined A6 pay-for-what-you-use check with positive controls:
+        # - Negative controls: SQLite-only and ODBC-only --release binaries link ZERO TLS/PG/MySQL symbols.
+        # - Positive controls: Connection.connect("postgres://...") and Connection.connect("mysql://...")
+        #   --release binaries DO contain the checked PG/MySQL/TLS symbol prefixes in .map so symbol
+        #   mangling changes cannot silently weaken the negative check.
+        EXE = ".exe" if os.name == "nt" else ""
+        forbidden = (
+            "SSL_CTX_new",
+            "SSL_new",
+            "SSL_do_handshake",
+            "PgConn.",
+            "PgConnector.",
+            "ScramClient.",
+            "std.crypto.saslprep$",
+            "MySqlConn",
+            "std.sql.pg",
+            "std.sql.mysql",
+        )
+        neg_cases = (
+            (
+                "sqlite",
+                "module t::a6_comb_sq;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    var db = match sql::Connection.open_sqlite_memory() {\n"
+                "        ok(c) => move c,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let empty: sql::SqlParam[0] = [];\n"
+                "    discard db.exec(\"SELECT 1\", &empty);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "odbc",
+                "module t::a6_comb_odbc;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect_odbc(\"Driver={Missing};\", .postgres);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+        )
+        for label, code in neg_cases:
+            with self.subTest(kind="negative", backend=label):
+                src = self.fixture(code, name=f"sql_a6_comb_{label}.cx")
+                exe = RUN / f"sql_a6_comb_{label}{EXE}"
+                map_file = RUN / f"sql_a6_comb_{label}.map"
+                map_file.unlink(missing_ok=True)
+                r = self.invoke("build", src, "--release", "-o", exe, "--format", "json",
+                                timeout=240, env={"CRUX_INTERNAL_LINK_MAP": str(map_file)})
+                self.assertEqual(r.returncode, 0, (label, self.envelope(r)))
+                self.assertTrue(map_file.is_file(), f"missing linker map {map_file}")
+                text = map_file.read_text(encoding="utf-8", errors="replace")
+                leaked = [sym for sym in forbidden if sym in text]
+                self.assertEqual(leaked, [], (label, leaked))
+
+        pos_cases = (
+            (
+                "pg_connect",
+                "module t::a6_comb_pg;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect(\"postgres://127.0.0.1:55432/crux\");\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "PgConn.", "PgConnector.", "ScramClient.", "std.crypto.saslprep$", "std.sql.pg"),
+            ),
+            (
+                "mysql_connect",
+                "module t::a6_comb_mysql;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect(\"mysql://127.0.0.1:53306/crux\");\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql"),
+            ),
+        )
+        for label, code, expected in pos_cases:
+            with self.subTest(kind="positive", backend=label):
+                src = self.fixture(code, name=f"sql_a6_comb_{label}.cx")
+                exe = RUN / f"sql_a6_comb_{label}{EXE}"
+                map_file = RUN / f"sql_a6_comb_{label}.map"
+                map_file.unlink(missing_ok=True)
+                r = self.invoke("build", src, "--release", "-o", exe, "--format", "json",
+                                timeout=240, env={"CRUX_INTERNAL_LINK_MAP": str(map_file)})
+                self.assertEqual(r.returncode, 0, (label, self.envelope(r)))
+                self.assertTrue(map_file.is_file(), f"missing linker map {map_file}")
+                text = map_file.read_text(encoding="utf-8", errors="replace")
+                missing = [sym for sym in expected if sym not in text]
+                self.assertEqual(missing, [], (label, missing))
 
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no

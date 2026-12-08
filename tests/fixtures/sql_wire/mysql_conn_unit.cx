@@ -1604,6 +1604,193 @@ fn test_pool_reset_rollback(t: &mut T) {
     discard (move th).join();
 }
 
+fn test_binary_execute_interrupt_and_multi_err(t: &mut T) {
+    let empty: sql::SqlParam[0] = [];
+    // 1. Interrupting a prepared binary-protocol execute() while binary rows are being read
+    let p1 = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen bin exec interrupt");
+        return;
+    };
+    let l1 = move p1.lst;
+    let port1 = p1.port;
+    let th1 = thread::start(
+        fn [move l1](): i32 {
+            var acc = match l1.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q1 = read_pkt(&mut s) {
+                var seq = q1.seq + 1;
+                if (!send_pkt(&mut s, &mut seq, build_prepare_ok(1, 1, 0).as_slice())) {
+                    return 3;
+                }
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_col_def("v", proto::MYSQL_TYPE_LONG, 63, 11).as_slice()
+                )) {
+                    return 4;
+                }
+            }
+            if let q2 = read_pkt(&mut s) {
+                var seq = q2.seq + 1;
+                let cnt: u8[1] = [1];
+                if (!send_pkt(&mut s, &mut seq, cnt[0..1])) {
+                    return 5;
+                }
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_col_def("v", proto::MYSQL_TYPE_LONG, 63, 11).as_slice()
+                )) {
+                    return 6;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_bin_row_i32(7).as_slice())) {
+                    return 7;
+                }
+                if (!serve_side_kill_conn(&l1)) {
+                    return 8;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_bin_row_i32(8).as_slice())) {
+                    return 9;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_eof_ok(0).as_slice())) {
+                    return 10;
+                }
+            }
+            if let q3 = read_pkt(&mut s) {
+                var seq = q3.seq + 1;
+                discard send_pkt(&mut s, &mut seq, build_ok_pkt(3, 0, 0).as_slice());
+            } else {
+                return 11;
+            }
+            return 0;
+        }
+    );
+    let cfg1 = make_cfg(port1);
+    var c1 = match sql::Connection.connect_mysql(&cfg1) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect bin exec interrupt");
+            return;
+        },
+    };
+    discard c1.set_query_timeout(Duration.from_millis(50));
+    match c1.exec("SELECT v FROM t", &empty) {
+        ok(_) => {
+            t.ok(false, "binary execute row-phase timeout must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.server_error && e.cause == SqlCause.timeout && e.code == 3024,
+                "binary execute row-phase timeout code 3024"
+            );
+        },
+    }
+    discard c1.set_query_timeout(null);
+    if let mc = c1.as_mysql() {
+        match mc.exec_text("DO 3") {
+            ok(n) => {
+                t.ok(n == 3, "conn synced after binary execute timeout");
+            },
+            err(_) => {
+                t.ok(false, "follow-up query failed after binary execute timeout");
+            },
+        }
+    }
+    t.ok((move th1).join() == 0, "binary execute timeout server ok");
+
+    // 2. Multi-result ERR drain: SERVER_MORE_RESULTS_EXISTS followed by ERR_Packet must propagate ERR and clear flag
+    let p2 = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen multi err");
+        return;
+    };
+    let l2 = move p2.lst;
+    let port2 = p2.port;
+    let th2 = thread::start(
+        fn [move l2](): i32 {
+            var acc = match l2.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q1 = read_pkt(&mut s) {
+                var seq = q1.seq + 1;
+                // First OK has SERVER_MORE_RESULTS_EXISTS (0x0008), second packet is ERR 1062
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_ok_pkt(1, 0, proto::SERVER_MORE_RESULTS_EXISTS).as_slice()
+                )) {
+                    return 3;
+                }
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_err_pkt(1062, "23000", "dup key in 2nd result").as_slice()
+                )) {
+                    return 4;
+                }
+            }
+            // Connection must stay alive & synchronized for next query!
+            if let q2 = read_pkt(&mut s) {
+                var seq = q2.seq + 1;
+                if (!send_pkt(&mut s, &mut seq, build_ok_pkt(11, 0, 0).as_slice())) {
+                    return 5;
+                }
+            } else {
+                return 6;
+            }
+            return 0;
+        }
+    );
+    let cfg2 = make_cfg(port2);
+    var c2 = match sql::Connection.connect_mysql(&cfg2) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect multi err");
+            return;
+        },
+    };
+    if let mc = c2.as_mysql() {
+        match mc.exec_text("CALL multi_proc()") {
+            ok(_) => {
+                t.ok(false, "multi-result trailing ERR must not be swallowed");
+            },
+            err(e) => {
+                t.ok(
+                    e.kind == SqlErrorKind.server_error && e.code == 1062 && e.cause == SqlCause.unique_violation,
+                    "multi-result ERR propagated with code 1062"
+                );
+            },
+        }
+        match mc.exec_text("DO 4") {
+            ok(n) => {
+                t.ok(n == 11, "conn stays synced after multi-result ERR");
+            },
+            err(_) => {
+                t.ok(false, "follow-up query failed after multi-result ERR");
+            },
+        }
+    }
+    t.ok((move th2).join() == 0, "multi-result ERR server ok");
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     test_url_config(&mut t);
@@ -1618,6 +1805,7 @@ fn main(): i32 {
     test_fetch_decode_protocol_error_breaks_conn(&mut t);
     test_row_phase_interrupt_and_prepare_race(&mut t);
     test_pool_reset_rollback(&mut t);
+    test_binary_execute_interrupt_and_multi_err(&mut t);
     if (t.first == 0) {
         discard stdio::println("mysql_conn_unit PASS");
     }
