@@ -1092,6 +1092,16 @@ fn PgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
                         self.cell_slots.push(CellSlot.raw);
                     },
                 }
+            } else if (oid == codec::OID_TIMESTAMPTZ) {
+                if let norm = codec::normalize_timestamptz_text(sv) {
+                    let sidx = self.text_bufs.len();
+                    self.text_bufs.push(move norm);
+                    self.cell_kinds.push(COL_TEXT);
+                    self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                } else {
+                    self.cell_kinds.push(COL_TEXT);
+                    self.cell_slots.push(CellSlot.raw);
+                }
             } else if (oid == codec::OID_NUMERIC) {
                 match Decimal.parse(sv) {
                     ok(_) => {
@@ -1830,6 +1840,8 @@ pub const MAX_NOTIFY_BYTES: usize = 1048576;
 const MAX_PG_IDENT_LEN: usize = 63;
 /// Bounded drain deadline on early `PgCopyOut` drop after sending `CancelRequest`.
 const COPY_DROP_DRAIN_MS: u64 = 2000;
+/// Maximum bytes buffered per `try_read_nonblocking` call before yielding to writes/frames.
+const MAX_NONBLOCKING_READ_BYTES: usize = 1048576;
 
 /// Asynchronous notification received from PostgreSQL (`NotificationResponse`, `'A'`).
 pub struct PgNotification {
@@ -2549,6 +2561,7 @@ fn PgConn.flush_pending_closes_into_buf(self: &mut Self) fails SqlError {
         );
         i += 1;
     }
+    self.pending_closes.clear();
     return ok();
 }
 
@@ -2567,7 +2580,6 @@ fn PgConn.prepare_on_server(
 
     try self.proto_state.begin_extended_query();
     try self.write_all_nonblocking(self.write_buf.as_slice(), deadline);
-    self.pending_closes.clear();
 
     var param_oids = ArrayList<u32>.new();
     var cols = ArrayList<ColumnDesc>.new();
@@ -3055,7 +3067,6 @@ pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlE
                 return err(move e);
             },
         }
-        self.pending_closes.clear();
         let res = self.drain_until_ready(deadline, null);
         self.end_call();
         match move res {
@@ -3168,9 +3179,6 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
                 self.end_call();
                 return err(move e);
             },
-        }
-        if (!simple) {
-            self.pending_closes.clear();
         }
 
         // Read until first DataRow (held in recv) or CommandComplete/EmptyQueryResponse/ErrorResponse+ReadyForQuery.
@@ -3549,7 +3557,8 @@ struct PgBatchExecState {
 
 fn PgConn.try_read_nonblocking(self: &mut Self) fails SqlError {
     var tmp: u8[IO_SCRATCH_BYTES] = [0; IO_SCRATCH_BYTES];
-    while (true) {
+    var total_read: usize = 0;
+    while (total_read < MAX_NONBLOCKING_READ_BYTES) {
         match self.transport.read(&mut tmp[..]) {
             ok(n) => {
                 if (n == 0) {
@@ -3558,6 +3567,7 @@ fn PgConn.try_read_nonblocking(self: &mut Self) fails SqlError {
                     se.cause = .connection_lost;
                     return err(move se);
                 }
+                total_read += n;
                 match self.row_reader.recv.feed(tmp[0..n]) {
                     ok() => {},
                     err(be) => {
@@ -3584,6 +3594,7 @@ fn PgConn.try_read_nonblocking(self: &mut Self) fails SqlError {
             },
         }
     }
+    return ok();
 }
 
 fn PgConn.decode_next_buffered_msg(self: &mut Self): (u8, usize, BackendMsg)? fails SqlError {
@@ -4090,7 +4101,6 @@ fn PgConn.preprepare_batch_misses(
     }
     outbound.clear();
     self.write_buf = move outbound;
-    self.pending_closes.clear();
 
     while (!st.done) {
         try self.process_preprepare_recv_buf(misses, &mut st);
@@ -4177,9 +4187,67 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
         pi += 1;
     }
 
+    let used_savepoint = self.proto_state.tx_status == .in_tx;
+    if (used_savepoint) {
+        discard try self.exec_simple_internal("SAVEPOINT crux_batch_sp");
+    }
+
+    match self.execute_batch_pipeline(
+        ops,
+        rewritten_sqls.as_slice(),
+        ddl_flags.as_slice(),
+        misses.as_slice()
+    ) {
+        ok(pair) => {
+            var results = move pair.0;
+            let had_error = pair.1;
+            if (used_savepoint) {
+                if (had_error) {
+                    if (!self.broken) {
+                        discard try self.exec_simple_internal(
+                            "ROLLBACK TO SAVEPOINT crux_batch_sp"
+                        );
+                        discard try self.exec_simple_internal("RELEASE SAVEPOINT crux_batch_sp");
+                    }
+                } else {
+                    match self.exec_simple_internal("RELEASE SAVEPOINT crux_batch_sp") {
+                        ok(_) => {},
+                        err(re) => {
+                            if (!self.broken) {
+                                discard self.exec_simple_internal(
+                                    "ROLLBACK TO SAVEPOINT crux_batch_sp"
+                                );
+                                discard self.exec_simple_internal(
+                                    "RELEASE SAVEPOINT crux_batch_sp"
+                                );
+                            }
+                            return err(move re);
+                        },
+                    }
+                }
+            }
+            return ok(move results);
+        },
+        err(e) => {
+            if (used_savepoint && !self.broken) {
+                discard self.exec_simple_internal("ROLLBACK TO SAVEPOINT crux_batch_sp");
+                discard self.exec_simple_internal("RELEASE SAVEPOINT crux_batch_sp");
+            }
+            return err(move e);
+        },
+    }
+}
+
+fn PgConn.execute_batch_pipeline(
+    self: &mut Self,
+    ops: Slice<BatchOp>,
+    rewritten_sqls: Slice<String>,
+    ddl_flags: Slice<bool>,
+    misses: Slice<PgBatchMiss>
+): (ArrayList<BatchResult>, bool) fails SqlError {
     let deadline = self.begin_call();
     if (!misses.is_empty()) {
-        match self.preprepare_batch_misses(misses.as_slice(), deadline) {
+        match self.preprepare_batch_misses(misses, deadline) {
             ok(opt) => {
                 if let fail_pair = move opt {
                     self.end_call();
@@ -4213,7 +4281,7 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
                         );
                         k += 1;
                     }
-                    return ok(move out);
+                    return ok((move out, true));
                 }
             },
             err(e) => {
@@ -4224,7 +4292,7 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
     }
 
     var plans = ArrayList<PgBatchPlan>.with_capacity(ops.len());
-    pi = 0;
+    var pi: usize = 0;
     while (pi < ops.len()) {
         var cache_hit = false;
         var stmt_name = String.new();
@@ -4473,7 +4541,6 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
     }
     outbound.clear();
     self.write_buf = move outbound;
-    self.pending_closes.clear();
 
     while (!st.done) {
         match self.process_batch_recv_buf(ops, plans.as_slice(), &mut st) {
@@ -4519,7 +4586,7 @@ pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<Bat
             );
         }
     }
-    return ok(move st.out);
+    return ok((move st.out, st.pipeline_aborted));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4883,8 +4950,41 @@ fn PgConn.copy_out_drain(self: &mut Self, done: &mut bool, affected: &mut u64): 
     return ok(n);
 }
 
-fn PgConn.copy_out_abort_on_drop(self: &mut Self) {
+fn PgConn.try_finish_copy_out_buffered(self: &mut Self): bool {
     if (self.broken) {
+        return true;
+    }
+    discard self.try_read_nonblocking();
+    if (self.broken) {
+        return true;
+    }
+    while (true) {
+        match self.decode_next_buffered_msg() {
+            ok(opt) => {
+                if let item = move opt {
+                    let total_len = item.1;
+                    let msg = move item.2;
+                    discard self.row_reader.recv.consume(total_len);
+                    match &msg {
+                        .ready_for_query { status: _ } => {
+                            return true;
+                        },
+                        _ => {},
+                    }
+                } else {
+                    return false;
+                }
+            },
+            err(_) => {
+                return true;
+            },
+        }
+    }
+    return false;
+}
+
+fn PgConn.copy_out_abort_on_drop(self: &mut Self) {
+    if (self.try_finish_copy_out_buffered() || self.broken) {
         return;
     }
     self.send_cancel_packet();

@@ -1888,10 +1888,16 @@ fn bulk_insert_on<T: meta::Record>(
             .wire { conn: wconn } => wconn.driver_ref().max_bulk_packet_bytes(),
             _ => BULK_MYSQL_MAX_CHUNK_BYTES,
         };
-        if (drv_max > 5120 && drv_max - 1024 < mysql_chunk_bytes) {
-            mysql_chunk_bytes = drv_max - 1024;
-        } else if (drv_max <= 5120) {
-            mysql_chunk_bytes = drv_max;
+        let overhead = 4096 + head.ncols * 4;
+        let safe_cap = if (drv_max > overhead + 1024) {
+            drv_max - overhead
+        } else if (drv_max > 1024) {
+            1024
+        } else {
+            drv_max
+        };
+        if (safe_cap < mysql_chunk_bytes) {
+            mysql_chunk_bytes = safe_cap;
         }
     }
     var b = try InsertBatch.new_for_head<T>(move head, per, skip_auto_inc);
@@ -2992,13 +2998,28 @@ pub fn SqlBatch.push_query_args<ref S: Text>(
     return ok();
 }
 
+fn mark_batch_op_aborted(out: &mut ArrayList<BatchResult>, err: SqlError) {
+    var k: usize = 0;
+    while (k < out.len()) {
+        out[k] = BatchResult.failed {
+            err: SqlError.with_detail(.batch_aborted, 0, "rolled back with batch"),
+        };
+        k += 1;
+    }
+    out.push(BatchResult.failed { err: move err });
+}
+
 fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
     if (ops.is_empty()) {
         return ok(ArrayList<BatchResult>.new());
     }
-    let started_tx = !self.in_transaction();
+    let in_tx = self.in_transaction();
+    let started_tx = !in_tx;
+    let used_savepoint = in_tx;
     if (started_tx) {
         try backend_begin_with(self, &TxOptions.default());
+    } else {
+        try exec_savepoint_begin(self, "crux_batch_sp");
     }
     var out = ArrayList<BatchResult>.with_capacity(ops.len());
     var i: usize = 0;
@@ -3025,23 +3046,16 @@ fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): Ar
                 },
                 err(e) => {
                     if (e.cause == .cancelled || e.cause == .timeout || self.is_broken()) {
-                        if (started_tx && !self.is_broken()) {
-                            discard backend_rollback(self);
+                        if (!self.is_broken()) {
+                            if (started_tx) {
+                                discard backend_rollback(self);
+                            } else if (used_savepoint) {
+                                discard exec_savepoint_rollback(self, "crux_batch_sp");
+                            }
                         }
                         return err(move e);
                     }
-                    var k: usize = 0;
-                    while (k < out.len()) {
-                        out[k] = BatchResult.failed {
-                            err: SqlError.with_detail(
-                                .batch_aborted,
-                                0,
-                                "rolled back with batch"
-                            ),
-                        };
-                        k += 1;
-                    }
-                    out.push(BatchResult.failed { err: move e });
+                    mark_batch_op_aborted(&mut out, move e);
                     aborted = true;
                 },
             }
@@ -3052,23 +3066,16 @@ fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): Ar
                 },
                 err(e) => {
                     if (e.cause == .cancelled || e.cause == .timeout || self.is_broken()) {
-                        if (started_tx && !self.is_broken()) {
-                            discard backend_rollback(self);
+                        if (!self.is_broken()) {
+                            if (started_tx) {
+                                discard backend_rollback(self);
+                            } else if (used_savepoint) {
+                                discard exec_savepoint_rollback(self, "crux_batch_sp");
+                            }
                         }
                         return err(move e);
                     }
-                    var k: usize = 0;
-                    while (k < out.len()) {
-                        out[k] = BatchResult.failed {
-                            err: SqlError.with_detail(
-                                .batch_aborted,
-                                0,
-                                "rolled back with batch"
-                            ),
-                        };
-                        k += 1;
-                    }
-                    out.push(BatchResult.failed { err: move e });
+                    mark_batch_op_aborted(&mut out, move e);
                     aborted = true;
                 },
             }
@@ -3079,17 +3086,42 @@ fn Connection.execute_batch_sequential(self: &mut Self, ops: Slice<BatchOp>): Ar
         if (aborted) {
             try backend_rollback(self);
         } else {
-            try backend_commit(self);
+            match backend_commit(self) {
+                ok() => {},
+                err(ce) => {
+                    if (!self.is_broken()) {
+                        discard backend_rollback(self);
+                    }
+                    return err(move ce);
+                },
+            }
+        }
+    } else if (used_savepoint) {
+        if (aborted) {
+            try exec_savepoint_rollback(self, "crux_batch_sp");
+        } else {
+            match exec_savepoint_release(self, "crux_batch_sp") {
+                ok() => {},
+                err(re) => {
+                    if (!self.is_broken()) {
+                        discard exec_savepoint_rollback(self, "crux_batch_sp");
+                    }
+                    return err(move re);
+                },
+            }
         }
     }
     return ok(move out);
 }
 
 /// Executes all queued statements atomically in order and clears the queue.
-/// All statements commit together on success; if any statement fails, earlier statements in the
-/// batch roll back (`SqlErrorKind.batch_aborted` with `"rolled back with batch"`), later skipped
-/// statements report `SqlErrorKind.batch_aborted` (`"batch command aborted by earlier error"`), and
-/// the failing statement retains its exact engine `SqlError`.
+/// Outside a transaction, statements run in an implicit transaction; inside an open `Tx` or
+/// `Savepoint`, they run in an internal savepoint so a batch failure preserves prior transaction
+/// work. Note that DDL statements on MySQL trigger an implicit server commit per MySQL semantics.
+/// If any statement fails, earlier statements in the batch roll back (`SqlErrorKind.batch_aborted`
+/// with `"rolled back with batch"`), later skipped statements report `SqlErrorKind.batch_aborted`
+/// (`"batch command aborted by earlier error"`), and the failing statement retains its engine
+/// `SqlError`.
 /// @fails SqlError on connection failure, timeout, cancellation, or wire protocol error.
 pub fn SqlBatch.execute(self: &mut Self): BatchResults fails SqlError {
     if (self.items.is_empty()) {

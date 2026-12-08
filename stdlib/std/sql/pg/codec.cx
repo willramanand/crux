@@ -13,6 +13,7 @@ module std::sql::pg::codec;
 import std::collection::ArrayList;
 import std::memory::core as memory;
 import std::sql::error::SqlError;
+import std::sql::types::parse_zoned;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
 import std::sql::types::Time;
@@ -73,12 +74,7 @@ const I64_MAX: i64 = 9223372036854775807;
 
 /// True when `oid` has a verified binary codec for results (otherwise request text format `0`).
 pub fn supports_binary_result(oid: u32): bool {
-    return oid == OID_BOOL || oid == OID_BYTEA || oid == OID_NAME || oid == OID_INT8
-        || oid == OID_INT2 || oid == OID_INT4 || oid == OID_TEXT || oid == OID_OID
-        || oid == OID_JSON || oid == OID_XML || oid == OID_FLOAT4 || oid == OID_FLOAT8
-        || oid == OID_BPCHAR || oid == OID_VARCHAR || oid == OID_DATE || oid == OID_TIME
-        || oid == OID_TIMESTAMP || oid == OID_TIMESTAMPTZ || oid == OID_NUMERIC
-        || oid == OID_UUID || oid == OID_JSONB;
+    return oid == OID_BOOL || oid == OID_BYTEA || oid == OID_NAME || oid == OID_INT8 || oid == OID_INT2 || oid == OID_INT4 || oid == OID_TEXT || oid == OID_OID || oid == OID_JSON || oid == OID_XML || oid == OID_FLOAT4 || oid == OID_FLOAT8 || oid == OID_BPCHAR || oid == OID_VARCHAR || oid == OID_DATE || oid == OID_TIME || oid == OID_TIMESTAMP || oid == OID_TIMESTAMPTZ || oid == OID_NUMERIC || oid == OID_UUID || oid == OID_JSONB;
 }
 
 fn proto_err(msg: StringView): SqlError {
@@ -338,8 +334,12 @@ pub fn decode_date_cell(raw: Slice<u8>): DateCell fails SqlError {
     let (y, m, d) = civil_from_days((pg_days as i64) + PG_EPOCH_UNIX_DAYS);
     if (y >= 1 && y <= 9999) {
         match Date.new(y, m, d) {
-            ok(dt) => { return ok(DateCell.date { v: dt }); },
-            err(_) => { return err(proto_err("PostgreSQL binary date invalid calendar result")); },
+            ok(dt) => {
+                return ok(DateCell.date { v: dt });
+            },
+            err(_) => {
+                return err(proto_err("PostgreSQL binary date invalid calendar result"));
+            },
         }
     }
     var out = String.new();
@@ -355,10 +355,14 @@ pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError {
         ok(c) => {
             return match move c {
                 .date { v } => ok(v),
-                .text { s: _ } => err(mismatch_err("PostgreSQL date out of 1..=9999 / infinity range")),
+                .text { s: _ } => err(
+                    mismatch_err("PostgreSQL date out of 1..=9999 / infinity range")
+                ),
             };
         },
-        err(e) => { return err(move e); },
+        err(e) => {
+            return err(move e);
+        },
     }
 }
 
@@ -397,31 +401,18 @@ pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError {
         ok(c) => {
             return match move c {
                 .time { v } => ok(v),
-                .text { s: _ } => err(mismatch_err("PostgreSQL time 24:00:00 cannot fit in Time")),
+                .text { s: _ } => err(
+                    mismatch_err("PostgreSQL time 24:00:00 cannot fit in Time")
+                ),
             };
         },
-        err(e) => { return err(move e); },
+        err(e) => {
+            return err(move e);
+        },
     }
 }
 
-/// Decodes binary `TIMESTAMP` / `TIMESTAMPTZ` into either `Timestamp` or canonical PG text.
-pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails SqlError {
-    if (raw.len() != 8) {
-        return err(proto_err("PostgreSQL binary timestamp must be 8 bytes"));
-    }
-    var rd = Reader.new(raw);
-    let pg_us = match rd.read_i64_be() {
-        ok(v) => v,
-        err(_) => {
-            return err(proto_err("truncated timestamp"));
-        },
-    };
-    if (pg_us == I64_MAX) {
-        return ok(TimestampCell.text { s: String.from("infinity") });
-    }
-    if (pg_us == I64_MIN) {
-        return ok(TimestampCell.text { s: String.from("-infinity") });
-    }
+fn format_pg_timestamp_us(pg_us: i64, with_tz: bool): TimestampCell fails SqlError {
     var days = pg_us / US_PER_DAY;
     var rem_us = pg_us % US_PER_DAY;
     if (rem_us < 0) {
@@ -430,9 +421,11 @@ pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails
     }
     let (y, m, d) = civil_from_days(days + PG_EPOCH_UNIX_DAYS);
     if (y >= 1 && y <= 9999) {
-        let date = match Date.new(y, m, d) {
+        let dt = match Date.new(y, m, d) {
             ok(dt) => dt,
-            err(_) => { return err(proto_err("PostgreSQL timestamp date invalid")); },
+            err(_) => {
+                return err(proto_err("PostgreSQL timestamp date invalid"));
+            },
         };
         let total_secs = rem_us / 1000000;
         let sub_us = rem_us % 1000000;
@@ -440,11 +433,13 @@ pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails
         let minute = ((total_secs % 3600) / 60) as u8;
         let second = (total_secs % 60) as u8;
         let nanos = (sub_us * 1000) as u32;
-        let time = match Time.new(hour, minute, second, nanos) {
+        let t = match Time.new(hour, minute, second, nanos) {
             ok(t) => t,
-            err(_) => { return err(proto_err("PostgreSQL timestamp time invalid")); },
+            err(_) => {
+                return err(proto_err("PostgreSQL timestamp time invalid"));
+            },
         };
-        let ts = Timestamp { date: date, time: time };
+        let ts = Timestamp { date: dt, time: t };
         if (!with_tz) {
             return ok(TimestampCell.ts { v: ts });
         }
@@ -465,15 +460,65 @@ pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails
     return ok(TimestampCell.text { s: move out });
 }
 
+/// Decodes binary `TIMESTAMP` / `TIMESTAMPTZ` into either `Timestamp` or canonical PG text.
+pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails SqlError {
+    if (raw.len() != 8) {
+        return err(proto_err("PostgreSQL binary timestamp must be 8 bytes"));
+    }
+    var rd = Reader.new(raw);
+    let pg_us = match rd.read_i64_be() {
+        ok(v) => v,
+        err(_) => {
+            return err(proto_err("truncated timestamp"));
+        },
+    };
+    if (pg_us == I64_MAX) {
+        return ok(TimestampCell.text { s: String.from("infinity") });
+    }
+    if (pg_us == I64_MIN) {
+        return ok(TimestampCell.text { s: String.from("-infinity") });
+    }
+    return format_pg_timestamp_us(pg_us, with_tz);
+}
+
+/// Normalizes a PostgreSQL text-format `TIMESTAMPTZ` value to canonical UTC `"+00"` text
+/// matching `decode_timestamp_cell(raw, true)` (`"YYYY-MM-DD HH:MM:SS[.f]+00"`).
+pub fn normalize_timestamptz_text(sv: StringView): String? {
+    let z = match parse_zoned(sv) {
+        ok(v) => v,
+        err(_) => {
+            return null;
+        },
+    };
+    let days = days_from_civil(
+        z.stamp.date.year,
+        z.stamp.date.month,
+        z.stamp.date.day
+    ) - PG_EPOCH_UNIX_DAYS;
+    let time_us = ((z.stamp.time.hour as i64) * 3600 + (z.stamp.time.minute as i64) * 60 + (z.stamp.time.second as i64)) * 1000000 + ((z.stamp.time.nanosecond / 1000) as i64);
+    let pg_us = days * US_PER_DAY + time_us - ((z.offset_secs as i64) * 1000000);
+    return match format_pg_timestamp_us(pg_us, true) {
+        ok(cell) => match move cell {
+            .text { s } => move s,
+            .ts { v: _ } => null,
+        },
+        err(_) => null,
+    };
+}
+
 pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError {
     match decode_timestamp_cell(raw, false) {
         ok(c) => {
             return match move c {
                 .ts { v } => ok(v),
-                .text { s: _ } => err(mismatch_err("PostgreSQL timestamp out of 1..=9999 / infinity range")),
+                .text { s: _ } => err(
+                    mismatch_err("PostgreSQL timestamp out of 1..=9999 / infinity range")
+                ),
             };
         },
-        err(e) => { return err(move e); },
+        err(e) => {
+            return err(move e);
+        },
     }
 }
 
@@ -532,19 +577,27 @@ pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
     var rd = Reader.new(raw);
     let ndigits = match rd.read_u16_be() {
         ok(v) => v as usize,
-        err(_) => { return err(proto_err("truncated numeric ndigits")); },
+        err(_) => {
+            return err(proto_err("truncated numeric ndigits"));
+        },
     };
     let weight = match rd.read_i16_be() {
         ok(v) => v as i64,
-        err(_) => { return err(proto_err("truncated numeric weight")); },
+        err(_) => {
+            return err(proto_err("truncated numeric weight"));
+        },
     };
     let sign = match rd.read_u16_be() {
         ok(v) => v,
-        err(_) => { return err(proto_err("truncated numeric sign")); },
+        err(_) => {
+            return err(proto_err("truncated numeric sign"));
+        },
     };
     let dscale = match rd.read_u16_be() {
         ok(v) => v as usize,
-        err(_) => { return err(proto_err("truncated numeric dscale")); },
+        err(_) => {
+            return err(proto_err("truncated numeric dscale"));
+        },
     };
     if (ndigits > MAX_PG_NUMERIC_DIGITS || dscale > MAX_PG_NUMERIC_SCALE || weight < -32768 || weight > 32768) {
         return err(proto_err("PostgreSQL numeric dimensions out of bounds"));
@@ -570,7 +623,9 @@ pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
     while (i < ndigits) {
         let d = match rd.read_u16_be() {
             ok(v) => v,
-            err(_) => { return err(proto_err("truncated numeric digit")); },
+            err(_) => {
+                return err(proto_err("truncated numeric digit"));
+            },
         };
         if (d >= 10000) {
             return err(proto_err("PostgreSQL numeric base-10000 digit >= 10000"));
@@ -616,7 +671,11 @@ pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
         var rem = dscale;
         var g: i64 = weight + 1;
         while (rem > 0) {
-            let d: u64 = if (g >= 0 && (g as usize) < ndigits) { digits[g as usize] as u64 } else { 0 };
+            let d: u64 = if (g >= 0 && (g as usize) < ndigits) {
+                digits[g as usize] as u64
+            } else {
+                0
+            };
             if (rem >= 4) {
                 push_padded_u64(&mut out, d, 4);
                 rem -= 4;
@@ -719,8 +778,7 @@ pub fn encode_date_bin(buf: &mut WriteBuf, d: &Date) fails SqlError {
 }
 
 pub fn encode_time_bin(buf: &mut WriteBuf, t: &Time) fails SqlError {
-    let us = ((t.hour as i64) * 3600 + (t.minute as i64) * 60 + (t.second as i64)) * 1000000
-        + ((t.nanosecond / 1000) as i64);
+    let us = ((t.hour as i64) * 3600 + (t.minute as i64) * 60 + (t.second as i64)) * 1000000 + ((t.nanosecond / 1000) as i64);
     return match buf.put_i64_be(us) {
         ok() => ok(),
         err(_) => err(write_buf_err("failed to write time parameter")),
@@ -729,8 +787,7 @@ pub fn encode_time_bin(buf: &mut WriteBuf, t: &Time) fails SqlError {
 
 pub fn encode_timestamp_bin(buf: &mut WriteBuf, ts: &Timestamp) fails SqlError {
     let days = days_from_civil(ts.date.year, ts.date.month, ts.date.day) - PG_EPOCH_UNIX_DAYS;
-    let time_us = ((ts.time.hour as i64) * 3600 + (ts.time.minute as i64) * 60 + (ts.time.second as i64)) * 1000000
-        + ((ts.time.nanosecond / 1000) as i64);
+    let time_us = ((ts.time.hour as i64) * 3600 + (ts.time.minute as i64) * 60 + (ts.time.second as i64)) * 1000000 + ((ts.time.nanosecond / 1000) as i64);
     let pg_us = days * US_PER_DAY + time_us;
     return match buf.put_i64_be(pg_us) {
         ok() => ok(),
@@ -754,22 +811,36 @@ pub fn encode_uuid_bin(buf: &mut WriteBuf, u: &Uuid) fails SqlError {
     };
 }
 
-fn write_numeric_hdr(buf: &mut WriteBuf, ndigits: u16, weight: i16, sign: u16, dscale: u16) fails SqlError {
+fn write_numeric_hdr(
+    buf: &mut WriteBuf,
+    ndigits: u16,
+    weight: i16,
+    sign: u16,
+    dscale: u16
+) fails SqlError {
     match buf.put_u16_be(ndigits) {
         ok() => {},
-        err(_) => { return err(write_buf_err("failed to write numeric ndigits")); },
+        err(_) => {
+            return err(write_buf_err("failed to write numeric ndigits"));
+        },
     }
     match buf.put_i16_be(weight) {
         ok() => {},
-        err(_) => { return err(write_buf_err("failed to write numeric weight")); },
+        err(_) => {
+            return err(write_buf_err("failed to write numeric weight"));
+        },
     }
     match buf.put_u16_be(sign) {
         ok() => {},
-        err(_) => { return err(write_buf_err("failed to write numeric sign")); },
+        err(_) => {
+            return err(write_buf_err("failed to write numeric sign"));
+        },
     }
     match buf.put_u16_be(dscale) {
         ok() => {},
-        err(_) => { return err(write_buf_err("failed to write numeric dscale")); },
+        err(_) => {
+            return err(write_buf_err("failed to write numeric dscale"));
+        },
     }
     return ok();
 }
@@ -777,7 +848,13 @@ fn write_numeric_hdr(buf: &mut WriteBuf, ndigits: u16, weight: i16, sign: u16, d
 pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
     let scale = dec.scale();
     if (scale > MAX_PG_NUMERIC_SCALE) {
-        return err(SqlError.with_detail(.invalid_argument, 0, "Decimal scale exceeds PostgreSQL NUMERIC limit (16383)"));
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "Decimal scale exceeds PostgreSQL NUMERIC limit (16383)"
+            )
+        );
     }
     let b = dec.view().bytes();
     var i: usize = 0;
@@ -816,10 +893,7 @@ pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
             pos = first_rem;
         }
         while (pos < int_slice.len()) {
-            let v = ((int_slice[pos] - b'0') as u16) * 1000
-                + ((int_slice[pos + 1] - b'0') as u16) * 100
-                + ((int_slice[pos + 2] - b'0') as u16) * 10
-                + ((int_slice[pos + 3] - b'0') as u16);
+            let v = ((int_slice[pos] - b'0') as u16) * 1000 + ((int_slice[pos + 1] - b'0') as u16) * 100 + ((int_slice[pos + 2] - b'0') as u16) * 10 + ((int_slice[pos + 3] - b'0') as u16);
             groups.push(v);
             num_int_groups += 1;
             pos += 4;
@@ -831,7 +905,11 @@ pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
         var v: u16 = 0;
         var m: usize = 0;
         while (m < 4) {
-            let d = if (fpos + m < frac_slice.len()) { (frac_slice[fpos + m] - b'0') as u16 } else { 0 };
+            let d = if (fpos + m < frac_slice.len()) {
+                (frac_slice[fpos + m] - b'0') as u16
+            } else {
+                0
+            };
             v = v * 10 + d;
             m += 1;
         }
@@ -855,14 +933,32 @@ pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
 
     let ndigits = last_nz - first_nz;
     if (ndigits > 65535) {
-        return err(SqlError.with_detail(.invalid_argument, 0, "Decimal digit count exceeds PostgreSQL NUMERIC limit"));
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "Decimal digit count exceeds PostgreSQL NUMERIC limit"
+            )
+        );
     }
     if (num_int_groups > 32768) {
-        return err(SqlError.with_detail(.invalid_argument, 0, "Decimal weight out of PostgreSQL NUMERIC range"));
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "Decimal weight out of PostgreSQL NUMERIC range"
+            )
+        );
     }
     let weight = (num_int_groups as i64) - 1 - (first_nz as i64);
     if (weight < -32768 || weight > 32767) {
-        return err(SqlError.with_detail(.invalid_argument, 0, "Decimal weight out of PostgreSQL NUMERIC range"));
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "Decimal weight out of PostgreSQL NUMERIC range"
+            )
+        );
     }
     let sign: u16 = if (neg) { PG_NUMERIC_NEG } else { PG_NUMERIC_POS };
     try write_numeric_hdr(buf, ndigits as u16, weight as i16, sign, scale as u16);
@@ -870,7 +966,9 @@ pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
     while (g < last_nz) {
         match buf.put_u16_be(groups[g]) {
             ok() => {},
-            err(_) => { return err(write_buf_err("failed to write numeric digit")); },
+            err(_) => {
+                return err(write_buf_err("failed to write numeric digit"));
+            },
         }
         g += 1;
     }

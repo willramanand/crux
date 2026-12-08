@@ -447,7 +447,7 @@ fn test_single_write_and_error_recovery(): i32 {
 
     let srv_rc = (move th).join();
     if (srv_rc != 0) {
-        return 40 + srv_rc;
+        return 200 + srv_rc;
     }
     return 0;
 }
@@ -589,6 +589,284 @@ fn test_batch_timeout_and_cancel(): i32 {
     return 0;
 }
 
+fn test_stray_data_row_error(): i32 {
+    let empty: sql::SqlParam[0] = [];
+    let addr = match SocketAddr.parse("127.0.0.1:0") {
+        ok(a) => a,
+        err(_) => {
+            return 300;
+        },
+    };
+    let listener = match TcpListener.bind(addr) {
+        ok(l) => move l,
+        err(_) => {
+            return 301;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 302;
+        },
+    };
+    let th = thread::start(
+        fn [move listener](): i32 {
+            var (sock, _p) = match listener.accept() {
+                ok(p) => move p,
+                err(_) => {
+                    return 1;
+                },
+            };
+            var rbuf: u8[4096] = [0; 4096];
+            discard sock.read(&mut rbuf[..]);
+            write_startup_ok(&mut sock);
+            // Pre-prepare: P, D, S
+            discard sock.read(&mut rbuf[..]);
+            var wb = WriteBuf.new(256);
+            push_prep_ok(&mut wb, true);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+            // Execute: B, E, S -> BindComplete + DataRow + CommandComplete + STRAY DataRow + ReadyForQuery
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            discard wb.put_u8(b'2');
+            discard wb.put_i32_be(4);
+            push_i64_bin_data_row(&mut wb, 7);
+            push_cmd_complete(&mut wb, "SELECT 1");
+            push_i64_bin_data_row(&mut wb, 99);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+            discard sock.read(&mut rbuf[..]);
+            return 0;
+        }
+    );
+    var cfg = sql::PgConfig.new("127.0.0.1", "crux");
+    cfg.port = port;
+    cfg.sslmode = .disable;
+    {
+        var conn = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 303;
+            },
+        };
+        var b = conn.batch();
+        b.push_query("SELECT 7::bigint AS x", &empty);
+        match b.execute() {
+            ok(_) => {
+                discard (move th).join();
+                return 304;
+            },
+            err(e) => {
+                if (e.kind != .protocol_error || !conn.is_broken()) {
+                    discard (move th).join();
+                    return 305;
+                }
+            },
+        }
+    }
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        return 310 + srv_rc;
+    }
+    return 0;
+}
+
+fn test_large_pipeline_interleaved_deadlock(): i32 {
+    let addr = match SocketAddr.parse("127.0.0.1:0") {
+        ok(a) => a,
+        err(_) => {
+            return 400;
+        },
+    };
+    let listener = match TcpListener.bind(addr) {
+        ok(l) => move l,
+        err(_) => {
+            return 401;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 402;
+        },
+    };
+    let th = thread::start(
+        fn [move listener](): i32 {
+            var (sock, _p) = match listener.accept() {
+                ok(p) => move p,
+                err(_) => {
+                    return 1;
+                },
+            };
+            var rbuf: u8[16384] = [0; 16384];
+            discard sock.read(&mut rbuf[..]);
+            write_startup_ok(&mut sock);
+
+            // Pre-prepare 1-param query: P, D, S
+            discard sock.read(&mut rbuf[..]);
+            var wb = WriteBuf.new(256);
+            discard wb.put_u8(b'1');
+            discard wb.put_i32_be(4);
+            // ParameterDescription with 1 TEXT param (OID 25)
+            discard wb.put_u8(b't');
+            discard wb.put_i32_be(10);
+            discard wb.put_i16_be(1);
+            discard wb.put_u32_be(25);
+            // RowDescription with 1 TEXT column (OID 25, format 0)
+            discard wb.put_u8(b'T');
+            discard wb.put_i32_be(26);
+            discard wb.put_i16_be(1);
+            discard wb.put_bytes("x\0".bytes());
+            discard wb.put_u32_be(0);
+            discard wb.put_i16_be(0);
+            discard wb.put_u32_be(25);
+            discard wb.put_i16_be(-1);
+            discard wb.put_i32_be(-1);
+            discard wb.put_i16_be(0);
+            push_ready(&mut wb, b'I');
+            discard sock.write(wb.as_slice());
+
+            // Read ONLY the first small chunk (<16 KiB) of the >6 MiB outbound pipeline!
+            match sock.read(&mut rbuf[..]) {
+                ok(n) => {
+                    if (n == 0) {
+                        return 2;
+                    }
+                },
+                err(_) => {
+                    return 3;
+                },
+            }
+            discard sock.set_nonblocking(true);
+
+            // Build >6 MiB response (80 ops * 80 KiB row = 6.4 MiB)
+            var payload = String.new();
+            var pi: usize = 0;
+            while (pi < 80000) {
+                payload.push('Z');
+                pi += 1;
+            }
+            var resp = WriteBuf.new(6800000);
+            var oi: usize = 0;
+            while (oi < 80) {
+                discard resp.put_u8(b'2');
+                discard resp.put_i32_be(4);
+                push_text_data_row(&mut resp, payload.view());
+                push_cmd_complete(&mut resp, "SELECT 1");
+                oi += 1;
+            }
+            push_ready(&mut resp, b'I');
+            let rbytes = resp.as_slice();
+            var at_w: usize = 0;
+            var eof_seen = false;
+            while (at_w < rbytes.len() || !eof_seen) {
+                var did_io = false;
+                if (at_w < rbytes.len()) {
+                    match sock.write(rbytes[at_w..rbytes.len()]) {
+                        ok(n) => {
+                            if (n == 0) {
+                                return 4;
+                            }
+                            at_w += n;
+                            did_io = true;
+                        },
+                        err(_) => {},
+                    }
+                }
+                // Deliberately stall draining client's remaining outbound pipeline until
+                // >4 MiB of server replies have been pushed (must deadlock unless client interleaves reads)!
+                if ((at_w >= 4194304 || at_w == rbytes.len()) && !eof_seen) {
+                    match sock.read(&mut rbuf[..]) {
+                        ok(n) => {
+                            if (n == 0) {
+                                eof_seen = true;
+                            }
+                            did_io = true;
+                        },
+                        err(_) => {},
+                    }
+                }
+                if (!did_io) {
+                    thread::sleep(Duration.from_millis(1));
+                }
+            }
+            return 0;
+        }
+    );
+
+    var big = String.new();
+    var bi: usize = 0;
+    while (bi < 80000) {
+        big.push('a');
+        bi += 1;
+    }
+
+    var cfg = sql::PgConfig.new("127.0.0.1", "crux");
+    cfg.port = port;
+    cfg.sslmode = .disable;
+    {
+        var conn = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 403;
+            },
+        };
+        var b = conn.batch();
+        let p: sql::SqlParam[1] = [sql::SqlParam.of_text(big.view())];
+        var qi: usize = 0;
+        while (qi < 80) {
+            b.push_query("SELECT ?::text AS x", &p);
+            qi += 1;
+        }
+        var res = match b.execute() {
+            ok(r) => move r,
+            err(_) => {
+                discard (move th).join();
+                return 404;
+            },
+        };
+        if (res.len() != 80) {
+            discard (move th).join();
+            return 405;
+        }
+        var ri: usize = 0;
+        while (ri < 80) {
+            let rows = match res.next_rows() {
+                ok(r) => move r,
+                err(_) => {
+                    discard (move th).join();
+                    return 406;
+                },
+            };
+            if (rows.len() != 1) {
+                discard (move th).join();
+                return 407;
+            }
+            match rows[0].get_at(0) {
+                .text_val { v: sv } => {
+                    if (sv.len() != 80000) {
+                        discard (move th).join();
+                        return 408;
+                    }
+                },
+                _ => {
+                    discard (move th).join();
+                    return 409;
+                },
+            }
+            ri += 1;
+        }
+    }
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        return 420 + srv_rc;
+    }
+    return 0;
+}
+
 fn main(): i32 {
     let r1 = test_single_write_and_error_recovery();
     if (r1 != 0) {
@@ -599,6 +877,16 @@ fn main(): i32 {
     if (r2 != 0) {
         discard stdio::println($"BATCH_UNIT_FAIL=r2:{r2}");
         return r2;
+    }
+    let r3 = test_stray_data_row_error();
+    if (r3 != 0) {
+        discard stdio::println($"BATCH_UNIT_FAIL=r3:{r3}");
+        return r3;
+    }
+    let r4 = test_large_pipeline_interleaved_deadlock();
+    if (r4 != 0) {
+        discard stdio::println($"BATCH_UNIT_FAIL=r4:{r4}");
+        return r4;
     }
     discard stdio::println("BATCH_UNIT=0");
     return 0;

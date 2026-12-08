@@ -95,6 +95,57 @@ pub(std) enum BatchResult {
     failed { pub err: SqlError },
 }
 
+fn mark_wire_batch_aborted(out: &mut ArrayList<BatchResult>, err: SqlError) {
+    var k: usize = 0;
+    while (k < out.len()) {
+        out[k] = BatchResult.failed {
+            err: SqlError.with_detail(.batch_aborted, 0, "rolled back with batch"),
+        };
+        k += 1;
+    }
+    out.push(BatchResult.failed { err: move err });
+}
+
+fn wire_exec_sql<ref D: WireDriver>(drv: &mut D, sql: StringView) fails SqlError {
+    let empty: SqlParam[0] = [];
+    let sid = try drv.prepare(sql);
+    let args = WireArgs.params { p: &empty };
+    let res = drv.execute(sid, &args);
+    drv.close_stmt(sid);
+    discard try move res;
+    return ok();
+}
+
+fn wire_savepoint_begin<ref D: WireDriver>(drv: &mut D) fails SqlError {
+    let sql = if (drv.dialect() == Dialect.mssql) {
+        "SAVE TRANSACTION crux_batch_sp"
+    } else {
+        "SAVEPOINT crux_batch_sp"
+    };
+    return wire_exec_sql(drv, sql);
+}
+
+fn wire_savepoint_release<ref D: WireDriver>(drv: &mut D) fails SqlError {
+    if (drv.dialect() == Dialect.mssql) {
+        return ok();
+    }
+    return wire_exec_sql(drv, "RELEASE SAVEPOINT crux_batch_sp");
+}
+
+fn wire_savepoint_rollback<ref D: WireDriver>(drv: &mut D) fails SqlError {
+    let is_mssql = drv.dialect() == Dialect.mssql;
+    let sql = if (is_mssql) {
+        "ROLLBACK TRANSACTION crux_batch_sp"
+    } else {
+        "ROLLBACK TO SAVEPOINT crux_batch_sp"
+    };
+    try wire_exec_sql(drv, sql);
+    if (!is_mssql) {
+        try wire_exec_sql(drv, "RELEASE SAVEPOINT crux_batch_sp");
+    }
+    return ok();
+}
+
 /// One native protocol connection. Statements are server-side prepared statements named by the
 /// driver's `u32` ids; at most one result cursor is open at a time (`open_cursor` ..
 /// `close_cursor`), matching the wire protocols. Every call that waits on the server honours
@@ -187,16 +238,21 @@ pub(std) interface WireDriver {
         discard move self;
         discard reason;
     }
-    /// Executes a batch of operations atomically in order. The default implementation wraps the
-    /// batch in a transaction when not already in one, executes sequentially, and aborts/rolls back
-    /// all entries on the first error; PostgreSQL overrides this with single-pipeline execution.
+    /// Executes a batch of operations atomically in order. Wraps the batch in a transaction when
+    /// not already in one (or a savepoint when inside an active transaction), executes sequentially,
+    /// and rolls back all earlier entries on the first error; PostgreSQL overrides this with
+    /// single-pipeline execution.
     fn execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError {
         if (ops.is_empty()) {
             return ok(ArrayList<BatchResult>.new());
         }
-        let started_tx = !self.in_transaction();
+        let in_tx = self.in_transaction();
+        let started_tx = !in_tx;
+        let used_savepoint = in_tx;
         if (started_tx) {
             try self.begin(&TxOptions.default());
+        } else {
+            try wire_savepoint_begin(self);
         }
         var out = ArrayList<BatchResult>.with_capacity(ops.len());
         var i: usize = 0;
@@ -250,23 +306,16 @@ pub(std) interface WireDriver {
                                 self.close_stmt(sid);
                                 if let fe = move fetch_err {
                                     if (self.is_broken() || fe.cause == .cancelled || fe.cause == .timeout) {
-                                        if (started_tx && !self.is_broken()) {
-                                            discard self.rollback();
+                                        if (!self.is_broken()) {
+                                            if (started_tx) {
+                                                discard self.rollback();
+                                            } else if (used_savepoint) {
+                                                discard wire_savepoint_rollback(self);
+                                            }
                                         }
                                         return err(move fe);
                                     }
-                                    var k: usize = 0;
-                                    while (k < out.len()) {
-                                        out[k] = BatchResult.failed {
-                                            err: SqlError.with_detail(
-                                                .batch_aborted,
-                                                0,
-                                                "rolled back with batch"
-                                            ),
-                                        };
-                                        k += 1;
-                                    }
-                                    out.push(BatchResult.failed { err: move fe });
+                                    mark_wire_batch_aborted(&mut out, move fe);
                                     aborted = true;
                                 } else {
                                     out.push(BatchResult.rows { r: move rows });
@@ -275,23 +324,16 @@ pub(std) interface WireDriver {
                             err(e) => {
                                 self.close_stmt(sid);
                                 if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
-                                    if (started_tx && !self.is_broken()) {
-                                        discard self.rollback();
+                                    if (!self.is_broken()) {
+                                        if (started_tx) {
+                                            discard self.rollback();
+                                        } else if (used_savepoint) {
+                                            discard wire_savepoint_rollback(self);
+                                        }
                                     }
                                     return err(move e);
                                 }
-                                var k: usize = 0;
-                                while (k < out.len()) {
-                                    out[k] = BatchResult.failed {
-                                        err: SqlError.with_detail(
-                                            .batch_aborted,
-                                            0,
-                                            "rolled back with batch"
-                                        ),
-                                    };
-                                    k += 1;
-                                }
-                                out.push(BatchResult.failed { err: move e });
+                                mark_wire_batch_aborted(&mut out, move e);
                                 aborted = true;
                             },
                         }
@@ -304,23 +346,16 @@ pub(std) interface WireDriver {
                             err(e) => {
                                 self.close_stmt(sid);
                                 if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
-                                    if (started_tx && !self.is_broken()) {
-                                        discard self.rollback();
+                                    if (!self.is_broken()) {
+                                        if (started_tx) {
+                                            discard self.rollback();
+                                        } else if (used_savepoint) {
+                                            discard wire_savepoint_rollback(self);
+                                        }
                                     }
                                     return err(move e);
                                 }
-                                var k: usize = 0;
-                                while (k < out.len()) {
-                                    out[k] = BatchResult.failed {
-                                        err: SqlError.with_detail(
-                                            .batch_aborted,
-                                            0,
-                                            "rolled back with batch"
-                                        ),
-                                    };
-                                    k += 1;
-                                }
-                                out.push(BatchResult.failed { err: move e });
+                                mark_wire_batch_aborted(&mut out, move e);
                                 aborted = true;
                             },
                         }
@@ -328,23 +363,16 @@ pub(std) interface WireDriver {
                 },
                 err(e) => {
                     if (self.is_broken() || e.cause == .cancelled || e.cause == .timeout) {
-                        if (started_tx && !self.is_broken()) {
-                            discard self.rollback();
+                        if (!self.is_broken()) {
+                            if (started_tx) {
+                                discard self.rollback();
+                            } else if (used_savepoint) {
+                                discard wire_savepoint_rollback(self);
+                            }
                         }
                         return err(move e);
                     }
-                    var k: usize = 0;
-                    while (k < out.len()) {
-                        out[k] = BatchResult.failed {
-                            err: SqlError.with_detail(
-                                .batch_aborted,
-                                0,
-                                "rolled back with batch"
-                            ),
-                        };
-                        k += 1;
-                    }
-                    out.push(BatchResult.failed { err: move e });
+                    mark_wire_batch_aborted(&mut out, move e);
                     aborted = true;
                 },
             }
@@ -354,7 +382,29 @@ pub(std) interface WireDriver {
             if (aborted) {
                 try self.rollback();
             } else {
-                try self.commit();
+                match self.commit() {
+                    ok() => {},
+                    err(ce) => {
+                        if (!self.is_broken()) {
+                            discard self.rollback();
+                        }
+                        return err(move ce);
+                    },
+                }
+            }
+        } else if (used_savepoint) {
+            if (aborted) {
+                try wire_savepoint_rollback(self);
+            } else {
+                match wire_savepoint_release(self) {
+                    ok() => {},
+                    err(re) => {
+                        if (!self.is_broken()) {
+                            discard wire_savepoint_rollback(self);
+                        }
+                        return err(move re);
+                    },
+                }
             }
         }
         return ok(move out);

@@ -124,7 +124,7 @@ fn read_pg_startup(sock: &mut TcpStream): bool {
     return skip_tcp(sock, total - 4);
 }
 
-fn accept_pg_startup(listener: &TcpListener): TcpStream fails i32 {
+fn accept_pg_startup(listener: &TcpListener, cancel_count: &mut usize): TcpStream fails i32 {
     while (true) {
         var (sock, _p) = match listener.accept() {
             ok(pair) => move pair,
@@ -139,6 +139,7 @@ fn accept_pg_startup(listener: &TcpListener): TcpStream fails i32 {
         let total = (((hdr[0] as usize) << 24) | ((hdr[1] as usize) << 16) | ((hdr[2] as usize) << 8) | (hdr[3] as usize));
         let code = (((hdr[4] as u32) << 24) | ((hdr[5] as u32) << 16) | ((hdr[6] as u32) << 8) | (hdr[7] as u32));
         if (total == 16 && code == 80877102) {
+            *cancel_count += 1;
             discard skip_tcp(&mut sock, 8);
             continue;
         }
@@ -546,13 +547,18 @@ fn test_copy_abort_drop_and_broken(): i32 {
             }
 
             // Conn 2: Mid-COPY IN sudden socket drop -> finish() fails and marks connection broken!
+            // Also verify Conn 1 early-drop CopyOut did NOT emit a redundant CancelRequest!
+            var cancels: usize = 0;
             {
-                var sock2 = match accept_pg_startup(&listener) {
+                var sock2 = match accept_pg_startup(&listener, &mut cancels) {
                     ok(s) => move s,
                     err(_) => {
                         return 6;
                     },
                 };
+                if (cancels != 0) {
+                    return 12;
+                }
                 write_startup_ok(&mut sock2);
                 if (read_pg_msg(&mut sock2) != b'Q') {
                     return 7;
@@ -569,7 +575,7 @@ fn test_copy_abort_drop_and_broken(): i32 {
 
             // Conn 3: multi-statement query in copy_in -> RowDescription rejected as protocol_error + broken
             {
-                var sock3 = match accept_pg_startup(&listener) {
+                var sock3 = match accept_pg_startup(&listener, &mut cancels) {
                     ok(s) => move s,
                     err(_) => {
                         return 8;
@@ -593,6 +599,61 @@ fn test_copy_abort_drop_and_broken(): i32 {
                 discard write_all_tcp(&mut sock3, wb.as_slice());
                 var dummy: u8[64] = [0; 64];
                 discard sock3.read(&mut dummy[..]);
+            }
+
+            // Conn 4: Stalled COPY OUT (only CopyOutResponse + chunk1 sent; no CopyDone yet).
+            // Early drop must send CancelRequest, receive 57014 + ReadyForQuery, and stay usable!
+            {
+                var sock4 = match accept_pg_startup(&listener, &mut cancels) {
+                    ok(s) => move s,
+                    err(_) => {
+                        return 10;
+                    },
+                };
+                write_startup_ok(&mut sock4);
+                if (read_pg_msg(&mut sock4) != b'Q') {
+                    return 11;
+                }
+                var wb = WriteBuf.new(128);
+                discard wb.put_u8(b'H');
+                discard wb.put_i32_be(9);
+                discard wb.put_u8(0);
+                discard wb.put_i16_be(1);
+                discard wb.put_i16_be(0);
+                discard wb.put_u8(b'd');
+                discard wb.put_i32_be(8);
+                discard wb.put_bytes("stal".bytes());
+                discard write_all_tcp(&mut sock4, wb.as_slice());
+
+                // Wait for CancelRequest side socket
+                match listener.accept() {
+                    ok(pair) => {
+                        var csock = move pair.0;
+                        var hdr: u8[16] = [0; 16];
+                        if (!read_exact_tcp(&mut csock, (&mut hdr)[0..16])) {
+                            return 13;
+                        }
+                    },
+                    err(_) => {
+                        return 14;
+                    },
+                }
+                wb.clear();
+                let epay = "SERROR\0VERROR\0C57014\0Mcanceling copy\0\0".bytes();
+                discard wb.put_u8(b'E');
+                discard wb.put_i32_be((4 + epay.len()) as i32);
+                discard wb.put_bytes(epay);
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock4, wb.as_slice());
+
+                if (read_pg_msg(&mut sock4) != b'Q') {
+                    return 15;
+                } // LISTEN "ok2"
+                wb.clear();
+                push_cmd_complete(&mut wb, "LISTEN");
+                push_ready(&mut wb, b'I');
+                discard write_all_tcp(&mut sock4, wb.as_slice());
+                discard read_pg_msg(&mut sock4);
             }
             return 0;
         }
@@ -783,6 +844,59 @@ fn test_copy_abort_drop_and_broken(): i32 {
         if (!conn3.is_broken()) {
             discard (move th).join();
             return 128;
+        }
+    }
+
+    // Conn 4: stalled COPY OUT drops -> cancels via CancelRequest, drains 57014, stays healthy!
+    {
+        var conn4 = match sql::Connection.connect_pg(&cfg) {
+            ok(c) => move c,
+            err(_) => {
+                discard (move th).join();
+                return 129;
+            },
+        };
+        {
+            let pg4 = if let p = conn4.as_pg() {
+                move p
+            } else {
+                discard (move th).join();
+                return 130;
+            };
+            {
+                var co4 = match pg4.copy_out("COPY t TO STDOUT") {
+                    ok(c) => move c,
+                    err(_) => {
+                        discard (move th).join();
+                        return 131;
+                    },
+                };
+                match co4.next_chunk() {
+                    ok(opt) => {
+                        if let b = move opt {
+                            if (b.len() != 4) {
+                                discard (move th).join();
+                                return 132;
+                            }
+                        } else {
+                            discard (move th).join();
+                            return 133;
+                        }
+                    },
+                    err(_) => {
+                        discard (move th).join();
+                        return 134;
+                    },
+                }
+                // Drop co4 while CopyDone has NOT arrived -> must emit CancelRequest + drain!
+            }
+            match pg4.listen("ok2") {
+                ok() => {},
+                err(_) => {
+                    discard (move th).join();
+                    return 135;
+                },
+            }
         }
     }
 
