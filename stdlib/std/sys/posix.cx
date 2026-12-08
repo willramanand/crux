@@ -417,6 +417,35 @@ fn open_flags(): OpenFlags {
     return OpenFlags { creat: 0, excl: 0, trunc: 0, append: 0, cloexec: 0 };
 }
 
+@target::os("linux")
+@target::arch("x86_64")
+fn o_directory(): c_int {
+    return 65536; // O_DIRECTORY (0200000)
+}
+
+@target::os("linux")
+@target::arch("aarch64")
+fn o_directory(): c_int {
+    return 16384; // O_DIRECTORY (040000)
+}
+
+@target::os("macos")
+@target::arch("aarch64")
+fn o_directory(): c_int {
+    return 1048576; // O_DIRECTORY (0x100000)
+}
+
+@target::os("macos")
+@target::arch("x86_64")
+fn o_directory(): c_int {
+    return 1048576; // O_DIRECTORY (0x100000)
+}
+
+@target::os("windows")
+fn o_directory(): c_int {
+    return 0;
+}
+
 // `path` (no NUL inside: the caller checks) plus a NUL.
 fn c_path(path: Slice<u8>, out: &mut ArrayList<u8>): bool {
     let copied = match collection::try_extend_from_slice(out, path) {
@@ -525,6 +554,61 @@ pub(std) fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
     }
     if (status != 0) {
         return err(errno());
+    }
+    return ok();
+}
+
+/// Renames `from` to `to`, replacing a file at `to` (POSIX callers call `sync_dir` after).
+pub(std) fn rename_replace_durable(from: Slice<u8>, to: Slice<u8>) fails i32 {
+    return rename_replace(from, to);
+}
+
+/// Flushes modified directory entries for `path` to disk (open(O_RDONLY | O_DIRECTORY |
+/// O_CLOEXEC) + fsync(2), EINTR retried).
+pub(std) fn sync_dir(path: Slice<u8>) fails i32 {
+    var name = ArrayList<u8>.new();
+    if (!c_path(path, &mut name)) {
+        return err(NO_MEMORY);
+    }
+    let f = open_flags();
+    let flags: c_int = o_directory() | f.cloexec; // O_RDONLY is 0
+    let c_name: Slice<u8> = name.as_slice();
+    var fd: c_int = -1;
+    while (true) {
+        // SAFETY: `name` is NUL-terminated and outlives the call.
+        unsafe {
+            fd = open(c_name.as_ptr(), flags, 0 as c_uint);
+        }
+        if (fd >= 0) {
+            break;
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(code);
+        }
+    }
+    var sync_err: i32 = 0;
+    while (true) {
+        var status: c_int = 0;
+        // SAFETY: `fd` is an open directory descriptor owned by this function.
+        unsafe {
+            status = fsync(fd);
+        }
+        if (status == 0) {
+            break;
+        }
+        let code = errno();
+        if (code != EINTR) {
+            sync_err = code;
+            break;
+        }
+    }
+    // SAFETY: `fd` is open and never used again after this close.
+    unsafe {
+        close(fd);
+    }
+    if (sync_err != 0) {
+        return err(sync_err);
     }
     return ok();
 }

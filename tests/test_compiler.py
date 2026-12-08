@@ -32989,6 +32989,180 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    FS_DURABILITY_PROGRAM = r"""
+        module main;
+        import std::io;
+        import std::fs;
+        import std::env;
+        import std::collection::ArrayList;
+        import std::path::Path;
+        import std::path::PathView;
+
+        fn is_kind(e: io::Error, want: io::ErrorKind): bool {
+            match (e.kind) {
+                .not_found => { match (want) { .not_found => { return true; }, _ => { return false; }, } },
+                .not_a_directory => { match (want) { .not_a_directory => { return true; }, _ => { return false; }, } },
+                .invalid_input => { match (want) { .invalid_input => { return true; }, _ => { return false; }, } },
+                _ => { return false; },
+            }
+        }
+
+        fn main(): i32 {
+            // 1. sync_dir on current directory succeeds.
+            match fs::sync_dir(".") {
+                ok() => {},
+                err(_) => { return 1; },
+            }
+
+            // 2. sync_dir on a created nested directory succeeds.
+            match fs::create_dir_all("nested/sub") {
+                ok() => {},
+                err(_) => { return 2; },
+            }
+            match fs::sync_dir("nested") {
+                ok() => {},
+                err(_) => { return 3; },
+            }
+
+            // 3. write_atomic_durable on a bare filename (PathView.parent() == Some("")).
+            match fs::write_atomic_durable("bare.txt", "bare-v1".bytes()) {
+                ok() => {},
+                err(_) => { return 4; },
+            }
+            match fs::read_to_string("bare.txt") {
+                ok(s) => { if (s != "bare-v1") { return 5; } },
+                err(_) => { return 6; },
+            }
+            // Replace existing bare file durably.
+            match fs::write_atomic_durable("bare.txt", "bare-v2-longer".bytes()) {
+                ok() => {},
+                err(_) => { return 7; },
+            }
+            match fs::read_to_string("bare.txt") {
+                ok(s) => { if (s != "bare-v2-longer") { return 8; } },
+                err(_) => { return 9; },
+            }
+
+            // 4. sync_dir on a regular file -> not_a_directory.
+            match fs::sync_dir("bare.txt") {
+                ok() => { return 10; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_a_directory)) { return 11; } },
+            }
+
+            // 5. sync_dir on missing path -> not_found.
+            match fs::sync_dir("missing_dir_xyz") {
+                ok() => { return 12; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_found)) { return 13; } },
+            }
+
+            // 6. sync_dir on NUL byte -> invalid_input.
+            match fs::sync_dir("nested\u{0}x") {
+                ok() => { return 14; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.invalid_input)) { return 15; } },
+            }
+
+            // 7. write_atomic_durable on nested path (new + replace).
+            match fs::write_atomic_durable("nested/sub/item.txt", "item-1".bytes()) {
+                ok() => {},
+                err(_) => { return 16; },
+            }
+            match fs::write_atomic_durable("nested/sub/item.txt", "item-2".bytes()) {
+                ok() => {},
+                err(_) => { return 17; },
+            }
+            match fs::read_to_string("nested/sub/item.txt") {
+                ok(s) => { if (s != "item-2") { return 18; } },
+                err(_) => { return 19; },
+            }
+
+            // 8. write_atomic_durable on directory fails and cleans temp file (checked by harness).
+            match fs::write_atomic_durable("nested", "x".bytes()) {
+                ok() => { return 20; },
+                err(_) => {},
+            }
+
+            // 9. write_atomic_durable on no-filename path -> invalid_input.
+            match fs::write_atomic_durable("..", "x".bytes()) {
+                ok() => { return 21; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.invalid_input)) { return 22; } },
+            }
+
+            // 10. write_atomic_durable on long path (> 300 bytes) + sync_dir on long parent.
+            let cwd = match env::current_dir() {
+                ok(c) => move c,
+                err(_) => { return 23; },
+            };
+            var long_dir = Path.from_os(move cwd);
+            let letters: u8[2] = [b'a', b'b'];
+            for (var k: usize = 0; k < 2; k += 1) {
+                var seg = ArrayList<u8>.new();
+                for (var i: usize = 0; i < 120; i += 1) {
+                    seg.push(letters[k]);
+                }
+                long_dir.push(PathView.from_bytes(seg.as_slice()));
+            }
+            var fname = ArrayList<u8>.new();
+            for (var i: usize = 0; i < 120; i += 1) {
+                fname.push(b'n');
+            }
+            let long_file = long_dir.view().join(PathView.from_bytes(fname.as_slice()));
+            if (long_file.len() <= 300) { return 24; }
+            match fs::write_atomic_durable(&long_file, "long-v1".bytes()) {
+                ok() => {},
+                err(_) => { return 25; },
+            }
+            match fs::write_atomic_durable(&long_file, "long-v2".bytes()) {
+                ok() => {},
+                err(_) => { return 26; },
+            }
+            match fs::read_to_string(&long_file) {
+                ok(s) => { if (s != "long-v2") { return 27; } },
+                err(_) => { return 28; },
+            }
+            match fs::sync_dir(&long_dir) {
+                ok() => {},
+                err(_) => { return 29; },
+            }
+            match fs::remove_file(&long_file) {
+                ok() => {},
+                err(_) => { return 30; },
+            }
+            return 0;
+        }
+    """
+
+    def test_std_fs_durability(self):
+        source = self.fixture(textwrap.dedent(self.FS_DURABILITY_PROGRAM).lstrip())
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"fs-durability-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args, timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = (source.parent / f"fs-durability-{mode}-home").resolve()
+                long_root = str(home)
+                if os.name == "nt":
+                    long_root = "\\\\?\\" + long_root
+                shutil.rmtree(long_root, ignore_errors=True)
+                home.mkdir(parents=True)
+                os.makedirs(os.path.join(long_root, "a" * 120, "b" * 120))
+                run = subprocess.run([str(executable)], capture_output=True, cwd=home,
+                                     timeout=30 * SCALE)
+                self.assertEqual(run.returncode, 0, f"mode={mode} rc={run.returncode} out={run.stdout} err={run.stderr}")
+                self.assertEqual(sorted(os.listdir(home)), ["a" * 120, "bare.txt", "nested"])
+                self.assertEqual((home / "bare.txt").read_bytes(), b"bare-v2-longer")
+                self.assertEqual(sorted(os.listdir(home / "nested")), ["sub"])
+                self.assertEqual(sorted(os.listdir(home / "nested" / "sub")), ["item.txt"])
+                self.assertEqual((home / "nested" / "sub" / "item.txt").read_bytes(), b"item-2")
+                self.assertEqual(os.listdir(os.path.join(long_root, "a" * 120, "b" * 120)), [])
+                shutil.rmtree(long_root, ignore_errors=True)
+        for target in ("linux-x64", "linux-arm64", "macos-arm64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     BOUNDARY_PROGRAM = r"""
         module main;
         import std::io;

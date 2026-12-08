@@ -122,7 +122,8 @@ current drive or directory).
 `File.open_with(path, &options)` takes an `OpenOptions` (`read`, `write`, `append`, `truncate`, `create`,
 `create_new`). A `File` is an `io::Read` and `io::Write`; the handle closes when the `File` is dropped.
 Whole-file helpers: `fs::read_file(path, allocator)` reads to end of file into an `ArrayList<u8>`,
-`fs::write_file(path, bytes)`, `fs::write_atomic(path, bytes)` and `fs::remove_file(path)`.
+`fs::write_file(path, bytes)`, `fs::write_atomic(path, bytes)`, `fs::write_atomic_durable(path, bytes)`,
+and `fs::remove_file(path)`.
 
 ```crux run expect-exit=0
 module io::files;
@@ -173,7 +174,10 @@ fn main(): i32 {
 existing file or symlink of that name is never followed), then renames it over the target, so a reader
 sees the old or the new content, never a mix; on any failure the temporary file is removed and the old
 file stays. It does not flush to disk: after a power cut the new content may be missing, never half
-written. When a file is already there, the new one gets its permissions before any byte is written,
+written. When crash durability is required, use `fs::write_atomic_durable(path, bytes)`, which
+flushes the temporary file via `File.sync_all()`, renames it over the target (with write-through on
+Windows), and calls `fs::sync_dir` on the parent directory (on POSIX, `open(O_DIRECTORY)` +
+`fsync(2)`; on Windows, validates that the directory exists and is a directory). When a file is already there, the new one gets its permissions before any byte is written,
 through the open handle (best effort: a file system that refuses the change keeps the defaults):
 POSIX mode bits 0777 (a private 0600 file stays 0600, a script keeps +x;
 setuid / setgid / sticky are dropped), Windows hidden / system / archive / not-indexed attributes. Not

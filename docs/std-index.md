@@ -43,7 +43,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::hkdf` (3 items, `stdlib/std/crypto/hkdf.cx`)
 - `std::crypto::hmac` (11 items, `stdlib/std/crypto/hmac.cx`)
 - `std::crypto::kdf` (18 items, `stdlib/std/crypto/kdf.cx`)
-- `std::crypto::legacy` (14 items, `stdlib/std/crypto/legacy.cx`)
+- `std::crypto::legacy` (21 items, `stdlib/std/crypto/legacy.cx`)
 - `std::crypto::password` (6 items, `stdlib/std/crypto/password.cx`)
 - `std::crypto::rsa` (14 items, `stdlib/std/crypto/rsa.cx`)
 - `std::crypto::saslprep` (5 items, `stdlib/std/crypto/saslprep.cx`)
@@ -60,7 +60,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
 - `std::flags` (14 items, `stdlib/std/flags.cx`)
 - `std::fmt` (26 items, `stdlib/std/fmt.cx`)
-- `std::fs` (48 items, `stdlib/std/fs.cx`)
+- `std::fs` (50 items, `stdlib/std/fs.cx`)
 - `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
@@ -106,16 +106,19 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
-- `std::net` (35 items, `stdlib/std/net.cx`)
+- `std::net` (45 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
+- `std::net::async_tcp` (36 items, `stdlib/std/net/async_tcp.cx`)
+- `std::net::async_tls` (25 items, `stdlib/std/net/async_tls.cx`)
 - `std::net::quic` (19 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (18 items, `stdlib/std/net/quic/endpoint.cx`)
 - `std::net::quic::engine` (33 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
 - `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
-- `std::net::tls` (79 items, `stdlib/std/net/tls.cx`)
+- `std::net::tls` (80 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
+- `std::net::unix` (36 items, `stdlib/std/net/unix.cx`)
 - `std::net::url` (25 items, `stdlib/std/net/url.cx`)
 - `std::net::wait` (12 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (37 items, `stdlib/std/ops.cx`)
@@ -147,20 +150,45 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::sql` (67 items, `stdlib/std/sql.cx`)
-- `std::sql::conn` (132 items, `stdlib/std/sql/conn.cx`)
+- `std::sql` (92 items, `stdlib/std/sql.cx`)
+- `std::sql::async_sql` (130 items, `stdlib/std/sql/async_sql.cx`)
+- `std::sql::async_sql::mysql` (47 items, `stdlib/std/sql/async_sql/mysql.cx`)
+- `std::sql::async_sql::pg` (37 items, `stdlib/std/sql/async_sql/pg.cx`)
+- `std::sql::async_sql::tds` (48 items, `stdlib/std/sql/async_sql/tds.cx`)
+- `std::sql::conn` (164 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
 - `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
 - `std::sql::error` (18 items, `stdlib/std/sql/error.cx`)
+- `std::sql::mysql::auth` (10 items, `stdlib/std/sql/mysql/auth.cx`)
+- `std::sql::mysql::codec` (19 items, `stdlib/std/sql/mysql/codec.cx`)
+- `std::sql::mysql::compress` (9 items, `stdlib/std/sql/mysql/compress.cx`)
+- `std::sql::mysql::conn` (56 items, `stdlib/std/sql/mysql/conn.cx`)
+- `std::sql::mysql::packet` (24 items, `stdlib/std/sql/mysql/packet.cx`)
+- `std::sql::mysql::proto` (144 items, `stdlib/std/sql/mysql/proto.cx`)
 - `std::sql::odbc` (32 items, `stdlib/std/sql/odbc.cx`)
-- `std::sql::pool` (29 items, `stdlib/std/sql/pool.cx`)
+- `std::sql::pg::auth` (19 items, `stdlib/std/sql/pg/auth.cx`)
+- `std::sql::pg::codec` (154 items, `stdlib/std/sql/pg/codec.cx`)
+- `std::sql::pg::conn` (64 items, `stdlib/std/sql/pg/conn.cx`)
+- `std::sql::pg::proto` (60 items, `stdlib/std/sql/pg/proto.cx`)
+- `std::sql::pool` (34 items, `stdlib/std/sql/pool.cx`)
 - `std::sql::sqlite` (60 items, `stdlib/std/sql/sqlite.cx`)
 - `std::sql::table` (61 items, `stdlib/std/sql/table.cx`)
+- `std::sql::tds::browser` (8 items, `stdlib/std/sql/tds/browser.cx`)
+- `std::sql::tds::bulk` (5 items, `stdlib/std/sql/tds/bulk.cx`)
+- `std::sql::tds::codec` (38 items, `stdlib/std/sql/tds/codec.cx`)
+- `std::sql::tds::conn` (40 items, `stdlib/std/sql/tds/conn.cx`)
+- `std::sql::tds::login` (34 items, `stdlib/std/sql/tds/login.cx`)
+- `std::sql::tds::ntlm` (51 items, `stdlib/std/sql/tds/ntlm.cx`)
+- `std::sql::tds::packet` (43 items, `stdlib/std/sql/tds/packet.cx`)
+- `std::sql::tds::prelogin` (22 items, `stdlib/std/sql/tds/prelogin.cx`)
+- `std::sql::tds::rpc` (45 items, `stdlib/std/sql/tds/rpc.cx`)
+- `std::sql::tds::token` (97 items, `stdlib/std/sql/tds/token.cx`)
 - `std::sql::testing` (18 items, `stdlib/std/sql/testing.cx`)
 - `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
 - `std::sql::value` (121 items, `stdlib/std/sql/value.cx`)
 - `std::sql::wire::buf` (79 items, `stdlib/std/sql/wire/buf.cx`)
 - `std::sql::wire::cache` (11 items, `stdlib/std/sql/wire/cache.cx`)
+- `std::sql::wire::conn` (10 items, `stdlib/std/sql/wire/conn.cx`)
 - `std::sql::wire::secret` (11 items, `stdlib/std/sql/wire/secret.cx`)
 - `std::sql::wire::sqltext` (8 items, `stdlib/std/sql/wire/sqltext.cx`)
 - `std::sql::wire::url` (13 items, `stdlib/std/sql/wire/url.cx`)
@@ -189,10 +217,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::vendor::zlib` (25 items, `stdlib/std/sys/vendor/zlib.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
-- `std::task` (19 items, `stdlib/std/task.cx`)
-- `std::task::local` (13 items, `stdlib/std/task/local.cx`)
+- `std::task` (22 items, `stdlib/std/task.cx`)
+- `std::task::local` (14 items, `stdlib/std/task/local.cx`)
 - `std::task::poll` (15 items, `stdlib/std/task/poll.cx`)
-- `std::task::reactor` (7 items, `stdlib/std/task/reactor.cx`)
+- `std::task::reactor` (9 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (23 items, `stdlib/std/thread.cx`)
@@ -1266,6 +1294,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Sha1.reset` | fn | `pub fn Sha1.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
 | `Sha1.finish` | fn | `pub fn Sha1.finish(self: &mut Self): u8[20]` | Finalizes the digest, returns the 20-byte hash, and resets the hasher for reuse. |
 | `sha1` | fn | `pub fn sha1(bytes: Slice<u8>): u8[20]` | Computes the one-shot SHA-1 digest of `bytes`. |
+| `Md4` | struct | `pub struct Md4 impl Write` | Streaming clean-room RFC 1320 MD4 hasher. |
+| `Md4.Write.write` | fn | `pub fn Md4.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Feeds `bytes` into the MD4 state (`std::io::Write`). |
+| `Md4.new` | fn | `pub fn Md4.new(): Self` | Creates a fresh MD4 hasher initialized with the RFC 1320 §3.3 IV. |
+| `Md4.update` | fn | `pub fn Md4.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the MD4 hash state. |
+| `Md4.reset` | fn | `pub fn Md4.reset(self: &mut Self)` | Resets the hasher back to its RFC 1320 initial state and cleanses the block buffer. |
+| `Md4.finish` | fn | `pub fn Md4.finish(self: &mut Self): u8[16]` | Finalizes the MD4 digest, returns the 16-byte hash, and resets/cleanses the hasher for reuse. |
+| `md4` | fn | `pub fn md4(bytes: Slice<u8>): u8[16]` | Computes the one-shot clean-room RFC 1320 MD4 digest of `bytes`. |
 
 ## `std::crypto::password`
 
@@ -1623,7 +1658,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `rename` | fn | `pub fn rename<ref P: PathLike, ref Q: PathLike>(from: P, to: Q) fails io::Error` | Renames `from` to `to`, replacing an existing file at `to` when possible. |
 | `copy` | fn | `pub fn copy<ref P: PathLike, ref Q: PathLike>(from: P, to: Q): u64 fails io::Error` | Copies the contents of `from` to `to` (creating or truncating `to`), returning the number of bytes copied. |
 | `remove_file` | fn | `pub fn remove_file<ref P: PathLike>(path: P) fails io::Error` | Deletes the file at `path`. |
+| `sync_dir` | fn | `pub fn sync_dir<ref P: PathLike>(path: P) fails io::Error` | Flushes modified directory entries for `path` to the underlying storage device. |
 | `write_atomic` | fn | `pub fn write_atomic<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` with `bytes` so readers see the old or the new content, never a mix: writes a new file beside it (`.<name>.<random>.tmp`, created exclusively: CREATE_NEW / O_EXCL, so an... |
+| `write_atomic_durable` | fn | `pub fn write_atomic_durable<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error` | Replaces the file at `path` atomically and flushes the data and parent directory for crash durability: flushes the temporary file via `File.sync_all`, renames it over `path` (`MOVEFILE_WRITE_THROUG... |
 | `FileKind` | enum | `pub enum FileKind` | What a path or directory entry names. |
 | `Metadata` | struct | `pub struct Metadata` | What `metadata` / `symlink_metadata` found. |
 | `Metadata.modified` | fn | `pub fn Metadata.modified(self: &Self): SystemTime` | Last modification timestamp as a canonical `std::time::SystemTime`. |
@@ -3641,6 +3678,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Ipv4Addr` | re-export | `pub import std::net::addr::Ipv4Addr` |  |
 | `Ipv6Addr` | re-export | `pub import std::net::addr::Ipv6Addr` |  |
 | `SocketAddr` | re-export | `pub import std::net::addr::SocketAddr` |  |
+| `AsyncIoResult` | re-export | `pub import std::net::async_tcp::AsyncIoResult` |  |
+| `AsyncRead` | re-export | `pub import std::net::async_tcp::AsyncRead` |  |
+| `AsyncTcpListener` | re-export | `pub import std::net::async_tcp::AsyncTcpListener` |  |
+| `AsyncTcpStream` | re-export | `pub import std::net::async_tcp::AsyncTcpStream` |  |
+| `AsyncWrite` | re-export | `pub import std::net::async_tcp::AsyncWrite` |  |
+| `AsyncTlsStream` | re-export | `pub import std::net::async_tls::AsyncTlsStream` |  |
 | `Shutdown` | re-export | `pub import std::net::tcp::Shutdown` |  |
 | `TcpListener` | re-export | `pub import std::net::tcp::TcpListener` |  |
 | `TcpListenerReadable` | re-export | `pub import std::net::tcp::TcpListenerReadable` |  |
@@ -3664,6 +3707,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RecvPacket` | re-export | `pub import std::net::udp::RecvPacket` |  |
 | `UdpOptions` | re-export | `pub import std::net::udp::UdpOptions` |  |
 | `UdpSocket` | re-export | `pub import std::net::udp::UdpSocket` |  |
+| `UnixAddr` | re-export | `pub import std::net::unix::UnixAddr` |  |
+| `UnixListener` | re-export | `pub import std::net::unix::UnixListener` |  |
+| `UnixOptions` | re-export | `pub import std::net::unix::UnixOptions` |  |
+| `UnixStream` | re-export | `pub import std::net::unix::UnixStream` |  |
 | `QueryPair` | re-export | `pub import std::net::url::QueryPair` |  |
 | `Url` | re-export | `pub import std::net::url::Url` |  |
 | `UrlError` | re-export | `pub import std::net::url::UrlError` |  |
@@ -3735,6 +3782,77 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SocketAddr.format_to` | fn | `pub fn SocketAddr.format_to(self: &Self, out: &mut String)` | Appends the formatted socket address to `out`. |
 | `SocketAddr.write_to` | fn | `pub fn SocketAddr.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError` | Writes the formatted socket address to `out`. |
 | `SocketAddr.to_string` | fn | `pub fn SocketAddr.to_string(self: &Self): String` | Returns an owned formatted `String`. |
+
+## `std::net::async_tcp`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AsyncIoResult` | enum | `pub enum AsyncIoResult<T>` | Outcome of one non-blocking async I/O poll (`ok` with value or `err` with `io::Error`). |
+| `AsyncRead` | interface | `pub interface AsyncRead` | An asynchronous byte source driven by `task::Context` / `task::Poll`. |
+| `AsyncWrite` | interface | `pub interface AsyncWrite` | An asynchronous byte sink driven by `task::Context` / `task::Poll`. |
+| `AsyncReadOp` | ref struct | `pub ref struct AsyncReadOp<R: AsyncRead> impl task::Operation` | Generic `Operation` leaf driving `AsyncRead.poll_read`. |
+| `AsyncReadOp.poll` | fn | `pub fn AsyncReadOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<usize>>` | Polls the underlying `AsyncRead` once. |
+| `AsyncWriteOp` | ref struct | `pub ref struct AsyncWriteOp<W: AsyncWrite> impl task::Operation` | Generic `Operation` leaf driving `AsyncWrite.poll_write`. |
+| `AsyncWriteOp.poll` | fn | `pub fn AsyncWriteOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<usize>>` | Polls the underlying `AsyncWrite` once. |
+| `AsyncFlushOp` | ref struct | `pub ref struct AsyncFlushOp<W: AsyncWrite> impl task::Operation` | Generic `Operation` leaf driving `AsyncWrite.poll_flush`. |
+| `AsyncFlushOp.poll` | fn | `pub fn AsyncFlushOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls `AsyncWrite.poll_flush` once. |
+| `AsyncShutdownOp` | ref struct | `pub ref struct AsyncShutdownOp<W: AsyncWrite> impl task::Operation` | Generic `Operation` leaf driving `AsyncWrite.poll_shutdown`. |
+| `AsyncShutdownOp.poll` | fn | `pub fn AsyncShutdownOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls `AsyncWrite.poll_shutdown` once. |
+| `AsyncTcpStream` | struct | `pub struct AsyncTcpStream impl AsyncRead, AsyncWrite, unsafe Transfer` | An asynchronous TCP stream backed by a non-blocking `tcp::TcpStream` and `OsReactor` socket readiness (`SOCKET_READABLE` / `SOCKET_WRITABLE`). |
+| `AsyncTcpStream.from_std` | fn | `pub fn AsyncTcpStream.from_std(stream: tcp::TcpStream): Self fails io::Error` | Wraps an existing `tcp::TcpStream` and switches it to non-blocking mode. |
+| `AsyncTcpStream.raw_socket` | fn | `pub fn AsyncTcpStream.raw_socket(self: &Self): usize` | The underlying OS socket (`SOCKET` on Windows, fd on POSIX). |
+| `AsyncTcpStream.local_addr` | fn | `pub fn AsyncTcpStream.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local socket address bound to this connection. |
+| `AsyncTcpStream.peer_addr` | fn | `pub fn AsyncTcpStream.peer_addr(self: &Self): SocketAddr fails io::Error` | Returns the remote peer's `SocketAddr`. |
+| `AsyncTcpStream.set_nodelay` | fn | `pub fn AsyncTcpStream.set_nodelay(self: &Self, nodelay: bool) fails io::Error` | Enables or disables `TCP_NODELAY` (disabling Nagle coalescing). |
+| `AsyncTcpStream.get_ref` | fn | `pub fn AsyncTcpStream.get_ref(self: &Self): &tcp::TcpStream from self` | Returns a shared reference to the underlying `tcp::TcpStream`. |
+| `AsyncTcpStream.get_mut` | fn | `pub fn AsyncTcpStream.get_mut(self: &mut Self): &mut tcp::TcpStream from self` | Returns a mutable reference to the underlying `tcp::TcpStream`. |
+| `AsyncTcpStream.AsyncRead.poll_read` | fn | `pub fn AsyncTcpStream.AsyncRead.poll_read(self: &mut Self, cx: &mut task::Context, buf: SliceMut<u8> ): task::Poll<AsyncIoResult<usize>>` | Attempts a non-blocking read, registering `SOCKET_READABLE` with `cx` on `would_block`. |
+| `AsyncTcpStream.AsyncRead.clear_read_watch` | fn | `pub fn AsyncTcpStream.AsyncRead.clear_read_watch(self: &mut Self)` | Drops any pending read reactor registration on this stream. |
+| `AsyncTcpStream.AsyncWrite.poll_write` | fn | `pub fn AsyncTcpStream.AsyncWrite.poll_write(self: &mut Self, cx: &mut task::Context, bytes: Slice<u8> ): task::Poll<AsyncIoResult<usize>>` | Attempts a non-blocking write, registering `SOCKET_WRITABLE` with `cx` on `would_block`. |
+| `AsyncTcpStream.AsyncWrite.poll_flush` | fn | `pub fn AsyncTcpStream.AsyncWrite.poll_flush(self: &mut Self, _cx: &mut task::Context): task::Poll<io::Error?>` | Flushes kernel TCP socket (immediate no-op). |
+| `AsyncTcpStream.AsyncWrite.poll_shutdown` | fn | `pub fn AsyncTcpStream.AsyncWrite.poll_shutdown(self: &mut Self, _cx: &mut task::Context): task::Poll<io::Error?>` | Shuts down the write half of the TCP stream. |
+| `AsyncTcpStream.AsyncWrite.clear_write_watch` | fn | `pub fn AsyncTcpStream.AsyncWrite.clear_write_watch(self: &mut Self)` | Drops any pending write reactor registration on this stream. |
+| `TcpConnectOp` | struct | `pub struct TcpConnectOp impl task::Operation` | Operation leaf for a non-blocking TCP connect to `addr`, with optional `deadline`. |
+| `TcpConnectOp.new` | fn | `pub fn TcpConnectOp.new(addr: SocketAddr, deadline: Instant?): Self` | Creates a `TcpConnectOp` connecting to `addr`, optionally bounded by `deadline`. |
+| `TcpConnectOp.poll` | fn | `pub fn TcpConnectOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<AsyncTcpStream>>` | Polls non-blocking connect completion, registering `SOCKET_WRITABLE` and any deadline timer. |
+| `AsyncTcpListener` | struct | `pub struct AsyncTcpListener impl unsafe Transfer` | An asynchronous TCP listening socket accepting `AsyncTcpStream` connections via `OsReactor`. |
+| `AsyncTcpListener.bind` | fn | `pub fn AsyncTcpListener.bind(addr: SocketAddr): Self fails io::Error` | Binds a non-blocking async TCP listener to `addr` with `tcp::TcpOptions.default()`. |
+| `AsyncTcpListener.bind_with` | fn | `pub fn AsyncTcpListener.bind_with(addr: SocketAddr, options: tcp::TcpOptions): Self fails io::Error` | Binds a non-blocking async TCP listener to `addr` configured with `options`. |
+| `AsyncTcpListener.from_std` | fn | `pub fn AsyncTcpListener.from_std(listener: tcp::TcpListener): Self fails io::Error` | Wraps an existing `tcp::TcpListener` and switches it to non-blocking mode. |
+| `AsyncTcpListener.raw_socket` | fn | `pub fn AsyncTcpListener.raw_socket(self: &Self): usize` | The underlying OS socket (`SOCKET` on Windows, fd on POSIX). |
+| `AsyncTcpListener.local_addr` | fn | `pub fn AsyncTcpListener.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local bound `SocketAddr` of this listener. |
+| `AsyncTcpListener.get_ref` | fn | `pub fn AsyncTcpListener.get_ref(self: &Self): &tcp::TcpListener from self` | Returns a shared reference to the underlying `tcp::TcpListener`. |
+| `AsyncTcpListener.poll_accept` | fn | `pub fn AsyncTcpListener.poll_accept(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<(AsyncTcpStream, SocketAddr)>>` | Attempts a non-blocking accept, registering `SOCKET_READABLE` with `cx` on `would_block`. |
+
+## `std::net::async_tls`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AsyncTlsStream` | struct | `pub struct AsyncTlsStream<S: AsyncRead + AsyncWrite> impl AsyncRead, AsyncWrite` | Asynchronous TLS stream wrapping an underlying async byte stream `S: AsyncRead + AsyncWrite` and a sans-IO `tls::TlsSession`. |
+| `AsyncTlsStream.unstarted` | fn | `pub fn AsyncTlsStream.unstarted(stream: S, session: tls::TlsSession): Self` | Wraps `stream` and `session` without running the handshake yet (call `handshake()` to drive it). |
+| `AsyncTlsResult` | enum | `pub enum AsyncTlsResult<T>` | Outcome of an owning async TLS connect / accept operation. |
+| `TlsHandshakeOp` | ref struct | `pub ref struct TlsHandshakeOp<S: AsyncRead + AsyncWrite> impl task::Operation` | Operation leaf driving `AsyncTlsStream.handshake` to completion without busy-spinning. |
+| `TlsHandshakeOp.poll` | fn | `pub fn TlsHandshakeOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<tls::TlsError?>` | Polls the TLS handshake, flushing alerts/records on `WANT_WRITE` and reading on `WANT_READ`. |
+| `TlsConnectOp` | struct | `pub struct TlsConnectOp<S: AsyncRead + AsyncWrite> impl task::Operation` | Owning operation leaf driving a TLS handshake and returning the ready `AsyncTlsStream<S>`. |
+| `TlsConnectOp.new` | fn | `pub fn TlsConnectOp.new(stream: AsyncTlsStream<S>): Self` | Creates an owning `TlsConnectOp<S>` over an unstarted `AsyncTlsStream<S>`. |
+| `TlsConnectOp.poll` | fn | `pub fn TlsConnectOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncTlsResult<AsyncTlsStream<S>>>` | Polls the TLS handshake until ready or failed, moving the connected stream out on success. |
+| `TlsShutdownOp` | ref struct | `pub ref struct TlsShutdownOp<S: AsyncRead + AsyncWrite> impl task::Operation` | Operation leaf sending and flushing TLS `close_notify`. |
+| `TlsShutdownOp.poll` | fn | `pub fn TlsShutdownOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<tls::TlsError?>` | Polls TLS `close_notify` generation and flushes outgoing alert bytes. |
+| `AsyncTlsStream.AsyncRead.poll_read` | fn | `pub fn AsyncTlsStream.AsyncRead.poll_read(self: &mut Self, cx: &mut task::Context, buf: SliceMut<u8> ): task::Poll<AsyncIoResult<usize>>` | Polls decrypted plaintext into `buf` (`0` on peer `close_notify`, `unexpected_eof` on raw EOF). |
+| `AsyncTlsStream.AsyncRead.clear_read_watch` | fn | `pub fn AsyncTlsStream.AsyncRead.clear_read_watch(self: &mut Self)` | Clears any underlying reactor registrations left pending by a cancelled read. |
+| `AsyncTlsStream.AsyncWrite.poll_write` | fn | `pub fn AsyncTlsStream.AsyncWrite.poll_write(self: &mut Self, cx: &mut task::Context, bytes: Slice<u8> ): task::Poll<AsyncIoResult<usize>>` | Encrypts a prefix of `bytes` and flushes queued ciphertext to the underlying stream. |
+| `AsyncTlsStream.AsyncWrite.poll_flush` | fn | `pub fn AsyncTlsStream.AsyncWrite.poll_flush(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Flushes any queued encrypted TLS records and the underlying stream. |
+| `AsyncTlsStream.AsyncWrite.poll_shutdown` | fn | `pub fn AsyncTlsStream.AsyncWrite.poll_shutdown(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Sends TLS `close_notify` and flushes it to the underlying stream. |
+| `AsyncTlsStream.AsyncWrite.clear_write_watch` | fn | `pub fn AsyncTlsStream.AsyncWrite.clear_write_watch(self: &mut Self)` | Clears any underlying reactor registrations left pending by a cancelled write/flush/shutdown. |
+| `AsyncTlsStream.session` | fn | `pub fn AsyncTlsStream.session(self: &Self): &tls::TlsSession from self` | Returns the sans-IO `tls::TlsSession` under this stream. |
+| `AsyncTlsStream.peer_cert_der` | fn | `pub fn AsyncTlsStream.peer_cert_der(self: &Self): Slice<u8>? from self` | Returns the DER of the peer's leaf X.509 certificate, if available. |
+| `AsyncTlsStream.peer_cert_sha256` | fn | `pub fn AsyncTlsStream.peer_cert_sha256(self: &Self): u8[32]?` | Returns the SHA-256 hash of the peer's leaf X.509 certificate, if available. |
+| `AsyncTlsStream.tls_server_end_point` | fn | `pub fn AsyncTlsStream.tls_server_end_point(self: &Self): ArrayList<u8> fails tls::TlsError` | RFC 5929 `tls-server-end-point` channel binding of the peer certificate. |
+| `AsyncTlsStream.alpn_protocol` | fn | `pub fn AsyncTlsStream.alpn_protocol(self: &Self): String?` | Returns the negotiated ALPN protocol name, or `null` when none was negotiated. |
+| `AsyncTlsStream.protocol_version` | fn | `pub fn AsyncTlsStream.protocol_version(self: &Self): StringView` | Returns the negotiated TLS protocol version string (for example `"TLSv1.3"`). |
+| `AsyncTlsStream.has_buffered_input` | fn | `pub fn AsyncTlsStream.has_buffered_input(self: &Self): bool` | Returns whether input is already buffered inside the TLS layer. |
+| `AsyncTlsStream.get_ref` | fn | `pub fn AsyncTlsStream.get_ref(self: &Self): &S from self` | Returns a shared reference to the underlying stream `S`. |
+| `AsyncTlsStream.get_mut` | fn | `pub fn AsyncTlsStream.get_mut(self: &mut Self): &mut S from self` | Returns a mutable reference to the underlying stream `S`. |
 
 ## `std::net::quic`
 
@@ -3954,6 +4072,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServerConfig.with_max_version` | fn | `pub fn ServerConfig.with_max_version(self: Self, version: ProtocolVersion): Self` | Sets the maximum allowed TLS protocol version. |
 | `ClientConfig` | struct | `pub struct ClientConfig` | TLS client configuration builder. |
 | `ClientConfig.new` | fn | `pub fn ClientConfig.new(trust: Trust): Self` | Creates a `ClientConfig` using the specified `trust` policy and TLS 1.2..=1.3. |
+| `ClientConfig.with_identity` | fn | `pub fn ClientConfig.with_identity(self: Self, identity: Identity): Self` | Configures a client certificate and private key for mutual TLS (mTLS). |
 | `ClientConfig.system` | fn | `pub fn ClientConfig.system(): Self` | Creates a `ClientConfig` verifying against the OS trust store. |
 | `ClientConfig.with_alpn` | fn | `pub fn ClientConfig.with_alpn(self: Self, alpn: Slice<StringView>): Self fails TlsError` | Configures ALPN protocols offered to the server in preference order. |
 | `ClientConfig.with_min_version` | fn | `pub fn ClientConfig.with_min_version(self: Self, version: ProtocolVersion): Self` | Sets the minimum allowed TLS protocol version. |
@@ -4032,6 +4151,47 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UdpSocket.readable` | fn | `pub fn UdpSocket.readable(self: &Self): Readable from self` | Returns a `Readable` operation borrowing `self` for use with `OsReactor.block_on` / `async`. |
 | `UdpSocket.wait_readable` | fn | `pub fn UdpSocket.wait_readable(self: &Self, timeout: Duration): bool fails io::Error` | Blocks up to `timeout` until a datagram or socket error is ready to read. |
 | `Readable.poll` | fn | `pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending. |
+
+## `std::net::unix`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_SUN_PATH_LEN:` | const | `pub const MAX_SUN_PATH_LEN: usize = 107` | Maximum filesystem path length in bytes for `sockaddr_un.sun_path` on Linux/Windows (`107`). |
+| `UnixAddr` | struct | `pub struct UnixAddr impl fmt::Describe, Eq` | Filesystem address for a Unix domain socket (`sun_path` bounded by `MAX_SUN_PATH_LEN`). |
+| `UnixAddr.from_path` | fn | `pub fn UnixAddr.from_path(path: StringView): Self fails io::Error` | Parses and validates a filesystem Unix domain socket path. |
+| `UnixAddr.new` | fn | `pub fn UnixAddr.new(path: StringView): Self fails io::Error` | Alias for `UnixAddr.from_path`. |
+| `UnixAddr.path` | fn | `pub fn UnixAddr.path(self: &Self): StringView from self` | Returns the socket filesystem path (empty for unnamed client peers). |
+| `UnixAddr.clone` | fn | `pub fn UnixAddr.clone(self: &Self): Self` | Clones this `UnixAddr`. |
+| `UnixAddr.description` | fn | `pub fn UnixAddr.description(self: &Self): StringView from self` | Human-readable description of this address. |
+| `UnixAddr.Eq.eq` | fn | `pub fn UnixAddr.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `UnixAddr`. |
+| `UnixOptions` | struct | `pub struct UnixOptions` | Configuration options for binding a `UnixListener`. |
+| `UnixOptions.default` | fn | `pub fn UnixOptions.default(): Self` | Default Unix listener options (`backlog: 128`, `nonblocking: false`). |
+| `UnixListener` | struct | `pub struct UnixListener impl unsafe Transfer` | A listening Unix domain socket accepting incoming stream connections. |
+| `UnixListener` | struct | `pub struct UnixListener impl unsafe Transfer` | A listening Unix domain socket accepting incoming stream connections. |
+| `UnixListener.bind` | fn | `pub fn UnixListener.bind(path: StringView): Self fails io::Error` | Binds a Unix domain stream listener to filesystem `path` with `UnixOptions.default()`. |
+| `UnixListener.bind_addr` | fn | `pub fn UnixListener.bind_addr(addr: &UnixAddr): Self fails io::Error` | Binds a Unix domain stream listener to `addr` with `UnixOptions.default()`. |
+| `UnixListener.bind_with` | fn | `pub fn UnixListener.bind_with(addr: &UnixAddr, options: UnixOptions): Self fails io::Error` | Binds a Unix domain stream listener to `addr` configured with `options`. |
+| `UnixListener.accept` | fn | `pub fn UnixListener.accept(self: &Self): (UnixStream, UnixAddr) fails io::Error` | Accepts an incoming connection and returns `(stream, peer_addr)`. |
+| `UnixListener.local_addr` | fn | `pub fn UnixListener.local_addr(self: &Self): UnixAddr fails io::Error` | Returns the local bound `UnixAddr` of this listener. |
+| `UnixListener.set_nonblocking` | fn | `pub fn UnixListener.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this listener. |
+| `UnixListener.raw_socket` | fn | `pub fn UnixListener.raw_socket(self: &Self): usize` | Returns the underlying OS socket handle / fd. |
+| `UnixStream` | struct | `pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected Unix domain stream socket supporting blocking/non-blocking I/O, timeouts, and `std::io::{Read, Write, Flush}`. |
+| `UnixStream` | struct | `pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected Unix domain stream socket supporting blocking/non-blocking I/O, timeouts, and `std::io::{Read, Write, Flush}`. |
+| `UnixStream.connect` | fn | `pub fn UnixStream.connect(path: StringView): Self fails io::Error` | Connects to a Unix domain stream socket at `path`. |
+| `UnixStream.connect_addr` | fn | `pub fn UnixStream.connect_addr(addr: &UnixAddr): Self fails io::Error` | Connects to a Unix domain stream socket at `addr`. |
+| `UnixStream.connect_timeout` | fn | `pub fn UnixStream.connect_timeout(path: StringView, timeout: Duration): Self fails io::Error` | Connects to a Unix domain stream socket at `path` within `timeout`. |
+| `UnixStream.connect_addr_timeout` | fn | `pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self fails io::Error` | Connects to a Unix domain stream socket at `addr` within `timeout`. |
+| `UnixStream.raw_socket` | fn | `pub fn UnixStream.raw_socket(self: &Self): usize` | Returns the underlying OS socket handle / fd (valid while `self` lives). |
+| `UnixStream.local_addr` | fn | `pub fn UnixStream.local_addr(self: &Self): UnixAddr fails io::Error` | Returns the local bound `UnixAddr` of this stream. |
+| `UnixStream.peer_addr` | fn | `pub fn UnixStream.peer_addr(self: &Self): UnixAddr fails io::Error` | Returns the remote peer's `UnixAddr`. |
+| `UnixStream.set_read_timeout` | fn | `pub fn UnixStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking read timeout (`SO_RCVTIMEO`), or clears it when `null`. |
+| `UnixStream.set_write_timeout` | fn | `pub fn UnixStream.set_write_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking write timeout (`SO_SNDTIMEO`), or clears it when `null`. |
+| `UnixStream.set_nonblocking` | fn | `pub fn UnixStream.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this stream. |
+| `UnixStream.shutdown` | fn | `pub fn UnixStream.shutdown(self: &Self, how: Shutdown) fails io::Error` | Shuts down the read, write, or both halves of the connection. |
+| `UnixStream.read_ready` | fn | `pub fn UnixStream.read_ready(self: &Self): bool fails io::Error` | Returns whether a `read` would return immediately without blocking. |
+| `UnixStream.read` | fn | `pub fn UnixStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error` | Reads incoming bytes into `buf`; returns `0` at peer end-of-stream or for an empty buffer. |
+| `UnixStream.write` | fn | `pub fn UnixStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error` | Writes a prefix of `bytes` to the socket and returns how many bytes were accepted. |
+| `UnixStream.flush` | fn | `pub fn UnixStream.flush(self: &mut Self) fails io::Error` | Flushes buffered outgoing data (no-op for unbuffered kernel Unix sockets). |
 
 ## `std::net::url`
 
@@ -4762,9 +4922,34 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OdbcConn` | re-export | `pub import std::sql::odbc::OdbcConn` |  |
 | `dialect_from_dbms_name` | re-export | `pub import std::sql::odbc::dialect_from_dbms_name` |  |
 | `is_odbc_available` | re-export | `pub import std::sql::odbc::is_odbc_available` |  |
+| `ChannelBinding` | re-export | `pub import std::sql::pg::auth::ChannelBinding` |  |
+| `PgConfig` | re-export | `pub import std::sql::pg::conn::PgConfig` |  |
+| `PgConn` | re-export | `pub import std::sql::pg::conn::PgConn` |  |
+| `PgCopyIn` | re-export | `pub import std::sql::pg::conn::PgCopyIn` |  |
+| `PgCopyOut` | re-export | `pub import std::sql::pg::conn::PgCopyOut` |  |
+| `PgNotification` | re-export | `pub import std::sql::pg::conn::PgNotification` |  |
+| `SslMode` | re-export | `pub import std::sql::pg::conn::SslMode` |  |
+| `SslNegotiation` | re-export | `pub import std::sql::pg::conn::SslNegotiation` |  |
+| `MySqlConfig` | re-export | `pub import std::sql::mysql::conn::MySqlConfig` |  |
+| `MySqlConn` | re-export | `pub import std::sql::mysql::conn::MySqlConn` |  |
+| `MySqlSslMode` | re-export | `pub import std::sql::mysql::conn::MySqlSslMode` |  |
+| `TdsConn` | re-export | `pub import std::sql::tds::conn::TdsConn` |  |
+| `TdsConfig` | re-export | `pub import std::sql::tds::login::TdsConfig` |  |
+| `TdsEncrypt` | re-export | `pub import std::sql::tds::login::TdsEncrypt` |  |
+| `AsyncConnection` | re-export | `pub import std::sql::async_sql::AsyncConnection` |  |
+| `AsyncOp` | re-export | `pub import std::sql::async_sql::AsyncOp` |  |
+| `AsyncPooledConn` | re-export | `pub import std::sql::async_sql::AsyncPooledConn` |  |
+| `AsyncResultOp` | re-export | `pub import std::sql::async_sql::AsyncResultOp` |  |
+| `AsyncRowRef` | re-export | `pub import std::sql::async_sql::AsyncRowRef` |  |
+| `AsyncRows` | re-export | `pub import std::sql::async_sql::AsyncRows` |  |
+| `AsyncSavepoint` | re-export | `pub import std::sql::async_sql::AsyncSavepoint` |  |
+| `AsyncStatement` | re-export | `pub import std::sql::async_sql::AsyncStatement` |  |
+| `AsyncTx` | re-export | `pub import std::sql::async_sql::AsyncTx` |  |
+| `BatchResults` | re-export | `pub import std::sql::conn::BatchResults` |  |
 | `Connection` | re-export | `pub import std::sql::conn::Connection` |  |
 | `Rows` | re-export | `pub import std::sql::conn::Rows` |  |
 | `Savepoint` | re-export | `pub import std::sql::conn::Savepoint` |  |
+| `SqlBatch` | re-export | `pub import std::sql::conn::SqlBatch` |  |
 | `SqlExecutor` | re-export | `pub import std::sql::conn::SqlExecutor` |  |
 | `insert_returning_id` | re-export | `pub import std::sql::conn::insert_returning_id` |  |
 | `Statement` | re-export | `pub import std::sql::conn::Statement` |  |
@@ -4792,6 +4977,288 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `select` | re-export | `pub import std::sql::table::select` |  |
 | `update` | re-export | `pub import std::sql::table::update` |  |
 
+## `std::sql::async_sql`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AsyncOp` | struct | `pub struct AsyncOp<T: Transfer> impl task::Operation, unsafe Transfer` | Type-erased `Transfer` async operation handle returning value type `T` without borrowing `self` across `await`. |
+| `AsyncOp.poll` | fn | `pub fn AsyncOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<T>` |  |
+| `AsyncResultOp` | struct | `pub struct AsyncResultOp<T: Transfer> impl task::Operation, unsafe Transfer` | Type-erased `Transfer` async operation handle returning `Result<T, SqlError>`. |
+| `AsyncResultOp.poll` | fn | `pub fn AsyncResultOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<T, SqlError>>` |  |
+| `AsyncConnection` | struct | `pub struct AsyncConnection impl unsafe Transfer` | Asynchronous SQL database connection (`PostgreSQL` and `MySQL`). |
+| `AsyncConnection.connect` | fn | `pub fn AsyncConnection.connect(url: StringView): AsyncResultOp<AsyncConnection>` | Connects asynchronously using `url` (`postgres://` / `postgresql://` / `mysql://` / `sqlserver://`, or ADO SQL Server `Server=...;...`). |
+| `AsyncConnection.connect_pg` | fn | `pub fn AsyncConnection.connect_pg(cfg: &PgConfig): AsyncResultOp<AsyncConnection>` | Connects asynchronously to PostgreSQL using `cfg`. |
+| `AsyncConnection.connect_mysql` | fn | `pub fn AsyncConnection.connect_mysql(cfg: &MySqlConfig): AsyncResultOp<AsyncConnection>` | Connects asynchronously to MySQL using `cfg`. |
+| `AsyncConnection.connect_tds` | fn | `pub fn AsyncConnection.connect_tds(cfg: &TdsConfig): AsyncResultOp<AsyncConnection>` | Connects asynchronously to SQL Server using `cfg`. |
+| `AsyncConnection.dialect` | fn | `pub fn AsyncConnection.dialect(self: &Self): Dialect` | Returns the dialect of this connection. |
+| `AsyncConnection.last_insert_id` | fn | `pub fn AsyncConnection.last_insert_id(self: &Self): u64?` | Returns the last auto-generated insert ID (MySQL), if available. |
+| `AsyncConnection.is_broken` | fn | `pub fn AsyncConnection.is_broken(self: &Self): bool` | True when the connection has entered a broken/unusable state. |
+| `AsyncConnection.mark_broken` | fn | `pub fn AsyncConnection.mark_broken(self: &mut Self)` | Marks this connection as broken so it will not execute more queries or be pooled. |
+| `AsyncConnection.in_transaction` | fn | `pub fn AsyncConnection.in_transaction(self: &Self): bool` | True when the wire session currently has an open server transaction. |
+| `AsyncConnection.set_query_timeout` | fn | `pub fn AsyncConnection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets the per-query timeout (`null` disables timeout). |
+| `AsyncConnection.cancel_handle` | fn | `pub fn AsyncConnection.cancel_handle(self: &mut Self): SqlCancel` | Returns a thread-safe `SqlCancel` handle for cancelling active queries on this connection. |
+| `AsyncConnection.is_tls` | fn | `pub fn AsyncConnection.is_tls(self: &Self): bool` | Returns true when the underlying transport uses TLS. |
+| `AsyncConnection.stmt_cache_len` | fn | `pub fn AsyncConnection.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements currently retained by the driver's LRU cache. |
+| `AsyncConnection.is_clean_for_idle_sync` | fn | `pub fn AsyncConnection.is_clean_for_idle_sync(self: &Self): bool` | Fast synchronous check whether this connection can return directly to an idle pool slot. |
+| `AsyncConnection.exec` | fn | `pub fn AsyncConnection.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<u64>` | Executes `sql` with `params` asynchronously, returning affected row count. |
+| `AsyncConnection.exec_sv` | fn | `pub fn AsyncConnection.exec_sv(self: &mut Self, sql: StringView): AsyncResultOp<u64>` | Executes `sql` with no parameters asynchronously. |
+| `AsyncConnection.exec_args` | fn | `pub fn AsyncConnection.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<u64>` | Executes `sql` with typed variadic `&SqlEncode` arguments asynchronously. |
+| `AsyncConnection.query_rows` | fn | `pub fn AsyncConnection.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<Row>>` | Executes `sql` with `params` and materializes all result rows asynchronously. |
+| `AsyncConnection.query_rows_sv` | fn | `pub fn AsyncConnection.query_rows_sv(self: &mut Self, sql: StringView): AsyncResultOp<ArrayList<Row>>` | Executes `sql` with no parameters and materializes all result rows asynchronously. |
+| `AsyncConnection.scalar_sv` | fn | `pub fn AsyncConnection.scalar_sv<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView): AsyncResultOp<T>` | Executes `sql` with no parameters and decodes the single scalar cell of the single row. |
+| `AsyncConnection.query` | fn | `pub fn AsyncConnection.query<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` | Executes `sql` with `params` and decodes all rows as `T` asynchronously. |
+| `AsyncConnection.query_args` | fn | `pub fn AsyncConnection.query_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` | Executes `sql` with variadic `&SqlEncode` args and decodes all rows as `T` asynchronously. |
+| `AsyncConnection.query_one` | fn | `pub fn AsyncConnection.query_one<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` | Executes `sql` with `params` and decodes the single result row as `T` asynchronously. |
+| `AsyncConnection.query_one_args` | fn | `pub fn AsyncConnection.query_one_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Executes `sql` with variadic args and decodes the single result row as `T` asynchronously. |
+| `AsyncConnection.scalar` | fn | `pub fn AsyncConnection.scalar<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` | Executes `sql` with `params` and decodes the single scalar cell of the single row. |
+| `AsyncConnection.scalar_args` | fn | `pub fn AsyncConnection.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Executes `sql` with variadic args and decodes the single scalar cell of the single row. |
+| `AsyncConnection.scalar_opt` | fn | `pub fn AsyncConnection.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T?>` | Executes `sql` with `params`, returning `null` if zero rows or decoding the single scalar. |
+| `AsyncConnection.scalar_opt_args` | fn | `pub fn AsyncConnection.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` | Executes `sql` with variadic args, returning `null` if zero rows or decoding the single scalar. |
+| `AsyncConnection.prepare` | fn | `pub fn AsyncConnection.prepare(self: &mut Self, sql: StringView): AsyncResultOp<AsyncStatement>` | Prepares `sql` asynchronously and returns a reusable `AsyncStatement`. |
+| `AsyncConnection.cursor` | fn | `pub fn AsyncConnection.cursor(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` | Opens a streaming cursor (`AsyncRows`) asynchronously for `sql` with `params`. |
+| `AsyncConnection.cursor_sv` | fn | `pub fn AsyncConnection.cursor_sv(self: &mut Self, sql: StringView): AsyncResultOp<AsyncRows>` | Opens a streaming cursor (`AsyncRows`) asynchronously for `sql` with no parameters. |
+| `AsyncConnection.cursor_args` | fn | `pub fn AsyncConnection.cursor_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<AsyncRows>` | Opens a streaming cursor (`AsyncRows`) asynchronously for `sql` with variadic args. |
+| `AsyncConnection.begin` | fn | `pub fn AsyncConnection.begin(self: &mut Self): AsyncResultOp<AsyncTx>` | Begins an async transaction with default options. |
+| `AsyncConnection.begin_with` | fn | `pub fn AsyncConnection.begin_with(self: &mut Self, opts: &TxOptions): AsyncResultOp<AsyncTx>` | Begins an async transaction with `opts`. |
+| `AsyncStatement` | struct | `pub struct AsyncStatement impl unsafe Transfer` | Reusable prepared asynchronous SQL statement. |
+| `AsyncStatement.close` | fn | `pub fn AsyncStatement.close(self: &mut Self)` | Explicitly closes this prepared statement handle. |
+| `AsyncStatement.exec` | fn | `pub fn AsyncStatement.exec(self: &mut Self, params: Slice<SqlParam>): AsyncResultOp<u64>` | Executes this prepared statement with `params`. |
+| `AsyncStatement.exec_sv` | fn | `pub fn AsyncStatement.exec_sv(self: &mut Self): AsyncResultOp<u64>` | Executes this prepared statement with no parameters. |
+| `AsyncStatement.exec_args` | fn | `pub fn AsyncStatement.exec_args(self: &mut Self, params args: Slice<&SqlEncode>): AsyncResultOp<u64>` | Executes this prepared statement with variadic `&SqlEncode` arguments. |
+| `AsyncStatement.cursor` | fn | `pub fn AsyncStatement.cursor(self: &mut Self, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` | Opens a streaming cursor (`AsyncRows`) for this prepared statement with `params`. |
+| `AsyncStatement.cursor_args` | fn | `pub fn AsyncStatement.cursor_args(self: &mut Self, params args: Slice<&SqlEncode>): AsyncResultOp<AsyncRows>` | Opens a streaming cursor (`AsyncRows`) for this prepared statement with variadic args. |
+| `AsyncStatement.query_rows` | fn | `pub fn AsyncStatement.query_rows(self: &mut Self, params: Slice<SqlParam>): AsyncResultOp<ArrayList<Row>>` | Materializes all rows produced by executing this prepared statement with `params`. |
+| `AsyncStatement.query_rows_sv` | fn | `pub fn AsyncStatement.query_rows_sv(self: &mut Self): AsyncResultOp<ArrayList<Row>>` | Materializes all rows with no parameters. |
+| `AsyncStatement.query` | fn | `pub fn AsyncStatement.query<T: meta::Record + Transfer>(self: &mut Self, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` | Decodes all rows produced by executing this prepared statement with `params` as `T`. |
+| `AsyncStatement.query_args` | fn | `pub fn AsyncStatement.query_args<T: meta::Record + Transfer>(self: &mut Self, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` | Decodes all rows produced by executing this prepared statement with variadic args as `T`. |
+| `AsyncStatement.query_one` | fn | `pub fn AsyncStatement.query_one<T: meta::Record + Transfer>(self: &mut Self, params: Slice<SqlParam> ): AsyncResultOp<T>` | Decodes the single row produced by this prepared statement with `params` as `T`. |
+| `AsyncStatement.query_one_args` | fn | `pub fn AsyncStatement.query_one_args<T: meta::Record + Transfer>(self: &mut Self, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Decodes the single row produced by this prepared statement with variadic args as `T`. |
+| `AsyncStatement.scalar` | fn | `pub fn AsyncStatement.scalar<T: SqlDecode + Transfer>(self: &mut Self, params: Slice<SqlParam> ): AsyncResultOp<T>` | Decodes the single scalar produced by this prepared statement with `params`. |
+| `AsyncStatement.scalar_args` | fn | `pub fn AsyncStatement.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Decodes the single scalar produced by this prepared statement with variadic args. |
+| `AsyncStatement.scalar_opt` | fn | `pub fn AsyncStatement.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, params: Slice<SqlParam> ): AsyncResultOp<T?>` | Decodes an optional scalar produced by this prepared statement with `params`. |
+| `AsyncStatement.scalar_opt_args` | fn | `pub fn AsyncStatement.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` | Decodes an optional scalar produced by this prepared statement with variadic args. |
+| `AsyncRows` | struct | `pub struct AsyncRows impl unsafe Transfer` | Asynchronous streaming result set (`cursor` / `cursor_args`). |
+| `AsyncRows.header` | fn | `pub fn AsyncRows.header(self: &Self): &RowHeader from self` | Column metadata header for this result set. |
+| `AsyncRows.close` | fn | `pub fn AsyncRows.close(self: &mut Self): AsyncOp<bool>` | Explicitly closes and drains remaining unread rows asynchronously so the connection is immediately clean for follow-up commands or pool return. |
+| `AsyncRows.next` | fn | `pub fn AsyncRows.next(self: &mut Self): AsyncResultOp<Row?>` | Fetches the next row as an owned `Row`, or `null` at end of results. |
+| `AsyncRows.next_ref` | fn | `pub fn AsyncRows.next_ref(self: &mut Self): AsyncResultOp<AsyncRowRef?>` | Fetches the next row as an `AsyncRowRef` reading cells zero-copy from the driver buffer (valid until the next `next*()` or `close()` call). |
+| `AsyncRows.next_as` | fn | `pub fn AsyncRows.next_as<T: meta::Record + Transfer>(self: &mut Self): AsyncResultOp<T?>` | Fetches and decodes the next row directly into `T` without intermediate `Row` allocation. |
+| `AsyncRowRef` | struct | `pub struct AsyncRowRef impl unsafe Transfer` | Current-row handle yielded by `AsyncRows.next_ref`. |
+| `AsyncRowRef.len` | fn | `pub fn AsyncRowRef.len(self: &Self): usize` | Number of columns in the row. |
+| `AsyncRowRef.is_valid` | fn | `pub fn AsyncRowRef.is_valid(self: &Self): bool` | True when the cursor has not yet advanced, broken, or closed since this `AsyncRowRef` was yielded. |
+| `AsyncRowRef.col_name` | fn | `pub fn AsyncRowRef.col_name(self: &Self, index: usize): String fails SqlError` | Returns the column name at 0-based `index`. |
+| `AsyncRowRef.is_null` | fn | `pub fn AsyncRowRef.is_null(self: &Self, index: usize): bool fails SqlError` | True when column `index` is SQL `NULL`. |
+| `AsyncRowRef.get` | fn | `pub fn AsyncRowRef.get<T: SqlDecode + Transfer>(self: &Self, index: usize): T fails SqlError` | Decodes column `index` directly into `T` without intermediate `Row` allocation. |
+| `AsyncRowRef.to_row` | fn | `pub fn AsyncRowRef.to_row(self: &Self): Row fails SqlError` | Materializes all columns into an owned `Row`. |
+| `AsyncRowRef.decode` | fn | `pub fn AsyncRowRef.decode<T: meta::Record + Transfer>(self: &Self): T fails SqlError` | Decodes the full row directly into `T`. |
+| `AsyncTx` | struct | `pub struct AsyncTx impl unsafe Transfer` | Asynchronous database transaction. |
+| `AsyncTx.is_active` | fn | `pub fn AsyncTx.is_active(self: &Self): bool` | True when this transaction has not yet committed or rolled back. |
+| `AsyncTx.had_error` | fn | `pub fn AsyncTx.had_error(self: &Self): bool` | True when any operation in this transaction failed or `mark_failed()` was called. |
+| `AsyncTx.mark_failed` | fn | `pub fn AsyncTx.mark_failed(self: &mut Self)` | Marks this transaction as failed so `conn.transaction(...)` rolls it back on exit. |
+| `AsyncTx.commit` | fn | `pub fn AsyncTx.commit(self: &mut Self): AsyncResultOp<bool>` | Commits the transaction asynchronously. |
+| `AsyncTx.rollback` | fn | `pub fn AsyncTx.rollback(self: &mut Self): AsyncResultOp<bool>` | Rolls back the transaction asynchronously. |
+| `AsyncTx.close` | fn | `pub fn AsyncTx.close(self: &mut Self): AsyncOp<bool>` | Async close: rolls back cleanly if still active. |
+| `AsyncTx.exec` | fn | `pub fn AsyncTx.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<u64>` |  |
+| `AsyncTx.exec_sv` | fn | `pub fn AsyncTx.exec_sv(self: &mut Self, sql: StringView): AsyncResultOp<u64>` |  |
+| `AsyncTx.exec_args` | fn | `pub fn AsyncTx.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<u64>` |  |
+| `AsyncTx.query_rows` | fn | `pub fn AsyncTx.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<ArrayList<Row>>` |  |
+| `AsyncTx.query_rows_sv` | fn | `pub fn AsyncTx.query_rows_sv(self: &mut Self, sql: StringView): AsyncResultOp<ArrayList<Row>>` |  |
+| `AsyncTx.query` | fn | `pub fn AsyncTx.query<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` |  |
+| `AsyncTx.query_args` | fn | `pub fn AsyncTx.query_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` |  |
+| `AsyncTx.query_one` | fn | `pub fn AsyncTx.query_one<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
+| `AsyncTx.query_one_args` | fn | `pub fn AsyncTx.query_one_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
+| `AsyncTx.scalar` | fn | `pub fn AsyncTx.scalar<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
+| `AsyncTx.scalar_args` | fn | `pub fn AsyncTx.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
+| `AsyncTx.scalar_opt` | fn | `pub fn AsyncTx.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T?>` |  |
+| `AsyncTx.scalar_opt_args` | fn | `pub fn AsyncTx.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` |  |
+| `AsyncTx.cursor` | fn | `pub fn AsyncTx.cursor(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` |  |
+| `AsyncTx.cursor_args` | fn | `pub fn AsyncTx.cursor_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<AsyncRows>` |  |
+| `AsyncTx.prepare` | fn | `pub fn AsyncTx.prepare(self: &mut Self, sql: StringView): AsyncResultOp<AsyncStatement>` |  |
+| `AsyncTx.savepoint` | fn | `pub fn AsyncTx.savepoint(self: &mut Self, name: StringView): AsyncResultOp<AsyncSavepoint>` | Creates an asynchronous savepoint inside this transaction. |
+| `AsyncSavepoint` | struct | `pub struct AsyncSavepoint impl unsafe Transfer` | Asynchronous transaction savepoint. |
+| `AsyncSavepoint.is_active` | fn | `pub fn AsyncSavepoint.is_active(self: &Self): bool` |  |
+| `AsyncSavepoint.release` | fn | `pub fn AsyncSavepoint.release(self: &mut Self): AsyncResultOp<bool>` | Releases the savepoint (`RELEASE SAVEPOINT name`). |
+| `AsyncSavepoint.rollback` | fn | `pub fn AsyncSavepoint.rollback(self: &mut Self): AsyncResultOp<bool>` | Rolls back to the savepoint (`ROLLBACK TO SAVEPOINT name`) and releases it. |
+| `AsyncPooledConn` | struct | `pub struct AsyncPooledConn impl unsafe Transfer` | Checked-out asynchronous connection leased from a `Pool`. |
+| `AsyncPooledConn.discard_conn` | fn | `pub fn AsyncPooledConn.discard_conn(self: &mut Self)` | Marks this lease to be closed/discarded rather than returned to the idle pool. |
+| `AsyncPooledConn.release` | fn | `pub fn AsyncPooledConn.release(self: &mut Self): AsyncOp<bool>` | Explicitly resets and returns the connection asynchronously to the pool (draining any abandoned cursor or open transaction cleanly before returning it idle). |
+| `AsyncPooledConn.conn` | fn | `pub fn AsyncPooledConn.conn(self: &mut Self): &mut AsyncConnection from self` | Mutable borrow of the underlying `AsyncConnection`. |
+| `AsyncPooledConn.dialect` | fn | `pub fn AsyncPooledConn.dialect(self: &mut Self): Dialect` |  |
+| `AsyncPooledConn.last_insert_id` | fn | `pub fn AsyncPooledConn.last_insert_id(self: &mut Self): u64?` |  |
+| `AsyncPooledConn.is_broken` | fn | `pub fn AsyncPooledConn.is_broken(self: &mut Self): bool` |  |
+| `AsyncPooledConn.is_tls` | fn | `pub fn AsyncPooledConn.is_tls(self: &mut Self): bool` |  |
+| `AsyncPooledConn.stmt_cache_len` | fn | `pub fn AsyncPooledConn.stmt_cache_len(self: &mut Self): usize` |  |
+| `AsyncPooledConn.mark_broken` | fn | `pub fn AsyncPooledConn.mark_broken(self: &mut Self)` |  |
+| `AsyncPooledConn.set_query_timeout` | fn | `pub fn AsyncPooledConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
+| `AsyncPooledConn.cancel_handle` | fn | `pub fn AsyncPooledConn.cancel_handle(self: &mut Self): SqlCancel` |  |
+| `AsyncPooledConn.exec` | fn | `pub fn AsyncPooledConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<u64>` |  |
+| `AsyncPooledConn.exec_sv` | fn | `pub fn AsyncPooledConn.exec_sv(self: &mut Self, sql: StringView): AsyncResultOp<u64>` |  |
+| `AsyncPooledConn.exec_args` | fn | `pub fn AsyncPooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<u64>` |  |
+| `AsyncPooledConn.query_rows` | fn | `pub fn AsyncPooledConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<Row>>` |  |
+| `AsyncPooledConn.query_rows_sv` | fn | `pub fn AsyncPooledConn.query_rows_sv(self: &mut Self, sql: StringView): AsyncResultOp<ArrayList<Row>>` |  |
+| `AsyncPooledConn.scalar_sv` | fn | `pub fn AsyncPooledConn.scalar_sv<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView): AsyncResultOp<T>` |  |
+| `AsyncPooledConn.query` | fn | `pub fn AsyncPooledConn.query<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` |  |
+| `AsyncPooledConn.query_args` | fn | `pub fn AsyncPooledConn.query_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` |  |
+| `AsyncPooledConn.query_one` | fn | `pub fn AsyncPooledConn.query_one<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
+| `AsyncPooledConn.query_one_args` | fn | `pub fn AsyncPooledConn.query_one_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
+| `AsyncPooledConn.scalar` | fn | `pub fn AsyncPooledConn.scalar<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
+| `AsyncPooledConn.scalar_args` | fn | `pub fn AsyncPooledConn.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
+| `AsyncPooledConn.scalar_opt` | fn | `pub fn AsyncPooledConn.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T?>` |  |
+| `AsyncPooledConn.scalar_opt_args` | fn | `pub fn AsyncPooledConn.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` |  |
+| `AsyncPooledConn.prepare` | fn | `pub fn AsyncPooledConn.prepare(self: &mut Self, sql: StringView): AsyncResultOp<AsyncStatement>` |  |
+| `AsyncPooledConn.cursor` | fn | `pub fn AsyncPooledConn.cursor(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` |  |
+| `AsyncPooledConn.cursor_sv` | fn | `pub fn AsyncPooledConn.cursor_sv(self: &mut Self, sql: StringView): AsyncResultOp<AsyncRows>` |  |
+| `AsyncPooledConn.cursor_args` | fn | `pub fn AsyncPooledConn.cursor_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<AsyncRows>` |  |
+| `AsyncPooledConn.begin` | fn | `pub fn AsyncPooledConn.begin(self: &mut Self): AsyncResultOp<AsyncTx>` |  |
+| `AsyncPooledConn.begin_with` | fn | `pub fn AsyncPooledConn.begin_with(self: &mut Self, opts: &TxOptions): AsyncResultOp<AsyncTx>` |  |
+
+## `std::sql::async_sql::mysql`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AsyncMySqlConn` | struct | `pub struct AsyncMySqlConn impl AsyncDriver, ColReader, unsafe Transfer` | Live asynchronous MySQL connection. |
+| `AsyncMySqlConn.connection_id` | fn | `pub fn AsyncMySqlConn.connection_id(self: &Self): u32` |  |
+| `AsyncMySqlConn.is_tls` | fn | `pub fn AsyncMySqlConn.is_tls(self: &Self): bool` |  |
+| `AsyncMySqlConn.stmt_cache_len` | fn | `pub fn AsyncMySqlConn.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements currently retained by LRU. |
+| `AsyncMySqlConn.ColReader.col_type` | fn | `pub fn AsyncMySqlConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
+| `AsyncMySqlConn.ColReader.col_int64` | fn | `pub fn AsyncMySqlConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
+| `AsyncMySqlConn.ColReader.col_double` | fn | `pub fn AsyncMySqlConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
+| `AsyncMySqlConn.ColReader.col_text` | fn | `pub fn AsyncMySqlConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
+| `AsyncMySqlConn.ColReader.col_blob` | fn | `pub fn AsyncMySqlConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
+| `AsyncMySqlConn.ColReader.col_typed_value` | fn | `pub fn AsyncMySqlConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
+| `AsyncMySqlConn.ColReader.col_bool` | fn | `pub fn AsyncMySqlConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
+| `AsyncMySqlConn.ColReader.col_date` | fn | `pub fn AsyncMySqlConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
+| `AsyncMySqlConn.ColReader.col_time` | fn | `pub fn AsyncMySqlConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
+| `AsyncMySqlConn.ColReader.col_timestamp` | fn | `pub fn AsyncMySqlConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
+| `AsyncMySqlConn.ColReader.col_decimal` | fn | `pub fn AsyncMySqlConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
+| `AsyncMySqlConn.ColReader.col_uuid` | fn | `pub fn AsyncMySqlConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
+| `AsyncMySqlConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncMySqlConn.AsyncDriver.driver_tag(self: &Self): u32` |  |
+| `AsyncMySqlConn.AsyncDriver.dialect` | fn | `pub fn AsyncMySqlConn.AsyncDriver.dialect(self: &Self): Dialect` |  |
+| `AsyncMySqlConn.AsyncDriver.is_tls` | fn | `pub fn AsyncMySqlConn.AsyncDriver.is_tls(self: &Self): bool` |  |
+| `AsyncMySqlConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncMySqlConn.AsyncDriver.stmt_cache_len(self: &Self): usize` |  |
+| `AsyncMySqlConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncMySqlConn.AsyncDriver.last_insert_id(self: &Self): u64?` |  |
+| `AsyncMySqlConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` |  |
+| `AsyncMySqlConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncMySqlConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` |  |
+| `AsyncMySqlConn.AsyncDriver.start_execute` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` |  |
+| `AsyncMySqlConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs ) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
+| `AsyncMySqlConn.AsyncDriver.header` | fn | `pub fn AsyncMySqlConn.AsyncDriver.header(self: &Self): &RowHeader from self` |  |
+| `AsyncMySqlConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` |  |
+| `AsyncMySqlConn.AsyncDriver.row` | fn | `pub fn AsyncMySqlConn.AsyncDriver.row(self: &Self): &ColReader from self` |  |
+| `AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` |  |
+| `AsyncMySqlConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_close_cursor(self: &mut Self)` |  |
+| `AsyncMySqlConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` |  |
+| `AsyncMySqlConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.has_open_cursor(self: &Self): bool` |  |
+| `AsyncMySqlConn.AsyncDriver.start_begin` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.start_commit` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
+| `AsyncMySqlConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncMySqlConn.AsyncDriver.in_transaction(self: &Self): bool` |  |
+| `AsyncMySqlConn.AsyncDriver.is_broken` | fn | `pub fn AsyncMySqlConn.AsyncDriver.is_broken(self: &Self): bool` |  |
+| `AsyncMySqlConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncMySqlConn.AsyncDriver.mark_broken(self: &mut Self)` |  |
+| `AsyncMySqlConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncMySqlConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
+| `AsyncMySqlConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncMySqlConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
+| `AsyncMySqlConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncMySqlConn.AsyncDriver.reset_controls(self: &mut Self)` |  |
+| `AsyncMySqlConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncMySqlConn.AsyncDriver.abort_inflight(self: &mut Self)` |  |
+
+## `std::sql::async_sql::pg`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AsyncPgConn` | struct | `pub struct AsyncPgConn impl AsyncDriver` | Live asynchronous PostgreSQL connection. |
+| `AsyncPgConn.set_notice_handler` | fn | `pub fn AsyncPgConn.set_notice_handler(self: &mut Self, handler: PgNoticeFn?)` | Configures an optional notice handler (`NoticeResponse`). |
+| `AsyncPgConn.backend_pid` | fn | `pub fn AsyncPgConn.backend_pid(self: &Self): i32` | Returns the backend process ID (`BackendKeyData`). |
+| `AsyncPgConn.is_tls` | fn | `pub fn AsyncPgConn.is_tls(self: &Self): bool` | Returns true when TLS is active on this connection. |
+| `AsyncPgConn.stmt_cache_len` | fn | `pub fn AsyncPgConn.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements currently retained by LRU. |
+| `AsyncPgConn.server_param` | fn | `pub fn AsyncPgConn.server_param(self: &Self, name: StringView): StringView? from self` | Looks up a server `ParameterStatus` value (e.g. |
+| `AsyncPgConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncPgConn.AsyncDriver.driver_tag(self: &Self): u32` |  |
+| `AsyncPgConn.AsyncDriver.dialect` | fn | `pub fn AsyncPgConn.AsyncDriver.dialect(self: &Self): Dialect` |  |
+| `AsyncPgConn.AsyncDriver.is_tls` | fn | `pub fn AsyncPgConn.AsyncDriver.is_tls(self: &Self): bool` |  |
+| `AsyncPgConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncPgConn.AsyncDriver.stmt_cache_len(self: &Self): usize` |  |
+| `AsyncPgConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncPgConn.AsyncDriver.last_insert_id(self: &Self): u64?` |  |
+| `AsyncPgConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncPgConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` |  |
+| `AsyncPgConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncPgConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` |  |
+| `AsyncPgConn.AsyncDriver.start_execute` | fn | `pub fn AsyncPgConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` |  |
+| `AsyncPgConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
+| `AsyncPgConn.AsyncDriver.header` | fn | `pub fn AsyncPgConn.AsyncDriver.header(self: &Self): &RowHeader from self` |  |
+| `AsyncPgConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` |  |
+| `AsyncPgConn.AsyncDriver.row` | fn | `pub fn AsyncPgConn.AsyncDriver.row(self: &Self): &ColReader from self` |  |
+| `AsyncPgConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.has_open_cursor(self: &Self): bool` |  |
+| `AsyncPgConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncPgConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` |  |
+| `AsyncPgConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.start_close_cursor(self: &mut Self)` |  |
+| `AsyncPgConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` |  |
+| `AsyncPgConn.AsyncDriver.start_begin` | fn | `pub fn AsyncPgConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.start_commit` | fn | `pub fn AsyncPgConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncPgConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
+| `AsyncPgConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncPgConn.AsyncDriver.in_transaction(self: &Self): bool` |  |
+| `AsyncPgConn.AsyncDriver.is_broken` | fn | `pub fn AsyncPgConn.AsyncDriver.is_broken(self: &Self): bool` |  |
+| `AsyncPgConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncPgConn.AsyncDriver.mark_broken(self: &mut Self)` |  |
+| `AsyncPgConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncPgConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
+| `AsyncPgConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncPgConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
+| `AsyncPgConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncPgConn.AsyncDriver.reset_controls(self: &mut Self)` |  |
+| `AsyncPgConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncPgConn.AsyncDriver.abort_inflight(self: &mut Self)` |  |
+
+## `std::sql::async_sql::tds`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AsyncTdsConn` | struct | `pub struct AsyncTdsConn impl AsyncDriver, ColReader, unsafe Transfer` | Asynchronous native SQL Server (`TDS 7.4 / 8.0`) connection (`AsyncDriver`, `ColReader`). |
+| `AsyncTdsConn.is_tls` | fn | `pub fn AsyncTdsConn.is_tls(self: &Self): bool` |  |
+| `AsyncTdsConn.is_broken` | fn | `pub fn AsyncTdsConn.is_broken(self: &Self): bool` |  |
+| `AsyncTdsConn.stmt_cache_len` | fn | `pub fn AsyncTdsConn.stmt_cache_len(self: &Self): usize` |  |
+| `AsyncTdsConn.current_database` | fn | `pub fn AsyncTdsConn.current_database(self: &Self): StringView from self` |  |
+| `AsyncTdsConn.ColReader.col_type` | fn | `pub fn AsyncTdsConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
+| `AsyncTdsConn.ColReader.col_int64` | fn | `pub fn AsyncTdsConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
+| `AsyncTdsConn.ColReader.col_double` | fn | `pub fn AsyncTdsConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
+| `AsyncTdsConn.ColReader.col_text` | fn | `pub fn AsyncTdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
+| `AsyncTdsConn.ColReader.col_blob` | fn | `pub fn AsyncTdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
+| `AsyncTdsConn.ColReader.col_typed_value` | fn | `pub fn AsyncTdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
+| `AsyncTdsConn.ColReader.col_bool` | fn | `pub fn AsyncTdsConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
+| `AsyncTdsConn.ColReader.col_date` | fn | `pub fn AsyncTdsConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
+| `AsyncTdsConn.ColReader.col_time` | fn | `pub fn AsyncTdsConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
+| `AsyncTdsConn.ColReader.col_timestamp` | fn | `pub fn AsyncTdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
+| `AsyncTdsConn.ColReader.col_decimal` | fn | `pub fn AsyncTdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
+| `AsyncTdsConn.ColReader.col_uuid` | fn | `pub fn AsyncTdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
+| `AsyncTdsConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncTdsConn.AsyncDriver.driver_tag(self: &Self): u32` |  |
+| `AsyncTdsConn.AsyncDriver.dialect` | fn | `pub fn AsyncTdsConn.AsyncDriver.dialect(self: &Self): Dialect` |  |
+| `AsyncTdsConn.AsyncDriver.is_tls` | fn | `pub fn AsyncTdsConn.AsyncDriver.is_tls(self: &Self): bool` |  |
+| `AsyncTdsConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncTdsConn.AsyncDriver.stmt_cache_len(self: &Self): usize` |  |
+| `AsyncTdsConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncTdsConn.AsyncDriver.last_insert_id(self: &Self): u64?` |  |
+| `AsyncTdsConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_prepare(self: &mut Self, _cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` |  |
+| `AsyncTdsConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncTdsConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` |  |
+| `AsyncTdsConn.AsyncDriver.start_execute` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` |  |
+| `AsyncTdsConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
+| `AsyncTdsConn.AsyncDriver.header` | fn | `pub fn AsyncTdsConn.AsyncDriver.header(self: &Self): &RowHeader from self` |  |
+| `AsyncTdsConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` |  |
+| `AsyncTdsConn.AsyncDriver.row` | fn | `pub fn AsyncTdsConn.AsyncDriver.row(self: &Self): &ColReader from self` |  |
+| `AsyncTdsConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncTdsConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` |  |
+| `AsyncTdsConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_close_cursor(self: &mut Self)` |  |
+| `AsyncTdsConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` |  |
+| `AsyncTdsConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.has_open_cursor(self: &Self): bool` |  |
+| `AsyncTdsConn.AsyncDriver.start_begin` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.start_commit` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
+| `AsyncTdsConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncTdsConn.AsyncDriver.in_transaction(self: &Self): bool` |  |
+| `AsyncTdsConn.AsyncDriver.is_broken` | fn | `pub fn AsyncTdsConn.AsyncDriver.is_broken(self: &Self): bool` |  |
+| `AsyncTdsConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncTdsConn.AsyncDriver.mark_broken(self: &mut Self)` |  |
+| `AsyncTdsConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncTdsConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
+| `AsyncTdsConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncTdsConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
+| `AsyncTdsConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncTdsConn.AsyncDriver.reset_controls(self: &mut Self)` |  |
+| `AsyncTdsConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self)` |  |
+
 ## `std::sql::conn`
 
 | Item | Kind | Signature | Doc |
@@ -4806,6 +5273,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.connect_odbc` | fn | `pub fn Connection.connect_odbc<ref S: Text>(conn_str: S, dialect: Dialect): Connection fails SqlError` | Connects to SQL Server, PostgreSQL, MySQL, or another ODBC 3.8 driver at `conn_str`. |
 | `Connection.connect_odbc_auto` | fn | `pub fn Connection.connect_odbc_auto<ref S: Text>(conn_str: S): Connection fails SqlError` | Connects like `connect_odbc` and detects the dialect from the server's `SQL_DBMS_NAME`. |
 | `Connection.connect` | fn | `pub fn Connection.connect<ref S: Text>(url: S): Connection fails SqlError` | Connects to the server named by `url` with its native driver: `postgres://` / `postgresql://`, `mysql://`, `sqlserver://` (scheme case-insensitive). |
+| `Connection.connect_pg` | fn | `pub fn Connection.connect_pg(cfg: &PgConfig): Connection fails SqlError` | Connects to PostgreSQL using an explicit `PgConfig` (native driver). |
+| `Connection.as_pg` | fn | `pub fn Connection.as_pg(self: &mut Self): &mut PgConn? from self` | Downcasts to `&mut PgConn` when this connection uses the native PostgreSQL driver (`null` otherwise). |
+| `Connection.connect_mysql` | fn | `pub fn Connection.connect_mysql(cfg: &MySqlConfig): Connection fails SqlError` | Connects to a MySQL server using typed configuration `cfg`. |
+| `Connection.as_mysql` | fn | `pub fn Connection.as_mysql(self: &mut Self): &mut MySqlConn? from self` | Returns a mutable reference to the underlying `MySqlConn` when backed by the native MySQL driver, else `null`. |
+| `Connection.connect_tds` | fn | `pub fn Connection.connect_tds(cfg: &TdsConfig): Connection fails SqlError` | Connects to a SQL Server database using typed configuration `cfg`. |
+| `Connection.as_tds` | fn | `pub fn Connection.as_tds(self: &mut Self): &mut TdsConn? from self` | Returns a mutable reference to the underlying `TdsConn` when backed by the native SQL Server driver, else `null`. |
 | `Connection.dialect` | fn | `pub fn Connection.dialect(self: &Self): Dialect` | Returns the active SQL dialect (`sqlite`, `mssql`, `postgres`, or `mysql`). |
 | `Connection.set_busy_timeout_ms` | fn | `pub fn Connection.set_busy_timeout_ms(self: &mut Self, ms: i32) fails SqlError` | Configures SQLite's lock-wait timeout in milliseconds; no-op for ODBC and native connections. |
 | `Connection.set_query_timeout` | fn | `pub fn Connection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Limits each later statement call to `timeout` (`null`: none); past it the call fails with cause `timeout` and the connection stays usable. |
@@ -4879,6 +5352,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.insert_many_auto` | fn | `pub fn Connection.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError` | `insert_many` that skips `@sql::AutoIncrement` fields so the database assigns keys. |
 | `Tx.insert_many` | fn | `pub fn Tx.insert_many<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError` | `Connection.insert_many` inside this transaction. |
 | `Tx.insert_many_auto` | fn | `pub fn Tx.insert_many_auto<T: meta::Record>(self: &mut Self, values: Slice<T>): u64 fails SqlError` | `Connection.insert_many_auto` inside this transaction. |
+| `Connection.bulk_insert` | fn | `pub fn Connection.bulk_insert<T: meta::Record>(self: &mut Self, table: StringView, rows: Slice<T> ): u64 fails SqlError` | Bulk-inserts `rows` into `table` using the fastest native protocol for this connection: - PostgreSQL (`PgConn`): streams rows over `COPY <table> (<cols>) FROM STDIN (FORMAT binary)`. |
+| `Connection.bulk_insert_auto` | fn | `pub fn Connection.bulk_insert_auto<T: meta::Record>(self: &mut Self, table: StringView, rows: Slice<T> ): u64 fails SqlError` | `bulk_insert` that skips `@sql::AutoIncrement` fields so the database assigns keys. |
+| `Tx.bulk_insert` | fn | `pub fn Tx.bulk_insert<T: meta::Record>(self: &mut Self, table: StringView, rows: Slice<T>): u64 fails SqlError` | `Connection.bulk_insert` inside this transaction. |
+| `Tx.bulk_insert_auto` | fn | `pub fn Tx.bulk_insert_auto<T: meta::Record>(self: &mut Self, table: StringView, rows: Slice<T> ): u64 fails SqlError` | `Connection.bulk_insert_auto` inside this transaction. |
 | `Statement` | ref struct | `pub ref struct Statement` | Reusable compiled SQL statement borrowing its `Connection`, `Tx`, or `Savepoint`. |
 | `Rows` | ref struct | `pub ref struct Rows` | Streaming forward-only row cursor borrowing a prepared `Statement`. |
 | `RowRef` | ref struct | `pub ref struct RowRef` | Borrowed view of the current row of a `Rows` cursor, from `Rows.next_ref`. |
@@ -4928,6 +5405,28 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Savepoint.query_column` | fn | `pub fn Savepoint.query_column<T: SqlDecode>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): ArrayList<T> fails SqlError` | `Connection.query_column` inside this savepoint. |
 | `Savepoint.query_column_args` | fn | `pub fn Savepoint.query_column_args<T: SqlDecode>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): ArrayList<T> fails SqlError` | `Connection.query_column_args` inside this savepoint. |
 | `Savepoint.insert_returning_id_args` | fn | `pub fn Savepoint.insert_returning_id_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): i64 fails SqlError` | `Connection.insert_returning_id_args` inside this savepoint. |
+| `BatchResults` | struct | `pub struct BatchResults` | Ordered outcomes produced by `SqlBatch.execute()`. |
+| `BatchResults.len` | fn | `pub fn BatchResults.len(self: &Self): usize` | Total number of results in this batch response. |
+| `BatchResults.remaining` | fn | `pub fn BatchResults.remaining(self: &Self): usize` | Number of unconsumed results remaining. |
+| `BatchResults.next_exec` | fn | `pub fn BatchResults.next_exec(self: &mut Self): u64 fails SqlError` | Consumes the next result as an affected row count from a queued `exec` statement. |
+| `BatchResults.next_rows` | fn | `pub fn BatchResults.next_rows(self: &mut Self): ArrayList<Row> fails SqlError` | Consumes the next result as raw `Row`s from a queued `query` statement. |
+| `BatchResults.next_as` | fn | `pub fn BatchResults.next_as<T: meta::Record>(self: &mut Self): ArrayList<T> fails SqlError` | Consumes the next query result and maps every row into `T`. |
+| `BatchResults.next_one` | fn | `pub fn BatchResults.next_one<T: meta::Record>(self: &mut Self): T? fails SqlError` | Consumes the next query result expecting 0 or 1 row (`null` if empty, `multiple_rows` if >1). |
+| `BatchResults.next_scalar` | fn | `pub fn BatchResults.next_scalar<T: SqlDecode>(self: &mut Self): T fails SqlError` | Consumes the next query result as a single scalar value. |
+| `BatchResults.next_scalar_opt` | fn | `pub fn BatchResults.next_scalar_opt<T: SqlDecode>(self: &mut Self): T? fails SqlError` | Consumes the next query result as an optional scalar value (`null` on 0 rows or SQL `NULL`). |
+| `SqlBatch` | ref struct | `pub ref struct SqlBatch` | Queued batch of heterogeneous SQL statements (`Connection.batch`, `Tx.batch`, `Savepoint.batch`). |
+| `Connection.batch` | fn | `pub fn Connection.batch(self: &mut Self): SqlBatch from self` | Opens a new empty batch borrowing `self`. |
+| `Tx.batch` | fn | `pub fn Tx.batch(self: &mut Self): SqlBatch fails SqlError from self` | Opens a new empty batch inside this transaction. |
+| `Savepoint.batch` | fn | `pub fn Savepoint.batch(self: &mut Self): SqlBatch fails SqlError from self` | Opens a new empty batch inside this savepoint. |
+| `SqlBatch.len` | fn | `pub fn SqlBatch.len(self: &Self): usize` | Number of queued statements in this batch. |
+| `SqlBatch.is_empty` | fn | `pub fn SqlBatch.is_empty(self: &Self): bool` | True when no statements are queued. |
+| `SqlBatch.clear` | fn | `pub fn SqlBatch.clear(self: &mut Self)` | Discards all queued statements without executing them. |
+| `SqlBatch.push_exec` | fn | `pub fn SqlBatch.push_exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>)` | Queues a non-query statement (`INSERT`, `UPDATE`, `DELETE`, DDL) with owned `SqlParam`s. |
+| `SqlBatch.push_exec_args` | fn | `pub fn SqlBatch.push_exec_args<ref S: Text>(self: &mut Self, sql: S, params args: Slice<&SqlEncode> ) fails SqlError` | Queues a non-query statement with borrowed typed arguments. |
+| `SqlBatch.push_query` | fn | `pub fn SqlBatch.push_query<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>)` | Queues a row-returning query (`SELECT`, `... |
+| `SqlBatch.push_query_args` | fn | `pub fn SqlBatch.push_query_args<ref S: Text>(self: &mut Self, sql: S, params args: Slice<&SqlEncode> ) fails SqlError` | Queues a row-returning query with borrowed typed arguments. |
+| `SqlBatch.execute` | fn | `pub fn SqlBatch.execute(self: &mut Self): BatchResults fails SqlError` | Executes all queued statements atomically in order and clears the queue. |
+| `SqlBatch.send` | fn | `pub fn SqlBatch.send(self: &mut Self): BatchResults fails SqlError` | Alias for `SqlBatch.execute()`. |
 
 ## `std::sql::control`
 
@@ -4967,6 +5466,298 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlError.is_connection_lost` | fn | `pub fn SqlError.is_connection_lost(self: &Self): bool` | True when the connection that produced this error is no longer usable. |
 | `SqlError.eq` | fn | `pub fn SqlError.eq(self: &Self, other: &Self): bool` | Structural equality on `SqlError`. |
 
+## `std::sql::mysql::auth`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AuthPolicy` | struct | `pub struct AuthPolicy` | Policy governing MySQL authentication plugins and key retrieval. |
+| `AuthPolicy.default` | fn | `pub fn AuthPolicy.default(tls_active: bool): AuthPolicy` | Safe default policy: `allow_public_key_retrieval = false`, `allow_native_password = true`. |
+| `AuthAction` | enum | `pub enum AuthAction` | Next step produced by `AuthMachine.on_step`. |
+| `plugin_wire_name` | fn | `pub fn plugin_wire_name(name: StringView): StringView` | Canonical plugin name sent in `HandshakeResponse41`. |
+| `scramble_mysql_native` | fn | `pub fn scramble_mysql_native(password: Slice<u8>, nonce: Slice<u8>): ArrayList<u8> fails SqlError` | Computes `mysql_native_password` 20-byte scramble: `SHA1(password) XOR SHA1(nonce[0..20] \|\| SHA1(SHA1(password)))`. |
+| `scramble_caching_sha2` | fn | `pub fn scramble_caching_sha2(password: Slice<u8>, nonce: Slice<u8>): ArrayList<u8> fails SqlError` | Computes `caching_sha2_password` 32-byte scramble: `SHA256(password) XOR SHA256(SHA256(SHA256(password)) \|\| nonce)`. |
+| `encrypt_password_rsa` | fn | `pub fn encrypt_password_rsa(password: Slice<u8>, nonce: Slice<u8>, pem: Slice<u8>): ArrayList<u8> fails SqlError` | Encrypts `(password \|\| 0x00) XOR nonce` using RSA-OAEP (SHA-1) under `pem` SPKI public key. |
+| `AuthMachine` | struct | `pub struct AuthMachine` | Sans-IO MySQL authentication state machine. |
+| `AuthMachine.start` | fn | `pub fn AuthMachine.start(plugin_name: StringView, auth_data: Slice<u8>, password: &Secret, policy: AuthPolicy ): (AuthMachine, ArrayList<u8>) fails SqlError` | Initializes an `AuthMachine` and builds the initial `auth_response` bytes for `HandshakeResponse41`. |
+| `AuthMachine.on_step` | fn | `pub fn AuthMachine.on_step(self: &mut Self, pkt: AuthStepPacket, state: &mut ProtoState, password: &Secret ): AuthAction fails SqlError` | Processes one `AuthStepPacket` from the server and updates `state`. |
+
+## `std::sql::mysql::codec`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DecodedCell` | struct | `pub struct DecodedCell` | One decoded cell of the current result row. |
+| `DecodedCell.to_sql_value` | fn | `pub fn DecodedCell.to_sql_value(self: &Self, raw: Slice<u8>, scratch: Slice<u8>): SqlValue fails SqlError` | Converts a `DecodedCell` into an owned `SqlValue` (canonical text for DATE/TIME/TIMESTAMP/DECIMAL). |
+| `decode_binary_cell` | fn | `pub fn decode_binary_cell(bytes: Slice<u8>, span_start: usize, span_end: usize, col: &ColumnDef, scratch: &mut ArrayList<u8> ): DecodedCell fails SqlError` | Decodes one binary-protocol cell at `bytes` for column metadata `col`. |
+| `decode_binary_cells` | fn | `pub fn decode_binary_cells(payload: Slice<u8>, cols: Slice<ColumnDef>, spans: Slice<TextCellSpan>, out: &mut ArrayList<DecodedCell>, scratch: &mut ArrayList<u8> ) fails SqlError` | Decodes all binary-protocol cells of one row into `out` (using `scratch` for formatted edge cells). |
+| `decode_text_cells` | fn | `pub fn decode_text_cells(payload: Slice<u8>, cols: Slice<ColumnDef>, spans: Slice<TextCellSpan>, out: &mut ArrayList<DecodedCell> ) fails SqlError` | Decodes all text-protocol cells (`COM_QUERY`) of one row into `out`. |
+| `MySqlParamSink` | struct | `pub struct MySqlParamSink impl ParamSink` | Binary-protocol `ParamSink` encoding parameters directly into `COM_STMT_EXECUTE` layout. |
+| `MySqlParamSink.new` | fn | `pub fn MySqlParamSink.new(num_params: usize, max_packet: usize): MySqlParamSink` | Creates a `MySqlParamSink` expecting `num_params` parameters (buffer capped at `max_packet`). |
+| `MySqlParamSink.null_value` | fn | `pub fn MySqlParamSink.null_value(self: &mut Self)` |  |
+| `MySqlParamSink.int64` | fn | `pub fn MySqlParamSink.int64(self: &mut Self, v: i64)` |  |
+| `MySqlParamSink.double` | fn | `pub fn MySqlParamSink.double(self: &mut Self, v: f64)` |  |
+| `MySqlParamSink.text` | fn | `pub fn MySqlParamSink.text(self: &mut Self, v: StringView)` |  |
+| `MySqlParamSink.blob` | fn | `pub fn MySqlParamSink.blob(self: &mut Self, v: Slice<u8>)` |  |
+| `MySqlParamSink.date` | fn | `pub fn MySqlParamSink.date(self: &mut Self, v: &Date): bool` |  |
+| `MySqlParamSink.time` | fn | `pub fn MySqlParamSink.time(self: &mut Self, v: &Time): bool` |  |
+| `MySqlParamSink.timestamp` | fn | `pub fn MySqlParamSink.timestamp(self: &mut Self, v: &Timestamp): bool` |  |
+| `MySqlParamSink.decimal` | fn | `pub fn MySqlParamSink.decimal(self: &mut Self, v: &Decimal): bool` |  |
+| `MySqlParamSink.uuid` | fn | `pub fn MySqlParamSink.uuid(self: &mut Self, v: &Uuid): bool` |  |
+| `MySqlParamSink.param_copied` | fn | `pub fn MySqlParamSink.param_copied(self: &mut Self, p: &SqlParam)` |  |
+| `MySqlParamSink.finish` | fn | `pub fn MySqlParamSink.finish(self: &mut Self): ArrayList<u8> fails SqlError` | Validates parameter count and builds the `COM_STMT_EXECUTE` parameter payload. |
+
+## `std::sql::mysql::compress`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `CompressAlgo` | enum | `pub enum CompressAlgo impl Eq` | Negotiated MySQL wire compression algorithm. |
+| `CompressAlgo.Eq.eq` | fn | `pub fn CompressAlgo.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `CompressAlgo`. |
+| `write_compressed_packets` | fn | `pub fn write_compressed_packets(out: &mut ArrayList<u8>, seq: &mut u8, payload: Slice<u8>, algo: CompressAlgo, zstd_level: i32, max_cap: usize ) fails PacketError` | Frames `payload` (one or more normal 4-byte-header MySQL packets) into MySQL 7-byte compressed packet(s) appended to `out`, advancing `seq` per frame. |
+| `CompressReader` | struct | `pub struct CompressReader` | Incremental sans-IO decoder for incoming MySQL compressed packets (`wire_recv` -> `plain_recv`). |
+| `CompressReader.new` | fn | `pub fn CompressReader.new(algo: CompressAlgo, max_packet: usize): Self` | Creates a `CompressReader` for `algo` enforcing `max_packet` on uncompressed payload size. |
+| `CompressReader.seq` | fn | `pub fn CompressReader.seq(self: &Self): u8` | Expected sequence id of the next incoming compressed packet. |
+| `CompressReader.set_seq` | fn | `pub fn CompressReader.set_seq(self: &mut Self, seq: u8)` | Sets the expected compressed sequence id (e.g. |
+| `CompressReader.reset_command` | fn | `pub fn CompressReader.reset_command(self: &mut Self)` | Resets the expected compressed sequence id to `0` at the start of a new command. |
+| `CompressReader.pump_one` | fn | `pub fn CompressReader.pump_one(self: &mut Self, wire_recv: &mut RecvBuf, plain_recv: &mut RecvBuf ): bool fails PacketError` | Attempts to decode one compressed packet from `wire_recv` and feed its uncompressed MySQL packet bytes into `plain_recv`. |
+
+## `std::sql::mysql::conn`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MySqlSslMode` | enum | `pub enum MySqlSslMode impl Eq` | TLS mode for native MySQL connections (`ssl-mode` URL parameter). |
+| `MySqlSslMode.eq` | fn | `pub fn MySqlSslMode.eq(self: &Self, other: &Self): bool` | Equality check for `MySqlSslMode`. |
+| `MySqlCompressMode` | enum | `pub enum MySqlCompressMode impl Eq` | Wire compression mode for native MySQL connections (`compress` URL parameter). |
+| `MySqlCompressMode.eq` | fn | `pub fn MySqlCompressMode.eq(self: &Self, other: &Self): bool` | Equality check for `MySqlCompressMode`. |
+| `MySqlConfig` | struct | `pub struct MySqlConfig` | Configuration for a native MySQL connection (`Connection.connect_mysql`). |
+| `MySqlConfig.default` | fn | `pub fn MySqlConfig.default(): MySqlConfig` | Returns default `MySqlConfig` targeting `127.0.0.1:3306`. |
+| `MySqlConfig.with_zlib` | fn | `pub fn MySqlConfig.with_zlib(self: &mut Self)` | Installs the RFC 1950 zlib wire compression codec on `self` (opt-in for A6 isolation). |
+| `MySqlConfig.with_zstd` | fn | `pub fn MySqlConfig.with_zstd(self: &mut Self, level: i32)` | Installs the Zstandard wire compression codec at `level` (`1..=22`) on `self` (opt-in for A6 isolation). |
+| `MySqlConfig.clone` | fn | `pub fn MySqlConfig.clone(self: &Self): MySqlConfig` | Deep copy of `MySqlConfig` (cloning secrets). |
+| `MySqlConfig.from_url` | fn | `pub fn MySqlConfig.from_url(url_str: StringView): MySqlConfig fails SqlError` | Parses a `mysql://` URL into `MySqlConfig`. |
+| `MySqlConfig.unix_socket_path` | fn | `pub fn MySqlConfig.unix_socket_path(self: &Self): StringView? from self` | Returns the configured Unix domain socket path, or `null` for TCP connections. |
+| `MySqlConnector.connect` | fn | `pub fn MySqlConnector.connect(self: &Self): WireConn fails SqlError` |  |
+| `MySqlConn` | struct | `pub struct MySqlConn impl WireDriver, ColReader, unsafe Transfer` | Native synchronous MySQL connection (`WireDriver` + `ColReader`). |
+| `MySqlConn.compression_mode` | fn | `pub fn MySqlConn.compression_mode(self: &Self): MySqlCompressMode` | Returns the active wire compression mode negotiated with the server. |
+| `MySqlConn.connect` | fn | `pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError` | Opens and authenticates a native MySQL connection from `cfg`. |
+| `MySqlConn.exec_text` | fn | `pub fn MySqlConn.exec_text(self: &mut Self, sql: StringView): u64 fails SqlError` | Executes a parameterless `COM_QUERY` and returns affected row count (text protocol). |
+| `MySqlConn.query_text` | fn | `pub fn MySqlConn.query_text(self: &mut Self, sql: StringView): ArrayList<Row> fails SqlError` | Executes a parameterless `COM_QUERY` and materializes all text-protocol rows. |
+| `MySqlConn.ping` | fn | `pub fn MySqlConn.ping(self: &mut Self) fails SqlError` | Sends `COM_PING` to check liveness. |
+| `MySqlConn.select_db` | fn | `pub fn MySqlConn.select_db(self: &mut Self, db: StringView) fails SqlError` | Switches default database (`COM_INIT_DB`). |
+| `MySqlConn.connection_id` | fn | `pub fn MySqlConn.connection_id(self: &Self): u32` | Server connection id (`CONNECTION_ID()`). |
+| `MySqlConn.last_insert_id` | fn | `pub fn MySqlConn.last_insert_id(self: &Self): u64` | Last `insert_id` reported by the most recent `OK_Packet`. |
+| `MySqlConn.affected_rows` | fn | `pub fn MySqlConn.affected_rows(self: &Self): u64` | Affected row count reported by the most recent `OK_Packet`. |
+| `MySqlConn.WireDriver.driver_tag` | fn | `pub fn MySqlConn.WireDriver.driver_tag(self: &Self): u32` |  |
+| `MySqlConn.WireDriver.dialect` | fn | `pub fn MySqlConn.WireDriver.dialect(self: &Self): Dialect` |  |
+| `MySqlConn.WireDriver.last_insert_id` | fn | `pub fn MySqlConn.WireDriver.last_insert_id(self: &Self): u64?` |  |
+| `MySqlConn.WireDriver.prepare` | fn | `pub fn MySqlConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` |  |
+| `MySqlConn.WireDriver.close_stmt` | fn | `pub fn MySqlConn.WireDriver.close_stmt(self: &mut Self, id: u32)` |  |
+| `MySqlConn.WireDriver.execute` | fn | `pub fn MySqlConn.WireDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` |  |
+| `MySqlConn.WireDriver.open_cursor` | fn | `pub fn MySqlConn.WireDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `MySqlConn.WireDriver.header` | fn | `pub fn MySqlConn.WireDriver.header(self: &Self): &RowHeader from self` |  |
+| `MySqlConn.WireDriver.fetch` | fn | `pub fn MySqlConn.WireDriver.fetch(self: &mut Self): bool fails SqlError` |  |
+| `MySqlConn.WireDriver.row` | fn | `pub fn MySqlConn.WireDriver.row(self: &Self): &ColReader from self` |  |
+| `MySqlConn.WireDriver.close_cursor` | fn | `pub fn MySqlConn.WireDriver.close_cursor(self: &mut Self)` |  |
+| `MySqlConn.WireDriver.begin` | fn | `pub fn MySqlConn.WireDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
+| `MySqlConn.WireDriver.commit` | fn | `pub fn MySqlConn.WireDriver.commit(self: &mut Self) fails SqlError` |  |
+| `MySqlConn.WireDriver.rollback` | fn | `pub fn MySqlConn.WireDriver.rollback(self: &mut Self) fails SqlError` |  |
+| `MySqlConn.WireDriver.in_transaction` | fn | `pub fn MySqlConn.WireDriver.in_transaction(self: &Self): bool` |  |
+| `MySqlConn.WireDriver.is_broken` | fn | `pub fn MySqlConn.WireDriver.is_broken(self: &Self): bool` |  |
+| `MySqlConn.WireDriver.set_query_timeout` | fn | `pub fn MySqlConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
+| `MySqlConn.WireDriver.cancel_handle` | fn | `pub fn MySqlConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
+| `MySqlConn.WireDriver.reset_controls` | fn | `pub fn MySqlConn.WireDriver.reset_controls(self: &mut Self)` |  |
+| `MySqlConn.execute_batch` | fn | `pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError` | Executes a batch of SQL operations in order using pipelined MySQL wire commands with interleaved non-blocking write-drain and response-reading (preventing >4 MiB deadlocks). |
+| `MySqlConn.WireDriver.execute_batch` | fn | `pub fn MySqlConn.WireDriver.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError` |  |
+| `MySqlConn.ColReader.col_type` | fn | `pub fn MySqlConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
+| `MySqlConn.ColReader.col_int64` | fn | `pub fn MySqlConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
+| `MySqlConn.ColReader.col_double` | fn | `pub fn MySqlConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
+| `MySqlConn.ColReader.col_text` | fn | `pub fn MySqlConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
+| `MySqlConn.ColReader.col_blob` | fn | `pub fn MySqlConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
+| `MySqlConn.ColReader.col_typed_value` | fn | `pub fn MySqlConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
+| `MySqlConn.ColReader.col_bool` | fn | `pub fn MySqlConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
+| `MySqlConn.ColReader.col_date` | fn | `pub fn MySqlConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
+| `MySqlConn.ColReader.col_time` | fn | `pub fn MySqlConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
+| `MySqlConn.ColReader.col_timestamp` | fn | `pub fn MySqlConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
+| `MySqlConn.ColReader.col_decimal` | fn | `pub fn MySqlConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
+| `MySqlConn.ColReader.col_uuid` | fn | `pub fn MySqlConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
+| `MySqlConn.max_bulk_packet_bytes` | fn | `pub fn MySqlConn.max_bulk_packet_bytes(self: &Self): usize` |  |
+
+## `std::sql::mysql::packet`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_PAYLOAD_SPLIT:` | const | `pub const MAX_PAYLOAD_SPLIT: usize = 16777215` | Largest single MySQL packet payload (16 MiB - 1 = `0xFFFFFF`). |
+| `DEFAULT_MAX_PACKET:` | const | `pub const DEFAULT_MAX_PACKET: usize = 67108864` | Default maximum reassembled MySQL message size (64 MiB). |
+| `HEADER_LEN:` | const | `pub const HEADER_LEN: usize = 4` | Length of the MySQL packet header (3-byte length + 1-byte sequence id). |
+| `COMPRESS_HEADER_LEN:` | const | `pub const COMPRESS_HEADER_LEN: usize = 7` | Length of the MySQL compressed packet header (3B compressed len + 1B seq + 3B uncompressed len). |
+| `MIN_COMPRESS_LENGTH:` | const | `pub const MIN_COMPRESS_LENGTH: usize = 50` | Minimum payload length before MySQL compresses a frame (`MIN_COMPRESS_LENGTH = 50`). |
+| `PacketError` | enum | `pub enum PacketError impl fmt::Describe, Eq` | Why incoming packet framing or reassembly failed. |
+| `PacketError.code` | fn | `pub fn PacketError.code(self: &Self): u32` | Stable numeric id of `self`. |
+| `PacketError.eq` | fn | `pub fn PacketError.eq(self: &Self, other: &Self): bool` | Equality check for `PacketError`. |
+| `PacketError.description` | fn | `pub fn PacketError.description(self: &Self): StringView` | Human-readable description of a packet framing error. |
+| `seq_next` | fn | `pub fn seq_next(seq: u8): u8` | Increments a MySQL packet sequence id wrapping modulo 256. |
+| `write_packet` | fn | `pub fn write_packet(out: &mut WriteBuf, seq: &mut u8, payload: Slice<u8>) fails BufError` | Frames `payload` into one or more MySQL packets on `out`, advancing `seq` per chunk. |
+| `write_packet_bytes` | fn | `pub fn write_packet_bytes(out: &mut ArrayList<u8>, seq: &mut u8, payload: Slice<u8>, max_cap: usize ) fails BufError` | Frames `payload` into one or more MySQL packets appended to `out` (suitable for sensitive auth payloads that the caller immediately wipes with `crypto::cleanse`), advancing `seq` per chunk and enfo... |
+| `PacketReader` | struct | `pub struct PacketReader` | Incremental sans-IO MySQL packet reader and multi-packet reassembler. |
+| `PacketReader.new` | fn | `pub fn PacketReader.new(max_packet: usize): Self` | Creates a `PacketReader` with `max_packet` total payload limit and initial `seq = 0`. |
+| `PacketReader.seq` | fn | `pub fn PacketReader.seq(self: &Self): u8` | Expected sequence id of the next incoming packet. |
+| `PacketReader.set_seq` | fn | `pub fn PacketReader.set_seq(self: &mut Self, seq: u8)` | Sets the expected sequence id (e.g. |
+| `PacketReader.max_packet` | fn | `pub fn PacketReader.max_packet(self: &Self): usize` | Maximum reassembled payload size allowed. |
+| `PacketReader.release_current` | fn | `pub fn PacketReader.release_current(self: &mut Self, recv: &mut RecvBuf)` | Drops the active single-packet borrow from `recv` (must be called before feeding more bytes if `next_packet` previously returned `true`). |
+| `PacketReader.reset_command` | fn | `pub fn PacketReader.reset_command(self: &mut Self, recv: &mut RecvBuf)` | Resets sequence id and any in-progress reassembly at the start of a new MySQL command. |
+| `PacketReader.next_packet` | fn | `pub fn PacketReader.next_packet(self: &mut Self, recv: &mut RecvBuf): bool fails PacketError` | Advances the reader over `recv`. |
+| `PacketReader.payload` | fn | `pub fn PacketReader.payload(self: &Self, recv: &RecvBuf): Slice<u8> from self, recv` | The payload bytes of the last message returned by `next_packet`. |
+| `CompressHeader` | struct | `pub struct CompressHeader` | Decoded 7-byte MySQL compressed packet header. |
+| `parse_compress_header` | fn | `pub fn parse_compress_header(hdr: Slice<u8>): CompressHeader fails PacketError` | Parses a 7-byte MySQL compressed packet header from `hdr[0..7]`. |
+| `write_compress_header` | fn | `pub fn write_compress_header(out: &mut ArrayList<u8>, compressed_len: usize, seq_id: u8, uncompressed_len: usize ) fails PacketError` | Appends a 7-byte MySQL compressed packet header to `out`. |
+
+## `std::sql::mysql::proto`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `CLIENT_LONG_PASSWORD:` | const | `pub const CLIENT_LONG_PASSWORD: u32 = 0x00000001` |  |
+| `CLIENT_FOUND_ROWS:` | const | `pub const CLIENT_FOUND_ROWS: u32 = 0x00000002` |  |
+| `CLIENT_LONG_FLAG:` | const | `pub const CLIENT_LONG_FLAG: u32 = 0x00000004` |  |
+| `CLIENT_CONNECT_WITH_DB:` | const | `pub const CLIENT_CONNECT_WITH_DB: u32 = 0x00000008` |  |
+| `CLIENT_COMPRESS:` | const | `pub const CLIENT_COMPRESS: u32 = 0x00000020` |  |
+| `CLIENT_LOCAL_FILES:` | const | `pub const CLIENT_LOCAL_FILES: u32 = 0x00000080` |  |
+| `CLIENT_PROTOCOL_41:` | const | `pub const CLIENT_PROTOCOL_41: u32 = 0x00000200` |  |
+| `CLIENT_SSL:` | const | `pub const CLIENT_SSL: u32 = 0x00000800` |  |
+| `CLIENT_TRANSACTIONS:` | const | `pub const CLIENT_TRANSACTIONS: u32 = 0x00002000` |  |
+| `CLIENT_SECURE_CONNECTION:` | const | `pub const CLIENT_SECURE_CONNECTION: u32 = 0x00008000` |  |
+| `CLIENT_MULTI_STATEMENTS:` | const | `pub const CLIENT_MULTI_STATEMENTS: u32 = 0x00010000` |  |
+| `CLIENT_MULTI_RESULTS:` | const | `pub const CLIENT_MULTI_RESULTS: u32 = 0x00020000` |  |
+| `CLIENT_PS_MULTI_RESULTS:` | const | `pub const CLIENT_PS_MULTI_RESULTS: u32 = 0x00040000` |  |
+| `CLIENT_PLUGIN_AUTH:` | const | `pub const CLIENT_PLUGIN_AUTH: u32 = 0x00080000` |  |
+| `CLIENT_CONNECT_ATTRS:` | const | `pub const CLIENT_CONNECT_ATTRS: u32 = 0x00100000` |  |
+| `CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA:` | const | `pub const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x00200000` |  |
+| `CLIENT_DEPRECATE_EOF:` | const | `pub const CLIENT_DEPRECATE_EOF: u32 = 0x01000000` |  |
+| `CLIENT_ZSTD_COMPRESSION_ALGORITHM:` | const | `pub const CLIENT_ZSTD_COMPRESSION_ALGORITHM: u32 = 0x04000000` |  |
+| `DEFAULT_ZSTD_COMPRESSION_LEVEL:` | const | `pub const DEFAULT_ZSTD_COMPRESSION_LEVEL: u8 = 3` |  |
+| `SERVER_STATUS_IN_TRANS:` | const | `pub const SERVER_STATUS_IN_TRANS: u16 = 0x0001` |  |
+| `SERVER_STATUS_AUTOCOMMIT:` | const | `pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002` |  |
+| `SERVER_MORE_RESULTS_EXISTS:` | const | `pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008` |  |
+| `SERVER_STATUS_NO_BACKSLASH_ESCAPES:` | const | `pub const SERVER_STATUS_NO_BACKSLASH_ESCAPES: u16 = 0x0200` |  |
+| `COM_QUIT:` | const | `pub const COM_QUIT: u8 = 0x01` |  |
+| `COM_INIT_DB:` | const | `pub const COM_INIT_DB: u8 = 0x02` |  |
+| `COM_QUERY:` | const | `pub const COM_QUERY: u8 = 0x03` |  |
+| `COM_PING:` | const | `pub const COM_PING: u8 = 0x0E` |  |
+| `COM_STMT_PREPARE:` | const | `pub const COM_STMT_PREPARE: u8 = 0x16` |  |
+| `COM_STMT_EXECUTE:` | const | `pub const COM_STMT_EXECUTE: u8 = 0x17` |  |
+| `COM_STMT_CLOSE:` | const | `pub const COM_STMT_CLOSE: u8 = 0x19` |  |
+| `COM_STMT_RESET:` | const | `pub const COM_STMT_RESET: u8 = 0x1A` |  |
+| `CURSOR_TYPE_NO_CURSOR:` | const | `pub const CURSOR_TYPE_NO_CURSOR: u8 = 0x00` |  |
+| `NEW_PARAMS_BOUND_FLAG:` | const | `pub const NEW_PARAMS_BOUND_FLAG: u8 = 0x01` |  |
+| `PKT_OK:` | const | `pub const PKT_OK: u8 = 0x00` |  |
+| `PKT_AUTH_MORE_DATA:` | const | `pub const PKT_AUTH_MORE_DATA: u8 = 0x01` |  |
+| `PKT_LOCAL_INFILE:` | const | `pub const PKT_LOCAL_INFILE: u8 = 0xFB` |  |
+| `PKT_EOF:` | const | `pub const PKT_EOF: u8 = 0xFE` |  |
+| `PKT_ERR:` | const | `pub const PKT_ERR: u8 = 0xFF` |  |
+| `MYSQL_TYPE_DECIMAL:` | const | `pub const MYSQL_TYPE_DECIMAL: u8 = 0` |  |
+| `MYSQL_TYPE_TINY:` | const | `pub const MYSQL_TYPE_TINY: u8 = 1` |  |
+| `MYSQL_TYPE_SHORT:` | const | `pub const MYSQL_TYPE_SHORT: u8 = 2` |  |
+| `MYSQL_TYPE_LONG:` | const | `pub const MYSQL_TYPE_LONG: u8 = 3` |  |
+| `MYSQL_TYPE_FLOAT:` | const | `pub const MYSQL_TYPE_FLOAT: u8 = 4` |  |
+| `MYSQL_TYPE_DOUBLE:` | const | `pub const MYSQL_TYPE_DOUBLE: u8 = 5` |  |
+| `MYSQL_TYPE_NULL:` | const | `pub const MYSQL_TYPE_NULL: u8 = 6` |  |
+| `MYSQL_TYPE_TIMESTAMP:` | const | `pub const MYSQL_TYPE_TIMESTAMP: u8 = 7` |  |
+| `MYSQL_TYPE_LONGLONG:` | const | `pub const MYSQL_TYPE_LONGLONG: u8 = 8` |  |
+| `MYSQL_TYPE_INT24:` | const | `pub const MYSQL_TYPE_INT24: u8 = 9` |  |
+| `MYSQL_TYPE_DATE:` | const | `pub const MYSQL_TYPE_DATE: u8 = 10` |  |
+| `MYSQL_TYPE_TIME:` | const | `pub const MYSQL_TYPE_TIME: u8 = 11` |  |
+| `MYSQL_TYPE_DATETIME:` | const | `pub const MYSQL_TYPE_DATETIME: u8 = 12` |  |
+| `MYSQL_TYPE_YEAR:` | const | `pub const MYSQL_TYPE_YEAR: u8 = 13` |  |
+| `MYSQL_TYPE_NEWDATE:` | const | `pub const MYSQL_TYPE_NEWDATE: u8 = 14` |  |
+| `MYSQL_TYPE_VARCHAR:` | const | `pub const MYSQL_TYPE_VARCHAR: u8 = 15` |  |
+| `MYSQL_TYPE_BIT:` | const | `pub const MYSQL_TYPE_BIT: u8 = 16` |  |
+| `MYSQL_TYPE_TIMESTAMP2:` | const | `pub const MYSQL_TYPE_TIMESTAMP2: u8 = 17` |  |
+| `MYSQL_TYPE_DATETIME2:` | const | `pub const MYSQL_TYPE_DATETIME2: u8 = 18` |  |
+| `MYSQL_TYPE_TIME2:` | const | `pub const MYSQL_TYPE_TIME2: u8 = 19` |  |
+| `MYSQL_TYPE_VECTOR:` | const | `pub const MYSQL_TYPE_VECTOR: u8 = 242` |  |
+| `MYSQL_TYPE_JSON:` | const | `pub const MYSQL_TYPE_JSON: u8 = 245` |  |
+| `MYSQL_TYPE_NEWDECIMAL:` | const | `pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246` |  |
+| `MYSQL_TYPE_ENUM:` | const | `pub const MYSQL_TYPE_ENUM: u8 = 247` |  |
+| `MYSQL_TYPE_SET:` | const | `pub const MYSQL_TYPE_SET: u8 = 248` |  |
+| `MYSQL_TYPE_TINY_BLOB:` | const | `pub const MYSQL_TYPE_TINY_BLOB: u8 = 249` |  |
+| `MYSQL_TYPE_MEDIUM_BLOB:` | const | `pub const MYSQL_TYPE_MEDIUM_BLOB: u8 = 250` |  |
+| `MYSQL_TYPE_LONG_BLOB:` | const | `pub const MYSQL_TYPE_LONG_BLOB: u8 = 251` |  |
+| `MYSQL_TYPE_BLOB:` | const | `pub const MYSQL_TYPE_BLOB: u8 = 252` |  |
+| `MYSQL_TYPE_VAR_STRING:` | const | `pub const MYSQL_TYPE_VAR_STRING: u8 = 253` |  |
+| `MYSQL_TYPE_STRING:` | const | `pub const MYSQL_TYPE_STRING: u8 = 254` |  |
+| `MYSQL_TYPE_GEOMETRY:` | const | `pub const MYSQL_TYPE_GEOMETRY: u8 = 255` |  |
+| `CHARSET_BINARY:` | const | `pub const CHARSET_BINARY: u16 = 63` |  |
+| `UNSIGNED_FLAG:` | const | `pub const UNSIGNED_FLAG: u16 = 0x0020` |  |
+| `BINARY_FLAG:` | const | `pub const BINARY_FLAG: u16 = 0x0080` |  |
+| `MAX_COLUMNS:` | const | `pub const MAX_COLUMNS: usize = 4096` |  |
+| `MAX_SKIPPED_RESULTS:` | const | `pub const MAX_SKIPPED_RESULTS: usize = 4096` |  |
+| `MAX_AUTH_SWITCHES:` | const | `pub const MAX_AUTH_SWITCHES: usize = 3` |  |
+| `COLL_UTF8MB4_0900_AI_CI:` | const | `pub const COLL_UTF8MB4_0900_AI_CI: u8 = 255` |  |
+| `ProtoError` | enum | `pub enum ProtoError impl fmt::Describe, Eq` | Why parsing or building a MySQL protocol message failed. |
+| `ProtoError.code` | fn | `pub fn ProtoError.code(self: &Self): u32` | Stable numeric id of `self`. |
+| `ProtoError.eq` | fn | `pub fn ProtoError.eq(self: &Self, other: &Self): bool` | Equality check for `ProtoError`. |
+| `ProtoError.description` | fn | `pub fn ProtoError.description(self: &Self): StringView` | Human-readable description of a MySQL protocol error. |
+| `read_lenenc_int` | fn | `pub fn read_lenenc_int(r: &mut Reader): u64 fails BufError` | Reads a MySQL length-encoded integer (`< 0xFB`, `0xFC` u16, `0xFD` u24, `0xFE` u64). |
+| `read_lenenc_int_or_null` | fn | `pub fn read_lenenc_int_or_null(r: &mut Reader): u64? fails BufError` | Reads a MySQL length-encoded integer or `0xFB` NULL (`null`). |
+| `read_lenenc_str` | fn | `pub fn read_lenenc_str(r: &mut Reader): Slice<u8> fails BufError from r` | Reads a MySQL length-encoded byte string, validating bounds before taking. |
+| `read_lenenc_str_or_null` | fn | `pub fn read_lenenc_str_or_null(r: &mut Reader): Slice<u8>? fails BufError from r` | Reads a MySQL text-row cell: `0xFB` (`null`) or a length-encoded byte slice. |
+| `write_lenenc_int` | fn | `pub fn write_lenenc_int(w: &mut WriteBuf, v: u64) fails BufError` | Appends a MySQL length-encoded integer to `w`. |
+| `write_lenenc_bytes` | fn | `pub fn write_lenenc_bytes(w: &mut WriteBuf, bytes: Slice<u8>) fails BufError` | Appends a length-encoded byte slice to `w`. |
+| `write_lenenc_str` | fn | `pub fn write_lenenc_str(w: &mut WriteBuf, s: StringView) fails BufError` | Appends a length-encoded UTF-8 string to `w`. |
+| `HandshakeV10` | struct | `pub struct HandshakeV10` | Initial server greeting (`Protocol::HandshakeV10`). |
+| `OkPacket` | struct | `pub struct OkPacket` | Server `OK_Packet` (`0x00`, or `0xFE` with length >= 7 when `CLIENT_DEPRECATE_EOF`). |
+| `ErrPacket` | struct | `pub struct ErrPacket` | Server `ERR_Packet` (`0xFF`). |
+| `EofPacket` | struct | `pub struct EofPacket` | Server `EOF_Packet` (`0xFE`, length < 9). |
+| `AuthSwitchRequest` | struct | `pub struct AuthSwitchRequest` | Server `AuthSwitchRequest` (`0xFE` during auth). |
+| `ColumnDef` | struct | `pub struct ColumnDef` | Column metadata from `Protocol::ColumnDefinition41`. |
+| `ColumnDef.is_binary_blob` | fn | `pub fn ColumnDef.is_binary_blob(self: &Self): bool` | True when `COM_QUERY` text protocol delivers this column as binary bytes (`COL_BLOB`) rather than UTF-8 text (`COL_TEXT`). |
+| `TextCellSpan` | struct | `pub struct TextCellSpan` | Byte span of one text-protocol cell inside a row packet payload. |
+| `InitialPacket` | enum | `pub enum InitialPacket` | Initial packet from server on connect: either `HandshakeV10` or an early `ERR_Packet`. |
+| `AuthStepPacket` | enum | `pub enum AuthStepPacket` | Server packet during authentication exchange. |
+| `QueryResponseStart` | enum | `pub enum QueryResponseStart` | First response packet to `COM_QUERY`. |
+| `RowOrDone` | enum | `pub enum RowOrDone` | Result row or terminator packet inside a `COM_QUERY` or `COM_STMT_EXECUTE` result set. |
+| `StmtPrepareOk` | struct | `pub struct StmtPrepareOk` | Prepared statement metadata from `COM_STMT_PREPARE_OK`. |
+| `StmtPrepareResponse` | enum | `pub enum StmtPrepareResponse` | First response packet to `COM_STMT_PREPARE`. |
+| `parse_handshake_v10` | fn | `pub fn parse_handshake_v10(payload: Slice<u8>): HandshakeV10 fails ProtoError` | Parses `HandshakeV10` from `payload`. |
+| `parse_initial_packet` | fn | `pub fn parse_initial_packet(payload: Slice<u8>): InitialPacket fails ProtoError` | Parses an initial server packet: either `HandshakeV10` or an early `ERR_Packet` (`0xFF`). |
+| `parse_ok_packet` | fn | `pub fn parse_ok_packet(payload: Slice<u8>): OkPacket fails ProtoError` | Parses an `OK_Packet` (`0x00`, or `0xFE` with length >= 7 under `CLIENT_DEPRECATE_EOF`). |
+| `parse_err_packet` | fn | `pub fn parse_err_packet(payload: Slice<u8>): ErrPacket fails ProtoError` | Parses an `ERR_Packet` (`0xFF`). |
+| `parse_eof_packet` | fn | `pub fn parse_eof_packet(payload: Slice<u8>): EofPacket fails ProtoError` | Parses an `EOF_Packet` (`0xFE`, length < 9). |
+| `parse_auth_step_packet` | fn | `pub fn parse_auth_step_packet(payload: Slice<u8>): AuthStepPacket fails ProtoError` | Parses an authentication exchange packet from the server (`OK`, `ERR`, `AuthSwitchRequest`, or `AuthMoreData`). |
+| `parse_column_def41` | fn | `pub fn parse_column_def41(payload: Slice<u8>): ColumnDef fails ProtoError` | Parses a `ColumnDefinition41` packet. |
+| `parse_query_response_start` | fn | `pub fn parse_query_response_start(payload: Slice<u8>): QueryResponseStart fails ProtoError` | Parses the first response packet of a `COM_QUERY` (`OK`, `ERR`, `LOCAL INFILE`, or column count). |
+| `parse_text_row_or_done` | fn | `pub fn parse_text_row_or_done(payload: Slice<u8>, col_count: usize, deprecate_eof: bool, spans: &mut ArrayList<TextCellSpan> ): RowOrDone fails ProtoError` | Parses a packet inside the row phase of `COM_QUERY` (`ERR`, `OK`/`EOF` terminator, or a text row whose `col_count` cell spans are written into `spans`). |
+| `parse_column_eof` | fn | `pub fn parse_column_eof(payload: Slice<u8>): EofPacket fails ProtoError` | Parses the column-definition terminator packet (expected only when `!deprecate_eof`). |
+| `parse_stmt_prepare_response` | fn | `pub fn parse_stmt_prepare_response(payload: Slice<u8>): StmtPrepareResponse fails ProtoError` | Parses the first response packet of `COM_STMT_PREPARE` (`COM_STMT_PREPARE_OK` or `ERR_Packet`). |
+| `parse_binary_row_or_done` | fn | `pub fn parse_binary_row_or_done(payload: Slice<u8>, cols: Slice<ColumnDef>, deprecate_eof: bool, spans: &mut ArrayList<TextCellSpan> ): RowOrDone fails ProtoError` | Parses a packet inside the row phase of `COM_STMT_EXECUTE` (`ERR`, `OK`/`EOF` terminator, or a binary row whose `cols.len()` cell spans are written into `spans`). |
+| `negotiate_capabilities` | fn | `pub fn negotiate_capabilities(server_caps: u32, has_db: bool, found_rows: bool, use_ssl: bool ): u32` | Computes client capabilities from server capabilities, database, `found_rows`, and TLS flag. |
+| `negotiate_capabilities_with_compress` | fn | `pub fn negotiate_capabilities_with_compress(server_caps: u32, has_db: bool, found_rows: bool, use_ssl: bool, want_zlib: bool, want_zstd: bool ): u32` | Computes client capabilities including optional zlib (`CLIENT_COMPRESS`) or zstd (`CLIENT_ZSTD_COMPRESSION_ALGORITHM`) compression negotiation. |
+| `write_ssl_request` | fn | `pub fn write_ssl_request(out: &mut WriteBuf, seq: &mut u8, caps: u32, max_packet: u32, charset: u8 ) fails ProtoError` | Appends an `SSLRequest` packet to `out`, advancing `seq`. |
+| `write_handshake_response41` | fn | `pub fn write_handshake_response41(out: &mut WriteBuf, seq: &mut u8, caps: u32, max_packet: u32, charset: u8, username: StringView, auth_response: Slice<u8>, database: StringView, auth_plugin_name: StringView ) fails ProtoError` | Appends a `HandshakeResponse41` packet to `out`, advancing `seq` and cleansing scratch buffers. |
+| `write_handshake_response41_zstd` | fn | `pub fn write_handshake_response41_zstd(out: &mut WriteBuf, seq: &mut u8, caps: u32, max_packet: u32, charset: u8, username: StringView, auth_response: Slice<u8>, database: StringView, auth_plugin_name: StringView, zstd_compression_level: u8 ) fails ProtoError` | Appends a `HandshakeResponse41` packet with explicit `zstd_compression_level` (emitted only when `CLIENT_ZSTD_COMPRESSION_ALGORITHM` is set in `caps`). |
+| `write_handshake_response41_secret` | fn | `pub fn write_handshake_response41_secret(out: &mut ArrayList<u8>, seq: &mut u8, caps: u32, max_packet: u32, charset: u8, username: StringView, auth_response: Slice<u8>, database: StringView, auth_plugin_name: StringView, buf_cap: usize ) fails ProtoError` | Appends a `HandshakeResponse41` packet into an erasable `ArrayList<u8>` buffer for `conn.cx`. |
+| `write_handshake_response41_secret_zstd` | fn | `pub fn write_handshake_response41_secret_zstd(out: &mut ArrayList<u8>, seq: &mut u8, caps: u32, max_packet: u32, charset: u8, username: StringView, auth_response: Slice<u8>, database: StringView, auth_plugin_name: StringView, zstd_compression_level: u8, buf_cap: usize` | Appends a `HandshakeResponse41` packet into an erasable `ArrayList<u8>` buffer with explicit `zstd_compression_level` (emitted only when `CLIENT_ZSTD_COMPRESSION_ALGORITHM` is set in `caps`). |
+| `write_empty_packet` | fn | `pub fn write_empty_packet(out: &mut WriteBuf, seq: &mut u8) fails ProtoError` | Appends an empty packet (`""`) — used to refuse `LOCAL INFILE` requests. |
+| `write_auth_data` | fn | `pub fn write_auth_data(out: &mut WriteBuf, seq: &mut u8, payload: Slice<u8>) fails ProtoError` | Appends a raw authentication continuation packet (e.g. |
+| `write_auth_data_secret` | fn | `pub fn write_auth_data_secret(out: &mut ArrayList<u8>, seq: &mut u8, payload: Slice<u8>, buf_cap: usize ) fails ProtoError` | Appends an authentication continuation packet into an erasable `ArrayList<u8>` buffer for `conn.cx`. |
+| `write_com_query` | fn | `pub fn write_com_query(out: &mut WriteBuf, seq: &mut u8, sql: StringView) fails ProtoError` | Appends a `COM_QUERY` packet for `sql` (starts a new command sequence `seq = 0`). |
+| `write_com_ping` | fn | `pub fn write_com_ping(out: &mut WriteBuf, seq: &mut u8) fails ProtoError` | Appends a `COM_PING` packet (`seq = 0`). |
+| `write_com_quit` | fn | `pub fn write_com_quit(out: &mut WriteBuf, seq: &mut u8) fails ProtoError` | Appends a `COM_QUIT` packet (`seq = 0`). |
+| `write_com_init_db` | fn | `pub fn write_com_init_db(out: &mut WriteBuf, seq: &mut u8, db: StringView) fails ProtoError` | Appends a `COM_INIT_DB` packet (`seq = 0`). |
+| `write_com_stmt_prepare` | fn | `pub fn write_com_stmt_prepare(out: &mut WriteBuf, seq: &mut u8, sql: StringView) fails ProtoError` | Appends a `COM_STMT_PREPARE` packet (`seq = 0`). |
+| `write_com_stmt_close` | fn | `pub fn write_com_stmt_close(out: &mut WriteBuf, seq: &mut u8, stmt_id: u32) fails ProtoError` | Appends a `COM_STMT_CLOSE` packet (`seq = 0`; server sends no response). |
+| `write_com_stmt_reset` | fn | `pub fn write_com_stmt_reset(out: &mut WriteBuf, seq: &mut u8, stmt_id: u32) fails ProtoError` | Appends a `COM_STMT_RESET` packet (`seq = 0`). |
+| `write_com_stmt_execute` | fn | `pub fn write_com_stmt_execute(out: &mut WriteBuf, seq: &mut u8, stmt_id: u32, flags: u8, iteration_count: u32, param_payload: Slice<u8> ) fails ProtoError` | Appends a `COM_STMT_EXECUTE` packet (`seq = 0`). |
+| `ProtoState` | struct | `pub struct ProtoState` | Pure sans-IO MySQL session state tracker (server status bits, negotiated caps, security caps). |
+| `ProtoState.new` | fn | `pub fn ProtoState.new(): Self` | Creates a fresh `ProtoState`. |
+| `ProtoState.update_from_handshake` | fn | `pub fn ProtoState.update_from_handshake(self: &mut Self, hs: &HandshakeV10, client_caps: u32 )` | Initializes state from `HandshakeV10` and negotiated `client_caps`. |
+| `ProtoState.update_from_ok` | fn | `pub fn ProtoState.update_from_ok(self: &mut Self, ok_p: &OkPacket)` | Updates status flags and row metadata from an `OK_Packet`. |
+| `ProtoState.update_from_eof` | fn | `pub fn ProtoState.update_from_eof(self: &mut Self, eof: &EofPacket)` | Updates status flags from an `EOF_Packet`. |
+| `ProtoState.record_auth_switch` | fn | `pub fn ProtoState.record_auth_switch(self: &mut Self) fails ProtoError` | Records one `AuthSwitchRequest`; fails `too_many_auth_switches` if > `MAX_AUTH_SWITCHES`. |
+| `ProtoState.reset_skipped_results` | fn | `pub fn ProtoState.reset_skipped_results(self: &mut Self)` | Resets the skipped-result counter at the start of a command. |
+| `ProtoState.record_skipped_result` | fn | `pub fn ProtoState.record_skipped_result(self: &mut Self) fails ProtoError` | Records one skipped extra result set; fails `too_many_results` if > `MAX_SKIPPED_RESULTS`. |
+| `ProtoState.in_transaction` | fn | `pub fn ProtoState.in_transaction(self: &Self): bool` | True when `SERVER_STATUS_IN_TRANS` is set. |
+| `ProtoState.backslash_escapes` | fn | `pub fn ProtoState.backslash_escapes(self: &Self): bool` | True when backslash escapes are active (`SERVER_STATUS_NO_BACKSLASH_ESCAPES` is clear). |
+| `ProtoState.more_results` | fn | `pub fn ProtoState.more_results(self: &Self): bool` | True when `SERVER_MORE_RESULTS_EXISTS` is set. |
+| `ProtoState.clear_more_results` | fn | `pub fn ProtoState.clear_more_results(self: &mut Self)` | Clears `SERVER_MORE_RESULTS_EXISTS` (e.g. |
+
 ## `std::sql::odbc`
 
 | Item | Kind | Signature | Doc |
@@ -5004,6 +5795,323 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `OdbcConn.commit_tx` | fn | `pub fn OdbcConn.commit_tx(self: &mut Self) fails SqlError` | Commits the current ODBC transaction, then re-enables autocommit. |
 | `OdbcConn.rollback_tx` | fn | `pub fn OdbcConn.rollback_tx(self: &mut Self) fails SqlError` | Rolls back the current ODBC transaction, then re-enables autocommit. |
 
+## `std::sql::pg::auth`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MIN_SCRAM_ITERATIONS:` | const | `pub const MIN_SCRAM_ITERATIONS: u32 = 4096` | Minimum PBKDF2 iteration count accepted for SCRAM-SHA-256 (RFC 7677 floor). |
+| `MAX_SCRAM_ITERATIONS:` | const | `pub const MAX_SCRAM_ITERATIONS: u32 = 10000000` | Maximum PBKDF2 iteration count accepted for SCRAM-SHA-256 (CPU-DoS guard). |
+| `CLIENT_NONCE_BYTES:` | const | `pub const CLIENT_NONCE_BYTES: usize = 24` | Raw random byte count for generated SCRAM client nonces (24 bytes -> 32 base64 chars). |
+| `ChannelBinding:` | enum | `pub enum ChannelBinding: u8` | Channel-binding mode for PostgreSQL SCRAM authentication (libpq `channel_binding`). |
+| `ChannelBinding.parse` | fn | `pub fn ChannelBinding.parse(s: StringView): ChannelBinding fails SqlError` | Parses `disable` / `prefer` / `require` (case-insensitive). |
+| `AuthPolicy` | struct | `pub struct AuthPolicy` | Parsed `require_auth` policy bitmask (matches libpq `require_auth` comma-separated methods). |
+| `AuthPolicy.any` | fn | `pub fn AuthPolicy.any(): AuthPolicy` | Default permissive policy (still enforces TLS for cleartext and channel_binding rules). |
+| `AuthPolicy.parse` | fn | `pub fn AuthPolicy.parse(spec: StringView): AuthPolicy fails SqlError` | Parses libpq-style `require_auth` spec (empty -> `any`; comma-separated `trust`, `password`, `md5`, `scram-sha-256`, `scram-sha-256-plus`, or `!method` negations; no mixing `+` and `!`). |
+| `compute_md5_password` | fn | `pub fn compute_md5_password(user: StringView, password: &Secret, salt: u8[4]): Secret` | Computes PostgreSQL legacy MD5 response: `"md5" + hex(md5(hex(md5(password \|\| user)) \|\| salt))`. |
+| `prepare_scram_password` | fn | `pub fn prepare_scram_password(password: &Secret): Secret fails SqlError` | Prepares `password` for PostgreSQL SCRAM-SHA-256 using `saslprep::prepare_using(.postgres)` backed by `memory::Cleansing<Heap>`. |
+| `generate_client_nonce` | fn | `pub fn generate_client_nonce(): String` | Generates a fresh 24-byte CSPRNG client nonce encoded as Base64. |
+| `ScramClient` | struct | `pub struct ScramClient` | Internal SCRAM-SHA-256 client state. |
+| `ScramClient.start` | fn | `pub fn ScramClient.start(username: StringView, client_nonce: StringView, use_plus: bool, tls_active: bool, cb_data: Slice<u8>? ): (ScramClient, ArrayList<u8>) fails SqlError` | Starts a SCRAM-SHA-256 or SCRAM-SHA-256-PLUS exchange (`username = ""` for PostgreSQL). |
+| `ScramClient.process_server_first` | fn | `pub fn ScramClient.process_server_first(self: &mut Self, server_first_bytes: Slice<u8>, password: &Secret ): ArrayList<u8> fails SqlError` | Processes `server-first-message` (`AuthenticationSASLContinue`) and produces `client-final-message`. |
+| `ScramClient.verify_server_final` | fn | `pub fn ScramClient.verify_server_final(self: &Self, server_final_bytes: Slice<u8>) fails SqlError` | Verifies `server-final-message` (`AuthenticationSASLFinal`) in constant time. |
+| `AuthSession` | struct | `pub struct AuthSession` | Sans-IO driver for the PostgreSQL authentication phase. |
+| `AuthSession.new` | fn | `pub fn AuthSession.new(user: StringView, password: &Secret, tls_active: bool, cb_data: Slice<u8>?, cb_mode: ChannelBinding, policy: AuthPolicy ): AuthSession` | Creates a new sans-IO authentication session. |
+| `AuthSession.is_authenticated` | fn | `pub fn AuthSession.is_authenticated(self: &Self): bool` | Returns true once `AuthenticationOk` has passed all policy and verification checks. |
+| `AuthSession.step` | fn | `pub fn AuthSession.step(self: &mut Self, msg: &AuthMsg, out: &mut WriteBuf): bool fails SqlError` | Advances the authentication state machine with one `AuthMsg` (`'R'`), appending any client response (`PasswordMessage` / `SASLInitialResponse` / `SASLResponse`) to `out`. |
+
+## `std::sql::pg::codec`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OID_BOOL:` | const | `pub const OID_BOOL: u32 = 16` |  |
+| `OID_BYTEA:` | const | `pub const OID_BYTEA: u32 = 17` |  |
+| `OID_CHAR:` | const | `pub const OID_CHAR: u32 = 18` |  |
+| `OID_NAME:` | const | `pub const OID_NAME: u32 = 19` |  |
+| `OID_INT8:` | const | `pub const OID_INT8: u32 = 20` |  |
+| `OID_INT2:` | const | `pub const OID_INT2: u32 = 21` |  |
+| `OID_INT4:` | const | `pub const OID_INT4: u32 = 23` |  |
+| `OID_TEXT:` | const | `pub const OID_TEXT: u32 = 25` |  |
+| `OID_OID:` | const | `pub const OID_OID: u32 = 26` |  |
+| `OID_JSON:` | const | `pub const OID_JSON: u32 = 114` |  |
+| `OID_XML:` | const | `pub const OID_XML: u32 = 142` |  |
+| `OID_FLOAT4:` | const | `pub const OID_FLOAT4: u32 = 700` |  |
+| `OID_FLOAT8:` | const | `pub const OID_FLOAT8: u32 = 701` |  |
+| `OID_BPCHAR:` | const | `pub const OID_BPCHAR: u32 = 1042` |  |
+| `OID_VARCHAR:` | const | `pub const OID_VARCHAR: u32 = 1043` |  |
+| `OID_DATE:` | const | `pub const OID_DATE: u32 = 1082` |  |
+| `OID_TIME:` | const | `pub const OID_TIME: u32 = 1083` |  |
+| `OID_TIMESTAMP:` | const | `pub const OID_TIMESTAMP: u32 = 1114` |  |
+| `OID_TIMESTAMPTZ:` | const | `pub const OID_TIMESTAMPTZ: u32 = 1184` |  |
+| `OID_INTERVAL:` | const | `pub const OID_INTERVAL: u32 = 1186` |  |
+| `OID_TIMETZ:` | const | `pub const OID_TIMETZ: u32 = 1266` |  |
+| `OID_NUMERIC:` | const | `pub const OID_NUMERIC: u32 = 1700` |  |
+| `OID_UUID:` | const | `pub const OID_UUID: u32 = 2950` |  |
+| `OID_JSONB:` | const | `pub const OID_JSONB: u32 = 3802` |  |
+| `OID_BOOL_ARRAY:` | const | `pub const OID_BOOL_ARRAY: u32 = 1000` |  |
+| `OID_BYTEA_ARRAY:` | const | `pub const OID_BYTEA_ARRAY: u32 = 1001` |  |
+| `OID_NAME_ARRAY:` | const | `pub const OID_NAME_ARRAY: u32 = 1003` |  |
+| `OID_INT2_ARRAY:` | const | `pub const OID_INT2_ARRAY: u32 = 1005` |  |
+| `OID_INT4_ARRAY:` | const | `pub const OID_INT4_ARRAY: u32 = 1007` |  |
+| `OID_TEXT_ARRAY:` | const | `pub const OID_TEXT_ARRAY: u32 = 1009` |  |
+| `OID_OID_ARRAY:` | const | `pub const OID_OID_ARRAY: u32 = 1028` |  |
+| `OID_JSON_ARRAY:` | const | `pub const OID_JSON_ARRAY: u32 = 199` |  |
+| `OID_XML_ARRAY:` | const | `pub const OID_XML_ARRAY: u32 = 143` |  |
+| `OID_FLOAT4_ARRAY:` | const | `pub const OID_FLOAT4_ARRAY: u32 = 1021` |  |
+| `OID_FLOAT8_ARRAY:` | const | `pub const OID_FLOAT8_ARRAY: u32 = 1022` |  |
+| `OID_BPCHAR_ARRAY:` | const | `pub const OID_BPCHAR_ARRAY: u32 = 1014` |  |
+| `OID_VARCHAR_ARRAY:` | const | `pub const OID_VARCHAR_ARRAY: u32 = 1015` |  |
+| `OID_INT8_ARRAY:` | const | `pub const OID_INT8_ARRAY: u32 = 1016` |  |
+| `OID_DATE_ARRAY:` | const | `pub const OID_DATE_ARRAY: u32 = 1182` |  |
+| `OID_TIME_ARRAY:` | const | `pub const OID_TIME_ARRAY: u32 = 1183` |  |
+| `OID_TIMESTAMP_ARRAY:` | const | `pub const OID_TIMESTAMP_ARRAY: u32 = 1115` |  |
+| `OID_TIMESTAMPTZ_ARRAY:` | const | `pub const OID_TIMESTAMPTZ_ARRAY: u32 = 1185` |  |
+| `OID_NUMERIC_ARRAY:` | const | `pub const OID_NUMERIC_ARRAY: u32 = 1231` |  |
+| `OID_UUID_ARRAY:` | const | `pub const OID_UUID_ARRAY: u32 = 2951` |  |
+| `OID_JSONB_ARRAY:` | const | `pub const OID_JSONB_ARRAY: u32 = 3807` |  |
+| `OID_INT4RANGE:` | const | `pub const OID_INT4RANGE: u32 = 3904` |  |
+| `OID_NUMRANGE:` | const | `pub const OID_NUMRANGE: u32 = 3906` |  |
+| `OID_TSRANGE:` | const | `pub const OID_TSRANGE: u32 = 3908` |  |
+| `OID_TSTZRANGE:` | const | `pub const OID_TSTZRANGE: u32 = 3910` |  |
+| `OID_DATERANGE:` | const | `pub const OID_DATERANGE: u32 = 3912` |  |
+| `OID_INT8RANGE:` | const | `pub const OID_INT8RANGE: u32 = 3926` |  |
+| `MAX_PG_ARRAY_ELEMENTS:` | const | `pub const MAX_PG_ARRAY_ELEMENTS: usize = 4194304` | Maximum 1D array elements accepted when decoding untrusted server bytes. |
+| `PG_RANGE_EMPTY:` | const | `pub const PG_RANGE_EMPTY: u8 = 0x01` | PostgreSQL range wire flags (`range_serialize` / `range_deserialize`). |
+| `PG_RANGE_LB_INC:` | const | `pub const PG_RANGE_LB_INC: u8 = 0x02` |  |
+| `PG_RANGE_UB_INC:` | const | `pub const PG_RANGE_UB_INC: u8 = 0x04` |  |
+| `PG_RANGE_LB_INF:` | const | `pub const PG_RANGE_LB_INF: u8 = 0x08` |  |
+| `PG_RANGE_UB_INF:` | const | `pub const PG_RANGE_UB_INF: u8 = 0x10` |  |
+| `PG_EPOCH_UNIX_DAYS:` | const | `pub const PG_EPOCH_UNIX_DAYS: i64 = 10957` | Days from Unix epoch (1970-01-01) to PostgreSQL epoch (2000-01-01). |
+| `US_PER_DAY:` | const | `pub const US_PER_DAY: i64 = 86400000000` | Microseconds per day (`86400 * 1_000_000`). |
+| `PG_EPOCH_UNIX_US:` | const | `pub const PG_EPOCH_UNIX_US: i64 = 946684800000000` | PostgreSQL epoch (2000-01-01T00:00:00Z) in Unix microseconds. |
+| `MAX_PG_NUMERIC_SCALE:` | const | `pub const MAX_PG_NUMERIC_SCALE: usize = 16383` | Maximum `NUMERIC` scale supported by PostgreSQL (`NUMERIC` binary `dscale`). |
+| `MAX_PG_NUMERIC_DIGITS:` | const | `pub const MAX_PG_NUMERIC_DIGITS: usize = 33000` | Maximum `NUMERIC` base-10000 digits accepted when decoding untrusted server bytes. |
+| `array_elem_oid` | fn | `pub fn array_elem_oid(oid: u32): u32?` | Returns the scalar element OID for a supported PostgreSQL 1D array OID, or `null`. |
+| `is_array_oid` | fn | `pub fn is_array_oid(oid: u32): bool` | True when `oid` is a supported PostgreSQL 1D array OID. |
+| `range_subtype_oid` | fn | `pub fn range_subtype_oid(oid: u32): u32?` | Returns the subtype OID for a supported PostgreSQL built-in range OID, or `null`. |
+| `is_range_oid` | fn | `pub fn is_range_oid(oid: u32): bool` | True when `oid` is a supported PostgreSQL built-in range OID. |
+| `supports_binary_result` | fn | `pub fn supports_binary_result(oid: u32): bool` | True when `oid` has a verified binary codec for results (otherwise request text format `0`). |
+| `decode_bool_bin` | fn | `pub fn decode_bool_bin(raw: Slice<u8>): bool fails SqlError` |  |
+| `decode_i16_bin` | fn | `pub fn decode_i16_bin(raw: Slice<u8>): i64 fails SqlError` |  |
+| `decode_i32_bin` | fn | `pub fn decode_i32_bin(raw: Slice<u8>): i64 fails SqlError` |  |
+| `decode_oid_bin` | fn | `pub fn decode_oid_bin(raw: Slice<u8>): i64 fails SqlError` |  |
+| `decode_i64_bin` | fn | `pub fn decode_i64_bin(raw: Slice<u8>): i64 fails SqlError` |  |
+| `decode_f32_bin` | fn | `pub fn decode_f32_bin(raw: Slice<u8>): f64 fails SqlError` |  |
+| `decode_f64_bin` | fn | `pub fn decode_f64_bin(raw: Slice<u8>): f64 fails SqlError` |  |
+| `DateCell` | enum | `pub enum DateCell` | Decoded binary PostgreSQL `DATE` (`date` when in `1..=9999`, else canonical PG text). |
+| `TimeCell` | enum | `pub enum TimeCell` | Decoded binary PostgreSQL `TIME` (`time` in `0..24h`, or `"24:00:00"` text for exact 24h). |
+| `TimestampCell` | enum | `pub enum TimestampCell` | Decoded binary PostgreSQL `TIMESTAMP` / `TIMESTAMPTZ` (`ts` when naive and in `1..=9999`, else text). |
+| `decode_date_cell` | fn | `pub fn decode_date_cell(raw: Slice<u8>): DateCell fails SqlError` | Decodes binary `DATE` into either a `Date` or canonical PG text (`infinity`, `-infinity`, BC, >9999). |
+| `decode_date_bin` | fn | `pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError` |  |
+| `decode_time_cell` | fn | `pub fn decode_time_cell(raw: Slice<u8>): TimeCell fails SqlError` | Decodes binary `TIME`, mapping exact `24:00:00` to text and rejecting `< 0` or `> 24:00:00` as protocol error. |
+| `decode_time_bin` | fn | `pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError` |  |
+| `decode_timestamp_cell` | fn | `pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails SqlError` | Decodes binary `TIMESTAMP` / `TIMESTAMPTZ` into either `Timestamp` or canonical PG text. |
+| `normalize_timestamptz_text` | fn | `pub fn normalize_timestamptz_text(sv: StringView): String?` | Normalizes a PostgreSQL text-format `TIMESTAMPTZ` value to canonical UTC `"+00"` text matching `decode_timestamp_cell(raw, true)` (`"YYYY-MM-DD HH:MM:SS[.f]+00"`). |
+| `decode_timestamp_bin` | fn | `pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError` |  |
+| `decode_timestamptz_text` | fn | `pub fn decode_timestamptz_text(raw: Slice<u8>): String fails SqlError` | Decodes binary `timestamptz` (UTC microseconds since 2000-01-01) into canonical zoned text `"YYYY-MM-DD HH:MM:SS[.f]+00"` accepted by `DateTime.from_sql` and rejected by `Timestamp`. |
+| `decode_uuid_bin` | fn | `pub fn decode_uuid_bin(raw: Slice<u8>): Uuid fails SqlError` |  |
+| `decode_jsonb_bin` | fn | `pub fn decode_jsonb_bin(raw: Slice<u8>): StringView fails SqlError from raw` |  |
+| `decode_text_utf8` | fn | `pub fn decode_text_utf8(raw: Slice<u8>): StringView fails SqlError from raw` |  |
+| `NumericValue` | enum | `pub enum NumericValue` | Decoded PostgreSQL binary `NUMERIC`. |
+| `decode_numeric_bin` | fn | `pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError` |  |
+| `encode_bool_bin` | fn | `pub fn encode_bool_bin(buf: &mut WriteBuf, v: bool) fails SqlError` |  |
+| `encode_i16_bin` | fn | `pub fn encode_i16_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
+| `encode_i32_bin` | fn | `pub fn encode_i32_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
+| `encode_oid_bin` | fn | `pub fn encode_oid_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
+| `encode_i64_bin` | fn | `pub fn encode_i64_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
+| `encode_f32_bin` | fn | `pub fn encode_f32_bin(buf: &mut WriteBuf, v: f64) fails SqlError` |  |
+| `encode_f64_bin` | fn | `pub fn encode_f64_bin(buf: &mut WriteBuf, v: f64) fails SqlError` |  |
+| `encode_date_bin` | fn | `pub fn encode_date_bin(buf: &mut WriteBuf, d: &Date) fails SqlError` |  |
+| `encode_time_bin` | fn | `pub fn encode_time_bin(buf: &mut WriteBuf, t: &Time) fails SqlError` |  |
+| `encode_timestamp_bin` | fn | `pub fn encode_timestamp_bin(buf: &mut WriteBuf, ts: &Timestamp) fails SqlError` |  |
+| `encode_datetime_bin` | fn | `pub fn encode_datetime_bin(buf: &mut WriteBuf, dt: &DateTime) fails SqlError` |  |
+| `encode_uuid_bin` | fn | `pub fn encode_uuid_bin(buf: &mut WriteBuf, u: &Uuid) fails SqlError` |  |
+| `encode_decimal_bin` | fn | `pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError` |  |
+| `format_pg_array_text` | fn | `pub fn format_pg_array_text(items: Slice<String?>, lbound: i32): String` | Formats 1D array element strings (with `null` for SQL NULL) into canonical PostgreSQL array text. |
+| `parse_pg_array_text` | fn | `pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails SqlError` | Parses PostgreSQL 1D array text (`{...}` or `[lo:hi]={...}`), rejecting multi-dimensional arrays (`dims > 1`) and malformed syntax. |
+| `validate_1d_array_text` | fn | `pub fn validate_1d_array_text(text: StringView) fails SqlError` | Validates that `text` is a well-formed 1D PostgreSQL array literal (`dims <= 1`). |
+| `decode_array_bin_parts` | fn | `pub fn decode_array_bin_parts(array_oid: u32, raw: Slice<u8>): (ArrayList<String?>, i32) fails SqlError` | Decodes a PostgreSQL binary 1D array payload (for `array_oid`, or `0` to trust wire elem OID) into element strings (`null` for SQL NULL) and `lbound`, rejecting `dims > 1`. |
+| `decode_array_to_pg_text` | fn | `pub fn decode_array_to_pg_text(array_oid: u32, raw: Slice<u8>): String fails SqlError` | Decodes a PostgreSQL binary 1D array payload into canonical PostgreSQL array text, rejecting multi-dimensional arrays with `dims > 1`. |
+| `encode_array_text_as_bin` | fn | `pub fn encode_array_text_as_bin(buf: &mut WriteBuf, array_oid: u32, text: StringView) fails SqlError` | Encodes a PostgreSQL 1D array literal (`text`) into PostgreSQL wire binary format directly in `buf`. |
+| `ParsedPgRange` | struct | `pub struct ParsedPgRange` | Parsed PostgreSQL range literal components. |
+| `format_pg_range_text` | fn | `pub fn format_pg_range_text(r: &ParsedPgRange): String` | Formats `ParsedPgRange` into canonical PostgreSQL range text (`"empty"`, `[lo,hi)`, `(,hi]`, etc.). |
+| `parse_pg_range_text` | fn | `pub fn parse_pg_range_text(text: StringView): ParsedPgRange fails SqlError` | Parses PostgreSQL range text (`"empty"`, `[lo,hi)`, `(lo,hi]`, `[lo,hi]`, `(lo,hi)`, `(,hi)`, `[lo,)`, `(,)`). |
+| `decode_range_bin_parts` | fn | `pub fn decode_range_bin_parts(range_oid: u32, raw: Slice<u8>): ParsedPgRange fails SqlError` | Decodes a PostgreSQL binary range payload into `ParsedPgRange`. |
+| `decode_range_to_pg_text` | fn | `pub fn decode_range_to_pg_text(range_oid: u32, raw: Slice<u8>): String fails SqlError` | Decodes a PostgreSQL binary range payload into canonical PostgreSQL range text. |
+| `encode_range_text_as_bin` | fn | `pub fn encode_range_text_as_bin(buf: &mut WriteBuf, range_oid: u32, text: StringView) fails SqlError` | Encodes PostgreSQL range text directly into binary range wire bytes in `buf`. |
+| `PgArray` | struct | `pub struct PgArray<T>` | Typed 1D PostgreSQL array wrapper (`bool[]`, `int4[]`, `int8[]`, `text[]`, `bytea[]`, `date[]`, `timestamp[]`, `timestamptz[]`, `numeric[]`, `uuid[]`, etc.) with NULL elements. |
+| `PgArray.new` | fn | `pub fn PgArray.new(): PgArray<T>` | Creates an empty 1D `PgArray<T>` (`{}`). |
+| `PgArray.from_items` | fn | `pub fn PgArray.from_items(items: ArrayList<T?>): PgArray<T>` | Wraps an owned `ArrayList<T?>` into a 1D `PgArray<T>`. |
+| `PgArray.len` | fn | `pub fn PgArray.len(self: &Self): usize` | Number of elements in `self`. |
+| `PgArray.is_empty` | fn | `pub fn PgArray.is_empty(self: &Self): bool` | True when `self` has zero elements. |
+| `PgArray.push` | fn | `pub fn PgArray.push(self: &mut Self, value: T)` | Appends a non-null element to `self`. |
+| `PgArray.push_null` | fn | `pub fn PgArray.push_null(self: &mut Self)` | Appends a SQL `NULL` element to `self`. |
+| `PgArray.get` | fn | `pub fn PgArray.get(self: &Self, idx: usize): (&T)? from self` | Returns a reference to the element at `idx`, or `null` if that element is SQL `NULL`. |
+| `PgArray.to_pg_text` | fn | `pub fn PgArray<T: SqlEncode>.to_pg_text(self: &Self): String fails SqlError` | Encodes `self` to canonical PostgreSQL 1D array text (`{...}`). |
+| `PgArray.parse` | fn | `pub fn PgArray<T: SqlDecode>.parse(text: StringView): PgArray<T> fails SqlError` | Parses canonical PostgreSQL 1D array text into `PgArray<T>`, rejecting `dims > 1`. |
+| `PgArray.from_sql` | fn | `pub fn PgArray<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError` | Decodes `SqlValue.text_val` (1D PostgreSQL array literal) into `PgArray<T>`. |
+| `PgArray.to_sql_param` | fn | `pub fn PgArray<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `PgArray<T>` as `SqlParam.text_val` (automatically converted to wire binary by `PgParamSink` when the described parameter OID is a 1D array OID). |
+| `PgArray.bind_to` | fn | `pub fn PgArray<T: SqlEncode>.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds `PgArray<T>` to `sink`. |
+| `RangeBound` | enum | `pub enum RangeBound<T>` | Bound of a PostgreSQL range (`int4range`, `int8range`, `numrange`, `daterange`, `tsrange`, `tstzrange`). |
+| `PgRange` | struct | `pub struct PgRange<T>` | Typed PostgreSQL range value (`empty`, `[)`, `()`, `(]`, `[]`, and unbounded bounds). |
+| `PgRange.empty` | fn | `pub fn PgRange.empty(): PgRange<T>` | Returns an empty `PgRange<T>` (`"empty"`). |
+| `PgRange.new` | fn | `pub fn PgRange.new(lower: RangeBound<T>, upper: RangeBound<T>): PgRange<T>` | Constructs a non-empty `PgRange<T>` with explicit `lower` and `upper` bounds. |
+| `PgRange.closed_open` | fn | `pub fn PgRange.closed_open(lo: T, hi: T): PgRange<T>` | Constructs a `[lo, hi)` range. |
+| `PgRange.closed` | fn | `pub fn PgRange.closed(lo: T, hi: T): PgRange<T>` | Constructs a `[lo, hi]` range. |
+| `PgRange.open` | fn | `pub fn PgRange.open(lo: T, hi: T): PgRange<T>` | Constructs a `(lo, hi)` range. |
+| `PgRange.open_closed` | fn | `pub fn PgRange.open_closed(lo: T, hi: T): PgRange<T>` | Constructs a `(lo, hi]` range. |
+| `PgRange.to_pg_text` | fn | `pub fn PgRange<T: SqlEncode>.to_pg_text(self: &Self): String fails SqlError` | Encodes `self` into canonical PostgreSQL range text (`"empty"`, `[lo,hi)`, `(,hi]`, etc.). |
+| `PgRange.parse` | fn | `pub fn PgRange<T: SqlDecode>.parse(text: StringView): PgRange<T> fails SqlError` | Parses PostgreSQL range text into `PgRange<T>`. |
+| `PgRange.from_sql` | fn | `pub fn PgRange<T: SqlDecode>.from_sql(val: &SqlValue): Self fails SqlError` | Decodes `SqlValue.text_val` (PostgreSQL range literal) into `PgRange<T>`. |
+| `PgRange.to_sql_param` | fn | `pub fn PgRange<T: SqlEncode>.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes `PgRange<T>` as `SqlParam.text_val` (automatically converted to wire binary by `PgParamSink` when the described parameter OID is a built-in range OID). |
+| `PgRange.bind_to` | fn | `pub fn PgRange<T: SqlEncode>.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds `PgRange<T>` to `sink`. |
+| `pg_array_bool` | fn | `pub fn pg_array_bool(items: Slice<bool?>): SqlParam` | Encodes a 1D `bool[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_i64` | fn | `pub fn pg_array_i64(items: Slice<i64?>): SqlParam` | Encodes a 1D `int2[]` / `int4[]` / `int8[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_f64` | fn | `pub fn pg_array_f64(items: Slice<f64?>): SqlParam` | Encodes a 1D `float4[]` / `float8[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_text` | fn | `pub fn pg_array_text(items: Slice<StringView?>): SqlParam` | Encodes a 1D `text[]` / `varchar[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_bytes` | fn | `pub fn pg_array_bytes(items: Slice<Slice<u8>?>): SqlParam` | Encodes a 1D `bytea[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_date` | fn | `pub fn pg_array_date(items: Slice<Date?>): SqlParam` | Encodes a 1D `date[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_time` | fn | `pub fn pg_array_time(items: Slice<Time?>): SqlParam` | Encodes a 1D `time[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_timestamp` | fn | `pub fn pg_array_timestamp(items: Slice<Timestamp?>): SqlParam` | Encodes a 1D `timestamp[]` / `timestamptz[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_decimal` | fn | `pub fn pg_array_decimal(items: Slice<Decimal?>): SqlParam` | Encodes a 1D `numeric[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_array_uuid` | fn | `pub fn pg_array_uuid(items: Slice<Uuid?>): SqlParam` | Encodes a 1D `uuid[]` parameter (with optional `null` elements) as `SqlParam`. |
+| `pg_range` | fn | `pub fn pg_range<T: SqlEncode>(r: &PgRange<T>): SqlParam fails SqlError` | Encodes a `PgRange<T>` into `SqlParam`. |
+| `pg_range_empty` | fn | `pub fn pg_range_empty(): SqlParam` | Returns an empty PostgreSQL range parameter (`"empty"`). |
+| `pg_range_i64` | fn | `pub fn pg_range_i64(lo: i64?, lo_inc: bool, hi: i64?, hi_inc: bool): SqlParam` | Encodes an integer range (`int4range` / `int8range`) parameter (`null` = unbounded). |
+
+## `std::sql::pg::conn`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SslMode:` | enum | `pub enum SslMode: u8` | PostgreSQL TLS verification mode (`sslmode`). |
+| `SslNegotiation:` | enum | `pub enum SslNegotiation: u8` | PostgreSQL TLS negotiation style (`sslnegotiation`). |
+| `PgNoticeFn` | type | `pub type PgNoticeFn = fn(&ErrorFields)` | Optional callback invoked when the server sends a `NoticeResponse`. |
+| `PgConfig` | struct | `pub struct PgConfig` | Configuration for connecting to a PostgreSQL server via `Connection.connect_pg` or URL. |
+| `PgConfig.new` | fn | `pub fn PgConfig.new(host: StringView, user: StringView): PgConfig` | Creates a `PgConfig` with secure defaults for `host` and `user`. |
+| `PgConfig.clone` | fn | `pub fn PgConfig.clone(self: &Self): PgConfig` | Clones a `PgConfig`. |
+| `PgConfig.from_url` | fn | `pub fn PgConfig.from_url(raw_url: StringView): PgConfig fails SqlError` | Parses a `postgres://` or `postgresql://` URL into a `PgConfig`. |
+| `PgConfig.validate` | fn | `pub fn PgConfig.validate(self: &Self) fails SqlError` | Validates PostgreSQL configuration constraints (such as Unix socket path length). |
+| `PgConfig.unix_socket_path` | fn | `pub fn PgConfig.unix_socket_path(self: &Self): String?` | Resolves the Unix domain socket path for `self`, or `null` for TCP connections. |
+| `PgConfig.effective_sslmode` | fn | `pub fn PgConfig.effective_sslmode(self: &Self): SslMode` | Returns the effective `sslmode` (resolving `null` to `.prefer` for loopback/unix hosts and `.verify_full` for remote hosts). |
+| `MAX_NOTIFY_COUNT:` | const | `pub const MAX_NOTIFY_COUNT: usize = 1024` | Maximum queued `LISTEN`/`NOTIFY` messages kept per `PgConn` before dropping new ones. |
+| `MAX_NOTIFY_BYTES:` | const | `pub const MAX_NOTIFY_BYTES: usize = 1048576` | Maximum combined channel + payload bytes kept in `PgConn`'s notification queue (1 MiB). |
+| `PgNotification` | struct | `pub struct PgNotification` | Asynchronous notification received from PostgreSQL (`NotificationResponse`, `'A'`). |
+| `PgConn` | struct | `pub struct PgConn impl WireDriver` | Live native PostgreSQL connection (accessible via `Connection.as_pg()`). |
+| `PgConn.set_notice_handler` | fn | `pub fn PgConn.set_notice_handler(self: &mut Self, handler: PgNoticeFn?)` | Configures an optional notice handler (`NoticeResponse`). |
+| `PgConn.backend_pid` | fn | `pub fn PgConn.backend_pid(self: &Self): i32` | Returns the backend process ID (`BackendKeyData`). |
+| `PgConn.is_tls` | fn | `pub fn PgConn.is_tls(self: &Self): bool` | Returns true when TLS is active on this connection. |
+| `PgConn.server_param` | fn | `pub fn PgConn.server_param(self: &Self, name: StringView): StringView? from self` | Looks up a server `ParameterStatus` value (e.g. |
+| `PgConn.connect` | fn | `pub fn PgConn.connect(cfg: &PgConfig): PgConn fails SqlError` | Opens a new `PgConn` from `cfg`. |
+| `PgConn.driver_tag` | fn | `pub fn PgConn.driver_tag(self: &Self): u32` |  |
+| `PgConn.dialect` | fn | `pub fn PgConn.dialect(self: &Self): Dialect` |  |
+| `PgConn.prepare` | fn | `pub fn PgConn.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` |  |
+| `PgConn.close_stmt` | fn | `pub fn PgConn.close_stmt(self: &mut Self, id: u32)` |  |
+| `PgConn.execute` | fn | `pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` |  |
+| `PgConn.open_cursor` | fn | `pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `PgConn.header` | fn | `pub fn PgConn.header(self: &Self): &RowHeader from self` |  |
+| `PgConn.fetch` | fn | `pub fn PgConn.fetch(self: &mut Self): bool fails SqlError` |  |
+| `PgConn.row` | fn | `pub fn PgConn.row(self: &Self): &ColReader from self` |  |
+| `PgConn.close_cursor` | fn | `pub fn PgConn.close_cursor(self: &mut Self)` |  |
+| `PgConn.begin` | fn | `pub fn PgConn.begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
+| `PgConn.commit` | fn | `pub fn PgConn.commit(self: &mut Self) fails SqlError` |  |
+| `PgConn.rollback` | fn | `pub fn PgConn.rollback(self: &mut Self) fails SqlError` |  |
+| `PgConn.in_transaction` | fn | `pub fn PgConn.in_transaction(self: &Self): bool` |  |
+| `PgConn.is_broken` | fn | `pub fn PgConn.is_broken(self: &Self): bool` |  |
+| `PgConn.set_query_timeout` | fn | `pub fn PgConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
+| `PgConn.cancel_handle` | fn | `pub fn PgConn.cancel_handle(self: &mut Self): SqlCancel` |  |
+| `PgConn.reset_controls` | fn | `pub fn PgConn.reset_controls(self: &mut Self)` |  |
+| `PgConn.execute_batch` | fn | `pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError` | Executes `ops` atomically using PostgreSQL extended-query pipelining. |
+| `PgCopyIn` | ref struct | `pub ref struct PgCopyIn` | Active PostgreSQL `COPY ... |
+| `PgCopyIn.format_code` | fn | `pub fn PgCopyIn.format_code(self: &Self): u8` | Overall COPY format (`0` = text/csv, `1` = binary). |
+| `PgCopyIn.col_formats` | fn | `pub fn PgCopyIn.col_formats(self: &Self): Slice<i16> from self` | Per-column format codes reported by `CopyInResponse`. |
+| `PgCopyIn.write_data` | fn | `pub fn PgCopyIn.write_data(self: &mut Self, chunk: Slice<u8>) fails SqlError` | Sends one chunk of `CopyData` bytes to PostgreSQL. |
+| `PgCopyIn.finish` | fn | `pub fn PgCopyIn.finish(self: &mut Self): u64 fails SqlError` | Finishes `COPY ... |
+| `PgCopyIn.abort` | fn | `pub fn PgCopyIn.abort<ref S: Text>(self: &mut Self, reason: S) fails SqlError` | Aborts `COPY ... |
+| `PgConn.copy_in` | fn | `pub fn PgConn.copy_in<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyIn fails SqlError from self` | Starts a streaming `COPY ... |
+| `PgCopyOut` | ref struct | `pub ref struct PgCopyOut` | Active PostgreSQL `COPY ... |
+| `PgCopyOut.format_code` | fn | `pub fn PgCopyOut.format_code(self: &Self): u8` | Overall COPY format (`0` = text/csv, `1` = binary). |
+| `PgCopyOut.col_formats` | fn | `pub fn PgCopyOut.col_formats(self: &Self): Slice<i16> from self` | Per-column format codes reported by `CopyOutResponse`. |
+| `PgCopyOut.rows_affected` | fn | `pub fn PgCopyOut.rows_affected(self: &Self): u64` | Row count reported by `CommandComplete` once `CopyDone` completes (`0` while active). |
+| `PgCopyOut.next_chunk` | fn | `pub fn PgCopyOut.next_chunk(self: &mut Self): ArrayList<u8>? fails SqlError` | Reads the next `CopyData` payload chunk (`null` once `CopyDone` + `ReadyForQuery` arrive). |
+| `PgCopyOut.finish` | fn | `pub fn PgCopyOut.finish(self: &mut Self): u64 fails SqlError` | Drains any remaining COPY OUT frames to `ReadyForQuery` and returns the row count. |
+| `PgConn.copy_out` | fn | `pub fn PgConn.copy_out<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyOut fails SqlError from self` | Starts a streaming `COPY ... |
+| `PgConn.supports_bulk_copy` | fn | `pub fn PgConn.supports_bulk_copy(self: &Self): bool` |  |
+| `PgConn.bulk_copy_begin` | fn | `pub fn PgConn.bulk_copy_begin(self: &mut Self, quoted_table: StringView, cols: Slice<String> ) fails SqlError` | Begins a streaming PostgreSQL binary COPY session for `WireDriver.bulk_copy_begin`. |
+| `PgConn.bulk_copy_row` | fn | `pub fn PgConn.bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError` | Encodes one row (`row_args`) into the active binary COPY staging buffer and flushes every 64 KiB. |
+| `PgConn.bulk_copy_finish` | fn | `pub fn PgConn.bulk_copy_finish(self: &mut Self): u64 fails SqlError` | Writes the binary COPY trailer, sends `CopyDone`, and drains to `ReadyForQuery`. |
+| `PgConn.bulk_copy_abort` | fn | `pub fn PgConn.bulk_copy_abort(self: &mut Self, reason: StringView)` | Aborts an active bulk COPY session on client encoding error. |
+| `PgConn.listen` | fn | `pub fn PgConn.listen<ref S: Text>(self: &mut Self, channel: S) fails SqlError` | Subscribes to PostgreSQL `LISTEN <channel>` using a validated quoted identifier. |
+| `PgConn.unlisten` | fn | `pub fn PgConn.unlisten<ref S: Text>(self: &mut Self, channel: S) fails SqlError` | Unsubscribes from PostgreSQL `UNLISTEN <channel>` using a validated quoted identifier. |
+| `PgConn.unlisten_all` | fn | `pub fn PgConn.unlisten_all(self: &mut Self) fails SqlError` | Unsubscribes from all active channels (`UNLISTEN *`). |
+| `PgConn.notify` | fn | `pub fn PgConn.notify<ref S1: Text, ref S2: Text>(self: &mut Self, channel: S1, payload: S2) fails SqlError` | Sends a parameterized `SELECT pg_notify($1, $2)` notification. |
+| `PgConn.poll_notification` | fn | `pub fn PgConn.poll_notification(self: &mut Self): PgNotification? fails SqlError` | Returns the next queued notification, or polls the socket non-blockingly for one. |
+| `PgConn.wait_notification` | fn | `pub fn PgConn.wait_notification(self: &mut Self, timeout: Duration): PgNotification? fails SqlError` | Waits up to `timeout` for the next PostgreSQL `NotificationResponse`. |
+| `PgConn.dropped_notifications` | fn | `pub fn PgConn.dropped_notifications(self: &Self): u64` | Number of incoming `NotificationResponse` messages dropped because the bounded queue (`MAX_NOTIFY_COUNT = 1024` / `MAX_NOTIFY_BYTES = 1 MiB`) was full. |
+
+## `std::sql::pg::proto`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_COLUMNS:` | const | `pub const MAX_COLUMNS: usize = 1664` | Maximum columns allowed in a PostgreSQL `RowDescription` or `DataRow` (`MaxTupleAttributeNumber`). |
+| `MAX_FIELD_BYTES:` | const | `pub const MAX_FIELD_BYTES: usize = 1073741824` | Maximum single field payload in a PostgreSQL `DataRow` (1 GiB). |
+| `MAX_FRAME_BYTES:` | const | `pub const MAX_FRAME_BYTES: usize = 1073741824` | Maximum frame body length accepted by the protocol decoder (1 GiB). |
+| `MAX_PARAM_STATUS:` | const | `pub const MAX_PARAM_STATUS: usize = 256` | Maximum distinct `ParameterStatus` entries tracked per connection. |
+| `MAX_PARAM_ENTRY_BYTES:` | const | `pub const MAX_PARAM_ENTRY_BYTES: usize = 8192` | Maximum combined byte length of one `ParameterStatus` key + value. |
+| `MAX_BACKEND_SECRET_BYTES:` | const | `pub const MAX_BACKEND_SECRET_BYTES: usize = 256` | Maximum `BackendKeyData` secret key length in bytes (PG 3.2 allows up to 256 bytes). |
+| `MAX_SASL_MECHANISMS:` | const | `pub const MAX_SASL_MECHANISMS: usize = 32` | Maximum SASL mechanism names accepted in `AuthenticationSASL`. |
+| `MAX_PARAMS:` | const | `pub const MAX_PARAMS: usize = 65535` | Maximum parameter descriptions in `ParameterDescription`. |
+| `MAX_ERROR_FIELDS:` | const | `pub const MAX_ERROR_FIELDS: usize = 64` | Maximum fields in one `ErrorResponse` or `NoticeResponse`. |
+| `PROTOCOL_VERSION_3_0:` | const | `pub const PROTOCOL_VERSION_3_0: i32 = 196608` | PostgreSQL protocol version 3.0 (`(3 << 16) \| 0`). |
+| `PROTOCOL_VERSION_3_2:` | const | `pub const PROTOCOL_VERSION_3_2: i32 = 196610` | PostgreSQL protocol version 3.2 (`(3 << 16) \| 2`, PG 18+). |
+| `SSL_REQUEST_CODE:` | const | `pub const SSL_REQUEST_CODE: i32 = 80877103` | `SSLRequest` startup code (`80877103`). |
+| `CANCEL_REQUEST_CODE:` | const | `pub const CANCEL_REQUEST_CODE: i32 = 80877102` | `CancelRequest` startup code (`80877102`). |
+| `TxStatus:` | enum | `pub enum TxStatus: u8` | Transaction indicator from `ReadyForQuery`. |
+| `ParamStatusEntry` | struct | `pub struct ParamStatusEntry` | One `ParameterStatus` entry stored on `ServerParams`. |
+| `ServerParams` | struct | `pub struct ServerParams` | Server runtime parameters reported via `ParameterStatus` (`'S'`). |
+| `ServerParams.new` | fn | `pub fn ServerParams.new(): ServerParams` | Empty `ServerParams` with safe initial defaults. |
+| `ServerParams.get` | fn | `pub fn ServerParams.get(self: &Self, name: StringView): StringView? from self` | Looks up a parameter value by exact name. |
+| `ServerParams.apply` | fn | `pub fn ServerParams.apply(self: &mut Self, name: StringView, value: StringView) fails SqlError` | Applies one `ParameterStatus` pair, enforcing caps and required session invariants. |
+| `AuthMsg` | enum | `pub enum AuthMsg` | Decoded `Authentication*` (`'R'`) payload. |
+| `ColumnDesc` | struct | `pub struct ColumnDesc` | Column metadata inside a `RowDescription` (`'T'`). |
+| `DataCell` | struct | `pub struct DataCell` | Borrowed/offset slice of one `DataRow` (`'D'`) cell relative to the frame body. |
+| `ErrorFields` | struct | `pub struct ErrorFields` | Parsed fields of a PostgreSQL `ErrorResponse` (`'E'`) or `NoticeResponse` (`'N'`). |
+| `ErrorFields.new` | fn | `pub fn ErrorFields.new(): ErrorFields` | Empty `ErrorFields`. |
+| `ErrorFields.is_fatal` | fn | `pub fn ErrorFields.is_fatal(self: &Self): bool` | True when the error severity is `FATAL` or `PANIC`. |
+| `is_broken_sqlstate` | fn | `pub fn is_broken_sqlstate(sqlstate: StringView): bool` | True when `sqlstate` indicates the connection is unusable (class `08` or `57P01`/`57P02`/`57P03`). |
+| `ErrorFields.breaks_connection` | fn | `pub fn ErrorFields.breaks_connection(self: &Self): bool` | True when receiving this error leaves the connection unusable. |
+| `ErrorFields.to_sql_error` | fn | `pub fn ErrorFields.to_sql_error(self: &Self): SqlError` | Converts `ErrorFields` to a portable `SqlError` via `error::sqlstate_cause`. |
+| `BackendMsg` | enum | `pub enum BackendMsg` | Decoded PostgreSQL backend message. |
+| `FrameStatus` | enum | `pub enum FrameStatus` | Result of inspecting the front of a `RecvBuf` for a complete PostgreSQL backend frame. |
+| `peek_frame` | fn | `pub fn peek_frame(unread: Slice<u8>): FrameStatus fails SqlError` | Checks `unread` for a complete backend message header + payload (`tag \|\| i32 len \|\| body`). |
+| `next_frame` | fn | `pub fn next_frame(recv: &mut RecvBuf): FrameStatus fails SqlError` | Peeks the next frame in `recv`, applying a clamped reserve hint when incomplete. |
+| `parse_command_complete_rows` | fn | `pub fn parse_command_complete_rows(tag: StringView): u64` | Extracts affected-row count from a `CommandComplete` tag (`INSERT 0 N`, `UPDATE N`, `DELETE N`, `MERGE N`, `SELECT N`, `MOVE N`, `FETCH N`, `COPY N`). |
+| `decode_data_row` | fn | `pub fn decode_data_row(body: Slice<u8>, expected_cols: usize?, cells: &mut ArrayList<DataCell> ): usize fails SqlError` | Decodes a `DataRow` (`'D'`) payload into `cells` (offsets relative to `body`), validating column count, field lengths (`<= MAX_FIELD_BYTES`), and exact end-of-frame. |
+| `decode_body` | fn | `pub fn decode_body(tag: u8, body: Slice<u8>, params: &mut ServerParams): BackendMsg fails SqlError` | Decodes one complete PostgreSQL backend message (`tag`, `body = frame[5..total_len]`) and applies any `ParameterStatus` updates to `params`. |
+| `write_ssl_request` | fn | `pub fn write_ssl_request(buf: &mut WriteBuf) fails SqlError` | Appends an 8-byte PostgreSQL `SSLRequest`. |
+| `write_cancel_request` | fn | `pub fn write_cancel_request(buf: &mut WriteBuf, pid: i32, secret: Slice<u8>) fails SqlError` | Appends a `CancelRequest` (`pid` + 4..=256-byte `secret`). |
+| `write_startup_message` | fn | `pub fn write_startup_message(buf: &mut WriteBuf, version: i32, user: StringView, database: StringView, application_name: StringView ) fails SqlError` | Appends a PostgreSQL `StartupMessage` with required session parameters (`client_encoding=UTF8`, `DateStyle=ISO`, `TimeZone=UTC`, `extra_float_digits=3`, `standard_conforming_strings=on`). |
+| `write_query` | fn | `pub fn write_query(buf: &mut WriteBuf, sql: StringView) fails SqlError` | Appends a simple `Query` (`'Q'`) message. |
+| `write_parse` | fn | `pub fn write_parse(buf: &mut WriteBuf, stmt: StringView, sql: StringView, param_oids: Slice<u32> ) fails SqlError` | Appends a `Parse` (`'P'`) message. |
+| `write_bind` | fn | `pub fn write_bind(buf: &mut WriteBuf, portal: StringView, stmt: StringView, param_formats: Slice<i16>, param_values: Slice<BindParam>, result_formats: Slice<i16> ) fails SqlError` | Appends a `Bind` (`'B'`) message. |
+| `write_describe` | fn | `pub fn write_describe(buf: &mut WriteBuf, kind: u8, name: StringView) fails SqlError` | Appends a `Describe` (`'D'`) message (`kind`: `'S'` statement or `'P'` portal). |
+| `write_execute` | fn | `pub fn write_execute(buf: &mut WriteBuf, portal: StringView, max_rows: i32) fails SqlError` | Appends an `Execute` (`'E'`) message (`max_rows = 0` means unlimited). |
+| `write_close` | fn | `pub fn write_close(buf: &mut WriteBuf, kind: u8, name: StringView) fails SqlError` | Appends a `Close` (`'C'`) message (`kind`: `'S'` statement or `'P'` portal). |
+| `write_sync` | fn | `pub fn write_sync(buf: &mut WriteBuf) fails SqlError` | Appends a `Sync` (`'S'`) message. |
+| `write_terminate` | fn | `pub fn write_terminate(buf: &mut WriteBuf) fails SqlError` | Appends a `Terminate` (`'X'`) message. |
+| `write_copy_data` | fn | `pub fn write_copy_data(buf: &mut WriteBuf, data: Slice<u8>) fails SqlError` | Appends a `CopyData` (`'d'`) message. |
+| `write_copy_done` | fn | `pub fn write_copy_done(buf: &mut WriteBuf) fails SqlError` | Appends a `CopyDone` (`'c'`) message. |
+| `write_copy_fail` | fn | `pub fn write_copy_fail(buf: &mut WriteBuf, reason: StringView) fails SqlError` | Appends a `CopyFail` (`'f'`) message. |
+| `write_password_message` | fn | `pub fn write_password_message(buf: &mut WriteBuf, pw: Slice<u8>) fails SqlError` | Appends a `PasswordMessage` (`'p'`, NUL-terminated string for cleartext or MD5). |
+| `write_sasl_initial_response` | fn | `pub fn write_sasl_initial_response(buf: &mut WriteBuf, mechanism: StringView, initial_response: Slice<u8>? ) fails SqlError` | Appends a `SASLInitialResponse` (`'p'`). |
+| `write_sasl_response` | fn | `pub fn write_sasl_response(buf: &mut WriteBuf, data: Slice<u8>) fails SqlError` | Appends a `SASLResponse` (`'p'`, raw bytes). |
+| `ProtoPhase` | enum | `pub enum ProtoPhase` | Current protocol phase of a PostgreSQL connection. |
+| `ProtoState` | struct | `pub struct ProtoState` | Sans-IO state tracker enforcing valid PostgreSQL backend message ordering. |
+| `ProtoState.new` | fn | `pub fn ProtoState.new(): ProtoState` | Creates a fresh `ProtoState` for protocol 3.0 right after sending `StartupMessage`. |
+| `ProtoState.new_with_version` | fn | `pub fn ProtoState.new_with_version(protocol_version: i32): ProtoState` | Creates a fresh `ProtoState` for `protocol_version` right after sending `StartupMessage`. |
+| `ProtoState.begin_simple_query` | fn | `pub fn ProtoState.begin_simple_query(self: &mut Self) fails SqlError` | Transitions into simple-query mode after sending `Query`. |
+| `ProtoState.begin_extended_query` | fn | `pub fn ProtoState.begin_extended_query(self: &mut Self) fails SqlError` | Transitions into extended-query mode after sending `Parse`/`Bind`/`Execute`/`Sync`. |
+| `ProtoState.begin_extended_query_with_desc` | fn | `pub fn ProtoState.begin_extended_query_with_desc(self: &mut Self, has_row_desc: bool) fails SqlError` | Transitions into extended-query mode when `RowDescription` is already known from `Describe`. |
+| `ProtoState.on_msg` | fn | `pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError` | Validates and applies one decoded `BackendMsg` to the sans-IO state machine. |
+
 ## `std::sql::pool`
 
 | Item | Kind | Signature | Doc |
@@ -5017,12 +6125,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Pool.sqlite_memory` | fn | `pub fn Pool.sqlite_memory(cfg: PoolConfig): Pool fails SqlError` | Opens an in-memory SQLite connection pool backed by a single shared `:memory:` database. |
 | `Pool.odbc` | fn | `pub fn Pool.odbc(conn_str: StringView, dialect: Dialect, cfg: PoolConfig): Pool fails SqlError` | Opens a thread-safe ODBC connection pool for `conn_str` and `dialect`. |
 | `Pool.odbc_auto` | fn | `pub fn Pool.odbc_auto(conn_str: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens an ODBC connection pool for `conn_str` whose dialect is detected from the server's `SQL_DBMS_NAME` (see `Connection.connect_odbc_auto`). |
-| `Pool.connect` | fn | `pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens a pool of native-driver connections to the server named by `url` (see `Connection.connect`). |
+| `Pool.connect` | fn | `pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError` | Opens a synchronous/wire connection pool to the server named by `url` (see `Connection.connect`). |
+| `Pool.connect_pg_async` | fn | `pub fn Pool.connect_pg_async(pg_cfg: &PgConfig, cfg: PoolConfig): AsyncResultOp<Pool>` | Opens a pool of PostgreSQL connections asynchronously from typed `pg_cfg` for `acquire_async()` without blocking the executor thread or linking other SQL drivers (preserving A6). |
+| `Pool.connect_mysql_async` | fn | `pub fn Pool.connect_mysql_async(mysql_cfg: &MySqlConfig, cfg: PoolConfig): AsyncResultOp<Pool>` | Opens a pool of MySQL connections asynchronously from typed `mysql_cfg` for `acquire_async()` without blocking the executor thread or linking other SQL drivers (preserving A6). |
+| `Pool.connect_tds_async` | fn | `pub fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): AsyncResultOp<Pool>` | Opens a pool of SQL Server connections asynchronously from typed `tds_cfg` for `acquire_async()` without blocking the executor thread or linking other SQL drivers (preserving A6). |
+| `Pool.connect_async` | fn | `pub fn Pool.connect_async(url: StringView, cfg: PoolConfig): AsyncResultOp<Pool>` | Opens a pool of native-driver connections asynchronously from `url` without blocking the executor thread, supporting both `Pool.acquire_async()` and synchronous `Pool.acquire()`. |
 | `Pool.clone` | fn | `pub fn Pool.clone(self: &Self): Pool` | Clones a handle pointing to the same underlying connection pool. |
 | `Pool.acquire` | fn | `pub fn Pool.acquire(self: &Self): PooledConn fails SqlError` | Acquires a pooled `Connection`, creating one up to `max_size` or waiting up to `acquire_timeout`. |
+| `Pool.acquire_async` | fn | `pub fn Pool.acquire_async(self: &Self): AsyncResultOp<AsyncPooledConn>` | Acquires an asynchronous pooled connection (`AsyncPooledConn`) without blocking the async executor thread (`Condvar` is never awaited). |
 | `Pool.metrics` | fn | `pub fn Pool.metrics(self: &Self): PoolMetrics` | Returns a point-in-time snapshot of pool utilization and lifecycle counters. |
 | `Pool.idle_count` | fn | `pub fn Pool.idle_count(self: &Self): usize` | Returns the number of currently idle connections buffered in the pool. |
-| `Pool.active_count` | fn | `pub fn Pool.active_count(self: &Self): usize` | Returns the number of connections currently checked out (`PooledConn` handles alive). |
+| `Pool.active_count` | fn | `pub fn Pool.active_count(self: &Self): usize` | Returns the number of connections currently checked out (`PooledConn` or `AsyncPooledConn` leases). |
 | `Pool.close` | fn | `pub fn Pool.close(self: &Self)` | Marks the pool closed, closes all currently idle connections, and wakes any waiting callers. |
 | `PooledConn.conn` | fn | `pub fn PooledConn.conn(self: &mut Self): &mut Connection from self` | Borrows the checked-out `Connection` mutably (`begin`, `prepare`, `savepoint`, raw SQL). |
 | `PooledConn.discard_conn` | fn | `pub fn PooledConn.discard_conn(self: &mut Self)` | Marks this lease to be closed rather than returned to the idle pool when dropped. |
@@ -5168,6 +6281,439 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `insert_sql` | fn | `pub fn insert_sql<T: meta::Record>(dialect: Dialect, value: &T, skip_auto_inc: bool,): SqlStatement fails SqlError` | Builds an `INSERT INTO <table> (...) VALUES (...)` `SqlStatement` from `value`. |
 | `insert` | fn | `pub fn insert<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts all fields of `value` into its `@sql::Table` and returns the affected row count (`1`). |
 | `insert_auto` | fn | `pub fn insert_auto<T: meta::Record, ref E: SqlExecutor>(conn: &mut E, value: &T): u64 fails SqlError` | Inserts `value` into its `@sql::Table`, skipping `@sql::AutoIncrement` fields so the database assigns keys. |
+
+## `std::sql::tds::browser`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SQL_BROWSER_PORT:` | const | `pub const SQL_BROWSER_PORT: u16 = 1434` | Standard SQL Server Browser UDP port (`[MC-SQLR]` §1.9). |
+| `CLNT_UCAST_INST:` | const | `pub const CLNT_UCAST_INST: u8 = 0x04` | `[MC-SQLR]` §2.2.2 `CLNT_UCAST_INST` message type byte. |
+| `SVR_RESP:` | const | `pub const SVR_RESP: u8 = 0x05` | `[MC-SQLR]` §2.2.4 `SVR_RESP` message type byte. |
+| `DEFAULT_BROWSER_TIMEOUT_MS:` | const | `pub const DEFAULT_BROWSER_TIMEOUT_MS: u64 = 1500` | Strict short default timeout for UDP 1434 SQL Browser queries (1.5 seconds). |
+| `split_host_instance` | fn | `pub fn split_host_instance(raw_host: StringView): (String, String?) fails SqlError` | Splits `host\instance` into `(host, instance)` or `(host, null)` if no `\` is present. |
+| `build_browser_request` | fn | `pub fn build_browser_request(instance: StringView): ArrayList<u8> fails SqlError` | Builds a `[MC-SQLR]` `CLNT_UCAST_INST` (`0x04 \|\| instance \|\| 0x00`) request packet. |
+| `parse_browser_response` | fn | `pub fn parse_browser_response(packet: Slice<u8>, wanted_instance: StringView): u16 fails SqlError` | Parses a `[MC-SQLR]` `SVR_RESP` (`0x05`) UDP response packet and returns the validated TCP port `1..=65535` for `wanted_instance`. |
+| `resolve_instance_port` | fn | `pub fn resolve_instance_port(host: StringView, instance: StringView, browser_port: u16, timeout: Duration ): u16 fails SqlError` | Queries SQL Server Browser over UDP (`browser_port`, normally `1434`) for `instance` on `host` with a strict bounded `timeout` (clamped to `<= 1.5s` by callers when unspecified). |
+
+## `std::sql::tds::bulk`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `build_probe_sql` | fn | `pub fn build_probe_sql(quoted_table: StringView, cols: Slice<String>): String` | Builds `SELECT TOP 0 [col1], [col2], ... |
+| `build_insert_bulk_sql` | fn | `pub fn build_insert_bulk_sql(quoted_table: StringView, cols: Slice<String>, meta: Slice<ColumnMeta> ): String fails SqlError` | Builds `INSERT BULK <quoted_table> ([c1] <type1>, ...)` SQL command. |
+| `append_bulk_colmetadata` | fn | `pub fn append_bulk_colmetadata(out: &mut ArrayList<u8>, cols: Slice<ColumnMeta>) fails SqlError` | Appends `COLMETADATA` (`0x81`) token for `BulkLoadBCP` (`0x07`). |
+| `append_bulk_done` | fn | `pub fn append_bulk_done(out: &mut ArrayList<u8>)` | Appends the trailing `DONE` (`0xFD`) token terminating a `BulkLoadBCP` stream. |
+| `append_bulk_row` | fn | `pub fn append_bulk_row(out: &mut ArrayList<u8>, cols: Slice<ColumnMeta>, params: Slice<TdsParam>, max_field_bytes: usize ) fails SqlError` | Appends one `ROW` (`0xD1`) token to `out` matching `cols` order and `TYPE_INFO`. |
+
+## `std::sql::tds::codec`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DAYS_0001_TO_1970:` | const | `pub const DAYS_0001_TO_1970: i64 = 719162` | Days from `0001-01-01` to Unix epoch `1970-01-01`. |
+| `DAYS_1900_TO_1970:` | const | `pub const DAYS_1900_TO_1970: i64 = 25567` | Days from `1900-01-01` to Unix epoch `1970-01-01` (`1900-01-01` is `-25567`). |
+| `MAX_SHORT_NVARCHAR_UNITS:` | const | `pub const MAX_SHORT_NVARCHAR_UNITS: usize = 4000` | Maximum short `NVARCHAR` parameter length in UTF-16 code units (`nvarchar(4000)`). |
+| `MAX_SHORT_VARBINARY_BYTES:` | const | `pub const MAX_SHORT_VARBINARY_BYTES: usize = 8000` | Maximum short `VARBINARY` parameter length in bytes (`varbinary(8000)`). |
+| `code_page_for_collation` | fn | `pub fn code_page_for_collation(coll: &TdsCollation): u32` | Maps `[MS-LCID]` collation LCID to Windows ANSI code page number (0 = UTF-8). |
+| `decode_varchar_to_scratch` | fn | `pub fn decode_varchar_to_scratch(raw: Slice<u8>, coll: &TdsCollation, scratch: &mut ArrayList<u8> ): (bool, usize, usize) fails SqlError` | Decodes `VARCHAR`/`CHAR`/`TEXT` bytes using `coll`, either zero-copy (`from_scratch = false`) or converted into `scratch` (`from_scratch = true`). |
+| `encode_varchar_for_collation` | fn | `pub fn encode_varchar_for_collation(s: StringView, coll: &TdsCollation, out: &mut ArrayList<u8> ): void fails SqlError` | Encodes UTF-8 `s` into single-byte Windows code page or UTF-8 bytes according to `coll`. |
+| `decode_utf16le_to_scratch` | fn | `pub fn decode_utf16le_to_scratch(raw: Slice<u8>, scratch: &mut ArrayList<u8>): (usize, usize) fails SqlError` | Decodes UTF-16LE bytes into UTF-8 appended to `scratch`. |
+| `days_from_civil` | fn | `pub fn days_from_civil(y_in: i32, m_in: u8, d_in: u8): i64` | Converts proleptic Gregorian `(year, month, day)` to days since `1970-01-01`. |
+| `civil_from_days` | fn | `pub fn civil_from_days(z_in: i64): (i32, u8, u8)` | Converts days since `1970-01-01` to proleptic Gregorian `(year, month, day)`. |
+| `decode_tds_date` | fn | `pub fn decode_tds_date(raw: Slice<u8>): Date fails SqlError` | Decodes TDS `DATEN` (3-byte days since `0001-01-01`). |
+| `decode_tds_time` | fn | `pub fn decode_tds_time(raw: Slice<u8>, scale: u8): Time fails SqlError` | Decodes TDS `TIMEN(scale)` (3, 4, or 5 bytes LE ticks of `10^(-scale)` seconds). |
+| `decode_tds_datetime2` | fn | `pub fn decode_tds_datetime2(raw: Slice<u8>, scale: u8): Timestamp fails SqlError` | Decodes TDS `DATETIME2N(scale)` (time bytes + 3-byte date). |
+| `decode_tds_datetime` | fn | `pub fn decode_tds_datetime(raw: Slice<u8>): Timestamp fails SqlError` | Decodes TDS `DATETIME` (8 bytes: `i32` days since 1900-01-01 + `u32` ticks of 1/300s). |
+| `decode_tds_smalldatetime` | fn | `pub fn decode_tds_smalldatetime(raw: Slice<u8>): Timestamp fails SqlError` | Decodes TDS `SMALLDATETIME` (4 bytes: `u16` days since 1900-01-01 + `u16` minutes since midnight). |
+| `decode_tds_datetimeoffset_to_scratch` | fn | `pub fn decode_tds_datetimeoffset_to_scratch(raw: Slice<u8>, scale: u8, scratch: &mut ArrayList<u8> ): (usize, usize) fails SqlError` | Decodes TDS `DATETIMEOFFSETN(scale)` (UTC time + UTC date + i16 offset minutes) into canonical UTC zoned text `"YYYY-MM-DD HH:MM:SS[.f]+00:00"` appended to `scratch`. |
+| `decode_tds_guid` | fn | `pub fn decode_tds_guid(raw: Slice<u8>): Uuid fails SqlError` | Decodes TDS `GUID` (16-byte mixed-endian 4-2-2-8) into `Uuid`. |
+| `encode_tds_guid` | fn | `pub fn encode_tds_guid(u: &Uuid): u8[16]` | Encodes `Uuid` into 16-byte mixed-endian TDS `GUID` bytes. |
+| `decode_tds_money_to_scratch` | fn | `pub fn decode_tds_money_to_scratch(raw: Slice<u8>, scratch: &mut ArrayList<u8>): (usize, usize) fails SqlError` | Decodes TDS `MONEY` (`8` bytes: `hi: i32 LE` + `lo: u32 LE`) or `SMALLMONEY` (`4` bytes: `i32 LE`). |
+| `decode_tds_decimal_to_scratch` | fn | `pub fn decode_tds_decimal_to_scratch(raw: Slice<u8>, scale: u8, scratch: &mut ArrayList<u8> ): (usize, usize) fails SqlError` | Decodes TDS `DECIMALN`/`NUMERICN` (1-byte sign `1=pos/0=neg` + LE magnitude up to 16 bytes) into canonical decimal ASCII text appended to `scratch`. |
+| `encode_tds_decimal` | fn | `pub fn encode_tds_decimal(d: &Decimal): (u8, u8, u8, u8[16]) fails SqlError` | Encodes `Decimal` into TDS `DECIMALN` components: `(precision, scale, sign_byte, le_words_16)`. |
+| `DecodedCell` | struct | `pub struct DecodedCell` | One decoded cell of the current result row. |
+| `DecodedCell.to_sql_value` | fn | `pub fn DecodedCell.to_sql_value(self: &Self, raw: Slice<u8>, scratch: Slice<u8>): SqlValue fails SqlError` | Converts a `DecodedCell` into an owned `SqlValue` matching ODBC Driver 18 output. |
+| `decode_row_cells` | fn | `pub fn decode_row_cells(raw: Slice<u8>, cols: Slice<ColumnMeta>, spans: Slice<CellSpan>, scratch: &mut ArrayList<u8>, out_cells: &mut ArrayList<DecodedCell> ): void fails SqlError` | Decodes one row's `CellSpan`s into `out_cells` using `raw` and `scratch`. |
+| `TdsParam` | enum | `pub enum TdsParam` | Tagged bound parameter collected in-place via `ParamSink` before RPC encoding. |
+| `TdsParamSink` | struct | `pub struct TdsParamSink impl ParamSink` | `ParamSink` collecting TDS parameters from `WireArgs.bind_all`. |
+| `TdsParamSink.new` | fn | `pub fn TdsParamSink.new(cap: usize): TdsParamSink` | Creates a `TdsParamSink` with initial capacity `cap`. |
+| `TdsParamSink.ParamSink.null_value` | fn | `pub fn TdsParamSink.ParamSink.null_value(self: &mut Self)` |  |
+| `TdsParamSink.ParamSink.int64` | fn | `pub fn TdsParamSink.ParamSink.int64(self: &mut Self, v: i64)` |  |
+| `TdsParamSink.ParamSink.double` | fn | `pub fn TdsParamSink.ParamSink.double(self: &mut Self, v: f64)` |  |
+| `TdsParamSink.ParamSink.text` | fn | `pub fn TdsParamSink.ParamSink.text(self: &mut Self, v: StringView)` |  |
+| `TdsParamSink.ParamSink.blob` | fn | `pub fn TdsParamSink.ParamSink.blob(self: &mut Self, v: Slice<u8>)` |  |
+| `TdsParamSink.ParamSink.param_copied` | fn | `pub fn TdsParamSink.ParamSink.param_copied(self: &mut Self, p: &SqlParam)` |  |
+| `TdsParamSink.ParamSink.date` | fn | `pub fn TdsParamSink.ParamSink.date(self: &mut Self, v: &Date): bool` |  |
+| `TdsParamSink.ParamSink.time` | fn | `pub fn TdsParamSink.ParamSink.time(self: &mut Self, v: &Time): bool` |  |
+| `TdsParamSink.ParamSink.timestamp` | fn | `pub fn TdsParamSink.ParamSink.timestamp(self: &mut Self, v: &Timestamp): bool` |  |
+| `TdsParamSink.ParamSink.decimal` | fn | `pub fn TdsParamSink.ParamSink.decimal(self: &mut Self, v: &Decimal): bool` |  |
+| `TdsParamSink.ParamSink.uuid` | fn | `pub fn TdsParamSink.ParamSink.uuid(self: &mut Self, v: &Uuid): bool` |  |
+
+## `std::sql::tds::conn`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TdsConnector.connect` | fn | `pub fn TdsConnector.connect(self: &Self): WireConn fails SqlError` |  |
+| `TdsConn` | struct | `pub struct TdsConn impl WireDriver, ColReader, unsafe Transfer` | Native synchronous SQL Server connection (`WireDriver` + `ColReader`). |
+| `TdsConn.connect` | fn | `pub fn TdsConn.connect(cfg: &TdsConfig): TdsConn fails SqlError` | Opens and authenticates a native SQL Server connection from `cfg` (supporting up to 1 `ENV_ROUTING` redirect). |
+| `TdsConn.ping` | fn | `pub fn TdsConn.ping(self: &mut Self) fails SqlError` | Public ping helper for direct `as_tds()` inspection or pool health checks. |
+| `TdsConn.reset_for_reuse` | fn | `pub fn TdsConn.reset_for_reuse(self: &mut Self) fails SqlError` | Public pool-return cleanup helper: closes any open cursor, clears controls, and rolls back any open transaction. |
+| `TdsConn.WireDriver.driver_tag` | fn | `pub fn TdsConn.WireDriver.driver_tag(self: &Self): u32` |  |
+| `TdsConn.WireDriver.dialect` | fn | `pub fn TdsConn.WireDriver.dialect(self: &Self): Dialect` |  |
+| `TdsConn.WireDriver.prepare` | fn | `pub fn TdsConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` |  |
+| `TdsConn.WireDriver.close_stmt` | fn | `pub fn TdsConn.WireDriver.close_stmt(self: &mut Self, id: u32)` |  |
+| `TdsConn.WireDriver.execute` | fn | `pub fn TdsConn.WireDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` |  |
+| `TdsConn.WireDriver.open_cursor` | fn | `pub fn TdsConn.WireDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
+| `TdsConn.WireDriver.header` | fn | `pub fn TdsConn.WireDriver.header(self: &Self): &RowHeader from self` |  |
+| `TdsConn.WireDriver.fetch` | fn | `pub fn TdsConn.WireDriver.fetch(self: &mut Self): bool fails SqlError` |  |
+| `TdsConn.WireDriver.row` | fn | `pub fn TdsConn.WireDriver.row(self: &Self): &ColReader from self` |  |
+| `TdsConn.WireDriver.close_cursor` | fn | `pub fn TdsConn.WireDriver.close_cursor(self: &mut Self)` |  |
+| `TdsConn.WireDriver.begin` | fn | `pub fn TdsConn.WireDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
+| `TdsConn.WireDriver.commit` | fn | `pub fn TdsConn.WireDriver.commit(self: &mut Self) fails SqlError` |  |
+| `TdsConn.WireDriver.rollback` | fn | `pub fn TdsConn.WireDriver.rollback(self: &mut Self) fails SqlError` |  |
+| `TdsConn.WireDriver.in_transaction` | fn | `pub fn TdsConn.WireDriver.in_transaction(self: &Self): bool` |  |
+| `TdsConn.WireDriver.is_broken` | fn | `pub fn TdsConn.WireDriver.is_broken(self: &Self): bool` |  |
+| `TdsConn.WireDriver.set_query_timeout` | fn | `pub fn TdsConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
+| `TdsConn.WireDriver.cancel_handle` | fn | `pub fn TdsConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
+| `TdsConn.WireDriver.reset_controls` | fn | `pub fn TdsConn.WireDriver.reset_controls(self: &mut Self)` |  |
+| `TdsConn.WireDriver.supports_bulk_copy` | fn | `pub fn TdsConn.WireDriver.supports_bulk_copy(self: &Self): bool` |  |
+| `TdsConn.WireDriver.bulk_copy_begin` | fn | `pub fn TdsConn.WireDriver.bulk_copy_begin(self: &mut Self, quoted_table: StringView, cols: Slice<String> ) fails SqlError` |  |
+| `TdsConn.WireDriver.bulk_copy_row` | fn | `pub fn TdsConn.WireDriver.bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError` |  |
+| `TdsConn.WireDriver.bulk_copy_finish` | fn | `pub fn TdsConn.WireDriver.bulk_copy_finish(self: &mut Self): u64 fails SqlError` |  |
+| `TdsConn.WireDriver.bulk_copy_abort` | fn | `pub fn TdsConn.WireDriver.bulk_copy_abort(self: &mut Self, reason: StringView)` |  |
+| `TdsConn.ColReader.col_type` | fn | `pub fn TdsConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
+| `TdsConn.ColReader.col_int64` | fn | `pub fn TdsConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
+| `TdsConn.ColReader.col_double` | fn | `pub fn TdsConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
+| `TdsConn.ColReader.col_text` | fn | `pub fn TdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
+| `TdsConn.ColReader.col_blob` | fn | `pub fn TdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
+| `TdsConn.ColReader.col_typed_value` | fn | `pub fn TdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
+| `TdsConn.ColReader.col_bool` | fn | `pub fn TdsConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
+| `TdsConn.ColReader.col_date` | fn | `pub fn TdsConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
+| `TdsConn.ColReader.col_time` | fn | `pub fn TdsConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
+| `TdsConn.ColReader.col_timestamp` | fn | `pub fn TdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
+| `TdsConn.ColReader.col_decimal` | fn | `pub fn TdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
+| `TdsConn.ColReader.col_uuid` | fn | `pub fn TdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
+
+## `std::sql::tds::login`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TDS_VERSION_7_4:` | const | `pub const TDS_VERSION_7_4: u32 = 0x74000004` | TDS 7.4 version constant (`0x74000004`, little-endian on wire). |
+| `OPT1_USE_DB:` | const | `pub const OPT1_USE_DB: u8 = 0x20` | `OptionFlags1` bits (`[MS-TDS]` 2.2.6.3). |
+| `OPT1_INIT_DB_FATAL:` | const | `pub const OPT1_INIT_DB_FATAL: u8 = 0x40` |  |
+| `OPT1_SET_LANG_ON:` | const | `pub const OPT1_SET_LANG_ON: u8 = 0x80` |  |
+| `OPT2_INIT_LANG_FATAL:` | const | `pub const OPT2_INIT_LANG_FATAL: u8 = 0x01` | `OptionFlags2` bits (`[MS-TDS]` 2.2.6.3). |
+| `OPT2_ODBC:` | const | `pub const OPT2_ODBC: u8 = 0x02` | Enable ODBC-compatible ANSI session settings (`ANSI_NULLS`, `QUOTED_IDENTIFIER`, etc.). |
+| `OPT2_INTEGRATED_SECURITY:` | const | `pub const OPT2_INTEGRATED_SECURITY: u8 = 0x80` | Enable SSPI / integrated security (`fIntSecurity`, `[MS-TDS]` 2.2.6.3). |
+| `TYPE_READONLY_INTENT:` | const | `pub const TYPE_READONLY_INTENT: u8 = 0x20` | `TypeFlags` bits (`[MS-TDS]` 2.2.6.3). |
+| `OPT3_UNKNOWN_COLLATION_HANDLING:` | const | `pub const OPT3_UNKNOWN_COLLATION_HANDLING: u8 = 0x08` | `OptionFlags3` bits (`[MS-TDS]` 2.2.6.3). |
+| `OPT3_EXTENSION:` | const | `pub const OPT3_EXTENSION: u8 = 0x10` |  |
+| `FEATURE_FEDAUTH:` | const | `pub const FEATURE_FEDAUTH: u8 = 0x02` | `FEATUREEXT` feature identifiers (`[MS-TDS]` 2.2.6.3 / 2.2.7.27). |
+| `FEATURE_UTF8_SUPPORT:` | const | `pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A` |  |
+| `FEATURE_TERMINATOR:` | const | `pub const FEATURE_TERMINATOR: u8 = 0xFF` |  |
+| `FEDAUTH_OPT_SECURITYTOKEN:` | const | `pub const FEDAUTH_OPT_SECURITYTOKEN: u8 = 0x02` | `FEDAUTH` `FEATUREEXT` option bytes (`[MS-TDS]` 2.2.6.3): - `FEDAUTH_OPT_SECURITYTOKEN` (`0x02` = `LIBRARY_SECURITYTOKEN << 1`) - `FEDAUTH_ECHO_BIT` (`0x01` = `bFedAuthEcho` mirroring `PRELOGIN` `F... |
+| `FEDAUTH_ECHO_BIT:` | const | `pub const FEDAUTH_ECHO_BIT: u8 = 0x01` |  |
+| `DEFAULT_TDS_PORT:` | const | `pub const DEFAULT_TDS_PORT: u16 = 1433` | Default TDS connection port. |
+| `DEFAULT_MAX_REASSEMBLY:` | const | `pub const DEFAULT_MAX_REASSEMBLY: usize = 67108864` | Default maximum reassembled message size (64 MiB). |
+| `DEFAULT_MAX_FIELD_BYTES:` | const | `pub const DEFAULT_MAX_FIELD_BYTES: usize = 268435456` | Default maximum single field/PLP value size (256 MiB). |
+| `MAX_FIELD_BYTES_LIMIT:` | const | `pub const MAX_FIELD_BYTES_LIMIT: usize = 1073741824` | Maximum allowed field size cap (1 GiB). |
+| `DEFAULT_STMT_CACHE_CAP:` | const | `pub const DEFAULT_STMT_CACHE_CAP: usize = 64` | Default LRU prepared statement cache capacity (`sp_prepexec`). |
+| `TdsEncrypt` | enum | `pub enum TdsEncrypt impl Eq` | TLS encryption policy for native SQL Server connections (`encrypt` URL/ADO parameter). |
+| `TdsEncrypt.eq` | fn | `pub fn TdsEncrypt.eq(self: &Self, other: &Self): bool` | Equality check for `TdsEncrypt`. |
+| `TdsConfig` | struct | `pub struct TdsConfig` | Configuration for a native SQL Server connection (`Connection.connect_tds` / `sqlserver://`). |
+| `TdsConfig.default` | fn | `pub fn TdsConfig.default(): TdsConfig` | Returns a default `TdsConfig` targeting `127.0.0.1:1433` with `encrypt = .mandatory`. |
+| `TdsConfig.clone` | fn | `pub fn TdsConfig.clone(self: &Self): TdsConfig` | Deep copy of `TdsConfig` (cloning secrets). |
+| `parse_sha256_hex` | fn | `pub fn parse_sha256_hex(raw: StringView): u8[32] fails SqlError` | Parses a 64-hex-digit SHA-256 certificate fingerprint (optional `sha256:` prefix and `:`/`-` separators). |
+| `validate_config` | fn | `pub fn validate_config(cfg: &TdsConfig) fails SqlError` | Validates `TdsConfig` bounds and mTLS configuration. |
+| `TdsConfig.from_url` | fn | `pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError` | Parses a `sqlserver://` URL or ADO keyword connection string into `TdsConfig`. |
+| `encode_utf16le_checked` | fn | `pub fn encode_utf16le_checked(bytes: Slice<u8>, out: &mut ArrayList<u8>): u16 fails SqlError` | Encodes UTF-8 `bytes` as UTF-16LE into `out`, returning UTF-16 code-unit count. |
+| `obfuscate_password_byte` | fn | `pub fn obfuscate_password_byte(b: u8): u8` | Obfuscates one UTF-16LE password byte per `[MS-TDS]` 2.2.6.3: swap nibbles and XOR with `0xA5`. |
+| `write_login7` | fn | `pub fn write_login7(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError` | Builds a TDS 7.4 `LOGIN7` (`0x10`) payload in `out` (cleansed by caller after sending). |
+| `write_login7_with_sspi` | fn | `pub fn write_login7_with_sspi(cfg: &TdsConfig, sspi_bytes: Slice<u8>, out: &mut ArrayList<u8> ) fails SqlError` | Builds a TDS 7.4 `LOGIN7` (`0x10`) payload with optional SSPI token bytes in `out`. |
+| `write_login7_with_auth` | fn | `pub fn write_login7_with_auth(cfg: &TdsConfig, sspi_bytes: Slice<u8>, echo_fedauth: bool, fedauth_nonce: Slice<u8>, out: &mut ArrayList<u8> ) fails SqlError` | Builds a TDS 7.4 `LOGIN7` (`0x10`) payload with optional SSPI token bytes and `FEDAUTH` `FEATUREEXT` (`SECURITYTOKEN`, `bFedAuthEcho`, optional 32-byte `PRELOGIN` nonce). |
+| `build_fedauth_feature` | fn | `pub fn build_fedauth_feature(token: &Secret, echo_fedauth: bool, nonce: Slice<u8>, out: &mut ArrayList<u8> ) fails SqlError` | Appends the `[MS-TDS]` §2.2.6.3 `FEATUREEXT` `FEDAUTH` (`0x02`) entry using `LIBRARY_SECURITYTOKEN` (`0x02`, or `0x03` when `echo_fedauth` mirrors `PRELOGIN` `FEDAUTHREQUIRED`), `u32` LE token byte... |
+
+## `std::sql::tds::ntlm`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MSG_NEGOTIATE:` | const | `pub const MSG_NEGOTIATE: u32 = 1` |  |
+| `MSG_CHALLENGE:` | const | `pub const MSG_CHALLENGE: u32 = 2` |  |
+| `MSG_AUTHENTICATE:` | const | `pub const MSG_AUTHENTICATE: u32 = 3` |  |
+| `NTLMSSP_NEGOTIATE_UNICODE:` | const | `pub const NTLMSSP_NEGOTIATE_UNICODE: u32 = 0x00000001` | `[MS-NLMP]` 2.2.2.5 Negotiate Flags. |
+| `NTLM_NEGOTIATE_OEM:` | const | `pub const NTLM_NEGOTIATE_OEM: u32 = 0x00000002` |  |
+| `NTLMSSP_REQUEST_TARGET:` | const | `pub const NTLMSSP_REQUEST_TARGET: u32 = 0x00000004` |  |
+| `NTLMSSP_NEGOTIATE_SIGN:` | const | `pub const NTLMSSP_NEGOTIATE_SIGN: u32 = 0x00000010` |  |
+| `NTLMSSP_NEGOTIATE_SEAL:` | const | `pub const NTLMSSP_NEGOTIATE_SEAL: u32 = 0x00000020` |  |
+| `NTLMSSP_NEGOTIATE_LM_KEY:` | const | `pub const NTLMSSP_NEGOTIATE_LM_KEY: u32 = 0x00000080` |  |
+| `NTLMSSP_NEGOTIATE_NTLM:` | const | `pub const NTLMSSP_NEGOTIATE_NTLM: u32 = 0x00000200` |  |
+| `NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED:` | const | `pub const NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED: u32 = 0x00001000` |  |
+| `NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED:` | const | `pub const NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED: u32 = 0x00002000` |  |
+| `NTLMSSP_NEGOTIATE_ALWAYS_SIGN:` | const | `pub const NTLMSSP_NEGOTIATE_ALWAYS_SIGN: u32 = 0x00008000` |  |
+| `NTLMSSP_TARGET_TYPE_DOMAIN:` | const | `pub const NTLMSSP_TARGET_TYPE_DOMAIN: u32 = 0x00010000` |  |
+| `NTLMSSP_TARGET_TYPE_SERVER:` | const | `pub const NTLMSSP_TARGET_TYPE_SERVER: u32 = 0x00020000` |  |
+| `NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY:` | const | `pub const NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY: u32 = 0x00080000` |  |
+| `NTLMSSP_NEGOTIATE_TARGET_INFO:` | const | `pub const NTLMSSP_NEGOTIATE_TARGET_INFO: u32 = 0x00800000` |  |
+| `NTLMSSP_NEGOTIATE_VERSION:` | const | `pub const NTLMSSP_NEGOTIATE_VERSION: u32 = 0x02000000` |  |
+| `NTLMSSP_NEGOTIATE_128:` | const | `pub const NTLMSSP_NEGOTIATE_128: u32 = 0x20000000` |  |
+| `NTLMSSP_NEGOTIATE_KEY_EXCH:` | const | `pub const NTLMSSP_NEGOTIATE_KEY_EXCH: u32 = 0x40000000` |  |
+| `NTLMSSP_NEGOTIATE_56:` | const | `pub const NTLMSSP_NEGOTIATE_56: u32 = 0x80000000` |  |
+| `DEFAULT_NEGOTIATE_FLAGS:` | const | `pub const DEFAULT_NEGOTIATE_FLAGS: u32 = NTLMSSP_NEGOTIATE_UNICODE \| NTLM_NEGOTIATE_OEM \| NTLMSSP_REQUEST_TARGET \| NTLMSSP_NEGOTIATE_NTLM \| NTLMSSP_NEGOTIATE_ALWAYS_SIGN \| NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY \| NTLMSSP_NEGOTIATE_TARGET_INFO \| NTLMSSP_NEGOTIATE_VERSION \| NTLMSSP_NEGOTIATE_128 \| NTLMSSP_NEGOTIATE_KEY_EXCH \| NTLMSSP_NEGOTIATE_56` | Default flags advertised in Type 1 `NEGOTIATE_MESSAGE`. |
+| `AV_EOL:` | const | `pub const AV_EOL: u16 = 0x0000` | `[MS-NLMP]` 2.2.2.1 `AV_PAIR` IDs. |
+| `AV_NB_COMPUTER_NAME:` | const | `pub const AV_NB_COMPUTER_NAME: u16 = 0x0001` |  |
+| `AV_NB_DOMAIN_NAME:` | const | `pub const AV_NB_DOMAIN_NAME: u16 = 0x0002` |  |
+| `AV_DNS_COMPUTER_NAME:` | const | `pub const AV_DNS_COMPUTER_NAME: u16 = 0x0003` |  |
+| `AV_DNS_DOMAIN_NAME:` | const | `pub const AV_DNS_DOMAIN_NAME: u16 = 0x0004` |  |
+| `AV_DNS_TREE_NAME:` | const | `pub const AV_DNS_TREE_NAME: u16 = 0x0005` |  |
+| `AV_FLAGS:` | const | `pub const AV_FLAGS: u16 = 0x0006` |  |
+| `AV_TIMESTAMP:` | const | `pub const AV_TIMESTAMP: u16 = 0x0007` |  |
+| `AV_SINGLE_HOST:` | const | `pub const AV_SINGLE_HOST: u16 = 0x0008` |  |
+| `AV_TARGET_NAME:` | const | `pub const AV_TARGET_NAME: u16 = 0x0009` |  |
+| `AV_CHANNEL_BINDINGS:` | const | `pub const AV_CHANNEL_BINDINGS: u16 = 0x000A` |  |
+| `AV_FLAG_MIC_PRESENT:` | const | `pub const AV_FLAG_MIC_PRESENT: u32 = 0x00000002` | `MsvAvFlags` bit indicating MIC presence (`[MS-NLMP]` 2.2.2.1). |
+| `NtlmError` | enum | `pub enum NtlmError impl fmt::Describe, Eq` | Error returned by the `[MS-NLMP]` state machine. |
+| `NtlmError.code` | fn | `pub fn NtlmError.code(self: &Self): u32` | Numeric code for `NtlmError`. |
+| `NtlmError.eq` | fn | `pub fn NtlmError.eq(self: &Self, other: &Self): bool` | Equality check for `NtlmError`. |
+| `NtlmError.description` | fn | `pub fn NtlmError.description(self: &Self): StringView` | Description of `NtlmError`. |
+| `hmac_md5` | fn | `pub fn hmac_md5(key: Slice<u8>, data: Slice<u8>): u8[16]` | Clean-room RFC 2104 HMAC-MD5 over `std::crypto::legacy::Md5`, cleansing key pads. |
+| `rc4_crypt` | fn | `pub fn rc4_crypt(key: Slice<u8>, data: Slice<u8>): ArrayList<u8>` | Clean-room RC4 cipher for `[MS-NLMP]` `NTLMSSP_NEGOTIATE_KEY_EXCH` session key wrapping. |
+| `ntowfv2` | fn | `pub fn ntowfv2(password: &Secret, user: StringView, domain: StringView): u8[16] fails NtlmError` | Computes `NTOWFv2(Password, User, UserDom)` per `[MS-NLMP]` §3.3.2: `HMAC_MD5(MD4(UTF16LE(Password)), UTF16LE(Uppercase(User) \|\| UserDom))`. |
+| `AvPair` | struct | `pub struct AvPair` | One parsed `AV_PAIR` entry from `CHALLENGE_MESSAGE.TargetInfo`. |
+| `parse_av_pairs` | fn | `pub fn parse_av_pairs(raw: Slice<u8>): ArrayList<AvPair> fails NtlmError` | Parses bounded `AV_PAIR` sequence (`<= 64` entries, terminated by `AV_EOL = 0`). |
+| `ChallengeMsg` | struct | `pub struct ChallengeMsg` | Parsed `[MS-NLMP]` Type 2 `CHALLENGE_MESSAGE`. |
+| `parse_challenge_message` | fn | `pub fn parse_challenge_message(msg: Slice<u8>): ChallengeMsg fails NtlmError` | Parses and validates a Type 2 `CHALLENGE_MESSAGE` (`>= 48` bytes). |
+| `build_negotiate_message` | fn | `pub fn build_negotiate_message(flags_in: u32, domain: StringView, workstation: StringView): ArrayList<u8> fails NtlmError` | Builds a Type 1 `NEGOTIATE_MESSAGE` (`[MS-NLMP]` §2.2.1.1). |
+| `NtlmTestProof` | struct | `pub struct NtlmTestProof` | Detailed outputs of deterministic Type 3 computation (used by `[MS-NLMP]` §4.2.4 vector tests). |
+| `authenticate_deterministic` | fn | `pub fn authenticate_deterministic(negotiate_msg: Slice<u8>, challenge_msg_bytes: Slice<u8>, user: StringView, domain: StringView, workstation: StringView, password: &Secret, client_challenge: u8[8], timestamp_override: u8[8]?, random_session_key: u8[16], compute_mic: bool, target_spn: StringView?` | Computes Type 3 `AUTHENTICATE_MESSAGE` with explicit challenges/keys (for `[MS-NLMP]` §4.2.4 testing). |
+| `NtlmClient` | struct | `pub struct NtlmClient` | Production NTLMv2 client state machine for TDS `SSPI` login (`LOGIN7` -> `0xED` -> `0x11`). |
+| `NtlmClient.start` | fn | `pub fn NtlmClient.start(user: StringView, domain: StringView, workstation: StringView): (NtlmClient, ArrayList<u8>) fails NtlmError` | Starts an NTLMv2 handshake and produces the Type 1 `NEGOTIATE_MESSAGE` payload. |
+| `NtlmClient.process_challenge` | fn | `pub fn NtlmClient.process_challenge(self: &mut Self, challenge_bytes: Slice<u8>, password: &Secret, target_spn: StringView? ): ArrayList<u8> fails NtlmError` | Processes a server Type 2 `CHALLENGE_MESSAGE` and returns Type 3 `AUTHENTICATE_MESSAGE`, cleansing all derived key material before returning. |
+
+## `std::sql::tds::packet`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `HEADER_LEN:` | const | `pub const HEADER_LEN: usize = 8` | TDS 8-byte packet header length. |
+| `DEFAULT_PACKET_SIZE:` | const | `pub const DEFAULT_PACKET_SIZE: usize = 4096` | Initial TDS packet size before `ENVCHANGE` negotiation. |
+| `MIN_PACKET_SIZE:` | const | `pub const MIN_PACKET_SIZE: usize = 512` | Minimum negotiated TDS packet size (`[MS-TDS]` 2.2.6.3). |
+| `MAX_PACKET_SIZE:` | const | `pub const MAX_PACKET_SIZE: usize = 32767` | Maximum negotiated TDS packet size (`[MS-TDS]` 2.2.6.3 / 2.2.7.8). |
+| `DEFAULT_MAX_REASSEMBLY:` | const | `pub const DEFAULT_MAX_REASSEMBLY: usize = 67108864` | Default maximum reassembled TDS message size (64 MiB). |
+| `PKT_SQL_BATCH:` | const | `pub const PKT_SQL_BATCH: u8 = 0x01` | TDS Packet Types (`[MS-TDS]` 2.2.3.1.1). |
+| `PKT_RPC:` | const | `pub const PKT_RPC: u8 = 0x03` |  |
+| `PKT_TABULAR_RESULT:` | const | `pub const PKT_TABULAR_RESULT: u8 = 0x04` |  |
+| `PKT_ATTENTION:` | const | `pub const PKT_ATTENTION: u8 = 0x06` |  |
+| `PKT_BULK_LOAD:` | const | `pub const PKT_BULK_LOAD: u8 = 0x07` |  |
+| `PKT_FEDAUTH_TOKEN:` | const | `pub const PKT_FEDAUTH_TOKEN: u8 = 0x08` |  |
+| `PKT_TX_MANAGER:` | const | `pub const PKT_TX_MANAGER: u8 = 0x0E` |  |
+| `PKT_LOGIN7:` | const | `pub const PKT_LOGIN7: u8 = 0x10` |  |
+| `PKT_SSPI:` | const | `pub const PKT_SSPI: u8 = 0x11` |  |
+| `PKT_PRELOGIN:` | const | `pub const PKT_PRELOGIN: u8 = 0x12` |  |
+| `STATUS_NORMAL:` | const | `pub const STATUS_NORMAL: u8 = 0x00` | TDS Packet Status bits (`[MS-TDS]` 2.2.3.1.2). |
+| `STATUS_EOM:` | const | `pub const STATUS_EOM: u8 = 0x01` |  |
+| `STATUS_IGNORE:` | const | `pub const STATUS_IGNORE: u8 = 0x02` |  |
+| `STATUS_RESETCONNECTION:` | const | `pub const STATUS_RESETCONNECTION: u8 = 0x08` |  |
+| `STATUS_RESETCONNECTIONSKIPTRAN:` | const | `pub const STATUS_RESETCONNECTIONSKIPTRAN: u8 = 0x10` |  |
+| `PacketHeader` | struct | `pub struct PacketHeader impl Eq` | Parsed 8-byte TDS packet header. |
+| `PacketHeader.eq` | fn | `pub fn PacketHeader.eq(self: &Self, other: &Self): bool` | Equality check for `PacketHeader`. |
+| `PacketError` | enum | `pub enum PacketError impl fmt::Describe, Eq` | Why incoming TDS packet framing or reassembly failed. |
+| `PacketError.code` | fn | `pub fn PacketError.code(self: &Self): u32` | Stable numeric id of `self`. |
+| `PacketError.eq` | fn | `pub fn PacketError.eq(self: &Self, other: &Self): bool` | Equality check for `PacketError`. |
+| `PacketError.description` | fn | `pub fn PacketError.description(self: &Self): StringView` | Human-readable description of a TDS packet error. |
+| `clamp_packet_size` | fn | `pub fn clamp_packet_size(packet_size: usize): usize` | Clamps `packet_size` to the valid `[MIN_PACKET_SIZE, MAX_PACKET_SIZE]` range. |
+| `parse_header` | fn | `pub fn parse_header(bytes: Slice<u8>): PacketHeader fails PacketError` | Parses an 8-byte TDS packet header from `bytes`. |
+| `write_header` | fn | `pub fn write_header(out: &mut WriteBuf, pkt_type: u8, status: u8, total_len: u16, spid: u16, packet_id: u8 ) fails BufError` | Writes a single 8-byte TDS packet header into `out`. |
+| `write_message` | fn | `pub fn write_message(out: &mut WriteBuf, pkt_type: u8, payload: Slice<u8>, packet_size: usize, reset_conn: bool ) fails BufError` | Frames `payload` into one or more TDS packets of at most `packet_size` bytes in `out`. |
+| `write_message_bytes` | fn | `pub fn write_message_bytes(out: &mut ArrayList<u8>, pkt_type: u8, payload: Slice<u8>, packet_size: usize, max_cap: usize ) fails BufError` | Frames `payload` into TDS packets appended to `out` (suitable for sensitive `LOGIN7` payloads that the caller immediately wipes with `crypto::cleanse`). |
+| `PacketReader` | struct | `pub struct PacketReader` | Incremental sans-IO TDS packet reader and multi-packet reassembler. |
+| `PacketReader.new` | fn | `pub fn PacketReader.new(max_reassembly: usize): Self` | Creates a `PacketReader` enforcing `max_reassembly` total payload bytes. |
+| `PacketReader.max_reassembly` | fn | `pub fn PacketReader.max_reassembly(self: &Self): usize` | Maximum reassembled payload size allowed. |
+| `PacketReader.msg_type` | fn | `pub fn PacketReader.msg_type(self: &Self): u8` | TDS packet type (`PKT_*`) of the last completed message. |
+| `PacketReader.last_status` | fn | `pub fn PacketReader.last_status(self: &Self): u8` | Status byte of the final packet of the last completed message. |
+| `PacketReader.last_spid` | fn | `pub fn PacketReader.last_spid(self: &Self): u16` | Server SPID from the last completed message header. |
+| `PacketReader.release_current` | fn | `pub fn PacketReader.release_current(self: &mut Self, recv: &mut RecvBuf)` | Drops any active single-packet borrow from `recv` (must be called before feeding more bytes after `next_message` returned `true`). |
+| `PacketReader.reset` | fn | `pub fn PacketReader.reset(self: &mut Self, recv: &mut RecvBuf)` | Resets any partial reassembly state (e.g. |
+| `PacketReader.next_message` | fn | `pub fn PacketReader.next_message(self: &mut Self, recv: &mut RecvBuf): bool fails PacketError` | Advances the reader over `recv`. |
+| `PacketReader.payload` | fn | `pub fn PacketReader.payload(self: &Self, recv: &RecvBuf): Slice<u8> from self, recv` | The payload bytes of the last completed message returned by `next_message`. |
+| `PacketFrameInfo` | struct | `pub struct PacketFrameInfo` | One validated TDS packet frame extracted for incremental token streaming. |
+| `stream_next_packet` | fn | `pub fn stream_next_packet(recv: &mut RecvBuf, token_buf: &mut RecvBuf, expected_type: u8): PacketFrameInfo? fails PacketError` | Reads the next complete TDS packet from `recv` without reassembling the full multi-packet message, appending its payload into `token_buf`. |
+
+## `std::sql::tds::prelogin`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OPT_VERSION:` | const | `pub const OPT_VERSION: u8 = 0x00` | PRELOGIN option token numbers (`[MS-TDS]` 2.2.6.4). |
+| `OPT_ENCRYPTION:` | const | `pub const OPT_ENCRYPTION: u8 = 0x01` |  |
+| `OPT_INSTOPT:` | const | `pub const OPT_INSTOPT: u8 = 0x02` |  |
+| `OPT_THREADID:` | const | `pub const OPT_THREADID: u8 = 0x03` |  |
+| `OPT_MARS:` | const | `pub const OPT_MARS: u8 = 0x04` |  |
+| `OPT_TRACEID:` | const | `pub const OPT_TRACEID: u8 = 0x05` |  |
+| `OPT_FEDAUTHREQUIRED:` | const | `pub const OPT_FEDAUTHREQUIRED: u8 = 0x06` |  |
+| `OPT_NONCEOPT:` | const | `pub const OPT_NONCEOPT: u8 = 0x07` |  |
+| `OPT_TERMINATOR:` | const | `pub const OPT_TERMINATOR: u8 = 0xFF` |  |
+| `ENCRYPT_OFF:` | const | `pub const ENCRYPT_OFF: u8 = 0x00` | PRELOGIN `ENCRYPTION` values (`[MS-TDS]` 2.2.6.4). |
+| `ENCRYPT_ON:` | const | `pub const ENCRYPT_ON: u8 = 0x01` |  |
+| `ENCRYPT_NOT_SUP:` | const | `pub const ENCRYPT_NOT_SUP: u8 = 0x02` |  |
+| `ENCRYPT_REQ:` | const | `pub const ENCRYPT_REQ: u8 = 0x03` |  |
+| `PreloginError` | enum | `pub enum PreloginError impl fmt::Describe, Eq` | Why parsing a `PRELOGIN` payload failed. |
+| `PreloginError.code` | fn | `pub fn PreloginError.code(self: &Self): u32` | Stable numeric id of `self`. |
+| `PreloginError.eq` | fn | `pub fn PreloginError.eq(self: &Self, other: &Self): bool` | Equality check for `PreloginError`. |
+| `PreloginError.description` | fn | `pub fn PreloginError.description(self: &Self): StringView` | Human-readable description of a `PRELOGIN` error. |
+| `PreloginData` | struct | `pub struct PreloginData` | Parsed `PRELOGIN` response/request fields. |
+| `write_prelogin` | fn | `pub fn write_prelogin(out: &mut WriteBuf, encryption: u8, instance_name: StringView, thread_id: u32 ) fails BufError` | Builds a client `PRELOGIN` payload into `out` with `VERSION`, `ENCRYPTION`, `INSTOPT`, `THREADID`, and `MARS = 0`. |
+| `write_prelogin_with_fedauth` | fn | `pub fn write_prelogin_with_fedauth(out: &mut WriteBuf, encryption: u8, instance_name: StringView, thread_id: u32, fedauth_required: bool ) fails BufError` | Builds a client `PRELOGIN` payload into `out`, optionally requesting `OPT_FEDAUTHREQUIRED` (`0x06`). |
+| `write_prelogin_full` | fn | `pub fn write_prelogin_full(out: &mut WriteBuf, encryption: u8, instance_name: StringView, thread_id: u32, fedauth_required: bool, nonce: Slice<u8> ) fails BufError` | Builds a `PRELOGIN` payload into `out` with optional `OPT_FEDAUTHREQUIRED` (`0x06`) and optional 32-byte `OPT_NONCEOPT` (`0x07`). |
+| `parse_prelogin` | fn | `pub fn parse_prelogin(payload: Slice<u8>): PreloginData fails PreloginError` | Parses a `PRELOGIN` payload, validating every option's offset, length, bounds, and overlap. |
+
+## `std::sql::tds::rpc`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `PROC_SP_EXECUTESQL:` | const | `pub const PROC_SP_EXECUTESQL: u16 = 10` | `[MS-TDS]` 2.2.6.6 well-known Special ProcIDs. |
+| `PROC_SP_PREPARE:` | const | `pub const PROC_SP_PREPARE: u16 = 11` |  |
+| `PROC_SP_EXECUTE:` | const | `pub const PROC_SP_EXECUTE: u16 = 12` |  |
+| `PROC_SP_PREPEXEC:` | const | `pub const PROC_SP_PREPEXEC: u16 = 13` |  |
+| `PROC_SP_PREPEXECRPC:` | const | `pub const PROC_SP_PREPEXECRPC: u16 = 14` |  |
+| `PROC_SP_UNPREPARE:` | const | `pub const PROC_SP_UNPREPARE: u16 = 15` |  |
+| `RPC_OPT_NONE:` | const | `pub const RPC_OPT_NONE: u16 = 0x0000` | `[MS-TDS]` 2.2.6.6 `OptionFlags` / `StatusFlags` / batch separator. |
+| `RPC_OPT_WITH_RECOMP:` | const | `pub const RPC_OPT_WITH_RECOMP: u16 = 0x0001` |  |
+| `RPC_OPT_NO_METADATA:` | const | `pub const RPC_OPT_NO_METADATA: u16 = 0x0002` |  |
+| `RPC_PARAM_BYREF:` | const | `pub const RPC_PARAM_BYREF: u8 = 0x01` |  |
+| `RPC_BATCH_SEPARATOR:` | const | `pub const RPC_BATCH_SEPARATOR: u8 = 0xFF` |  |
+| `TM_BEGIN_XACT:` | const | `pub const TM_BEGIN_XACT: u16 = 5` | `[MS-TDS]` 2.2.6.8 `TMRequest` types. |
+| `TM_PROMOTE_XACT:` | const | `pub const TM_PROMOTE_XACT: u16 = 6` |  |
+| `TM_COMMIT_XACT:` | const | `pub const TM_COMMIT_XACT: u16 = 7` |  |
+| `TM_ROLLBACK_XACT:` | const | `pub const TM_ROLLBACK_XACT: u16 = 8` |  |
+| `TM_SAVE_XACT:` | const | `pub const TM_SAVE_XACT: u16 = 9` |  |
+| `TM_ISO_NO_CHANGE:` | const | `pub const TM_ISO_NO_CHANGE: u8 = 0x00` | `[MS-TDS]` 2.2.6.8.1 isolation level constants. |
+| `TM_ISO_READ_UNCOMMITTED:` | const | `pub const TM_ISO_READ_UNCOMMITTED: u8 = 0x01` |  |
+| `TM_ISO_READ_COMMITTED:` | const | `pub const TM_ISO_READ_COMMITTED: u8 = 0x02` |  |
+| `TM_ISO_REPEATABLE_READ:` | const | `pub const TM_ISO_REPEATABLE_READ: u8 = 0x03` |  |
+| `TM_ISO_SERIALIZABLE:` | const | `pub const TM_ISO_SERIALIZABLE: u8 = 0x04` |  |
+| `TM_ISO_SNAPSHOT:` | const | `pub const TM_ISO_SNAPSHOT: u8 = 0x05` |  |
+| `TdsParamType` | enum | `pub enum TdsParamType` | Concrete SQL / TDS parameter type descriptor used for `@P1 ...` declarations and RPC encoding. |
+| `TdsParamType.clone` | fn | `pub fn TdsParamType.clone(self: &Self): TdsParamType` | Clones a `TdsParamType`. |
+| `append_utf16le_units` | fn | `pub fn append_utf16le_units(out: &mut ArrayList<u8>, s: StringView): usize fails SqlError` | Appends UTF-8 string `s` encoded as UTF-16LE (no length prefix) and returns the UTF-16 unit count. |
+| `utf16_unit_len` | fn | `pub fn utf16_unit_len(s: StringView): usize fails SqlError` | Counts UTF-16 code units in valid UTF-8 `s`. |
+| `append_all_headers` | fn | `pub fn append_all_headers(out: &mut ArrayList<u8>, tx_desc: u8[8])` | Writes `[MS-TDS]` 2.2.5.3 `ALL_HEADERS` carrying the current 8-byte transaction descriptor. |
+| `build_sql_batch` | fn | `pub fn build_sql_batch(sql: StringView, tx_desc: u8[8]): ArrayList<u8> fails SqlError` | Encodes a `SQLBatch` (`0x01`) TDS message payload (`ALL_HEADERS` + UTF-16LE `sql`). |
+| `tm_isolation_code` | fn | `pub fn tm_isolation_code(iso: IsolationLevel): u8` | Maps `IsolationLevel` to `[MS-TDS]` 2.2.6.8.1 byte code. |
+| `build_tm_begin` | fn | `pub fn build_tm_begin(iso: IsolationLevel?, tx_desc: u8[8]): ArrayList<u8>` | Encodes `TM_BEGIN_XACT` (`0x0E`) message payload (`null` keeps the session's current level). |
+| `build_tm_commit` | fn | `pub fn build_tm_commit(tx_desc: u8[8]): ArrayList<u8>` | Encodes `TM_COMMIT_XACT` (`0x0E`) message payload. |
+| `build_tm_rollback` | fn | `pub fn build_tm_rollback(tx_desc: u8[8]): ArrayList<u8>` | Encodes `TM_ROLLBACK_XACT` (`0x0E`) message payload. |
+| `build_tm_save` | fn | `pub fn build_tm_save(name: StringView, tx_desc: u8[8]): ArrayList<u8> fails SqlError` | Encodes `TM_SAVE_XACT` (`0x0E`) message payload. |
+| `infer_param_type` | fn | `pub fn infer_param_type(p: &TdsParam, fallback: &TdsParamType?): TdsParamType fails SqlError` | Infers `TdsParamType` for a concrete `TdsParam`, using `fallback` when the parameter is `null_val`. |
+| `param_type_compatible` | fn | `pub fn param_type_compatible(cached: &TdsParamType, p: &TdsParam): bool fails SqlError` | Checks whether a cached parameter type can safely encode the incoming value without re-preparing. |
+| `parse_suggested_param_type` | fn | `pub fn parse_suggested_param_type(sql_ty: StringView): TdsParamType` | Parses a `sp_describe_undeclared_parameters` `suggested_system_type_name` into a `TdsParamType`. |
+| `append_tsql_type` | fn | `pub fn append_tsql_type(out: &mut String, ty: &TdsParamType)` | Appends the T-SQL type name for `ty` onto `out`. |
+| `build_param_decls` | fn | `pub fn build_param_decls(types: Slice<TdsParamType>): String` | Builds `@P1 <type>,@P2 <type>,...` for `sp_executesql` / `sp_prepexec`. |
+| `append_rpc_unprepare_body` | fn | `pub fn append_rpc_unprepare_body(out: &mut ArrayList<u8>, handle: i32) fails SqlError` | Appends `sp_unprepare(@handle)` RPC body (without `ALL_HEADERS`) for piggybacking before another RPC in the same `PKT_RPC` message. |
+| `build_rpc_unprepare` | fn | `pub fn build_rpc_unprepare(handle: i32, tx_desc: u8[8]): ArrayList<u8> fails SqlError` | Builds a standalone `sp_unprepare(@handle)` `PKT_RPC` payload. |
+| `build_rpc_executesql` | fn | `pub fn build_rpc_executesql(sql: StringView, param_types: Slice<TdsParamType>, params: Slice<TdsParam>, coll: &TdsCollation, tx_desc: u8[8], evict_handles: Slice<i32> ): ArrayList<u8> fails SqlError` | Builds `sp_executesql(@stmt, @params, @P1, ...)` `PKT_RPC` payload. |
+| `build_rpc_prepare` | fn | `pub fn build_rpc_prepare(sql: StringView, param_types: Slice<TdsParamType>, coll: &TdsCollation, tx_desc: u8[8], evict_handles: Slice<i32> ): ArrayList<u8> fails SqlError` | Builds `sp_prepare(@handle OUTPUT, @params, @stmt, @options)` `PKT_RPC` payload (optionally preceded by piggybacked `sp_unprepare` batch items). |
+| `build_rpc_prepexec` | fn | `pub fn build_rpc_prepexec(sql: StringView, param_types: Slice<TdsParamType>, params: Slice<TdsParam>, coll: &TdsCollation, tx_desc: u8[8], evict_handles: Slice<i32> ): ArrayList<u8> fails SqlError` | Builds `sp_prepexec(@handle OUTPUT, @params, @stmt, @P1, ...)` `PKT_RPC` payload (optionally preceded by piggybacked `sp_unprepare` batch items). |
+| `build_rpc_execute` | fn | `pub fn build_rpc_execute(handle: i32, param_types: Slice<TdsParamType>, params: Slice<TdsParam>, coll: &TdsCollation, tx_desc: u8[8], evict_handles: Slice<i32> ): ArrayList<u8> fails SqlError` | Builds `sp_execute(@handle, @P1, ...)` `PKT_RPC` payload (optionally preceded by piggybacked `sp_unprepare` batch items). |
+| `build_rpc_describe_undeclared` | fn | `pub fn build_rpc_describe_undeclared(sql: StringView, known_decls: StringView, coll: &TdsCollation, tx_desc: u8[8] ): ArrayList<u8> fails SqlError` | Builds `sp_describe_undeclared_parameters(@tsql, @params)` `PKT_RPC` payload to infer parameter SQL types when one or more bound values are `NULL`. |
+
+## `std::sql::tds::token`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_COLUMNS:` | const | `pub const MAX_COLUMNS: usize = 4096` | Maximum columns allowed in a `COLMETADATA` token. |
+| `MAX_ROUTING_HOPS:` | const | `pub const MAX_ROUTING_HOPS: usize = 1` | Maximum routing hops allowed during a single login. |
+| `TOK_RETURNSTATUS:` | const | `pub const TOK_RETURNSTATUS: u8 = 0x79` | TDS Token IDs (`[MS-TDS]` 2.2.7). |
+| `TOK_COLMETADATA:` | const | `pub const TOK_COLMETADATA: u8 = 0x81` |  |
+| `TOK_TABNAME:` | const | `pub const TOK_TABNAME: u8 = 0xA4` |  |
+| `TOK_COLINFO:` | const | `pub const TOK_COLINFO: u8 = 0xA5` |  |
+| `TOK_ORDER:` | const | `pub const TOK_ORDER: u8 = 0xA9` |  |
+| `TOK_ERROR:` | const | `pub const TOK_ERROR: u8 = 0xAA` |  |
+| `TOK_INFO:` | const | `pub const TOK_INFO: u8 = 0xAB` |  |
+| `TOK_RETURNVALUE:` | const | `pub const TOK_RETURNVALUE: u8 = 0xAC` |  |
+| `TOK_LOGINACK:` | const | `pub const TOK_LOGINACK: u8 = 0xAD` |  |
+| `TOK_FEATUREEXTACK:` | const | `pub const TOK_FEATUREEXTACK: u8 = 0xAE` |  |
+| `TOK_ROW:` | const | `pub const TOK_ROW: u8 = 0xD1` |  |
+| `TOK_NBCROW:` | const | `pub const TOK_NBCROW: u8 = 0xD2` |  |
+| `TOK_ENVCHANGE:` | const | `pub const TOK_ENVCHANGE: u8 = 0xE3` |  |
+| `TOK_SSPI:` | const | `pub const TOK_SSPI: u8 = 0xED` |  |
+| `TOK_FEDAUTHINFO:` | const | `pub const TOK_FEDAUTHINFO: u8 = 0xEE` |  |
+| `TOK_DONE:` | const | `pub const TOK_DONE: u8 = 0xFD` |  |
+| `TOK_DONEPROC:` | const | `pub const TOK_DONEPROC: u8 = 0xFE` |  |
+| `TOK_DONEINPROC:` | const | `pub const TOK_DONEINPROC: u8 = 0xFF` |  |
+| `DONE_FINAL:` | const | `pub const DONE_FINAL: u16 = 0x0000` | `DONE` / `DONEPROC` / `DONEINPROC` status flags (`[MS-TDS]` 2.2.7.5). |
+| `DONE_MORE:` | const | `pub const DONE_MORE: u16 = 0x0001` |  |
+| `DONE_ERROR:` | const | `pub const DONE_ERROR: u16 = 0x0002` |  |
+| `DONE_INXACT:` | const | `pub const DONE_INXACT: u16 = 0x0004` |  |
+| `DONE_COUNT:` | const | `pub const DONE_COUNT: u16 = 0x0010` |  |
+| `DONE_ATTN:` | const | `pub const DONE_ATTN: u16 = 0x0020` |  |
+| `DONE_SRVERROR:` | const | `pub const DONE_SRVERROR: u16 = 0x0100` |  |
+| `ENV_DATABASE:` | const | `pub const ENV_DATABASE: u8 = 1` | `ENVCHANGE` type identifiers (`[MS-TDS]` 2.2.7.8). |
+| `ENV_LANGUAGE:` | const | `pub const ENV_LANGUAGE: u8 = 2` |  |
+| `ENV_CHARSET:` | const | `pub const ENV_CHARSET: u8 = 3` |  |
+| `ENV_PACKET_SIZE:` | const | `pub const ENV_PACKET_SIZE: u8 = 4` |  |
+| `ENV_SQL_COLLATION:` | const | `pub const ENV_SQL_COLLATION: u8 = 7` |  |
+| `ENV_BEGIN_TRANS:` | const | `pub const ENV_BEGIN_TRANS: u8 = 8` |  |
+| `ENV_COMMIT_TRANS:` | const | `pub const ENV_COMMIT_TRANS: u8 = 9` |  |
+| `ENV_ROLLBACK_TRANS:` | const | `pub const ENV_ROLLBACK_TRANS: u8 = 10` |  |
+| `ENV_TRANS_ENDED:` | const | `pub const ENV_TRANS_ENDED: u8 = 17` |  |
+| `ENV_RESET_CONN_COMPLETION:` | const | `pub const ENV_RESET_CONN_COMPLETION: u8 = 18` |  |
+| `ENV_ROUTING:` | const | `pub const ENV_ROUTING: u8 = 20` |  |
+| `TY_NULL:` | const | `pub const TY_NULL: u8 = 0x1F` | TDS Data Type IDs (`[MS-TDS]` 2.2.5.4). |
+| `TY_IMAGE:` | const | `pub const TY_IMAGE: u8 = 0x22` |  |
+| `TY_TEXT:` | const | `pub const TY_TEXT: u8 = 0x23` |  |
+| `TY_GUID:` | const | `pub const TY_GUID: u8 = 0x24` |  |
+| `TY_INTN:` | const | `pub const TY_INTN: u8 = 0x26` |  |
+| `TY_DATEN:` | const | `pub const TY_DATEN: u8 = 0x28` |  |
+| `TY_TIMEN:` | const | `pub const TY_TIMEN: u8 = 0x29` |  |
+| `TY_DATETIME2N:` | const | `pub const TY_DATETIME2N: u8 = 0x2A` |  |
+| `TY_DATETIMEOFFSETN:` | const | `pub const TY_DATETIMEOFFSETN: u8 = 0x2B` |  |
+| `TY_INT1:` | const | `pub const TY_INT1: u8 = 0x30` |  |
+| `TY_BIT:` | const | `pub const TY_BIT: u8 = 0x32` |  |
+| `TY_INT2:` | const | `pub const TY_INT2: u8 = 0x34` |  |
+| `TY_INT4:` | const | `pub const TY_INT4: u8 = 0x38` |  |
+| `TY_DATETIM4:` | const | `pub const TY_DATETIM4: u8 = 0x3A` |  |
+| `TY_FLT4:` | const | `pub const TY_FLT4: u8 = 0x3B` |  |
+| `TY_MONEY:` | const | `pub const TY_MONEY: u8 = 0x3C` |  |
+| `TY_DATETIME:` | const | `pub const TY_DATETIME: u8 = 0x3D` |  |
+| `TY_FLT8:` | const | `pub const TY_FLT8: u8 = 0x3E` |  |
+| `TY_SSVARIANT:` | const | `pub const TY_SSVARIANT: u8 = 0x62` |  |
+| `TY_NTEXT:` | const | `pub const TY_NTEXT: u8 = 0x63` |  |
+| `TY_BITN:` | const | `pub const TY_BITN: u8 = 0x68` |  |
+| `TY_DECIMALN:` | const | `pub const TY_DECIMALN: u8 = 0x6A` |  |
+| `TY_NUMERICN:` | const | `pub const TY_NUMERICN: u8 = 0x6C` |  |
+| `TY_FLTN:` | const | `pub const TY_FLTN: u8 = 0x6D` |  |
+| `TY_MONEYN:` | const | `pub const TY_MONEYN: u8 = 0x6E` |  |
+| `TY_DATETIMN:` | const | `pub const TY_DATETIMN: u8 = 0x6F` |  |
+| `TY_MONEY4:` | const | `pub const TY_MONEY4: u8 = 0x7A` |  |
+| `TY_INT8:` | const | `pub const TY_INT8: u8 = 0x7F` |  |
+| `TY_BIGVARBINARY:` | const | `pub const TY_BIGVARBINARY: u8 = 0xA5` |  |
+| `TY_BIGVARCHAR:` | const | `pub const TY_BIGVARCHAR: u8 = 0xA7` |  |
+| `TY_BIGBINARY:` | const | `pub const TY_BIGBINARY: u8 = 0xAD` |  |
+| `TY_BIGCHAR:` | const | `pub const TY_BIGCHAR: u8 = 0xAF` |  |
+| `TY_NVARCHAR:` | const | `pub const TY_NVARCHAR: u8 = 0xE7` |  |
+| `TY_NCHAR:` | const | `pub const TY_NCHAR: u8 = 0xEF` |  |
+| `TY_UDT:` | const | `pub const TY_UDT: u8 = 0xF0` |  |
+| `TY_XML:` | const | `pub const TY_XML: u8 = 0xF1` |  |
+| `TokenError` | enum | `pub enum TokenError impl fmt::Describe, Eq` | Fatal token-stream parsing error. |
+| `TokenError.eq` | fn | `pub fn TokenError.eq(self: &Self, other: &Self): bool` | Equality check for `TokenError`. |
+| `TokenError.description` | fn | `pub fn TokenError.description(self: &Self): StringView` | Human-readable description of a `TokenError`. |
+| `TdsCollation` | struct | `pub struct TdsCollation impl Eq` | Decoded 5-byte TDS SQL collation (`[MS-TDS]` 2.2.5.1.2). |
+| `TdsCollation.default` | fn | `pub fn TdsCollation.default(): TdsCollation` | Default empty collation. |
+| `TdsCollation.eq` | fn | `pub fn TdsCollation.eq(self: &Self, other: &Self): bool` | Equality check for `TdsCollation`. |
+| `parse_collation_bytes` | fn | `pub fn parse_collation_bytes(b: Slice<u8>): TdsCollation fails TokenError` | Parses a 5-byte TDS collation descriptor. |
+| `TdsTypeInfo` | struct | `pub struct TdsTypeInfo` | Column or parameter `TYPE_INFO` metadata (`[MS-TDS]` 2.2.5.4). |
+| `ColumnMeta` | struct | `pub struct ColumnMeta` | One column described by `COLMETADATA` (`0x81`). |
+| `clone_columns` | fn | `pub fn clone_columns(src: Slice<ColumnMeta>): ArrayList<ColumnMeta>` | Clones a `ColumnMeta` slice. |
+| `CellSpan` | struct | `pub struct CellSpan` | Raw slice coordinates of one cell in a `ROW` / `NBCROW`. |
+| `TdsDiag` | struct | `pub struct TdsDiag` | Parsed `ERROR` (`0xAA`) or `INFO` (`0xAB`) diagnostic record. |
+| `EnvChange` | enum | `pub enum EnvChange` | Parsed `ENVCHANGE` (`0xE3`) payload. |
+| `ReturnValueToken` | struct | `pub struct ReturnValueToken` | Parsed `RETURNVALUE` (`0xAC`) token. |
+| `TdsToken` | enum | `pub enum TdsToken` | Decoded TDS token from the server stream. |
+| `TokenStep` | enum | `pub enum TokenStep` | Incremental result of `parse_next_token`. |
+| `RowStreamState` | struct | `pub struct RowStreamState` | Incremental resume state for streaming multi-packet `ROW` / `NBCROW` / `PLP` cells in O(N) time. |
+| `RowStreamState.new` | fn | `pub fn RowStreamState.new(): RowStreamState` | Creates a clean `RowStreamState`. |
+| `RowStreamState.reset` | fn | `pub fn RowStreamState.reset(self: &mut Self)` | Clears any partial incremental row / PLP state. |
+| `decode_utf16le` | fn | `pub fn decode_utf16le(raw: Slice<u8>): String fails TokenError` | Decodes a UTF-16LE byte slice (exact even byte length) into a UTF-8 `String`. |
+| `read_type_info` | fn | `pub fn read_type_info(r: &mut Reader): TdsTypeInfo? fails TokenError` | Reads `TYPE_INFO` (`[MS-TDS]` 2.2.5.4). |
+| `parse_next_token` | fn | `pub fn parse_next_token(data: Slice<u8>, cols: Slice<ColumnMeta>, max_field_bytes: usize, row_cells: &mut ArrayList<CellSpan>, row_scratch: &mut ArrayList<u8> ): TokenStep fails TokenError` | Parses one TDS token from `data` without caller-retained incremental row state. |
+| `parse_next_token_stream` | fn | `pub fn parse_next_token_stream(data: Slice<u8>, cols: Slice<ColumnMeta>, max_field_bytes: usize, state: &mut RowStreamState, row_cells: &mut ArrayList<CellSpan>, row_scratch: &mut ArrayList<u8> ): TokenStep fails TokenError` | Parses one TDS token from `data`, preserving incremental `ROW`/`NBCROW`/`PLP` progress in `state` across `TokenStep.need_more` boundaries so multi-packet LOBs stream in O(N) time. |
 
 ## `std::sql::testing`
 
@@ -5448,6 +6994,21 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `StmtCache.insert` | fn | `pub fn StmtCache.insert(self: &mut Self, sql: StringView, value: V): Evicted<V>?` | Stores `value` for `sql` as most recently used and returns the entry this displaced, if any: the previous value of the same key, or the least recently used entry when the cache was full, or `value`... |
 | `StmtCache.remove` | fn | `pub fn StmtCache.remove(self: &mut Self, sql: StringView): V?` | Removes `sql` (the server invalidated the statement, or the driver is closing it) and returns its value for the driver to close. |
 | `StmtCache.drain` | fn | `pub fn StmtCache.drain(self: &mut Self): ArrayList<Evicted<V>>` | Removes every entry, least recently used first, for the driver to close (connection close, DDL invalidation, reconnect). |
+
+## `std::sql::wire::conn`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `BatchOp` | re-export | `pub import std::sql::wire::driver::BatchOp` |  |
+| `BatchResult` | re-export | `pub import std::sql::wire::driver::BatchResult` |  |
+| `WireArgs` | re-export | `pub import std::sql::wire::driver::WireArgs` |  |
+| `WireConn` | re-export | `pub import std::sql::wire::driver::WireConn` |  |
+| `WireConnect` | re-export | `pub import std::sql::wire::driver::WireConnect` |  |
+| `WireConnector` | re-export | `pub import std::sql::wire::driver::WireConnector` |  |
+| `WireDriver` | re-export | `pub import std::sql::wire::driver::WireDriver` |  |
+| `WireRowRef` | re-export | `pub import std::sql::wire::driver::WireRowRef` |  |
+| `WireRows` | re-export | `pub import std::sql::wire::driver::WireRows` |  |
+| `WireStmt` | re-export | `pub import std::sql::wire::driver::WireStmt` |  |
 
 ## `std::sql::wire::secret`
 
@@ -6218,7 +7779,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Context.from_waker` | fn | `pub fn Context.from_waker(waker: &Waker): Context from waker` | A context lending `waker` for one poll, with no reactor. |
 | `Context.with_reactor` | fn | `pub fn Context.with_reactor(waker: &Waker, reactor: &mut Reactor): Context from waker, reactor` | A context lending `waker` and `reactor` for one poll. |
 | `Context.waker` | fn | `pub fn Context.waker(self: &Context): &Waker from self` | The waker of the task being polled; a pending leaf clones it into its wake source. |
+| `SOCKET_READABLE:` | const | `pub const SOCKET_READABLE: u32 = 1` | Socket readiness interest bit: readable (incoming data, connection, or peer close). |
+| `SOCKET_WRITABLE:` | const | `pub const SOCKET_WRITABLE: u32 = 2` | Socket readiness interest bit: writable (send buffer space or finished non-blocking connect). |
 | `Context.register` | fn | `pub fn Context.register(self: &mut Context, source: &wait::WaitHandle): Registration? fails io::Error` | Registers `source` with the polling executor's reactor, to wake `cx.waker()` once it is signalled: the registration (dropping it deregisters), or null when the executor has no reactor (the leaf the... |
+| `Context.register_socket` | fn | `pub fn Context.register_socket(self: &mut Context, socket: usize, interest: u32 ): Registration? fails io::Error` | Registers raw OS socket `socket` (Windows `SOCKET` / POSIX fd) with the polling executor's reactor for `interest` (`SOCKET_READABLE` / `SOCKET_WRITABLE`), to wake `cx.waker()` once ready: the regis... |
 | `Reactor` | interface | `pub interface Reactor` | Native wake sources for leaves (docs/architecture/async.md 2.3): a backend watches each registered handle / descriptor and wakes its waker once when it is signalled. |
 | `Registration` | struct | `pub struct Registration` | One reactor watch; dropping it deregisters (a no-op once it fired). |
 | `Registration.from_raw` | fn | `pub unsafe fn Registration.from_raw(owner: usize, id: u64, release: fn(usize, u64)): Registration` | A registration that runs `release(owner, id)` when dropped. |
@@ -6241,6 +7805,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `LocalExecutor.len` | fn | `pub fn LocalExecutor.len(self: &Self): usize` | The tasks spawned and not yet finished. |
 | `LocalExecutor.spawn_in` | fn | `pub unsafe fn LocalExecutor.spawn_in<O: task::Operation>(self: &mut Self, slot: &mut Task<O> ): bool` | Spawns `slot` and schedules its first poll. |
 | `LocalExecutor.run_until_stalled` | fn | `pub fn LocalExecutor.run_until_stalled(self: &mut Self): usize` | Polls every woken task once (a task woken during its own poll waits for the next call). |
+| `LocalExecutor.run_until_stalled_with` | fn | `pub fn LocalExecutor.run_until_stalled_with(self: &mut Self, reactor: &mut task::Reactor): usize` | Polls every woken task once with `reactor` in its context (so tasks awaiting timers or reactor-backed sockets can register and wake cleanly). |
 | `LocalExecutor.run` | fn | `pub fn LocalExecutor.run(self: &mut Self)` | Polls woken tasks until none is spawned (spinning while all are pending: leaves that wait on the OS belong under a reactor executor). |
 
 ## `std::task::poll`
@@ -6267,13 +7832,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `OsReactor` | struct | `pub struct OsReactor impl task::Reactor` | Registered wake sources and the wakers they fire. |
+| `OsReactor` | struct | `pub struct OsReactor impl task::Reactor` | Registered wake sources, watched sockets, and the wakers they fire (single-thread only: `!Share + !Transfer` via `local_only`). |
 | `OsReactor.new` | fn | `pub fn OsReactor.new(): OsReactor fails io::Error` | A reactor with no registrations. |
-| `OsReactor.len` | fn | `pub fn OsReactor.len(self: &Self): usize` | The live registrations (a dropped leaf's is gone at once, a fired one after its wake). |
-| `OsReactor.waker` | fn | `pub fn OsReactor.waker(self: &Self): task::Waker` | A waker that interrupts `wait` from any thread (it signals the wake source; the task it names is the one `block_on` drives). |
+| `OsReactor.len` | fn | `pub fn OsReactor.len(self: &Self): usize` | The live registrations (both `WaitHandle` and socket watches). |
+| `OsReactor.waker` | fn | `pub fn OsReactor.waker(self: &Self): task::Waker` | A waker that interrupts `wait` from any thread (it signals the wake source; the task it names is the one `block_on` / `run_local` drives). |
 | `OsReactor.register` | fn | `pub fn OsReactor.register(self: &mut Self, source: &wait::WaitHandle, waker: task::Waker ): task::Registration fails io::Error` | Watches `source` until it is signalled, then wakes `waker` once (`task::Reactor`). |
-| `OsReactor.wait` | fn | `pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error` | Sleeps until a registered source is signalled (its waker fires once, its registration ends), `wake` is signalled, or `timeout` runs out (null: no limit). |
+| `OsReactor.register_socket` | fn | `pub fn OsReactor.register_socket(self: &mut Self, socket: usize, interest: u32, waker: task::Waker ): task::Registration fails io::Error` | Watches raw OS socket `socket` for `interest` (`SOCKET_READABLE` / `SOCKET_WRITABLE`) through `std::task::poll::Poller` until ready, then wakes `waker` once (`task::Reactor`). |
+| `OsReactor.wait` | fn | `pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error` | Sleeps until a registered source or socket is ready (its waker fires once, its registration ends), `wake` is signalled, or `timeout` runs out (null: no limit). |
 | `OsReactor.block_on` | fn | `pub fn OsReactor.block_on<ref O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error` | Runs `op` to completion on this thread: polls it with this reactor in its context, and sleeps in `wait` while it is pending. |
+| `OsReactor.run_local` | fn | `pub fn OsReactor.run_local(self: &mut Self, executor: &mut local::LocalExecutor) fails io::Error` | Drives all tasks spawned on `executor` to completion on this thread, using this reactor for socket and timer readiness whenever no tasks are immediately runnable. |
 
 ## `std::task::timer`
 
