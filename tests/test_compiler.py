@@ -55623,6 +55623,57 @@ fn main(): i32 {
             self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
             self.assertIn("PG_DRIVER_LIVE=0", run.stdout, (fe, run.stdout))
 
+    def test_std_sql_pg_link_size(self):
+        # A6 pay-for-what-you-use: release SQLite-only and ODBC-only Connection binaries must NOT
+        # link TLS (SSL_CTX_new/SSL_new/SSL_connect) or PostgreSQL driver code (PgConn/ScramClient/saslprep).
+        EXE = ".exe" if os.name == "nt" else ""
+        cases = (
+            (
+                "sqlite",
+                "module t::a6_sq_only;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    var db = match sql::Connection.open_sqlite_memory() {\n"
+                "        ok(c) => move c,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    let empty: sql::SqlParam[0] = [];\n"
+                "    discard db.exec(\"SELECT 1\", &empty);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "odbc",
+                "module t::a6_odbc_only;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Connection.connect_odbc(\"Driver={SQLite3}\", .postgres);\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+        )
+        forbidden = (
+            "SSL_CTX_new",
+            "SSL_new",
+            "SSL_connect",
+            "PgConn.",
+            "PgConnector.",
+            "ScramClient.",
+            "saslprep$prepare_using",
+        )
+        for label, code in cases:
+            with self.subTest(backend=label):
+                src = self.fixture(code)
+                out_exe = src.with_name(f"a6_{label}{EXE}")
+                link_map = src.with_name(f"a6_{label}.map")
+                env = {"CRUX_INTERNAL_LINK_MAP": str(link_map)}
+                r = self.invoke("build", src, "--release", "-o", out_exe, "--format", "json", env=env, timeout=180)
+                self.assertEqual(r.returncode, 0, (label, self.envelope(r)))
+                self.assertTrue(link_map.exists(), (label, link_map))
+                text = link_map.read_text(encoding="utf-8", errors="ignore")
+                for sym in forbidden:
+                    self.assertNotIn(sym, text, (label, sym, f"size={out_exe.stat().st_size}"))
+
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
         # driver needed.

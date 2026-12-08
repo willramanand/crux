@@ -83,6 +83,24 @@ fn run_tests(): i32 {
         },
         err(_) => { return 6; },
     }
+    match sql::PgConfig.from_url("postgres://u:p@127.0.1.1:55432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .prefer) { return 6; }
+        },
+        err(_) => { return 6; },
+    }
+    match sql::PgConfig.from_url("postgres://u:p@127.evil.example:5432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .verify_full) { return 6; }
+        },
+        err(_) => { return 6; },
+    }
+    match sql::PgConfig.from_url("postgres://u:p@127.0.0.1.evil.com:5432/d") {
+        ok(cfg) => {
+            if (cfg.effective_sslmode() != .verify_full) { return 6; }
+        },
+        err(_) => { return 6; },
+    }
 
     var ca = env_text("CRUX_PG_CA_CERT");
     if (ca.is_empty()) {
@@ -141,6 +159,13 @@ fn run_tests(): i32 {
     if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&require_auth=!md5,!password", true)) {
         return 17;
     }
+    // Over TLS when server offers -PLUS, require_auth=scram-sha-256 MUST send "n,," (never "y,,")
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&require_auth=scram-sha-256", true)) {
+        return 17;
+    }
+    if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&channel_binding=disable", true)) {
+        return 17;
+    }
 
     // 6. TLS verification modes: verify-ca, verify-full, wrong CA, wrong password
     var verify_ca_url = String.from("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=verify-ca&sslrootcert=");
@@ -171,9 +196,12 @@ fn run_tests(): i32 {
         return 23;
     }
 
-    // 7. PG 17 direct TLS ALPN ('postgresql')
+    // 7. PG 17 direct TLS ALPN ('postgresql') + reject direct with sslmode=prefer
     if (!check_select_one("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=require&sslnegotiation=direct&channel_binding=require", true)) {
         return 24;
+    }
+    if (!must_fail_connect("postgres://crux_scram:crux_test_pw_1@127.0.0.1:55432/crux?sslmode=prefer&sslnegotiation=direct")) {
+        return 25;
     }
 
     discard stdio::println("PG_AUTH_TLS_LIVE=0");

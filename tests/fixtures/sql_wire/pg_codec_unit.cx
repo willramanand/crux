@@ -96,10 +96,30 @@ fn check_dates_times_uuids_jsonb(): i32 {
         ok(d) => { if (!d.eq(&leap)) { return 33; } },
         err(_) => { return 34; },
     }
-    // Date +infinity -> type_mismatch
+    // Date +infinity / -infinity / BC / >9999 text formatting + type_mismatch on Date
     let d_inf: u8[4] = [0x7f, 0xff, 0xff, 0xff];
     match codec::decode_date_bin(&d_inf) {
         ok(_) => { return 35; },
+        err(e) => { if (e.kind != .type_mismatch) { return 36; } },
+    }
+    match codec::decode_date_cell(&d_inf) {
+        ok(c) => { match move c { .text { s } => { if (s.view() != "infinity") { return 36; } }, _ => { return 36; } } },
+        err(_) => { return 36; },
+    }
+    let d_ninf: u8[4] = [0x80, 0, 0, 0];
+    match codec::decode_date_cell(&d_ninf) {
+        ok(c) => { match move c { .text { s } => { if (s.view() != "-infinity") { return 36; } }, _ => { return 36; } } },
+        err(_) => { return 36; },
+    }
+    // 0001-12-31 BC (pg_days for 0000-12-31 = -730119 = 0xfff4dc19? Test any negative pg_days before 0001-01-01 = -730119)
+    // Exact check: 0001-01-01 is unix_day -719162, pg_epoch is unix_day 10957 => pg_days = -730119. One day earlier (-730120 = 0xFFF4DBF8) is 0001-12-31 BC!
+    let d_bc: u8[4] = [0xff, 0xf4, 0xdb, 0xf8];
+    match codec::decode_date_cell(&d_bc) {
+        ok(c) => { match move c { .text { s } => { if (s.view() != "0001-12-31 BC") { return 36; } }, _ => { return 36; } } },
+        err(_) => { return 36; },
+    }
+    match codec::decode_date_bin(&d_bc) {
+        ok(_) => { return 36; },
         err(e) => { if (e.kind != .type_mismatch) { return 36; } },
     }
 
@@ -110,6 +130,27 @@ fn check_dates_times_uuids_jsonb(): i32 {
     match codec::decode_time_bin(wb.as_slice()) {
         ok(t) => { if (!t.eq(&tm)) { return 38; } },
         err(_) => { return 39; },
+    }
+    // Exact 24:00:00 (86_400_000_000 = 0x0000_0014_1DD7_6000) -> text "24:00:00", Time -> type_mismatch
+    let t_24: u8[8] = [0, 0, 0, 0x14, 0x1d, 0xd7, 0x60, 0x00];
+    match codec::decode_time_cell(&t_24) {
+        ok(c) => { match move c { .text { s } => { if (s.view() != "24:00:00") { return 39; } }, _ => { return 39; } } },
+        err(_) => { return 39; },
+    }
+    match codec::decode_time_bin(&t_24) {
+        ok(_) => { return 39; },
+        err(e) => { if (e.kind != .type_mismatch) { return 39; } },
+    }
+    // Invalid time (> 24:00:00 or < 0) -> protocol_error!
+    let t_bad1: u8[8] = [0, 0, 0, 0x14, 0x1d, 0xd7, 0x60, 0x01];
+    match codec::decode_time_cell(&t_bad1) {
+        ok(_) => { return 39; },
+        err(e) => { if (e.kind != .protocol_error) { return 39; } },
+    }
+    let t_neg: u8[8] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    match codec::decode_time_cell(&t_neg) {
+        ok(_) => { return 39; },
+        err(e) => { if (e.kind != .protocol_error) { return 39; } },
     }
 
     // Timestamp 1999-12-31 23:59:59.500000 (negative pg_us!)
@@ -123,11 +164,20 @@ fn check_dates_times_uuids_jsonb(): i32 {
         ok(got) => { if (!got.eq(&ts)) { return 42; } },
         err(_) => { return 43; },
     }
-    // Timestamp -infinity -> type_mismatch
+    // Timestamp -infinity and +infinity
     let ts_ninf: u8[8] = [0x80, 0, 0, 0, 0, 0, 0, 0];
     match codec::decode_timestamp_bin(&ts_ninf) {
         ok(_) => { return 44; },
         err(e) => { if (e.kind != .type_mismatch) { return 45; } },
+    }
+    match codec::decode_timestamp_cell(&ts_ninf, false) {
+        ok(c) => { match move c { .text { s } => { if (s.view() != "-infinity") { return 45; } }, _ => { return 45; } } },
+        err(_) => { return 45; },
+    }
+    let ts_pinf: u8[8] = [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    match codec::decode_timestamp_cell(&ts_pinf, true) {
+        ok(c) => { match move c { .text { s } => { if (s.view() != "infinity") { return 45; } }, _ => { return 45; } } },
+        err(_) => { return 45; },
     }
 
     // Timestamptz -> canonical +00 text
@@ -229,6 +279,13 @@ fn check_numerics(): i32 {
     match codec::encode_decimal_bin(&mut wb, &huge_scale) {
         ok() => { return 74; },
         err(e) => { if (e.kind != .invalid_argument) { return 75; } },
+    }
+    // Small WriteBuf capacity overflow returns error instead of silent success
+    var tiny_wb = WriteBuf.new(4);
+    let d12 = match Decimal.parse("123456789012.3456") { ok(d) => move d, err(_) => { return 76; } };
+    match codec::encode_decimal_bin(&mut tiny_wb, &d12) {
+        ok() => { return 77; },
+        err(_) => {},
     }
     return 0;
 }

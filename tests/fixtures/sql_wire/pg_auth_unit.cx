@@ -227,6 +227,43 @@ fn check_downgrade_refusals(): i32 {
         let wb = out.as_slice();
         if (wb.len() < 24 || wb[0] != b'p') { return 54; }
     }
+
+    // 7. Over TLS when server offers BOTH -PLUS and SCRAM-SHA-256, require_auth=scram-sha-256
+    // and channel_binding=disable MUST send GS2 header "n,," (never "y,,").
+    {
+        out.clear();
+        let cb: u8[32] = [0x22; 32];
+        var mechs = ArrayList<String>.new();
+        mechs.push(String.from("SCRAM-SHA-256"));
+        mechs.push(String.from("SCRAM-SHA-256-PLUS"));
+        let pol = match AuthPolicy.parse("scram-sha-256") { ok(p) => p, err(_) => { return 55; } };
+        var sess = AuthSession.new("u", &pw, true, &cb, .prefer, pol);
+        match sess.step(&AuthMsg.sasl { mechanisms: move mechs }, &mut out) {
+            ok(_) => {},
+            err(_) => { return 56; },
+        }
+        // Frame: 'p'(1) + len(4) + "SCRAM-SHA-256\0"(14) + resp_len(4) + "n,,..."
+        let wb = out.as_slice();
+        if (wb.len() < 26 || wb[23] != b'n' || wb[24] != b',' || wb[25] != b',') {
+            return 57;
+        }
+    }
+    // 8. Over TLS when server offers ONLY SCRAM-SHA-256 (no -PLUS), client sends "y,,"
+    {
+        out.clear();
+        let cb: u8[32] = [0x22; 32];
+        var mechs = ArrayList<String>.new();
+        mechs.push(String.from("SCRAM-SHA-256"));
+        var sess = AuthSession.new("u", &pw, true, &cb, .prefer, AuthPolicy.any());
+        match sess.step(&AuthMsg.sasl { mechanisms: move mechs }, &mut out) {
+            ok(_) => {},
+            err(_) => { return 58; },
+        }
+        let wb = out.as_slice();
+        if (wb.len() < 26 || wb[23] != b'y' || wb[24] != b',' || wb[25] != b',') {
+            return 59;
+        }
+    }
     return 0;
 }
 

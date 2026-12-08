@@ -304,7 +304,7 @@ drop fn ScramClient(self: &mut ScramClient) {
 
 /// Starts a SCRAM-SHA-256 or SCRAM-SHA-256-PLUS exchange (`username = ""` for PostgreSQL).
 /// `use_plus`: selected `SCRAM-SHA-256-PLUS` with `cb_data = tls-server-end-point`.
-/// `tls_active`: true if connection is over TLS (`y,,` when client supports CB but `-PLUS` wasn't selected).
+/// `tls_active`: true when TLS + channel binding are active and server did NOT offer `-PLUS` (`y,,`).
 pub fn ScramClient.start(
     username: StringView,
     client_nonce: StringView,
@@ -819,12 +819,17 @@ pub fn AuthSession.step(self: &mut Self, msg: &AuthMsg, out: &mut WriteBuf): boo
             }
 
             let nonce = generate_client_nonce();
-            let cb_for_scram: Slice<u8>? = if (self.cb_mode == .disable) { null } else { cb_slice };
+            // RFC 5802 §5.1: send `y,,` only when TLS is active, channel binding is enabled,
+            // and the server did NOT offer SCRAM-SHA-256-PLUS. When the server offered `-PLUS`
+            // (skipped due to require_auth=scram-sha-256 or channel_binding=disable), send `n,,`
+            // so the server does not reject it as a channel-binding downgrade.
+            let send_cb_y = self.tls_active && cb_slice != null && self.cb_mode != .disable && !has_scram_plus;
+            let cb_for_scram: Slice<u8>? = if (use_plus || send_cb_y) { cb_slice } else { null };
             let (client, init_msg) = try ScramClient.start(
                 "",
                 nonce.view(),
                 use_plus,
-                self.tls_active && self.cb_mode != .disable,
+                send_cb_y,
                 cb_for_scram
             );
             try proto::write_sasl_initial_response(out, chosen, init_msg.as_slice());

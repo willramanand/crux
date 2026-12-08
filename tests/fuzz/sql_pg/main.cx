@@ -9,10 +9,17 @@ import std::collection::ArrayList;
 import std::env;
 import std::fs;
 import std::memory::AllocRef;
+import std::sql::pg::auth::AuthPolicy;
+import std::sql::pg::auth::AuthSession;
+import std::sql::pg::codec;
 import std::sql::pg::proto;
 import std::sql::pg::proto::DataCell;
+import std::sql::pg::proto::FrameStatus;
+import std::sql::pg::proto::ProtoState;
 import std::sql::pg::proto::ServerParams;
 import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::secret::Secret;
 import std::string::utf8;
 
 fn feed_stream(data: Slice<u8>, chunk_size: usize) {
@@ -78,6 +85,45 @@ pub fn parse(data: Slice<u8>) {
         discard proto::decode_body(data[0], data[1..data.len()], &mut params);
         var cells = ArrayList<DataCell>.new();
         discard proto::decode_data_row(data[1..data.len()], null, &mut cells);
+        discard codec::decode_date_cell(data[1..data.len()]);
+        discard codec::decode_time_cell(data[1..data.len()]);
+        discard codec::decode_timestamp_cell(data[1..data.len()], false);
+        discard codec::decode_numeric_bin(data[1..data.len()]);
+
+        // Exercise ProtoState transitions and AuthSession over fuzzed frames
+        var st = ProtoState.new();
+        let pw_sec = Secret.from_bytes("pw".bytes());
+        var auth = AuthSession.new("u", &pw_sec, false, null, .prefer, AuthPolicy.any());
+        var out = WriteBuf.new(4096);
+        var recv2 = RecvBuf.new(65536);
+        discard recv2.feed(data);
+        while (true) {
+            match proto::next_frame(&mut recv2) {
+                ok(fst) => {
+                    match fst {
+                        .ready { tag, total_len } => {
+                            let body = recv2.unread()[5..total_len];
+                            match proto::decode_body(tag, body, &mut params) {
+                                ok(msg) => {
+                                    discard st.on_msg(&msg);
+                                    match &msg {
+                                        .auth { msg: am } => {
+                                            out.clear();
+                                            discard auth.step(am, &mut out);
+                                        },
+                                        _ => {},
+                                    }
+                                },
+                                err(_) => { break; },
+                            }
+                            discard recv2.consume(total_len);
+                        },
+                        .incomplete { hint: _ } => { break; },
+                    }
+                },
+                err(_) => { break; },
+            }
+        }
     }
     match utf8::view(data) {
         ok(s) => {

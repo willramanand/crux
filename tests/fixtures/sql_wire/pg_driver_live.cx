@@ -7,10 +7,14 @@ module t::pg_driver_live;
 import std::atomic::Atomic;
 import std::env;
 import std::io::stdio;
+import std::net::addr::SocketAddr;
+import std::net::tcp::TcpListener;
 import std::sql;
 import std::sql::pg::proto::ErrorFields;
+import std::sql::wire::buf::WriteBuf;
 import std::string::String;
 import std::string::StringView;
+import std::thread;
 import std::time::Duration;
 
 static NOTICE_SEEN: Atomic<i32> = Atomic<i32>.new(0);
@@ -214,6 +218,157 @@ fn run_live(): i32 fails sql::SqlError {
     match c.scalar<i64>("SELECT 1", &empty) {
         ok(_) => { return ok(32); },
         err(_) => {},
+    }
+
+    // 9. Multi-result simple query ("SELECT 1 AS a; SELECT 2 AS b")
+    {
+        var c2 = try sql::Connection.connect_pg(&cfg);
+        {
+            var st_multi = try c2.prepare("SELECT 1 AS a; SELECT 2 AS b");
+            var cur_multi = try st_multi.cursor(&empty);
+            var sum: i64 = 0;
+            var count: i32 = 0;
+            while (true) {
+                if let rr = try cur_multi.next_ref() {
+                    sum += try rr.get<i64>(0);
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            if (count != 2 || sum != 3) {
+                return ok(33);
+            }
+        }
+
+        // 10. Live special temporal values: -infinity, +infinity, BC date, exact 24:00:00 time
+        {
+            var st_t = try c2.prepare(
+                "SELECT '-infinity'::date, '0044-03-15 BC'::date, '24:00:00'::time, '-infinity'::timestamp"
+            );
+            var cur_t = try st_t.cursor(&empty);
+            if let rr = try cur_t.next_ref() {
+                if ((try rr.text(0)) != "-infinity") { return ok(34); }
+                if ((try rr.text(1)) != "0044-03-15 BC") { return ok(35); }
+                if ((try rr.text(2)) != "24:00:00") { return ok(36); }
+                if ((try rr.text(3)) != "-infinity") { return ok(37); }
+                match rr.get<sql::Date>(0) { ok(_) => { return ok(38); }, err(e) => { if (e.kind != .type_mismatch) { return ok(38); } } }
+                match rr.get<sql::Time>(2) { ok(_) => { return ok(39); }, err(e) => { if (e.kind != .type_mismatch) { return ok(39); } } }
+            } else {
+                return ok(40);
+            }
+        }
+    }
+
+    // 11. Scripted FATAL ErrorResponse (57P01) + immediate EOF preserves SQLSTATE & marks broken
+    {
+        let addr = match SocketAddr.parse("127.0.0.1:0") { ok(a) => a, err(_) => { return ok(41); } };
+        let listener = match TcpListener.bind(addr) { ok(l) => move l, err(_) => { return ok(42); } };
+        let local = match listener.local_addr() { ok(a) => a, err(_) => { return ok(43); } };
+        let port = local.port;
+        let th = thread::start(fn [move listener](): i32 {
+            var (sock, _peer) = match listener.accept() { ok(p) => move p, err(_) => { return 1; } };
+            var rbuf: u8[512] = [0; 512];
+            discard sock.read(&mut rbuf[..]);
+            var wb = WriteBuf.new(512);
+            // AuthOk ('R', 0)
+            discard wb.put_u8(b'R'); discard wb.put_i32_be(8); discard wb.put_i32_be(0);
+            // ParameterStatus server_encoding=UTF8, integer_datetimes=on, standard_conforming_strings=on
+            let ps1 = "server_encoding\0UTF8\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps1.len()) as i32); discard wb.put_bytes(ps1);
+            let ps2 = "integer_datetimes\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps2.len()) as i32); discard wb.put_bytes(ps2);
+            let ps3 = "standard_conforming_strings\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps3.len()) as i32); discard wb.put_bytes(ps3);
+            // BackendKeyData (pid=1, 4-byte secret)
+            discard wb.put_u8(b'K'); discard wb.put_i32_be(12); discard wb.put_i32_be(1); discard wb.put_i32_be(0x01020304);
+            // ReadyForQuery('I')
+            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
+            discard sock.write(wb.as_slice());
+
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            // FATAL 57P01 ErrorResponse followed immediately by EOF (no ReadyForQuery)
+            let ef = "SFATAL\0VFATAL\0C57P01\0Mterminating connection due to admin command\0\0".bytes();
+            discard wb.put_u8(b'E'); discard wb.put_i32_be((4 + ef.len()) as i32); discard wb.put_bytes(ef);
+            discard sock.write(wb.as_slice());
+            return 0;
+        });
+        var scfg = sql::PgConfig.new("127.0.0.1", "crux");
+        scfg.port = port;
+        scfg.sslmode = .disable;
+        var sc = try sql::Connection.connect_pg(&scfg);
+        match sc.exec("SELECT 1; SELECT 1", &empty) {
+            ok(_) => { discard (move th).join(); return ok(44); },
+            err(e) => {
+                if (e.kind != .server_error || !e.sqlstate_is("57P01")) {
+                    discard (move th).join();
+                    return ok(45);
+                }
+            },
+        }
+        if (!sc.is_broken()) {
+            discard (move th).join();
+            return ok(46);
+        }
+        discard (move th).join();
+    }
+
+    // 12. Scripted malformed DataRow marks connection broken immediately
+    {
+        let addr = match SocketAddr.parse("127.0.0.1:0") { ok(a) => a, err(_) => { return ok(47); } };
+        let listener = match TcpListener.bind(addr) { ok(l) => move l, err(_) => { return ok(48); } };
+        let local = match listener.local_addr() { ok(a) => a, err(_) => { return ok(49); } };
+        let port = local.port;
+        let th = thread::start(fn [move listener](): i32 {
+            var (sock, _peer) = match listener.accept() { ok(p) => move p, err(_) => { return 1; } };
+            var rbuf: u8[512] = [0; 512];
+            discard sock.read(&mut rbuf[..]);
+            var wb = WriteBuf.new(512);
+            discard wb.put_u8(b'R'); discard wb.put_i32_be(8); discard wb.put_i32_be(0);
+            let ps1 = "server_encoding\0UTF8\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps1.len()) as i32); discard wb.put_bytes(ps1);
+            let ps2 = "integer_datetimes\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps2.len()) as i32); discard wb.put_bytes(ps2);
+            let ps3 = "standard_conforming_strings\0on\0".bytes();
+            discard wb.put_u8(b'S'); discard wb.put_i32_be((4 + ps3.len()) as i32); discard wb.put_bytes(ps3);
+            discard wb.put_u8(b'K'); discard wb.put_i32_be(12); discard wb.put_i32_be(1); discard wb.put_i32_be(0x01020304);
+            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
+            discard sock.write(wb.as_slice());
+
+            discard sock.read(&mut rbuf[..]);
+            wb.clear();
+            // RowDescription with 1 column ("x", oid=23, fmt=0)
+            discard wb.put_u8(b'T'); discard wb.put_i32_be(26); discard wb.put_i16_be(1);
+            discard wb.put_bytes("x\0".bytes());
+            discard wb.put_u32_be(0); discard wb.put_i16_be(0); discard wb.put_u32_be(23);
+            discard wb.put_i16_be(4); discard wb.put_i32_be(-1); discard wb.put_i16_be(0);
+            // DataRow claiming 2 columns instead of 1 (protocol_error in decode_data_row!)
+            discard wb.put_u8(b'D'); discard wb.put_i32_be(16); discard wb.put_i16_be(2);
+            discard wb.put_i32_be(1); discard wb.put_u8(b'1');
+            discard wb.put_i32_be(1); discard wb.put_u8(b'2');
+            discard wb.put_u8(b'Z'); discard wb.put_i32_be(5); discard wb.put_u8(b'I');
+            discard sock.write(wb.as_slice());
+            return 0;
+        });
+        var scfg = sql::PgConfig.new("127.0.0.1", "crux");
+        scfg.port = port;
+        scfg.sslmode = .disable;
+        var sc = try sql::Connection.connect_pg(&scfg);
+        match sc.query_rows("SELECT 1; SELECT 1", &empty) {
+            ok(_) => { discard (move th).join(); return ok(50); },
+            err(e) => {
+                if (e.kind != .protocol_error) {
+                    discard (move th).join();
+                    return ok(51);
+                }
+            },
+        }
+        if (!sc.is_broken()) {
+            discard (move th).join();
+            return ok(52);
+        }
+        discard (move th).join();
     }
 
     discard stdio::println("PG_DRIVER_LIVE=0");

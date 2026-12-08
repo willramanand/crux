@@ -14,11 +14,13 @@
 /// Layer: os.
 module std::sql::pg::conn;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::fs;
 import std::io;
 import std::memory::core as memory;
 import std::memory::AllocRef;
+import std::net::addr::IpAddr;
 import std::net::tcp::TcpStream;
 import std::net::tls;
 import std::net::tls::ClientConfig;
@@ -347,10 +349,22 @@ pub fn PgConfig.from_url(raw_url: StringView): PgConfig fails SqlError {
 }
 
 fn is_loopback_host(host: StringView): bool {
-    if (eq_ascii_ci(host, "localhost") || host == "::1") {
+    if (eq_ascii_ci(host, "localhost")) {
         return true;
     }
-    return host == "127.0.0.1" || host.starts_with("127.");
+    var inner = host;
+    if (inner.byte_len() >= 2 && inner.bytes()[0] == b'[' && inner.bytes()[inner.byte_len() - 1] == b']') {
+        inner = host[1..inner.byte_len() - 1];
+    }
+    match IpAddr.parse(inner) {
+        ok(ip) => {
+            return match ip {
+                .v4 { addr } => addr.is_loopback(),
+                .v6 { addr } => addr.is_loopback(),
+            };
+        },
+        err(_) => { return false; },
+    }
 }
 
 /// Returns the effective `sslmode` (resolving `null` to `.prefer` for loopback hosts and `.verify_full` for remote hosts).
@@ -515,8 +529,8 @@ fn open_transport(cfg: &PgConfig): (Transport, usize, bool, ArrayList<u8>?) fail
     let mode = cfg.effective_sslmode();
     match cfg.sslnegotiation {
         .direct => {
-            if (mode == .disable) {
-                return err(SqlError.with_detail(.invalid_argument, 0, "sslnegotiation=direct conflicts with sslmode=disable"));
+            if (mode == .disable || mode == .prefer) {
+                return err(SqlError.with_detail(.invalid_argument, 0, "sslnegotiation=direct requires sslmode=require, verify-ca, or verify-full"));
             }
         },
         _ => {},
@@ -704,73 +718,63 @@ fn PgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
                 self.cell_kinds.push(COL_UUID);
                 self.cell_slots.push(CellSlot.synthetic_uuid { v: u });
             } else if (oid == codec::OID_DATE) {
-                match codec::decode_date_bin(raw) {
-                    ok(d) => {
+                let dc = try codec::decode_date_cell(raw);
+                match move dc {
+                    .date { v } => {
                         self.cell_kinds.push(COL_DATE);
-                        self.cell_slots.push(CellSlot.synthetic_date { v: d });
+                        self.cell_slots.push(CellSlot.synthetic_date { v: v });
                     },
-                    err(e) => {
-                        if (e.kind == .type_mismatch) {
-                            let sidx = self.text_bufs.len();
-                            self.text_bufs.push(String.from("infinity"));
-                            self.cell_kinds.push(COL_TEXT);
-                            self.cell_slots.push(CellSlot.text_slot { idx: sidx });
-                        } else {
-                            return err(move e);
-                        }
-                    },
-                }
-            } else if (oid == codec::OID_TIME) {
-                match codec::decode_time_bin(raw) {
-                    ok(t) => {
-                        self.cell_kinds.push(COL_TIME);
-                        self.cell_slots.push(CellSlot.synthetic_time { v: t });
-                    },
-                    err(e) => {
-                        if (e.kind == .type_mismatch) {
-                            let sidx = self.text_bufs.len();
-                            self.text_bufs.push(String.from("24:00:00"));
-                            self.cell_kinds.push(COL_TEXT);
-                            self.cell_slots.push(CellSlot.text_slot { idx: sidx });
-                        } else {
-                            return err(move e);
-                        }
-                    },
-                }
-            } else if (oid == codec::OID_TIMESTAMP) {
-                match codec::decode_timestamp_bin(raw) {
-                    ok(ts) => {
-                        self.cell_kinds.push(COL_TIMESTAMP);
-                        self.cell_slots.push(CellSlot.synthetic_ts { v: ts });
-                    },
-                    err(e) => {
-                        if (e.kind == .type_mismatch) {
-                            let sidx = self.text_bufs.len();
-                            self.text_bufs.push(String.from("infinity"));
-                            self.cell_kinds.push(COL_TEXT);
-                            self.cell_slots.push(CellSlot.text_slot { idx: sidx });
-                        } else {
-                            return err(move e);
-                        }
-                    },
-                }
-            } else if (oid == codec::OID_TIMESTAMPTZ) {
-                match codec::decode_timestamptz_text(raw) {
-                    ok(s) => {
+                    .text { s } => {
                         let sidx = self.text_bufs.len();
                         self.text_bufs.push(move s);
                         self.cell_kinds.push(COL_TEXT);
                         self.cell_slots.push(CellSlot.text_slot { idx: sidx });
                     },
-                    err(e) => {
-                        if (e.kind == .type_mismatch) {
-                            let sidx = self.text_bufs.len();
-                            self.text_bufs.push(String.from("infinity"));
-                            self.cell_kinds.push(COL_TEXT);
-                            self.cell_slots.push(CellSlot.text_slot { idx: sidx });
-                        } else {
-                            return err(move e);
-                        }
+                }
+            } else if (oid == codec::OID_TIME) {
+                let tc = try codec::decode_time_cell(raw);
+                match move tc {
+                    .time { v } => {
+                        self.cell_kinds.push(COL_TIME);
+                        self.cell_slots.push(CellSlot.synthetic_time { v: v });
+                    },
+                    .text { s } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move s);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                }
+            } else if (oid == codec::OID_TIMESTAMP) {
+                let tsc = try codec::decode_timestamp_cell(raw, false);
+                match move tsc {
+                    .ts { v } => {
+                        self.cell_kinds.push(COL_TIMESTAMP);
+                        self.cell_slots.push(CellSlot.synthetic_ts { v: v });
+                    },
+                    .text { s } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move s);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                }
+            } else if (oid == codec::OID_TIMESTAMPTZ) {
+                let tsc = try codec::decode_timestamp_cell(raw, true);
+                match move tsc {
+                    .ts { v } => {
+                        let sidx = self.text_bufs.len();
+                        var txt = v.to_text();
+                        txt.push_str("+00");
+                        self.text_bufs.push(move txt);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                    .text { s } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move s);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
                     },
                 }
             } else if (oid == codec::OID_NUMERIC) {
@@ -1007,7 +1011,31 @@ fn PgParamSink.finish_value(self: &mut Self, len_at: usize, fmt: i16) {
     self.idx += 1;
 }
 
-fn PgParamSink.put_ascii_i64(self: &mut Self, v: i64) {
+fn PgParamSink.put_u8_checked(self: &mut Self, b: u8): bool {
+    match self.buf.put_u8(b) {
+        ok() => { return true; },
+        err(_) => {
+            self.fail_if_none(SqlError.with_detail(.invalid_argument, 0, "Bind parameter buffer overflow"));
+            return false;
+        },
+    }
+}
+
+fn PgParamSink.put_bytes_checked(self: &mut Self, bytes: Slice<u8>): bool {
+    if (bytes.len() > proto::MAX_FIELD_BYTES) {
+        self.fail_if_none(SqlError.with_detail(.invalid_argument, 0, "Bind parameter exceeds 1 GiB"));
+        return false;
+    }
+    match self.buf.put_bytes(bytes) {
+        ok() => { return true; },
+        err(_) => {
+            self.fail_if_none(SqlError.with_detail(.invalid_argument, 0, "Bind parameter buffer overflow"));
+            return false;
+        },
+    }
+}
+
+fn PgParamSink.put_ascii_i64(self: &mut Self, v: i64): bool {
     var digits: u8[24] = [0; 24];
     var pos: usize = 24;
     var x: u64 = if (v < 0) { ((-(v + 1)) as u64) + 1 } else { v as u64 };
@@ -1022,9 +1050,12 @@ fn PgParamSink.put_ascii_i64(self: &mut Self, v: i64) {
         digits[pos] = b'-';
     }
     while (pos < 24) {
-        discard self.buf.put_u8(digits[pos]);
+        if (!self.put_u8_checked(digits[pos])) {
+            return false;
+        }
         pos += 1;
     }
+    return true;
 }
 
 fn PgParamSink.null_value(self: &mut Self) {
@@ -1097,8 +1128,9 @@ fn PgParamSink.int64(self: &mut Self, v: i64) {
         }
         return;
     }
-    self.put_ascii_i64(v);
-    self.finish_value(len_at, 0);
+    if (self.put_ascii_i64(v)) {
+        self.finish_value(len_at, 0);
+    }
 }
 
 fn PgParamSink.double(self: &mut Self, v: f64) {
@@ -1121,8 +1153,9 @@ fn PgParamSink.double(self: &mut Self, v: f64) {
     }
     var fbuf: u8[32] = [0; 32];
     let n = str_float::format_f64(v, (&mut fbuf)[0..32]);
-    discard self.buf.put_bytes((&fbuf)[0..n]);
-    self.finish_value(len_at, 0);
+    if (self.put_bytes_checked((&fbuf)[0..n])) {
+        self.finish_value(len_at, 0);
+    }
 }
 
 fn PgParamSink.text(self: &mut Self, v: StringView) {
@@ -1130,12 +1163,14 @@ fn PgParamSink.text(self: &mut Self, v: StringView) {
     let oid = self.expected_oid();
     let len_at = if let a = self.begin_value() { a } else { return; };
     if (oid == codec::OID_JSONB) {
-        discard self.buf.put_u8(1);
-        discard self.buf.put_bytes(v.bytes());
-        self.finish_value(len_at, 1);
+        if (self.put_u8_checked(1) && self.put_bytes_checked(v.bytes())) {
+            self.finish_value(len_at, 1);
+        }
         return;
     }
-    discard self.buf.put_bytes(v.bytes());
+    if (!self.put_bytes_checked(v.bytes())) {
+        return;
+    }
     let fmt: i16 = if (oid == 0 || oid == codec::OID_TEXT || oid == codec::OID_VARCHAR
         || oid == codec::OID_BPCHAR || oid == codec::OID_NAME || oid == codec::OID_JSON
         || oid == codec::OID_XML) { 1 } else { 0 };
@@ -1145,8 +1180,9 @@ fn PgParamSink.text(self: &mut Self, v: StringView) {
 fn PgParamSink.blob(self: &mut Self, v: Slice<u8>) {
     if (self.err != null) { return; }
     let len_at = if let a = self.begin_value() { a } else { return; };
-    discard self.buf.put_bytes(v);
-    self.finish_value(len_at, 1);
+    if (self.put_bytes_checked(v)) {
+        self.finish_value(len_at, 1);
+    }
 }
 
 fn PgParamSink.date(self: &mut Self, v: &Date): bool {
@@ -1160,8 +1196,9 @@ fn PgParamSink.date(self: &mut Self, v: &Date): bool {
         }
     } else {
         let s = v.to_text();
-        discard self.buf.put_bytes(s.view().bytes());
-        self.finish_value(len_at, 0);
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
     }
     return true;
 }
@@ -1177,8 +1214,9 @@ fn PgParamSink.time(self: &mut Self, v: &Time): bool {
         }
     } else {
         let s = v.to_text();
-        discard self.buf.put_bytes(s.view().bytes());
-        self.finish_value(len_at, 0);
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
     }
     return true;
 }
@@ -1194,8 +1232,9 @@ fn PgParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
         }
     } else {
         let s = v.to_text();
-        discard self.buf.put_bytes(s.view().bytes());
-        self.finish_value(len_at, 0);
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
     }
     return true;
 }
@@ -1216,8 +1255,9 @@ fn PgParamSink.decimal(self: &mut Self, v: &Decimal): bool {
             err(e) => { self.fail_if_none(move e); },
         }
     } else {
-        discard self.buf.put_bytes(v.view().bytes());
-        self.finish_value(len_at, 0);
+        if (self.put_bytes_checked(v.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
     }
     return true;
 }
@@ -1233,8 +1273,9 @@ fn PgParamSink.uuid(self: &mut Self, v: &Uuid): bool {
         }
     } else {
         let s = v.to_text();
-        discard self.buf.put_bytes(s.view().bytes());
-        self.finish_value(len_at, 0);
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
     }
     return true;
 }
@@ -1280,7 +1321,7 @@ struct PgPreparedHandle {
 // PgConn & WireDriver
 // ---------------------------------------------------------------------------------------------
 
-static PG_DRIVER_TAG_ANCHOR: u8 = 0;
+static PG_DRIVER_TAG_ANCHOR: Atomic<u8> = Atomic<u8>.new(0x50);
 
 pub(std) fn pg_driver_tag(): usize {
     unsafe {
@@ -1326,6 +1367,8 @@ pub struct PgConn impl WireDriver {
     // Per-call cancel / timeout tracking
     call_timed_out: bool;
     call_cancelled: bool;
+    cursor_timed_out: bool;
+    cursor_cancelled: bool;
     cancel_dispatched: bool;
     cancel_drain_deadline: Instant?;
 }
@@ -1443,10 +1486,6 @@ fn PgConn.send_cancel_packet(self: &Self) {
                     },
                     err(_) => {},
                 }
-            } else if (rep[0] == b'N' && mode == .prefer) {
-                var tr = Transport.tcp { s: move tcp };
-                discard tr.write_all(wb.as_slice());
-                discard tr.flush();
             }
         },
     }
@@ -1670,9 +1709,9 @@ fn PgConn.next_msg(self: &mut Self, deadline: Instant?, keep_data_row: bool): (u
 fn PgConn.adjust_error_cause(self: &Self, e: SqlError): SqlError {
     var out = move e;
     if (out.sqlstate_is("57014")) {
-        if (self.call_cancelled || self.ctl.get().cancel_was_sent()) {
+        if (self.call_cancelled || self.cursor_cancelled || self.ctl.get().cancel_was_sent()) {
             out.cause = .cancelled;
-        } else if (self.call_timed_out) {
+        } else if (self.call_timed_out || self.cursor_timed_out) {
             out.cause = .timeout;
         }
     }
@@ -1702,19 +1741,42 @@ fn PgConn.run_startup(self: &mut Self, cb_data: Slice<u8>?) fails SqlError {
     try self.write_all_nonblocking(self.write_buf.as_slice(), deadline);
 
     while (true) {
-        let (_tag, _len, msg) = try self.next_msg(deadline, false);
+        let (_tag, _len, msg) = match self.next_msg(deadline, false) {
+            ok(t) => move t,
+            err(e) => {
+                self.cfg.password.wipe();
+                return err(move e);
+            },
+        };
         match move msg {
             .negotiate_protocol_version { newest_minor, unrecognized } => {
-                if (newest_minor < proto::PROTOCOL_VERSION_3_0 || !unrecognized.is_empty()) {
+                let req_minor = self.cfg.protocol_version & 0xffff;
+                if (newest_minor < 0 || newest_minor > req_minor || !unrecognized.is_empty()) {
                     self.mark_broken();
+                    self.cfg.password.wipe();
                     return err(SqlError.with_detail(.protocol_error, 0, "PostgreSQL server rejected startup protocol version or option"));
                 }
             },
             .auth { msg: auth_msg } => {
                 self.write_buf.clear();
-                discard try auth_sess.step(&auth_msg, &mut self.write_buf);
+                match auth_sess.step(&auth_msg, &mut self.write_buf) {
+                    ok(_) => {},
+                    err(e) => {
+                        self.cfg.password.wipe();
+                        return err(move e);
+                    },
+                }
+                if (auth_sess.is_authenticated()) {
+                    self.cfg.password.wipe();
+                }
                 if (!self.write_buf.is_empty()) {
-                    try self.write_all_nonblocking(self.write_buf.as_slice(), deadline);
+                    match self.write_all_nonblocking(self.write_buf.as_slice(), deadline) {
+                        ok() => {},
+                        err(e) => {
+                            self.cfg.password.wipe();
+                            return err(move e);
+                        },
+                    }
                 }
             },
             .backend_key_data { pid, secret } => {
@@ -1723,9 +1785,11 @@ fn PgConn.run_startup(self: &mut Self, cb_data: Slice<u8>?) fails SqlError {
             },
             .error_response { fields } => {
                 self.mark_broken();
+                self.cfg.password.wipe();
                 return err(fields.to_sql_error());
             },
             .ready_for_query { status: _ } => {
+                self.cfg.password.wipe();
                 if (!auth_sess.is_authenticated()) {
                     self.mark_broken();
                     return err(SqlError.with_detail(.protocol_error, 0, "ReadyForQuery received before authentication completed"));
@@ -1740,6 +1804,7 @@ fn PgConn.run_startup(self: &mut Self, cb_data: Slice<u8>?) fails SqlError {
             },
             _ => {
                 self.mark_broken();
+                self.cfg.password.wipe();
                 return err(SqlError.with_detail(.protocol_error, 0, "unexpected message during PostgreSQL startup"));
             },
         }
@@ -1764,7 +1829,7 @@ pub fn PgConn.connect(cfg: &PgConfig): PgConn fails SqlError {
         waiter: move waiter,
         interrupter: move interrupter,
         ctl: QueryControl.new(),
-        proto_state: ProtoState.new(),
+        proto_state: ProtoState.new_with_version(cfg.protocol_version),
         server_params: ServerParams.new(),
         pid_val: 0,
         backend_secret: Secret.empty(),
@@ -1782,6 +1847,8 @@ pub fn PgConn.connect(cfg: &PgConfig): PgConn fails SqlError {
         notice_handler: null,
         call_timed_out: false,
         call_cancelled: false,
+        cursor_timed_out: false,
+        cursor_cancelled: false,
         cancel_dispatched: false,
         cancel_drain_deadline: null,
     };
@@ -1812,11 +1879,16 @@ fn PgConn.drain_until_ready(self: &mut Self, deadline: Instant?, first_err: SqlE
             .data_row { col_count: _ } => {},
             .portal_suspended => {},
             .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
                 if (fields.breaks_connection()) {
                     self.mark_broken();
+                    if let prev = move err_out {
+                        return err(move prev);
+                    }
+                    return err(move err_val);
                 }
                 if (err_out == null) {
-                    err_out = self.adjust_error_cause(fields.to_sql_error());
+                    err_out = move err_val;
                 }
             },
             .ready_for_query { status: _ } => {
@@ -1877,7 +1949,6 @@ fn PgConn.flush_pending_closes_into_buf(self: &mut Self) fails SqlError {
         try proto::write_close(&mut self.write_buf, b'S', self.pending_closes[i].view());
         i += 1;
     }
-    self.pending_closes.clear();
     return ok();
 }
 
@@ -1891,6 +1962,7 @@ fn PgConn.prepare_on_server(self: &mut Self, name: StringView, wire_sql: StringV
 
     try self.proto_state.begin_extended_query();
     try self.write_all_nonblocking(self.write_buf.as_slice(), deadline);
+    self.pending_closes.clear();
 
     var param_oids = ArrayList<u32>.new();
     var cols = ArrayList<ColumnDesc>.new();
@@ -1910,11 +1982,16 @@ fn PgConn.prepare_on_server(self: &mut Self, name: StringView, wire_sql: StringV
                 cols.clear();
             },
             .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
                 if (fields.breaks_connection()) {
                     self.mark_broken();
+                    if let prev = move err_out {
+                        return err(move prev);
+                    }
+                    return err(move err_val);
                 }
                 if (err_out == null) {
-                    err_out = self.adjust_error_cause(fields.to_sql_error());
+                    err_out = move err_val;
                 }
             },
             .ready_for_query { status: _ } => {
@@ -2137,7 +2214,10 @@ fn PgConn.ensure_prepared_for_handle(self: &mut Self, id: u32, deadline: Instant
 }
 
 fn should_retry_cached_stmt(e: &SqlError): bool {
-    return e.sqlstate_is("0A000") || e.sqlstate_is("26000");
+    if (e.sqlstate_is("26000")) {
+        return true;
+    }
+    return e.sqlstate_is("0A000") && e.detail.view().contains("cached plan must not change result type");
 }
 
 fn PgConn.invalidate_cached_stmt(self: &mut Self, wire_sql: StringView) {
@@ -2305,6 +2385,7 @@ pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlE
                 return err(move e);
             },
         }
+        self.pending_closes.clear();
         let res = self.drain_until_ready(deadline, null);
         self.end_call();
         match move res {
@@ -2345,6 +2426,8 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
     let simple = self.handles[idx].simple_query;
     let wire_sql = String.from(self.handles[idx].wire_sql.view());
     let was_in_tx = self.in_transaction();
+    self.cursor_timed_out = false;
+    self.cursor_cancelled = false;
     var attempt: i32 = 0;
 
     while (attempt < 2) {
@@ -2384,6 +2467,9 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
             ok() => {},
             err(e) => { self.end_call(); return err(move e); },
         }
+        if (!simple) {
+            self.pending_closes.clear();
+        }
 
         // Read until first DataRow (held in recv) or CommandComplete/EmptyQueryResponse/ErrorResponse+ReadyForQuery.
         var err_out: SqlError? = null;
@@ -2417,11 +2503,17 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
                 .empty_query_response => {},
                 .portal_suspended => {},
                 .error_response { fields } => {
+                    let err_val = self.adjust_error_cause(fields.to_sql_error());
                     if (fields.breaks_connection()) {
                         self.mark_broken();
+                        self.end_call();
+                        if let prev = move err_out {
+                            return err(move prev);
+                        }
+                        return err(move err_val);
                     }
                     if (err_out == null) {
-                        err_out = self.adjust_error_cause(fields.to_sql_error());
+                        err_out = move err_val;
                     }
                 },
                 .ready_for_query { status: _ } => {
@@ -2435,6 +2527,8 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
                 },
             }
         }
+        let open_cancelled = self.call_cancelled || self.ctl.get().cancel_was_sent();
+        let open_timed_out = self.call_timed_out;
         self.end_call();
 
         if let e = move err_out {
@@ -2448,6 +2542,9 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
             }
             return err(move e);
         }
+
+        self.cursor_cancelled = open_cancelled;
+        self.cursor_timed_out = open_timed_out;
 
         // Apply result column format codes we requested in Bind (`supports_binary_result`)
         // when RowDescription came from Describe (already has format=0, Bind requested binary).
@@ -2474,6 +2571,7 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
             match self.row_reader.bind_row(row_total_len) {
                 ok() => {},
                 err(e) => {
+                    self.mark_broken();
                     self.row_reader.release_current_row();
                     self.cursor_open = true;
                     self.cursor_has_rows = false;
@@ -2491,6 +2589,8 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
             self.cursor_open = true;
             self.cursor_has_rows = false;
             self.cursor_ready_seen = true;
+            self.cursor_cancelled = false;
+            self.cursor_timed_out = false;
             return ok();
         }
         // Should not reach here without ready_seen or has_row_in_recv
@@ -2518,6 +2618,8 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
     if (self.cursor_ready_seen) {
         self.row_reader.release_current_row();
         self.cursor_open = false;
+        self.cursor_cancelled = false;
+        self.cursor_timed_out = false;
         return ok(false);
     }
     // Release previous row's frame before reading next frame.
@@ -2530,30 +2632,60 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
             ok(t) => move t,
             err(e) => {
                 self.end_call();
+                self.cursor_open = false;
                 return err(move e);
             },
         };
         match move msg {
+            .row_description { cols: rcols } => {
+                var names = ArrayList<String>.with_capacity(rcols.len());
+                var ni: usize = 0;
+                while (ni < rcols.len()) {
+                    names.push(String.from(rcols[ni].name.view()));
+                    ni += 1;
+                }
+                self.cur_header = RowHeader.new(move names);
+                self.row_reader.col_descs = move rcols;
+            },
+            .no_data => {
+                self.row_reader.col_descs.clear();
+                self.cur_header = RowHeader.new(ArrayList<String>.new());
+            },
             .data_row { col_count: _ } => {
                 self.end_call();
-                try self.row_reader.bind_row(total_len);
-                return ok(true);
+                match self.row_reader.bind_row(total_len) {
+                    ok() => { return ok(true); },
+                    err(e) => {
+                        self.mark_broken();
+                        self.cursor_open = false;
+                        return err(move e);
+                    },
+                }
             },
             .command_complete { tag: _, affected_rows: _ } => {},
             .empty_query_response => {},
             .portal_suspended => {},
             .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
                 if (fields.breaks_connection()) {
                     self.mark_broken();
+                    self.end_call();
+                    self.cursor_open = false;
+                    if let prev = move err_out {
+                        return err(move prev);
+                    }
+                    return err(move err_val);
                 }
                 if (err_out == null) {
-                    err_out = self.adjust_error_cause(fields.to_sql_error());
+                    err_out = move err_val;
                 }
             },
             .ready_for_query { status: _ } => {
                 self.end_call();
                 self.cursor_ready_seen = true;
                 self.cursor_open = false;
+                self.cursor_cancelled = false;
+                self.cursor_timed_out = false;
                 if let e = move err_out {
                     return err(move e);
                 }
@@ -2562,6 +2694,7 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
             _ => {
                 self.mark_broken();
                 self.end_call();
+                self.cursor_open = false;
                 return err(SqlError.with_detail(.protocol_error, 0, "unexpected message fetching PostgreSQL row"));
             },
         }
@@ -2581,6 +2714,8 @@ pub fn PgConn.close_cursor(self: &mut Self) {
     if (self.cursor_ready_seen || self.broken) {
         self.cursor_open = false;
         self.cursor_ready_seen = false;
+        self.cursor_cancelled = false;
+        self.cursor_timed_out = false;
         return;
     }
     let deadline = self.begin_call();
@@ -2588,6 +2723,8 @@ pub fn PgConn.close_cursor(self: &mut Self) {
     self.end_call();
     self.cursor_open = false;
     self.cursor_ready_seen = false;
+    self.cursor_cancelled = false;
+    self.cursor_timed_out = false;
 }
 
 pub fn PgConn.begin(self: &mut Self, opts: &TxOptions) fails SqlError {
@@ -2615,8 +2752,13 @@ pub fn PgConn.commit(self: &mut Self) fails SqlError {
 }
 
 pub fn PgConn.rollback(self: &mut Self) fails SqlError {
-    discard try self.exec_simple_internal("ROLLBACK");
-    return ok();
+    match self.exec_simple_internal("ROLLBACK") {
+        ok(_) => { return ok(); },
+        err(e) => {
+            self.mark_broken();
+            return err(move e);
+        },
+    }
 }
 
 pub fn PgConn.in_transaction(self: &Self): bool {

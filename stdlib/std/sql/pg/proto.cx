@@ -81,6 +81,16 @@ fn cstr_utf8(rd: &mut Reader, what: StringView): String fails SqlError {
     };
 }
 
+fn cstr_lossy(rd: &mut Reader, what: StringView): String fails SqlError {
+    let raw = match rd.read_cstr() {
+        ok(s) => s,
+        err(e) => {
+            return err(map_buf_err(e, what));
+        },
+    };
+    return ok(String.from_utf8_lossy(raw));
+}
+
 fn cstr_utf8_view(rd: &mut Reader, what: StringView): StringView fails SqlError from rd {
     let raw = match rd.read_cstr() {
         ok(s) => s,
@@ -519,7 +529,7 @@ fn decode_error_fields(rd: &mut Reader, name: StringView): ErrorFields fails Sql
             return err(proto_err("too many fields in PostgreSQL Error/NoticeResponse"));
         }
         count += 1;
-        let val = try cstr_utf8(rd, name);
+        let val = try cstr_lossy(rd, name);
         if (field_type == b'S') {
             f.severity = move val;
         } else if (field_type == b'V') {
@@ -774,8 +784,8 @@ pub fn decode_body(tag: u8, body: Slice<u8>, params: &mut ServerParams): Backend
             },
         };
         let rem = rd.remaining();
-        if (rem == 0 || rem > MAX_BACKEND_SECRET_BYTES) {
-            return err(proto_err("BackendKeyData secret length out of bounds (expected 1..=256)"));
+        if (rem < 4 || rem > MAX_BACKEND_SECRET_BYTES) {
+            return err(proto_err("BackendKeyData secret length out of bounds (expected 4..=256)"));
         }
         let sec_bytes = match rd.take(rem) {
             ok(s) => s,
@@ -1021,7 +1031,7 @@ pub fn write_ssl_request(buf: &mut WriteBuf) fails SqlError {
 
 /// Appends a `CancelRequest` (`pid` + 4..=256-byte `secret`).
 pub fn write_cancel_request(buf: &mut WriteBuf, pid: i32, secret: Slice<u8>) fails SqlError {
-    if (secret.len() == 0 || secret.len() > MAX_BACKEND_SECRET_BYTES) {
+    if (secret.len() < 4 || secret.len() > MAX_BACKEND_SECRET_BYTES) {
         return err(SqlError.with_detail(.invalid_argument, 0, "invalid BackendKeyData secret length"));
     }
     let at = match buf.begin_len32_be() {
@@ -1425,15 +1435,25 @@ pub struct ProtoState {
     pub negotiated: bool;
     pub has_row_desc: bool;
     pub tx_status: TxStatus;
+    pub requested_minor: i32;
+    pub negotiated_minor: i32;
 }
 
-/// Creates a fresh `ProtoState` right after sending `StartupMessage`.
+/// Creates a fresh `ProtoState` for protocol 3.0 right after sending `StartupMessage`.
 pub fn ProtoState.new(): ProtoState {
+    return ProtoState.new_with_version(PROTOCOL_VERSION_3_0);
+}
+
+/// Creates a fresh `ProtoState` for `protocol_version` right after sending `StartupMessage`.
+pub fn ProtoState.new_with_version(protocol_version: i32): ProtoState {
+    let minor = protocol_version & 0xffff;
     return ProtoState {
         phase: .startup_pre_auth,
         negotiated: false,
         has_row_desc: false,
         tx_status: .idle,
+        requested_minor: minor,
+        negotiated_minor: minor,
     };
 }
 
@@ -1498,14 +1518,19 @@ pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
             }
             return ok();
         },
-        .negotiate_protocol_version { newest_minor: _, unrecognized: _ } => {
+        .negotiate_protocol_version { newest_minor, unrecognized: _ } => {
             match self.phase {
                 .startup_pre_auth => {
                     if (self.negotiated) {
                         self.phase = .broken;
                         return err(proto_err("duplicate NegotiateProtocolVersion"));
                     }
+                    if (*newest_minor < 0 || *newest_minor > self.requested_minor) {
+                        self.phase = .broken;
+                        return err(proto_err("NegotiateProtocolVersion newest_minor out of requested range"));
+                    }
                     self.negotiated = true;
+                    self.negotiated_minor = *newest_minor;
                     return ok();
                 },
                 _ => {
@@ -1534,9 +1559,18 @@ pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
             }
             return ok();
         },
-        .backend_key_data { pid: _, secret: _ } => {
+        .backend_key_data { pid: _, secret } => {
             match self.phase {
                 .startup_post_auth => {
+                    if (self.negotiated_minor == 0) {
+                        if (secret.len() != 4) {
+                            self.phase = .broken;
+                            return err(proto_err("BackendKeyData secret must be 4 bytes for PostgreSQL 3.0"));
+                        }
+                    } else if (secret.len() < 4 || secret.len() > MAX_BACKEND_SECRET_BYTES) {
+                        self.phase = .broken;
+                        return err(proto_err("BackendKeyData secret length out of bounds (expected 4..=256)"));
+                    }
                     return ok();
                 },
                 _ => {

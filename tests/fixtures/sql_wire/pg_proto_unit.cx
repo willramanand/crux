@@ -52,9 +52,14 @@ fn check_startup_and_cancel_vectors(): i32 {
         return 7;
     }
 
-    // Secret > 256 bytes or 0 bytes rejected
+    // Secret < 4 bytes or > 256 bytes rejected
     let sec0: u8[0] = [];
     match proto::write_cancel_request(&mut wb, 1, &sec0) {
+        ok() => { return 8; },
+        err(_) => {},
+    }
+    let sec3: u8[3] = [1, 2, 3];
+    match proto::write_cancel_request(&mut wb, 1, &sec3) {
         ok() => { return 8; },
         err(_) => {},
     }
@@ -124,10 +129,10 @@ fn check_frame_caps_and_reserve_clamp(): i32 {
 
 fn check_decode_vectors_and_states(): i32 {
     var params = ServerParams.new();
-    var st = ProtoState.new();
+    var st = ProtoState.new_with_version(proto::PROTOCOL_VERSION_3_2);
 
-    // NegotiateProtocolVersion (3.0 = 196608, 1 unrecognized option "foo")
-    let neg: u8[12] = [0x00, 0x03, 0x00, 0x00, 0, 0, 0, 1, b'f', b'o', b'o', 0];
+    // NegotiateProtocolVersion (newest_minor = 0 for 3.0 fallback, 1 unrecognized option "foo")
+    let neg: u8[12] = [0x00, 0x00, 0x00, 0x00, 0, 0, 0, 1, b'f', b'o', b'o', 0];
     let neg_msg = match proto::decode_body(b'v', &neg, &mut params) {
         ok(m) => move m,
         err(_) => { return 30; },
@@ -136,8 +141,23 @@ fn check_decode_vectors_and_states(): i32 {
         ok() => {},
         err(_) => { return 31; },
     }
+    if (st.negotiated_minor != 0) {
+        return 31;
+    }
     // Duplicate NegotiateProtocolVersion refused
     match st.on_msg(&neg_msg) {
+        ok() => { return 32; },
+        err(_) => {},
+    }
+
+    // Negotiating above requested_minor (e.g. 2 when requested 0) MUST fail
+    var st30_bad = ProtoState.new();
+    let neg2: u8[8] = [0x00, 0x00, 0x00, 0x02, 0, 0, 0, 0];
+    let neg2_msg = match proto::decode_body(b'v', &neg2, &mut params) {
+        ok(m) => move m,
+        err(_) => { return 30; },
+    };
+    match st30_bad.on_msg(&neg2_msg) {
         ok() => { return 32; },
         err(_) => {},
     }
@@ -155,7 +175,7 @@ fn check_decode_vectors_and_states(): i32 {
     }
 
     // Valid startup sequence: AuthOk -> ParameterStatus -> BackendKeyData (3.2 8-byte secret) -> ReadyForQuery
-    st = ProtoState.new();
+    st = ProtoState.new_with_version(proto::PROTOCOL_VERSION_3_2);
     let auth_ok_body: u8[4] = [0, 0, 0, 0];
     let auth_ok = match proto::decode_body(b'R', &auth_ok_body, &mut params) {
         ok(m) => move m,
@@ -186,6 +206,36 @@ fn check_decode_vectors_and_states(): i32 {
     match st.on_msg(&rfq_msg) {
         ok() => {},
         err(_) => { return 41; },
+    }
+
+    // Negotiated 3.0 rejects 8-byte BackendKeyData secret, accepts exact 4-byte secret
+    var st30 = ProtoState.new_with_version(proto::PROTOCOL_VERSION_3_2);
+    let neg0: u8[8] = [0, 0, 0, 0, 0, 0, 0, 0];
+    let neg0_msg = match proto::decode_body(b'v', &neg0, &mut params) { ok(m) => move m, err(_) => { return 30; } };
+    match st30.on_msg(&neg0_msg) { ok() => {}, err(_) => { return 31; } }
+    match st30.on_msg(&auth_ok) { ok() => {}, err(_) => { return 36; } }
+    match st30.on_msg(&bkd_msg) {
+        ok() => { return 40; },
+        err(e) => { if (e.kind != .protocol_error) { return 40; } },
+    }
+    var st30_ok = ProtoState.new();
+    match st30_ok.on_msg(&auth_ok) { ok() => {}, err(_) => { return 36; } }
+    let bkd4: u8[8] = [0, 0, 0, 7, 1, 2, 3, 4];
+    let bkd4_msg = match proto::decode_body(b'K', &bkd4, &mut params) { ok(m) => move m, err(_) => { return 39; } };
+    match st30_ok.on_msg(&bkd4_msg) { ok() => {}, err(_) => { return 40; } }
+
+    // ErrorResponse with non-UTF-8 byte (0xff) decodes lossily instead of failing UTF-8 check
+    let err_latin1: u8[15] = [b'S', b'E', b'R', b'R', b'O', b'R', 0, b'M', b'b', b'a', b'd', 0xff, b'x', 0, 0];
+    match proto::decode_body(b'E', &err_latin1, &mut params) {
+        ok(em) => {
+            match &em {
+                .error_response { fields } => {
+                    if (!fields.message.view().starts_with("bad")) { return 40; }
+                },
+                _ => { return 40; },
+            }
+        },
+        err(_) => { return 40; },
     }
 
     // DataRow without RowDescription refused

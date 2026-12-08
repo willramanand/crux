@@ -238,7 +238,87 @@ pub fn decode_f64_bin(raw: Slice<u8>): f64 fails SqlError {
     return ok(memory::bitcast<f64>(bits));
 }
 
-pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError {
+/// Decoded binary PostgreSQL `DATE` (`date` when in `1..=9999`, else canonical PG text).
+pub enum DateCell {
+    date { pub v: Date },
+    text { pub s: String },
+}
+
+/// Decoded binary PostgreSQL `TIME` (`time` in `0..24h`, or `"24:00:00"` text for exact 24h).
+pub enum TimeCell {
+    time { pub v: Time },
+    text { pub s: String },
+}
+
+/// Decoded binary PostgreSQL `TIMESTAMP` / `TIMESTAMPTZ` (`ts` when naive and in `1..=9999`, else text).
+pub enum TimestampCell {
+    ts { pub v: Timestamp },
+    text { pub s: String },
+}
+
+fn push_padded_u32(out: &mut String, val: u32, min_digits: usize) {
+    var digits: u8[16] = [0; 16];
+    var n: usize = 0;
+    var x = val;
+    if (x == 0) {
+        digits[0] = b'0';
+        n = 1;
+    } else {
+        while (x > 0) {
+            digits[n] = b'0' + ((x % 10) as u8);
+            x /= 10;
+            n += 1;
+        }
+    }
+    var pad = n;
+    while (pad < min_digits) {
+        out.push('0');
+        pad += 1;
+    }
+    while (n > 0) {
+        n -= 1;
+        if let ch = char.from_u32(digits[n] as u32) {
+            out.push(ch);
+        }
+    }
+}
+
+fn push_pg_date_parts(out: &mut String, y: i32, m: u8, d: u8): bool {
+    let is_bc = y < 1;
+    let abs_y = if (is_bc) { (1 - y) as u32 } else { y as u32 };
+    push_padded_u32(out, abs_y, 4);
+    out.push('-');
+    push_padded_u32(out, m as u32, 2);
+    out.push('-');
+    push_padded_u32(out, d as u32, 2);
+    return is_bc;
+}
+
+fn push_pg_time_us(out: &mut String, us: i64) {
+    let total_secs = us / 1000000;
+    let sub_us = us % 1000000;
+    let hour = (total_secs / 3600) as u32;
+    let minute = ((total_secs % 3600) / 60) as u32;
+    let second = (total_secs % 60) as u32;
+    push_padded_u32(out, hour, 2);
+    out.push(':');
+    push_padded_u32(out, minute, 2);
+    out.push(':');
+    push_padded_u32(out, second, 2);
+    if (sub_us != 0) {
+        out.push('.');
+        var frac = sub_us;
+        var len: usize = 6;
+        while (len > 1 && (frac % 10) == 0) {
+            frac /= 10;
+            len -= 1;
+        }
+        push_padded_u32(out, frac as u32, len);
+    }
+}
+
+/// Decodes binary `DATE` into either a `Date` or canonical PG text (`infinity`, `-infinity`, BC, >9999).
+pub fn decode_date_cell(raw: Slice<u8>): DateCell fails SqlError {
     if (raw.len() != 4) {
         return err(proto_err("PostgreSQL binary date must be 4 bytes"));
     }
@@ -249,20 +329,41 @@ pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError {
             return err(proto_err("truncated date"));
         },
     };
-    if (pg_days == 2147483647 || pg_days == (-2147483647 - 1)) {
-        return err(mismatch_err("PostgreSQL date +-infinity cannot fit in Date"));
+    if (pg_days == 2147483647) {
+        return ok(DateCell.text { s: String.from("infinity") });
+    }
+    if (pg_days == (-2147483647 - 1)) {
+        return ok(DateCell.text { s: String.from("-infinity") });
     }
     let (y, m, d) = civil_from_days((pg_days as i64) + PG_EPOCH_UNIX_DAYS);
-    if (y < 1 || y > 9999) {
-        return err(mismatch_err("PostgreSQL date year outside 1..=9999"));
+    if (y >= 1 && y <= 9999) {
+        match Date.new(y, m, d) {
+            ok(dt) => { return ok(DateCell.date { v: dt }); },
+            err(_) => { return err(proto_err("PostgreSQL binary date invalid calendar result")); },
+        }
     }
-    return match Date.new(y, m, d) {
-        ok(dt) => ok(dt),
-        err(_) => err(mismatch_err("PostgreSQL date out of range")),
-    };
+    var out = String.new();
+    let is_bc = push_pg_date_parts(&mut out, y, m, d);
+    if (is_bc) {
+        out.push_str(" BC");
+    }
+    return ok(DateCell.text { s: move out });
 }
 
-pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError {
+pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError {
+    match decode_date_cell(raw) {
+        ok(c) => {
+            return match move c {
+                .date { v } => ok(v),
+                .text { s: _ } => err(mismatch_err("PostgreSQL date out of 1..=9999 / infinity range")),
+            };
+        },
+        err(e) => { return err(move e); },
+    }
+}
+
+/// Decodes binary `TIME`, mapping exact `24:00:00` to text and rejecting `< 0` or `> 24:00:00` as protocol error.
+pub fn decode_time_cell(raw: Slice<u8>): TimeCell fails SqlError {
     if (raw.len() != 8) {
         return err(proto_err("PostgreSQL binary time must be 8 bytes"));
     }
@@ -273,8 +374,11 @@ pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError {
             return err(proto_err("truncated time"));
         },
     };
-    if (us < 0 || us >= US_PER_DAY) {
-        return err(mismatch_err("PostgreSQL time out of 0..24h range"));
+    if (us < 0 || us > US_PER_DAY) {
+        return err(proto_err("PostgreSQL binary time out of 0..=24:00:00 range"));
+    }
+    if (us == US_PER_DAY) {
+        return ok(TimeCell.text { s: String.from("24:00:00") });
     }
     let total_secs = us / 1000000;
     let rem_us = us % 1000000;
@@ -283,47 +387,25 @@ pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError {
     let second = (total_secs % 60) as u8;
     let nanos = (rem_us * 1000) as u32;
     return match Time.new(hour, minute, second, nanos) {
-        ok(t) => ok(t),
-        err(_) => err(mismatch_err("PostgreSQL time out of range")),
+        ok(t) => ok(TimeCell.time { v: t }),
+        err(_) => err(proto_err("PostgreSQL binary time out of range")),
     };
 }
 
-fn split_pg_timestamp_us(pg_us: i64): (Date, Time) fails SqlError {
-    if (pg_us == I64_MAX || pg_us == I64_MIN) {
-        return err(mismatch_err("PostgreSQL timestamp +-infinity cannot fit in Timestamp/DateTime"));
-    }
-    var days = pg_us / US_PER_DAY;
-    var rem_us = pg_us % US_PER_DAY;
-    if (rem_us < 0) {
-        rem_us += US_PER_DAY;
-        days -= 1;
-    }
-    let (y, m, d) = civil_from_days(days + PG_EPOCH_UNIX_DAYS);
-    if (y < 1 || y > 9999) {
-        return err(mismatch_err("PostgreSQL timestamp year outside 1..=9999"));
-    }
-    let date = match Date.new(y, m, d) {
-        ok(dt) => dt,
-        err(_) => {
-            return err(mismatch_err("PostgreSQL timestamp date out of range"));
+pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError {
+    match decode_time_cell(raw) {
+        ok(c) => {
+            return match move c {
+                .time { v } => ok(v),
+                .text { s: _ } => err(mismatch_err("PostgreSQL time 24:00:00 cannot fit in Time")),
+            };
         },
-    };
-    let total_secs = rem_us / 1000000;
-    let sub_us = rem_us % 1000000;
-    let hour = (total_secs / 3600) as u8;
-    let minute = ((total_secs % 3600) / 60) as u8;
-    let second = (total_secs % 60) as u8;
-    let nanos = (sub_us * 1000) as u32;
-    let time = match Time.new(hour, minute, second, nanos) {
-        ok(t) => t,
-        err(_) => {
-            return err(mismatch_err("PostgreSQL timestamp time out of range"));
-        },
-    };
-    return ok((date, time));
+        err(e) => { return err(move e); },
+    }
 }
 
-pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError {
+/// Decodes binary `TIMESTAMP` / `TIMESTAMPTZ` into either `Timestamp` or canonical PG text.
+pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails SqlError {
     if (raw.len() != 8) {
         return err(proto_err("PostgreSQL binary timestamp must be 8 bytes"));
     }
@@ -334,8 +416,65 @@ pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError {
             return err(proto_err("truncated timestamp"));
         },
     };
-    let (d, t) = try split_pg_timestamp_us(pg_us);
-    return ok(Timestamp { date: d, time: t });
+    if (pg_us == I64_MAX) {
+        return ok(TimestampCell.text { s: String.from("infinity") });
+    }
+    if (pg_us == I64_MIN) {
+        return ok(TimestampCell.text { s: String.from("-infinity") });
+    }
+    var days = pg_us / US_PER_DAY;
+    var rem_us = pg_us % US_PER_DAY;
+    if (rem_us < 0) {
+        rem_us += US_PER_DAY;
+        days -= 1;
+    }
+    let (y, m, d) = civil_from_days(days + PG_EPOCH_UNIX_DAYS);
+    if (y >= 1 && y <= 9999) {
+        let date = match Date.new(y, m, d) {
+            ok(dt) => dt,
+            err(_) => { return err(proto_err("PostgreSQL timestamp date invalid")); },
+        };
+        let total_secs = rem_us / 1000000;
+        let sub_us = rem_us % 1000000;
+        let hour = (total_secs / 3600) as u8;
+        let minute = ((total_secs % 3600) / 60) as u8;
+        let second = (total_secs % 60) as u8;
+        let nanos = (sub_us * 1000) as u32;
+        let time = match Time.new(hour, minute, second, nanos) {
+            ok(t) => t,
+            err(_) => { return err(proto_err("PostgreSQL timestamp time invalid")); },
+        };
+        let ts = Timestamp { date: date, time: time };
+        if (!with_tz) {
+            return ok(TimestampCell.ts { v: ts });
+        }
+        var s = ts.to_text();
+        s.push_str("+00");
+        return ok(TimestampCell.text { s: move s });
+    }
+    var out = String.new();
+    let is_bc = push_pg_date_parts(&mut out, y, m, d);
+    out.push(' ');
+    push_pg_time_us(&mut out, rem_us);
+    if (with_tz) {
+        out.push_str("+00");
+    }
+    if (is_bc) {
+        out.push_str(" BC");
+    }
+    return ok(TimestampCell.text { s: move out });
+}
+
+pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError {
+    match decode_timestamp_cell(raw, false) {
+        ok(c) => {
+            return match move c {
+                .ts { v } => ok(v),
+                .text { s: _ } => err(mismatch_err("PostgreSQL timestamp out of 1..=9999 / infinity range")),
+            };
+        },
+        err(e) => { return err(move e); },
+    }
 }
 
 /// Decodes binary `timestamptz` (UTC microseconds since 2000-01-01) into canonical zoned text
@@ -715,7 +854,16 @@ pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
     }
 
     let ndigits = last_nz - first_nz;
+    if (ndigits > 65535) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "Decimal digit count exceeds PostgreSQL NUMERIC limit"));
+    }
+    if (num_int_groups > 32768) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "Decimal weight out of PostgreSQL NUMERIC range"));
+    }
     let weight = (num_int_groups as i64) - 1 - (first_nz as i64);
+    if (weight < -32768 || weight > 32767) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "Decimal weight out of PostgreSQL NUMERIC range"));
+    }
     let sign: u16 = if (neg) { PG_NUMERIC_NEG } else { PG_NUMERIC_POS };
     try write_numeric_hdr(buf, ndigits as u16, weight as i16, sign, scale as u16);
     var g = first_nz;
