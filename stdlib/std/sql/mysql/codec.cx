@@ -164,9 +164,45 @@ fn format_zero_date(scratch: &mut ArrayList<u8>): (usize, usize) {
     return (start, scratch.len());
 }
 
+fn format_raw_date(scratch: &mut ArrayList<u8>, y: i32, m: u8, d: u8): (usize, usize) {
+    let start = scratch.len();
+    let yu = if (y < 0) { 0 as u64 } else { y as u64 };
+    push_padded_ascii(scratch, yu, 4);
+    scratch.push(b'-');
+    push_padded_ascii(scratch, m as u64, 2);
+    scratch.push(b'-');
+    push_padded_ascii(scratch, d as u64, 2);
+    return (start, scratch.len());
+}
+
 fn format_zero_datetime(scratch: &mut ArrayList<u8>): (usize, usize) {
     let start = scratch.len();
     scratch.extend_from_slice("0000-00-00 00:00:00".bytes());
+    return (start, scratch.len());
+}
+
+fn format_raw_datetime(
+    scratch: &mut ArrayList<u8>,
+    y: i32,
+    m: u8,
+    d: u8,
+    hh: u8,
+    mi: u8,
+    ss: u8,
+    us: u32
+): (usize, usize) {
+    let start = scratch.len();
+    discard format_raw_date(scratch, y, m, d);
+    scratch.push(b' ');
+    push_padded_ascii(scratch, hh as u64, 2);
+    scratch.push(b':');
+    push_padded_ascii(scratch, mi as u64, 2);
+    scratch.push(b':');
+    push_padded_ascii(scratch, ss as u64, 2);
+    if (us != 0) {
+        scratch.push(b'.');
+        push_padded_ascii(scratch, us as u64, 6);
+    }
     return (start, scratch.len());
 }
 
@@ -372,7 +408,7 @@ pub fn decode_binary_cell(
                 return ok(cell);
             },
             err(_) => {
-                let rng = format_zero_date(scratch);
+                let rng = format_raw_date(scratch, y, m, d);
                 var cell = default_cell(COL_TEXT);
                 cell.start = rng.0;
                 cell.end = rng.1;
@@ -456,7 +492,7 @@ pub fn decode_binary_cell(
                         return ok(cell);
                     },
                     err(_) => {
-                        let rng = format_zero_datetime(scratch);
+                        let rng = format_raw_datetime(scratch, y, m, d, hh, mi, ss, us);
                         var cell = default_cell(COL_TEXT);
                         cell.start = rng.0;
                         cell.end = rng.1;
@@ -466,7 +502,7 @@ pub fn decode_binary_cell(
                 }
             },
             err(_) => {
-                let rng = format_zero_datetime(scratch);
+                let rng = format_raw_datetime(scratch, y, m, d, hh, mi, ss, us);
                 var cell = default_cell(COL_TEXT);
                 cell.start = rng.0;
                 cell.end = rng.1;
@@ -563,7 +599,7 @@ pub fn decode_binary_cell(
         cell.end = span_end;
         return ok(cell);
     }
-    if (col.is_binary_blob()) {
+    if (col.is_binary_blob() || col.character_set == proto::CHARSET_BINARY) {
         var cell = default_cell(COL_BLOB);
         cell.start = span_start;
         cell.end = span_end;

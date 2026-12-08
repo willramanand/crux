@@ -218,13 +218,17 @@ pub fn encrypt_password_rsa(password: Slice<u8>, nonce: Slice<u8>, pem: Slice<u8
     if (pw_len > key.max_message_len(OaepHash.sha1)) {
         return err(auth_failed("password too long for MySQL server RSA key"));
     }
+    var nlen = nonce.len();
+    if (nlen > 20) {
+        nlen = 20;
+    }
     var xored = ArrayList<u8>.with_capacity(pw_len);
     var i: usize = 0;
     while (i < password.len()) {
-        xored.push(password[i] ^ nonce[i % nonce.len()]);
+        xored.push(password[i] ^ nonce[i % nlen]);
         i += 1;
     }
-    xored.push(0 ^ nonce[password.len() % nonce.len()]);
+    xored.push(0 ^ nonce[password.len() % nlen]);
 
     let cipher = match key.encrypt_oaep(OaepHash.sha1, xored.as_slice()) {
         ok(c) => move c,

@@ -2,7 +2,9 @@
 // Exit code = index of first failed check (0 = all pass).
 module t::sql_wire_mysql_conn;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::fmt;
 import std::io;
 import std::io::stdio;
 import std::net::addr::SocketAddr;
@@ -21,6 +23,7 @@ import std::sql::wire::buf::WriteBuf;
 import std::sql::wire::secret::Secret;
 import std::string::String;
 import std::string::StringView;
+import std::sync::arc::AtomicShared;
 import std::thread;
 import std::time::Duration;
 
@@ -154,6 +157,82 @@ fn build_err_pkt(code: u16, sqlstate: StringView, msg: StringView): ArrayList<u8
     var out = ArrayList<u8>.with_capacity(w.len());
     out.extend_from_slice(w.as_slice());
     return move out;
+}
+
+fn build_eof_ok(status: u16): ArrayList<u8> {
+    var w = WriteBuf.new(16);
+    discard w.put_u8(0xFE);
+    discard w.put_u16_le(0);
+    discard w.put_u16_le(0);
+    discard w.put_u16_le(status);
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn build_prepare_ok(stmt_id: u32, num_cols: u16, num_params: u16): ArrayList<u8> {
+    var w = WriteBuf.new(16);
+    discard w.put_u8(0x00);
+    discard w.put_u32_le(stmt_id);
+    discard w.put_u16_le(num_cols);
+    discard w.put_u16_le(num_params);
+    discard w.put_u8(0);
+    discard w.put_u16_le(0);
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn build_col_def(name: StringView, col_type: u8, charset: u16, col_len: u32): ArrayList<u8> {
+    var w = WriteBuf.new(128 + name.byte_len());
+    discard proto::write_lenenc_str(&mut w, "def");
+    discard proto::write_lenenc_str(&mut w, "");
+    discard proto::write_lenenc_str(&mut w, "");
+    discard proto::write_lenenc_str(&mut w, "");
+    discard proto::write_lenenc_str(&mut w, name);
+    discard proto::write_lenenc_str(&mut w, "");
+    discard w.put_u8(0x0C);
+    discard w.put_u16_le(charset);
+    discard w.put_u32_le(col_len);
+    discard w.put_u8(col_type);
+    discard w.put_u16_le(0);
+    discard w.put_u8(0);
+    discard w.put_u16_le(0);
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn build_bin_row_i32(val: i32): ArrayList<u8> {
+    var w = WriteBuf.new(16);
+    discard w.put_u8(0x00);
+    discard w.put_u8(0x00);
+    discard w.put_i32_le(val);
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn build_bin_row_bytes(bytes: Slice<u8>): ArrayList<u8> {
+    var w = WriteBuf.new(16 + bytes.len());
+    discard w.put_u8(0x00);
+    discard w.put_u8(0x00);
+    discard proto::write_lenenc_bytes(&mut w, bytes);
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn build_text_row_str(val: StringView): ArrayList<u8> {
+    var w = WriteBuf.new(16 + val.byte_len());
+    discard proto::write_lenenc_str(&mut w, val);
+    var out = ArrayList<u8>.with_capacity(w.len());
+    out.extend_from_slice(w.as_slice());
+    return move out;
+}
+
+fn read_u32_le_slice(b: Slice<u8>): u32 {
+    return (b[0] as u32) | ((b[1] as u32) << 8) | ((b[2] as u32) << 16) | ((b[3] as u32) << 24);
 }
 
 struct ListenerPair {
@@ -740,15 +819,805 @@ fn test_no_backslash_escapes_toggle(t: &mut T) {
     discard (move th).join();
 }
 
+fn test_config_validation(t: &mut T) {
+    var c1 = make_cfg(3306);
+    c1.ssl_cert_pem = String.from("dummy cert");
+    match MySqlConn.connect(&c1) {
+        ok(_) => {
+            t.ok(false, "partial ssl_cert without key must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.invalid_argument,
+                "partial ssl_cert -> invalid_argument"
+            );
+        },
+    }
+    var c2 = make_cfg(3306);
+    c2.ssl_key_pem = Secret.from_text("dummy key");
+    match MySqlConn.connect(&c2) {
+        ok(_) => {
+            t.ok(false, "partial ssl_key without cert must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.invalid_argument,
+                "partial ssl_key -> invalid_argument"
+            );
+        },
+    }
+    match MySqlConfig.from_url("mysql://u@localhost/db?max-packet=0") {
+        ok(_) => {
+            t.ok(false, "max-packet=0 must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.invalid_argument, "max-packet=0 -> invalid_argument");
+        },
+    }
+    match MySqlConfig.from_url("mysql://u@localhost/db?max-packet=2147483648") {
+        ok(_) => {
+            t.ok(false, "max-packet=2G must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.invalid_argument,
+                "max-packet > 1G -> invalid_argument"
+            );
+        },
+    }
+}
+
+fn test_reprepare_1615_and_shared_stmt_lru(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen stmt");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let close1_early = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let close1_final = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let close4_seen = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let close5_seen = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let c1e = close1_early.clone();
+    let c1f = close1_final.clone();
+    let c4 = close4_seen.clone();
+    let c5 = close5_seen.clone();
+
+    let th = thread::start(
+        fn [move lst, move c1e, move c1f, move c4, move c5](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            var next_sid: u32 = 1;
+            var s1_dropped_done = false;
+            while (true) {
+                if let pkt = read_pkt(&mut s) {
+                    if (pkt.body.len() == 0) {
+                        break;
+                    }
+                    let cmd = pkt.body[0];
+                    var seq = pkt.seq + 1;
+                    if (cmd == proto::COM_QUIT) {
+                        break;
+                    } else if (cmd == proto::COM_STMT_CLOSE) {
+                        let sid = read_u32_le_slice(pkt.body.as_slice()[1..5]);
+                        if (sid == 1) {
+                            if (s1_dropped_done) {
+                                c1f.get().store(1);
+                            } else {
+                                c1e.get().store(1);
+                            }
+                        } else if (sid == 4) {
+                            c4.get().store(1);
+                        } else if (sid == 5) {
+                            c5.get().store(1);
+                        }
+                    } else if (cmd == proto::COM_STMT_PREPARE) {
+                        let sid = next_sid;
+                        next_sid += 1;
+                        let prep = build_prepare_ok(sid, 0, 0);
+                        if (!send_pkt(&mut s, &mut seq, prep.as_slice())) {
+                            return 3;
+                        }
+                    } else if (cmd == proto::COM_STMT_EXECUTE) {
+                        let sid = read_u32_le_slice(pkt.body.as_slice()[1..5]);
+                        if (sid == 4) {
+                            let ep = build_err_pkt(
+                                1615,
+                                "HY000",
+                                "Prepared statement needs to be re-prepared"
+                            );
+                            if (!send_pkt(&mut s, &mut seq, ep.as_slice())) {
+                                return 4;
+                            }
+                        } else {
+                            let okp = build_ok_pkt(3, 0, 0);
+                            if (!send_pkt(&mut s, &mut seq, okp.as_slice())) {
+                                return 5;
+                            }
+                        }
+                    } else if (cmd == proto::COM_PING) {
+                        let okp = build_ok_pkt(0, 0, 0);
+                        if (!send_pkt(&mut s, &mut seq, okp.as_slice())) {
+                            return 6;
+                        }
+                    } else if (cmd == proto::COM_QUERY) {
+                        // Signal from client that h2 was dropped before final check
+                        s1_dropped_done = true;
+                        let okp = build_ok_pkt(0, 0, 0);
+                        if (!send_pkt(&mut s, &mut seq, okp.as_slice())) {
+                            return 7;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+            return 0;
+        }
+    );
+
+    var cfg = make_cfg(port);
+    cfg.stmt_cache_capacity = 2;
+    var c = match sql::Connection.connect_mysql(&cfg) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect stmt");
+            return;
+        },
+    };
+    let empty: sql::SqlParam[0] = [];
+    {
+        var h1 = match c.prepare("SELECT 1") {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "prep h1");
+                return;
+            }
+        };
+        discard move h1;
+        var h2 = match c.prepare("SELECT 1") {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "prep h2");
+                return;
+            }
+        };
+        discard h2.exec(&empty);
+        discard move h2;
+        var s2 = match c.prepare("SELECT 2") {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "prep s2");
+                return;
+            }
+        };
+        discard move s2;
+        if let mc = c.as_mysql() {
+            discard mc.exec_text("DO 0");
+            discard mc.ping();
+        }
+        t.ok(
+            close1_early.get().load() == 0,
+            "cached stmt_id=1 not closed while still in LRU cache"
+        );
+        // Preparing S3 evicts S1 from capacity-2 cache -> sends COM_STMT_CLOSE(1)!
+        var s3 = match c.prepare("SELECT 3") {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "prep s3");
+                return;
+            }
+        };
+        discard move s3;
+    }
+    if let mc = c.as_mysql() {
+        discard mc.ping();
+    }
+    t.ok(
+        close1_final.get().load() == 1,
+        "evicted stmt_id=1 closed cleanly on LRU eviction"
+    );
+
+    // 1615 ER_NEED_REPREPARE: prepare S4 (sid=4), execute returns 1615 -> closes sid=4, reprepares sid=5, executes -> 3!
+    {
+        var h4 = match c.prepare("SELECT 4") {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "prep h4");
+                return;
+            }
+        };
+        match h4.exec(&empty) {
+            ok(n) => {
+                t.ok(n == 3, "1615 reprepare succeeds transparently");
+            },
+            err(_) => {
+                t.ok(false, "1615 reprepare exec failed");
+            },
+        }
+    }
+    // Dropping h4 must keep sid=5 alive in stmt_cache and re-using S4 hits cache!
+    var h4b = match c.prepare("SELECT 4") {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "prep h4b");
+            return;
+        }
+    };
+    match h4b.exec(&empty) {
+        ok(n) => {
+            t.ok(n == 3, "1615 reprepared stmt cached & reused cleanly");
+        },
+        err(_) => {
+            t.ok(false, "h4b exec failed");
+        },
+    }
+    t.ok(close4_seen.get().load() == 1, "1615 closed old stale sid=4");
+    t.ok(
+        close5_seen.get().load() == 0,
+        "1615 did NOT prematurely close new cached sid=5 on drop"
+    );
+    discard move h4b;
+    discard move c;
+    t.ok((move th).join() == 0, "stmt server exited cleanly");
+}
+
+fn test_fetch_decode_protocol_error_breaks_conn(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen fetch err");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let th = thread::start(
+        fn [move lst](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q = read_pkt(&mut s) {
+                var seq = q.seq + 1;
+                let prep = build_prepare_ok(1, 1, 0);
+                if (!send_pkt(&mut s, &mut seq, prep.as_slice())) {
+                    return 3;
+                }
+                let col = build_col_def("txt", proto::MYSQL_TYPE_VAR_STRING, 255, 40);
+                if (!send_pkt(&mut s, &mut seq, col.as_slice())) {
+                    return 4;
+                }
+            }
+            if let q2 = read_pkt(&mut s) {
+                var seq = q2.seq + 1;
+                let cnt: u8[1] = [1];
+                if (!send_pkt(&mut s, &mut seq, cnt[0..1])) {
+                    return 5;
+                }
+                let col = build_col_def("txt", proto::MYSQL_TYPE_VAR_STRING, 255, 40);
+                if (!send_pkt(&mut s, &mut seq, col.as_slice())) {
+                    return 6;
+                }
+                let bad_utf8: u8[2] = [0xFF, 0xFE];
+                let row = build_bin_row_bytes(bad_utf8[0..2]);
+                discard send_pkt(&mut s, &mut seq, row.as_slice());
+            }
+            return 0;
+        }
+    );
+    let cfg = make_cfg(port);
+    var c = match sql::Connection.connect_mysql(&cfg) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect fetch err");
+            return;
+        },
+    };
+    let empty: sql::SqlParam[0] = [];
+    match c.query_rows("SELECT txt FROM t", &empty) {
+        ok(_) => {
+            t.ok(false, "bad UTF-8 row must fail protocol_error");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.protocol_error,
+                "fetch decode error -> protocol_error"
+            );
+        },
+    }
+    match c.exec("DO 1", &empty) {
+        ok(_) => {
+            t.ok(false, "broken connection after fetch decode error must fail");
+        },
+        err(e) => {
+            t.ok(e.is_connection_lost(), "fetch decode protocol_error sets broken=true");
+        },
+    }
+    discard (move th).join();
+}
+
+fn serve_side_kill_conn(lst: &TcpListener): bool {
+    var acc = match lst.accept() {
+        ok(a) => move a,
+        err(_) => {
+            return false;
+        }
+    };
+    var sk = move acc.0;
+    if (!serve_handshake_and_session(&mut sk, "mysql_native_password", 0)) {
+        return false;
+    }
+    if let qk = read_pkt(&mut sk) {
+        var seq = qk.seq + 1;
+        let okp = build_ok_pkt(0, 0, 0);
+        return send_pkt(&mut sk, &mut seq, okp.as_slice());
+    }
+    return false;
+}
+
+fn test_row_phase_interrupt_and_prepare_race(t: &mut T) {
+    // 1. Row-phase cancel in fetch -> sends KILL QUERY, drains row 2 + EOF cleanly, conn stays usable!
+    let p1 = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen row cancel");
+        return;
+    };
+    let l1 = move p1.lst;
+    let port1 = p1.port;
+    let th1 = thread::start(
+        fn [move l1](): i32 {
+            var acc = match l1.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q1 = read_pkt(&mut s) {
+                var seq = q1.seq + 1;
+                if (!send_pkt(&mut s, &mut seq, build_prepare_ok(1, 1, 0).as_slice())) {
+                    return 3;
+                }
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_col_def("v", proto::MYSQL_TYPE_LONG, 63, 11).as_slice()
+                )) {
+                    return 4;
+                }
+            }
+            if let q2 = read_pkt(&mut s) {
+                var seq = q2.seq + 1;
+                let cnt: u8[1] = [1];
+                if (!send_pkt(&mut s, &mut seq, cnt[0..1])) {
+                    return 5;
+                }
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_col_def("v", proto::MYSQL_TYPE_LONG, 63, 11).as_slice()
+                )) {
+                    return 6;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_bin_row_i32(42).as_slice())) {
+                    return 7;
+                }
+                // Wait for client's side KILL QUERY connection while client is interrupted on row 2
+                if (!serve_side_kill_conn(&l1)) {
+                    return 8;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_bin_row_i32(99).as_slice())) {
+                    return 9;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_eof_ok(0).as_slice())) {
+                    return 10;
+                }
+            }
+            // Connection MUST still be alive for follow-up COM_QUERY!
+            if let q3 = read_pkt(&mut s) {
+                var seq = q3.seq + 1;
+                discard send_pkt(&mut s, &mut seq, build_ok_pkt(5, 0, 0).as_slice());
+            } else {
+                return 11;
+            }
+            return 0;
+        }
+    );
+    let cfg1 = make_cfg(port1);
+    var c1 = match sql::Connection.connect_mysql(&cfg1) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect row cancel");
+            return;
+        },
+    };
+    let empty: sql::SqlParam[0] = [];
+    let ch = c1.cancel_handle();
+    {
+        var st = match c1.prepare("SELECT v FROM t") {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "prep row cancel");
+                return;
+            }
+        };
+        var rows = match st.cursor(&empty) {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "cursor row cancel");
+                return;
+            }
+        };
+        if let r1 = match rows.next() {
+            ok(r) => move r,
+            err(_) => {
+                t.ok(false, "row 1");
+                return;
+            }
+        } {
+            t.ok(true, "got row 1 before cancel");
+        } else {
+            t.ok(false, "expected row 1");
+        }
+        let cth = thread::start(
+            fn [move ch](): i32 {
+                thread::sleep(Duration.from_millis(50));
+                ch.cancel();
+                return 0;
+            }
+        );
+        match rows.next() {
+            ok(_) => {
+                t.ok(false, "row 2 must be cancelled");
+            },
+            err(e) => {
+                t.ok(
+                    e.kind == SqlErrorKind.server_error && e.cause == SqlCause.cancelled && e.code == 1317,
+                    "row-phase cancel error"
+                );
+            },
+        }
+        discard (move cth).join();
+    }
+    if let mc = c1.as_mysql() {
+        match mc.exec_text("DO 1") {
+            ok(n) => {
+                t.ok(n == 5, "conn synchronized & unbroken after row-phase cancel");
+            },
+            err(_) => {
+                t.ok(false, "follow-up query failed after row-phase cancel");
+            },
+        }
+    }
+    t.ok((move th1).join() == 0, "row-phase cancel server ok");
+
+    // 2. Prepare-race cancel right after PREPARE_OK arrives (before ColumnDef) -> marks broken=true safely!
+    let p2 = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen prep race");
+        return;
+    };
+    let l2 = move p2.lst;
+    let port2 = p2.port;
+    let th2 = thread::start(
+        fn [move l2](): i32 {
+            var acc = match l2.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q1 = read_pkt(&mut s) {
+                var seq = q1.seq + 1;
+                if (!send_pkt(&mut s, &mut seq, build_prepare_ok(1, 1, 0).as_slice())) {
+                    return 3;
+                }
+                // Withhold ColumnDef until cancel fires and side KILL arrives
+                discard serve_side_kill_conn(&l2);
+            }
+            return 0;
+        }
+    );
+    let cfg2 = make_cfg(port2);
+    var c2 = match sql::Connection.connect_mysql(&cfg2) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect prep race");
+            return;
+        },
+    };
+    let ch2 = c2.cancel_handle();
+    let cth2 = thread::start(
+        fn [move ch2](): i32 {
+            thread::sleep(Duration.from_millis(50));
+            ch2.cancel();
+            return 0;
+        }
+    );
+    match c2.prepare("SELECT a FROM t") {
+        ok(_) => {
+            t.ok(false, "prepare interrupted mid-ColumnDef must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.server_error && e.cause == SqlCause.cancelled,
+                "prepare-race returns cancelled"
+            );
+        },
+    }
+    discard (move cth2).join();
+    match c2.exec("DO 1", &empty) {
+        ok(_) => {
+            t.ok(false, "conn after mid-prepare cancel must be broken");
+        },
+        err(e) => {
+            t.ok(e.is_connection_lost(), "prepare-race marks broken=true");
+        },
+    }
+    discard (move th2).join();
+
+    // 3. Text-fallback (1295) execute() row-phase timeout -> uses is_text=true drain, code=3024, conn stays alive!
+    let p3 = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen exec to");
+        return;
+    };
+    let l3 = move p3.lst;
+    let port3 = p3.port;
+    let th3 = thread::start(
+        fn [move l3](): i32 {
+            var acc = match l3.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            if let q1 = read_pkt(&mut s) {
+                var seq = q1.seq + 1;
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_err_pkt(1295, "HY000", "unsupported ps").as_slice()
+                )) {
+                    return 3;
+                }
+            }
+            if let q2 = read_pkt(&mut s) {
+                var seq = q2.seq + 1;
+                let cnt: u8[1] = [1];
+                if (!send_pkt(&mut s, &mut seq, cnt[0..1])) {
+                    return 4;
+                }
+                if (!send_pkt(
+                    &mut s,
+                    &mut seq,
+                    build_col_def("x", proto::MYSQL_TYPE_VAR_STRING, 255, 16).as_slice()
+                )) {
+                    return 5;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_text_row_str("r1").as_slice())) {
+                    return 6;
+                }
+                if (!serve_side_kill_conn(&l3)) {
+                    return 7;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_text_row_str("r2").as_slice())) {
+                    return 8;
+                }
+                if (!send_pkt(&mut s, &mut seq, build_eof_ok(0).as_slice())) {
+                    return 9;
+                }
+            }
+            if let q3 = read_pkt(&mut s) {
+                var seq = q3.seq + 1;
+                discard send_pkt(&mut s, &mut seq, build_ok_pkt(9, 0, 0).as_slice());
+            } else {
+                return 10;
+            }
+            return 0;
+        }
+    );
+    let cfg3 = make_cfg(port3);
+    var c3 = match sql::Connection.connect_mysql(&cfg3) {
+        ok(x) => move x,
+        err(_) => {
+            t.ok(false, "connect exec to");
+            return;
+        },
+    };
+    discard c3.set_query_timeout(Duration.from_millis(50));
+    match c3.exec("SHOW SLAVE STATUS", &empty) {
+        ok(_) => {
+            t.ok(false, "execute row-phase timeout must fail");
+        },
+        err(e) => {
+            t.ok(
+                e.kind == SqlErrorKind.server_error && e.cause == SqlCause.timeout && e.code == 3024,
+                "execute row-phase timeout code 3024"
+            );
+        },
+    }
+    discard c3.set_query_timeout(null);
+    if let mc = c3.as_mysql() {
+        match mc.exec_text("DO 2") {
+            ok(n) => {
+                t.ok(n == 9, "conn stays synced after text execute row-phase timeout");
+            },
+            err(_) => {
+                t.ok(false, "follow-up query after exec timeout failed");
+            },
+        }
+    }
+    t.ok((move th3).join() == 0, "exec timeout server ok");
+}
+
+fn test_pool_reset_rollback(t: &mut T) {
+    let pair = if let x = start_listener() {
+        move x
+    } else {
+        t.ok(false, "listen pool");
+        return;
+    };
+    let lst = move pair.lst;
+    let port = pair.port;
+    let rollback_seen = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let reset_conn_seen = AtomicShared<Atomic<u32>>.new(Atomic<u32>.new(0));
+    let rb = rollback_seen.clone();
+    let rc = reset_conn_seen.clone();
+
+    let th = thread::start(
+        fn [move lst, move rb, move rc](): i32 {
+            var acc = match lst.accept() {
+                ok(a) => move a,
+                err(_) => {
+                    return 1;
+                }
+            };
+            var s = move acc.0;
+            if (!serve_handshake_and_session(&mut s, "mysql_native_password", 0)) {
+                return 2;
+            }
+            var status: u16 = 0;
+            while (true) {
+                if let pkt = read_pkt(&mut s) {
+                    if (pkt.body.len() == 0) {
+                        break;
+                    }
+                    let cmd = pkt.body[0];
+                    var seq = pkt.seq + 1;
+                    if (cmd == proto::COM_QUIT) {
+                        break;
+                    } else if (cmd == 0x1F) {
+                        // COM_RESET_CONNECTION must never be used (would wipe stmt cache)
+                        rc.get().store(1);
+                        let okp = build_ok_pkt(0, 0, 0);
+                        discard send_pkt(&mut s, &mut seq, okp.as_slice());
+                    } else if (cmd == proto::COM_STMT_PREPARE) {
+                        let prep = build_prepare_ok(1, 0, 0);
+                        if (!send_pkt(&mut s, &mut seq, prep.as_slice())) {
+                            break;
+                        }
+                    } else if (cmd == proto::COM_QUERY) {
+                        let q = String.from_utf8_lossy(
+                            pkt.body.as_slice()[1..pkt.body.len()]
+                        );
+                        if (q.view().starts_with("START TRANSACTION")) {
+                            status = proto::SERVER_STATUS_IN_TRANS;
+                        } else if (q.view() == "ROLLBACK") {
+                            status = 0;
+                            rb.get().store(1);
+                        }
+                        let okp = build_ok_pkt(0, 0, status);
+                        if (!send_pkt(&mut s, &mut seq, okp.as_slice())) {
+                            break;
+                        }
+                    } else {
+                        let okp = build_ok_pkt(0, 0, status);
+                        if (!send_pkt(&mut s, &mut seq, okp.as_slice())) {
+                            break;
+                        }
+                    }
+                } else {
+                    break;
+                }
+            }
+            return 0;
+        }
+    );
+
+    var u = String.from("mysql://tester:pw@127.0.0.1:");
+    var ps: u8[16] = [0; 16];
+    var fb = std::fmt::Buffer.over(&mut ps);
+    discard fb.try_write($"{port}");
+    u.push_str(String.from_utf8_lossy(fb.as_bytes()).view());
+    u.push_str("/db?ssl-mode=DISABLED");
+
+    var pcfg = sql::PoolConfig.default();
+    pcfg.max_size = 1;
+    let pool = match sql::Pool.connect(u.view(), pcfg) {
+        ok(p) => move p,
+        err(_) => {
+            t.ok(false, "pool connect");
+            return;
+        },
+    };
+    {
+        var pc = match pool.acquire() {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "pool acq 1");
+                return;
+            }
+        };
+        var tx = match pc.conn().begin() {
+            ok(x) => move x,
+            err(_) => {
+                t.ok(false, "pool begin");
+                return;
+            }
+        };
+        discard move tx;
+        // Leak tx (or wait: dropping Transaction rolls back, test raw open tx via exec START TRANSACTION!)
+        if let mc = pc.conn().as_mysql() {
+            discard mc.exec_text("START TRANSACTION READ WRITE");
+        }
+    }
+    t.ok(
+        rollback_seen.get().load() == 1,
+        "pool reset_for_reuse sent ROLLBACK for open tx"
+    );
+    t.ok(
+        reset_conn_seen.get().load() == 0,
+        "pool reset_for_reuse kept stmt cache (no COM_RESET_CONNECTION)"
+    );
+    discard move pool;
+    discard (move th).join();
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     test_url_config(&mut t);
+    test_config_validation(&mut t);
     test_mitm_guard(&mut t);
     test_clear_password_refused(&mut t);
     test_auth_switch_limit(&mut t);
     test_local_infile_refusal(&mut t);
     test_broken_and_max_results(&mut t);
     test_no_backslash_escapes_toggle(&mut t);
+    test_reprepare_1615_and_shared_stmt_lru(&mut t);
+    test_fetch_decode_protocol_error_breaks_conn(&mut t);
+    test_row_phase_interrupt_and_prepare_race(&mut t);
+    test_pool_reset_rollback(&mut t);
     if (t.first == 0) {
         discard stdio::println("mysql_conn_unit PASS");
     }

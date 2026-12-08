@@ -55606,6 +55606,45 @@ fn main(): i32 {
                                      timeout=30 * SCALE, check=False)
                 self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr[-2000:]))
 
+    def test_std_sql_mysql_link_size(self):
+        # A6 pay-for-what-you-use: SQLite-only and ODBC-only release builds must link zero TLS
+        # (SSL_CTX_new / SSL_new) and zero MySqlConn / std.sql.mysql symbols.
+        EXE = ".exe" if os.name == "nt" else ""
+        cases = (
+            ("sqlite_only",
+             "module t::sql_link_sqlite;\n"
+             "import std::sql;\n"
+             "fn main(): i32 {\n"
+             "    match sql::Connection.open_sqlite(\":memory:\") {\n"
+             "        ok(_) => { return 0; },\n"
+             "        err(_) => { return 1; },\n"
+             "    }\n"
+             "}\n"),
+            ("odbc_only",
+             "module t::sql_link_odbc;\n"
+             "import std::sql;\n"
+             "fn main(): i32 {\n"
+             "    match sql::Connection.connect_odbc(\"Driver={Missing};\", sql::Dialect.mysql) {\n"
+             "        ok(_) => { return 0; },\n"
+             "        err(_) => { return 0; },\n"
+             "    }\n"
+             "}\n"),
+        )
+        forbidden = ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql")
+        for label, src_text in cases:
+            with self.subTest(case=label):
+                src = self.fixture(src_text, name=f"sql_a6_{label}.cx")
+                exe = RUN / f"sql_a6_{label}{EXE}"
+                map_file = RUN / f"sql_a6_{label}.map"
+                map_file.unlink(missing_ok=True)
+                r = self.invoke("build", src, "--release", "-o", exe, "--format", "json",
+                                timeout=240, env={"CRUX_INTERNAL_LINK_MAP": str(map_file)})
+                self.assertEqual(r.returncode, 0, self.envelope(r))
+                self.assertTrue(map_file.is_file(), f"missing linker map {map_file}")
+                map_text = map_file.read_text(encoding="utf-8", errors="replace")
+                leaked = [sym for sym in forbidden if sym in map_text]
+                self.assertEqual(leaked, [], (label, leaked))
+
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no
         # driver needed.

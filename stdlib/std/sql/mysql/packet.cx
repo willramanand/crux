@@ -26,6 +26,8 @@ pub const MAX_PAYLOAD_SPLIT: usize = 16777215;
 /// Default maximum reassembled MySQL message size (64 MiB).
 pub const DEFAULT_MAX_PACKET: usize = 67108864;
 
+const MULTI_BUF_SHRINK_THRESHOLD: usize = 65536;
+
 /// Length of the MySQL packet header (3-byte length + 1-byte sequence id).
 pub const HEADER_LEN: usize = 4;
 
@@ -123,6 +125,58 @@ pub fn write_packet(out: &mut WriteBuf, seq: &mut u8, payload: Slice<u8>) fails 
     return ok();
 }
 
+/// Frames `payload` into one or more MySQL packets appended to `out` (suitable for
+/// sensitive auth payloads that the caller immediately wipes with `crypto::cleanse`),
+/// advancing `seq` per chunk and enforcing total cap `max_cap`.
+pub fn write_packet_bytes(
+    out: &mut ArrayList<u8>,
+    seq: &mut u8,
+    payload: Slice<u8>,
+    max_cap: usize
+) fails BufError {
+    if (payload.len() == 0) {
+        if (out.len() > max_cap || max_cap - out.len() < HEADER_LEN) {
+            return err(BufError.too_large);
+        }
+        out.push(0);
+        out.push(0);
+        out.push(0);
+        out.push(*seq);
+        *seq = seq_next(*seq);
+        return ok();
+    }
+    var off: usize = 0;
+    var last_full = false;
+    while (off < payload.len()) {
+        var chunk = payload.len() - off;
+        if (chunk > MAX_PAYLOAD_SPLIT) {
+            chunk = MAX_PAYLOAD_SPLIT;
+        }
+        if (out.len() > max_cap || max_cap - out.len() < HEADER_LEN + chunk) {
+            return err(BufError.too_large);
+        }
+        out.push((chunk & 0xFF) as u8);
+        out.push(((chunk >> 8) & 0xFF) as u8);
+        out.push(((chunk >> 16) & 0xFF) as u8);
+        out.push(*seq);
+        out.extend_from_slice(payload[off..off + chunk]);
+        *seq = seq_next(*seq);
+        off += chunk;
+        last_full = chunk == MAX_PAYLOAD_SPLIT;
+    }
+    if (last_full) {
+        if (out.len() > max_cap || max_cap - out.len() < HEADER_LEN) {
+            return err(BufError.too_large);
+        }
+        out.push(0);
+        out.push(0);
+        out.push(0);
+        out.push(*seq);
+        *seq = seq_next(*seq);
+    }
+    return ok();
+}
+
 /// Incremental sans-IO MySQL packet reader and multi-packet reassembler.
 ///
 /// Single-packet messages (`< 0xFFFFFF`) are borrowed zero-copy directly from `RecvBuf` until
@@ -167,7 +221,7 @@ pub fn PacketReader.max_packet(self: &Self): usize {
 }
 
 /// Drops the active single-packet borrow from `recv` (must be called before feeding more bytes
-/// if `next_packet` previously returned `true`).
+/// if `next_packet` previously returned `true`). Shrinks oversized `multi_buf` allocations.
 pub fn PacketReader.release_current(self: &mut Self, recv: &mut RecvBuf) {
     if (self.pending_consume > 0) {
         discard recv.consume(self.pending_consume);
@@ -175,6 +229,9 @@ pub fn PacketReader.release_current(self: &mut Self, recv: &mut RecvBuf) {
     }
     self.last_len = 0;
     self.last_from_multi = false;
+    if (!self.in_progress && self.multi_buf.capacity() > MULTI_BUF_SHRINK_THRESHOLD) {
+        self.multi_buf = ArrayList<u8>.new();
+    }
 }
 
 /// Resets sequence id and any in-progress reassembly at the start of a new MySQL command.
@@ -183,6 +240,9 @@ pub fn PacketReader.reset_command(self: &mut Self, recv: &mut RecvBuf) {
     self.next_seq = 0;
     self.in_progress = false;
     self.multi_buf.clear();
+    if (self.multi_buf.capacity() > MULTI_BUF_SHRINK_THRESHOLD) {
+        self.multi_buf = ArrayList<u8>.new();
+    }
 }
 
 /// Advances the reader over `recv`. Returns `true` when a complete MySQL message is ready to read

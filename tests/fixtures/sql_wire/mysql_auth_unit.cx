@@ -410,10 +410,95 @@ fn test_guards_and_downgrade(t: &mut T) {
     }
 }
 
+fn test_rsa_and_sha256_password(t: &mut T) {
+    let pem = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAykEFA8VVZj8p70HQ3uqV\nnqn1Wfzws3hoAbVXfQDiZtBqXMwsvpmFSrDSbub6kokGgr3gJPes7iIG4PRYVuqj\nAXV2cUoGBXyCUnEi3FdwgQfWSjzgMKH21RPtdIu4DjsNNKmvQSXs6EUqpIV+gQHo\nmpXF+5hpgKgfvEKNQvqIJpKH8mruF18M0rudWOT1Q7vPvPdNelra0SEv0rekjZ/l\nuZyc6gwsoceJoJElDo/kYCRC1stcbtTpS9/J47Efz/RUX4EcuSlkX4tvrKpQkOXp\nRUUuxAoxk8pU7olxEF5QOmfa6li6THOpQs2HeOfTQLvN0fb4bAKackW7kUM6aqeZ\nhwIDAQAB\n-----END PUBLIC KEY-----\n";
+    let pw = Secret.from_text("crux_test_pw_1");
+    // 21-byte nonce (20 scramble bytes + trailing NUL) -> must XOR modulo 20-byte scramble only
+    var nonce21 = ArrayList<u8>.with_capacity(21);
+    for (var i: u8 = 0; i < 20; i += 1) {
+        nonce21.push(i + 1);
+    }
+    nonce21.push(0);
+
+    match auth::encrypt_password_rsa(pw.expose(), nonce21.as_slice(), pem.bytes()) {
+        ok(c) => {
+            t.ok(c.len() == 256, "RSA-OAEP encrypt produces 256B ciphertext for 2048-bit key");
+        },
+        err(_) => {
+            t.ok(false, "encrypt_password_rsa failed");
+        },
+    }
+
+    // sha256_password with pre-configured server_rsa_public_key over non-TLS -> sends RSA ciphertext immediately
+    var pol_rsa = AuthPolicy.default(false);
+    pol_rsa.server_rsa_public_key = String.from(pem);
+    match AuthMachine.start("sha256_password", nonce21.as_slice(), &pw, move pol_rsa) {
+        ok(pair) => {
+            t.ok(pair.1.len() == 256, "sha256_password uses configured server_rsa_public_key");
+        },
+        err(_) => {
+            t.ok(false, "sha256_password with server_rsa_public_key failed");
+        },
+    }
+
+    // sha256_password non-TLS without server_rsa_public_key and allow_public_key_retrieval=false -> refused
+    match AuthMachine.start(
+        "sha256_password",
+        nonce21.as_slice(),
+        &pw,
+        AuthPolicy.default(false)
+    ) {
+        ok(_) => {
+            t.ok(false, "sha256_password without TLS or RSA key must fail");
+        },
+        err(e) => {
+            t.ok(e.cause == SqlCause.auth_failed, "sha256_password guard -> auth_failed");
+        },
+    }
+
+    // sha256_password non-TLS with allow_public_key_retrieval=true -> sends 0x01 request, receives PEM via more_data -> encrypts RSA
+    var pol_ret = AuthPolicy.default(false);
+    pol_ret.allow_public_key_retrieval = true;
+    match AuthMachine.start("sha256_password", nonce21.as_slice(), &pw, move pol_ret) {
+        ok(pair) => {
+            t.ok(
+                pair.1.len() == 1 && pair.1[0] == 0x01,
+                "sha256_password requests RSA key (0x01)"
+            );
+            var m = move pair.0;
+            var st = ProtoState.new();
+            var pem_pkt = ArrayList<u8>.with_capacity(pem.byte_len());
+            pem_pkt.extend_from_slice(pem.bytes());
+            match m.on_step(AuthStepPacket.more_data { data: move pem_pkt }, &mut st, &pw) {
+                ok(act) => {
+                    match move act {
+                        .send { payload } => {
+                            t.ok(
+                                payload.len() == 256,
+                                "sha256_password RSA payload after retrieval"
+                            );
+                        },
+                        _ => {
+                            t.ok(false, "expected send RSA payload");
+                        },
+                    }
+                },
+                err(_) => {
+                    t.ok(false, "sha256_password RSA more_data failed");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "sha256_password key retrieval start failed");
+        },
+    }
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     test_scramble_vectors(&mut t);
     test_guards_and_downgrade(&mut t);
+    test_rsa_and_sha256_password(&mut t);
     if (t.first != 0) {
         return t.first;
     }

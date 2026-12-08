@@ -95,6 +95,13 @@ pub(std) const MYSQL_DRIVER_TAG: u32 = 2;
 
 const DEFAULT_STMT_CACHE_CAPACITY: usize = 64;
 const KILL_TIMEOUT_SECS: u64 = 5;
+const MAX_ALLOWED_PACKET_LIMIT: usize = 1073741824; // 1 GiB
+
+const RESP_NOT_SENT: u8 = 0;
+const RESP_PARTIAL_WRITE: u8 = 1;
+const RESP_AWAITING_START: u8 = 2;
+const RESP_IN_ROWS: u8 = 3;
+const RESP_UNSYNCED: u8 = 4;
 
 /// TLS mode for native MySQL connections (`ssl-mode` URL parameter).
 pub enum MySqlSslMode impl Eq {
@@ -403,10 +410,40 @@ pub fn MySqlConfig.from_url(url_str: StringView): MySqlConfig fails SqlError {
             "max_prepared_statements"
         )) {
             cfg.stmt_cache_capacity = try parse_uint_param(v, k);
+        } else if (eq_ascii_ci(k, "maxPacket") || eq_ascii_ci(k, "max-packet") || eq_ascii_ci(
+            k,
+            "max_packet"
+        )) {
+            cfg.max_packet = try parse_uint_param(v, k);
         }
         i += 1;
     }
+    try validate_config(&cfg);
     return ok(move cfg);
+}
+
+fn validate_config(cfg: &MySqlConfig) fails SqlError {
+    if (cfg.max_packet == 0 || cfg.max_packet > MAX_ALLOWED_PACKET_LIMIT) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "MySQL max_packet must be between 1 and 1 GiB"
+            )
+        );
+    }
+    let has_cert = cfg.ssl_cert_pem != null;
+    let has_key = cfg.ssl_key_pem != null;
+    if (has_cert != has_key) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "MySQL TLS client authentication requires both ssl-cert and ssl-key"
+            )
+        );
+    }
+    return ok();
 }
 
 fn is_loopback_host(host: StringView): bool {
@@ -483,7 +520,6 @@ struct ActiveStmt {
     cols: ArrayList<ColumnDef>;
     text_only: bool;
     from_cache: bool;
-    close_on_drop: bool;
 }
 
 fn clone_col_defs(src: Slice<ColumnDef>): ArrayList<ColumnDef> {
@@ -592,10 +628,41 @@ fn make_connect_deadline(cfg: &MySqlConfig): Instant? {
     return Instant.now().checked_add(Duration.from_secs(10));
 }
 
+fn remaining_timeout(deadline: Instant?): Duration fails SqlError {
+    if let dl = deadline {
+        let now = Instant.now();
+        match now.compare(&dl) {
+            .less => {
+                let rem = dl.duration_since(now);
+                if let ns = rem.as_nanos() {
+                    if (ns == 0) {
+                        return ok(Duration.from_millis(1));
+                    }
+                }
+                return ok(rem);
+            },
+            _ => {
+                var e = SqlError.with_detail(.io_error, 0, "MySQL connect/handshake timed out");
+                e.cause = SqlCause.timeout;
+                return err(move e);
+            },
+        }
+    }
+    return ok(Duration.from_secs(10));
+}
+
+fn apply_blocking_timeouts(tcp: &mut TcpStream, deadline: Instant?) fails SqlError {
+    let rem = try remaining_timeout(deadline);
+    discard tcp.set_read_timeout(rem);
+    discard tcp.set_write_timeout(rem);
+    return ok();
+}
+
 fn read_blocking_packet(
     transport: &mut Transport,
     recv: &mut RecvBuf,
-    reader: &mut PacketReader
+    reader: &mut PacketReader,
+    deadline: Instant?
 ) fails SqlError {
     var scratch: u8[16384] = [0; 16384];
     while (true) {
@@ -609,6 +676,7 @@ fn read_blocking_packet(
                 return err(pkt_err_to_sql(e));
             },
         }
+        discard try remaining_timeout(deadline);
         let n = match transport.read(scratch[0..16384]) {
             ok(got) => got,
             err(e) => {
@@ -634,7 +702,8 @@ fn read_blocking_packet(
     return ok();
 }
 
-fn write_blocking_packet(transport: &mut Transport, bytes: Slice<u8>) fails SqlError {
+fn write_blocking_packet(transport: &mut Transport, bytes: Slice<u8>, deadline: Instant?) fails SqlError {
+    discard try remaining_timeout(deadline);
     match transport.write_all(bytes) {
         ok() => {},
         err(e) => {
@@ -670,7 +739,10 @@ pub struct MySqlConn impl WireDriver, ColReader, unsafe Transfer {
     broken: bool;
     in_kill: bool;
     interrupted_kind: u8;
+    resp_phase: u8;
+    resp_is_text: bool;
     stmt_cache: StmtCache<CachedStmt>;
+    cached_stmt_ids: ArrayList<u32>;
     active_stmts: ArrayList<ActiveStmt?>;
     pending_closes: ArrayList<u32>;
     cursor_open: bool;
@@ -705,6 +777,8 @@ fn MySqlConn.wake_addr(self: &Self): usize {
 
 /// Opens and authenticates a native MySQL connection from `cfg`.
 pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
+    try validate_config(cfg);
+    let deadline = make_connect_deadline(cfg);
     let connect_to = if let d = cfg.connect_timeout { d } else { Duration.from_secs(10) };
     var tcp = match TcpStream.connect_host_timeout(cfg.host.view(), cfg.port, connect_to) {
         ok(s) => move s,
@@ -713,8 +787,7 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
         },
     };
     discard tcp.set_nodelay(true);
-    discard tcp.set_read_timeout(connect_to);
-    discard tcp.set_write_timeout(connect_to);
+    try apply_blocking_timeouts(&mut tcp, deadline);
     let raw_sock = tcp.raw_socket();
 
     let eff_ssl = effective_ssl_mode(cfg);
@@ -722,7 +795,7 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
     var pr = PacketReader.new(cfg.max_packet);
     var transport = Transport.tcp { s: move tcp };
 
-    try read_blocking_packet(&mut transport, &mut recv, &mut pr);
+    try read_blocking_packet(&mut transport, &mut recv, &mut pr, deadline);
     let hs = match proto::parse_initial_packet(pr.payload(&recv)) {
         ok(init) => match move init {
             .handshake { v10 } => move v10,
@@ -771,10 +844,10 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
                 return err(proto_err_to_sql(e));
             },
         }
-        try write_blocking_packet(&mut transport, ssl_req.as_slice());
+        try write_blocking_packet(&mut transport, ssl_req.as_slice(), deadline);
 
         // Extract TcpStream back out of Transport.tcp to wrap in TLS (A6: only reached when use_tls).
-        let tcp_for_tls: TcpStream = match move transport {
+        var tcp_for_tls: TcpStream = match move transport {
             .tcp { s } => move s,
             .stream { b: _ } => {
                 return err(
@@ -782,6 +855,7 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
                 );
             },
         };
+        try apply_blocking_timeouts(&mut tcp_for_tls, deadline);
         let trust = if let ca = &cfg.ssl_ca_pem {
             var pem_bytes = ArrayList<u8>.with_capacity(ca.view().byte_len());
             pem_bytes.extend_from_slice(ca.view().bytes());
@@ -850,9 +924,10 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
         &hs,
         caps,
         seq,
-        use_tls
+        use_tls,
+        deadline
     );
-    try conn.init_session();
+    try conn.init_session(deadline);
     return ok(move conn);
 }
 
@@ -864,11 +939,13 @@ pub(std) fn MySqlConn.connect_over_transport(
     cfg: &MySqlConfig,
     tls_active: bool
 ): MySqlConn fails SqlError {
+    try validate_config(cfg);
+    let deadline = make_connect_deadline(cfg);
     var recv = RecvBuf.new(cfg.max_packet + 1024);
     var pr = PacketReader.new(cfg.max_packet);
     var transport = move transport_in;
 
-    try read_blocking_packet(&mut transport, &mut recv, &mut pr);
+    try read_blocking_packet(&mut transport, &mut recv, &mut pr, deadline);
     let hs = match proto::parse_initial_packet(pr.payload(&recv)) {
         ok(init) => match move init {
             .handshake { v10 } => move v10,
@@ -897,7 +974,8 @@ pub(std) fn MySqlConn.connect_over_transport(
         &hs,
         caps,
         1,
-        tls_active
+        tls_active,
+        deadline
     );
 }
 
@@ -910,7 +988,8 @@ fn MySqlConn.handshake_after_initial(
     hs: &HandshakeV10,
     caps: u32,
     seq_in: u8,
-    tls_active: bool
+    tls_active: bool,
+    deadline: Instant?
 ): MySqlConn fails SqlError {
     let waiter = match Waiter.new() {
         ok(w) => move w,
@@ -935,7 +1014,10 @@ fn MySqlConn.handshake_after_initial(
         broken: false,
         in_kill: false,
         interrupted_kind: 0,
+        resp_phase: RESP_NOT_SENT,
+        resp_is_text: true,
         stmt_cache: StmtCache<CachedStmt>.new(cache_cap),
+        cached_stmt_ids: ArrayList<u32>.new(),
         active_stmts: ArrayList<ActiveStmt?>.new(),
         pending_closes: ArrayList<u32>.new(),
         cursor_open: false,
@@ -965,8 +1047,9 @@ fn MySqlConn.handshake_after_initial(
     var machine = move auth_pair.0;
     var init_resp = move auth_pair.1;
 
-    var out = WriteBuf.new(conn.config.max_packet + 1024);
-    match proto::write_handshake_response41(
+    var out = ArrayList<u8>.with_capacity(512);
+    let out_cap = conn.config.max_packet + 1024;
+    match proto::write_handshake_response41_secret(
         &mut out,
         &mut conn.seq,
         caps,
@@ -975,19 +1058,21 @@ fn MySqlConn.handshake_after_initial(
         conn.config.user.view(),
         init_resp.as_slice(),
         conn.config.database.view(),
-        auth::plugin_wire_name(hs.auth_plugin_name.view())
+        auth::plugin_wire_name(hs.auth_plugin_name.view()),
+        out_cap
     ) {
         ok() => {},
         err(e) => {
             crypto::cleanse(init_resp.as_mut_slice());
-            out.clear();
+            crypto::cleanse(out.as_mut_slice());
             return err(proto_err_to_sql(e));
         },
     }
     crypto::cleanse(init_resp.as_mut_slice());
 
-    let deadline = make_connect_deadline(&conn.config);
-    try conn.write_all_deadlined(out.as_slice(), deadline, false);
+    let send_init = conn.write_all_deadlined(out.as_slice(), deadline, false);
+    crypto::cleanse(out.as_mut_slice());
+    try move send_init;
     conn.reader.set_seq(conn.seq);
 
     while (true) {
@@ -1013,15 +1098,23 @@ fn MySqlConn.handshake_after_initial(
             .send { payload } => {
                 var p = move payload;
                 out.clear();
-                match proto::write_auth_data(&mut out, &mut conn.seq, p.as_slice()) {
+                match proto::write_auth_data_secret(
+                    &mut out,
+                    &mut conn.seq,
+                    p.as_slice(),
+                    out_cap
+                ) {
                     ok() => {},
                     err(e) => {
                         crypto::cleanse(p.as_mut_slice());
+                        crypto::cleanse(out.as_mut_slice());
                         return err(proto_err_to_sql(e));
                     },
                 }
                 crypto::cleanse(p.as_mut_slice());
-                try conn.write_all_deadlined(out.as_slice(), deadline, false);
+                let send_step = conn.write_all_deadlined(out.as_slice(), deadline, false);
+                crypto::cleanse(out.as_mut_slice());
+                try move send_step;
                 conn.reader.set_seq(conn.seq);
             },
             .wait_more => {},
@@ -1033,9 +1126,13 @@ fn MySqlConn.handshake_after_initial(
     return ok(move conn);
 }
 
-fn MySqlConn.init_session(self: &mut Self) fails SqlError {
-    discard try self.exec_text("SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci");
-    discard try self.exec_text("SET time_zone = '+00:00'");
+fn MySqlConn.init_session(self: &mut Self, deadline: Instant?) fails SqlError {
+    discard try self.exec_text_inner(
+        "SET NAMES utf8mb4 COLLATE utf8mb4_0900_ai_ci",
+        deadline,
+        false
+    );
+    discard try self.exec_text_inner("SET time_zone = '+00:00'", deadline, false);
     return ok();
 }
 
@@ -1065,6 +1162,9 @@ fn MySqlConn.write_all_deadlined(
     var at: usize = 0;
     while (at < bytes.len()) {
         if (allow_interrupt && self.ctl.get().cancel_was_sent()) {
+            if (at > 0) {
+                self.resp_phase = RESP_PARTIAL_WRITE;
+            }
             self.interrupted_kind = 1;
             return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
         }
@@ -1074,6 +1174,7 @@ fn MySqlConn.write_all_deadlined(
                     self.broken = true;
                     return err(io_lost_err("MySQL socket accepted 0 bytes"));
                 }
+                self.resp_phase = RESP_PARTIAL_WRITE;
                 at += n;
             },
             err(e) => {
@@ -1128,6 +1229,10 @@ fn MySqlConn.write_all_deadlined(
         }
     }
     while (true) {
+        if (allow_interrupt && self.ctl.get().cancel_was_sent()) {
+            self.interrupted_kind = 1;
+            return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
+        }
         match self.transport.flush() {
             ok() => {
                 return ok();
@@ -1282,9 +1387,11 @@ fn MySqlConn.read_next_packet(self: &mut Self, deadline: Instant?, allow_interru
 
 fn MySqlConn.send_kill_query(self: &Self) fails SqlError {
     var side_cfg = self.config.clone();
-    side_cfg.connect_timeout = Duration.from_secs(KILL_TIMEOUT_SECS);
+    let kill_to = Duration.from_secs(KILL_TIMEOUT_SECS);
+    side_cfg.connect_timeout = kill_to;
     side_cfg.stmt_cache_capacity = 0;
     var side = try MySqlConn.connect(&side_cfg);
+    try side.set_query_timeout(kill_to);
     var storage: u8[48] = [0; 48];
     var fbuf = fmt::Buffer.over(&mut storage);
     discard fbuf.try_write($"KILL QUERY {self.conn_id}");
@@ -1390,25 +1497,43 @@ fn MySqlConn.drain_response_after_start(self: &mut Self, is_text: bool, deadline
     return ok();
 }
 
-fn MySqlConn.handle_interrupt(
-    self: &mut Self,
-    is_cancel: bool,
-    in_row_phase: bool,
-    is_text: bool
-): SqlError {
+fn make_interrupt_err(is_cancel: bool, detail_cancel: StringView, detail_timeout: StringView): SqlError {
+    if (is_cancel) {
+        var e = SqlError.with_detail(.server_error, 1317, detail_cancel);
+        e.cause = SqlCause.cancelled;
+        return move e;
+    }
+    var e = SqlError.with_detail(.server_error, 3024, detail_timeout);
+    e.cause = SqlCause.timeout;
+    return move e;
+}
+
+fn MySqlConn.handle_interrupt(self: &mut Self, is_cancel: bool): SqlError {
+    let phase = self.resp_phase;
+    let is_text = self.resp_is_text;
+    self.resp_phase = RESP_NOT_SENT;
     self.interrupted_kind = 0;
     self.ctl.get().end_wire_call();
     discard self.waiter.take_interrupt();
 
+    // Command bytes were never written on the wire: stream is clean, skip KILL QUERY and drain.
+    if (phase == RESP_NOT_SENT) {
+        return make_interrupt_err(
+            is_cancel,
+            "query cancelled before send",
+            "query timed out before send"
+        );
+    }
+
+    // Partial write on socket: wire framing is unusable, cannot safely send/drain.
+    if (phase == RESP_PARTIAL_WRITE) {
+        self.broken = true;
+        return make_interrupt_err(is_cancel, "query cancelled", "query timed out");
+    }
+
     if (self.in_kill || self.broken || self.raw_socket == null) {
         self.broken = true;
-        var e = SqlError.with_detail(
-            .server_error,
-            1317,
-            if (is_cancel) { "query cancelled" } else { "query timed out" }
-        );
-        e.cause = if (is_cancel) { SqlCause.cancelled } else { SqlCause.timeout };
-        return move e;
+        return make_interrupt_err(is_cancel, "query cancelled", "query timed out");
     }
     self.in_kill = true;
     let kill_res = self.send_kill_query();
@@ -1420,9 +1545,21 @@ fn MySqlConn.handle_interrupt(
         },
     }
 
+    // Mid-COM_STMT_PREPARE or mid-ColumnDef: cannot unambiguously drain response as rows; mark broken.
+    if (phase == RESP_UNSYNCED) {
+        self.broken = true;
+        self.cursor_open = false;
+        self.cursor_exhausted = true;
+        return make_interrupt_err(
+            is_cancel,
+            "query interrupted by SqlCancel",
+            "query execution exceeded query timeout"
+        );
+    }
+
     if (!self.broken) {
         let drain_dl = Instant.now().checked_add(Duration.from_secs(KILL_TIMEOUT_SECS));
-        if (in_row_phase) {
+        if (phase == RESP_IN_ROWS) {
             // Drain remaining rows of the active resultset.
             var spans = ArrayList<TextCellSpan>.new();
             while (!self.broken) {
@@ -1474,6 +1611,7 @@ fn MySqlConn.handle_interrupt(
                 }
             }
         } else {
+            // RESP_AWAITING_START
             match self.read_next_packet(drain_dl, false) {
                 ok() => {
                     match self.drain_response_after_start(is_text, drain_dl) {
@@ -1495,14 +1633,11 @@ fn MySqlConn.handle_interrupt(
     self.cursor_open = false;
     self.cursor_exhausted = true;
 
-    if (is_cancel) {
-        var e = SqlError.with_detail(.server_error, 1317, "query interrupted by SqlCancel");
-        e.cause = SqlCause.cancelled;
-        return move e;
-    }
-    var e = SqlError.with_detail(.server_error, 3024, "query execution exceeded query timeout");
-    e.cause = SqlCause.timeout;
-    return move e;
+    return make_interrupt_err(
+        is_cancel,
+        "query interrupted by SqlCancel",
+        "query execution exceeded query timeout"
+    );
 }
 
 fn MySqlConn.refuse_local_infile(self: &mut Self, deadline: Instant?) fails SqlError {
@@ -1541,8 +1676,18 @@ fn MySqlConn.refuse_local_infile(self: &mut Self, deadline: Instant?) fails SqlE
                         self.broken = true;
                     },
                 }
+            } else {
+                self.broken = true;
             }
             self.reader.release_current(&mut self.recv);
+            if (!self.broken && self.proto_state.more_results()) {
+                match self.drain_more_results(true, deadline) {
+                    ok() => {},
+                    err(_) => {
+                        self.broken = true;
+                    },
+                }
+            }
         },
         err(_) => {
             self.broken = true;
@@ -1603,20 +1748,43 @@ fn MySqlConn.flush_pending_closes(self: &mut Self) {
     self.pending_closes.clear();
 }
 
-fn MySqlConn.queue_or_close_stmt_id(self: &mut Self, stmt_id: u32) {
-    if (self.broken) {
-        return;
-    }
-    // Check if any active handle still pins this statement id.
+fn MySqlConn.untrack_cached_stmt_id(self: &mut Self, stmt_id: u32) {
     var i: usize = 0;
+    while (i < self.cached_stmt_ids.len()) {
+        if (self.cached_stmt_ids[i] == stmt_id) {
+            discard self.cached_stmt_ids.swap_remove(i);
+            return;
+        }
+        i += 1;
+    }
+}
+
+fn MySqlConn.stmt_id_pinned(self: &Self, stmt_id: u32): bool {
+    var i: usize = 0;
+    while (i < self.cached_stmt_ids.len()) {
+        if (self.cached_stmt_ids[i] == stmt_id) {
+            return true;
+        }
+        i += 1;
+    }
+    i = 0;
     while (i < self.active_stmts.len()) {
-        if let st = &mut self.active_stmts[i] {
+        if let st = &self.active_stmts[i] {
             if (!st.text_only && st.stmt_id == stmt_id) {
-                st.close_on_drop = true;
-                return;
+                return true;
             }
         }
         i += 1;
+    }
+    return false;
+}
+
+fn MySqlConn.queue_or_close_stmt_id(self: &mut Self, stmt_id: u32) {
+    if (self.broken || stmt_id == 0) {
+        return;
+    }
+    if (self.stmt_id_pinned(stmt_id)) {
+        return;
     }
     if (self.cursor_open) {
         self.pending_closes.push(stmt_id);
@@ -1645,10 +1813,17 @@ fn MySqlConn.queue_or_close_stmt_id(self: &mut Self, stmt_id: u32) {
 
 // ---- COM_QUERY (text protocol) ----
 
-fn MySqlConn.exec_text_inner(self: &mut Self, sql: StringView, deadline: Instant?): u64 fails SqlError {
+fn MySqlConn.exec_text_inner(
+    self: &mut Self,
+    sql: StringView,
+    deadline: Instant?,
+    allow_interrupt: bool
+): u64 fails SqlError {
     self.proto_state.reset_skipped_results();
     self.reader.reset_command(&mut self.recv);
     self.seq = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = true;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + sql.byte_len());
     match proto::write_com_query(&mut out, &mut self.seq, sql) {
         ok() => {},
@@ -1656,10 +1831,11 @@ fn MySqlConn.exec_text_inner(self: &mut Self, sql: StringView, deadline: Instant
             return err(proto_err_to_sql(e));
         },
     }
-    try self.write_all_deadlined(out.as_slice(), deadline, true);
+    try self.write_all_deadlined(out.as_slice(), deadline, allow_interrupt);
+    self.resp_phase = RESP_AWAITING_START;
     self.reader.set_seq(self.seq);
 
-    try self.read_next_packet(deadline, true);
+    try self.read_next_packet(deadline, allow_interrupt);
     let start = match proto::parse_query_response_start(self.reader.payload(&self.recv)) {
         ok(s) => move s,
         err(e) => {
@@ -1673,22 +1849,24 @@ fn MySqlConn.exec_text_inner(self: &mut Self, sql: StringView, deadline: Instant
         .ok_pkt { ok_p } => {
             self.proto_state.update_from_ok(&ok_p);
             try self.drain_more_results(true, deadline);
+            self.resp_phase = RESP_NOT_SENT;
             return ok(ok_p.affected_rows);
         },
         .err_pkt { e } => {
-            let se = err_pkt_to_sql(&e, &mut self.broken);
-            if (se.cause == SqlCause.cancelled && self.ctl.get().cancel_was_sent()) {
-                return err(move se);
-            }
-            return err(move se);
+            self.resp_phase = RESP_NOT_SENT;
+            return err(err_pkt_to_sql(&e, &mut self.broken));
         },
         .local_infile { filename: _ } => {
+            self.resp_phase = RESP_UNSYNCED;
             try self.refuse_local_infile(deadline);
             return ok(0);
         },
         .columns { count } => {
-            try self.drain_columns_and_rows(count, true, deadline);
+            self.resp_phase = RESP_UNSYNCED;
+            try self.drain_columns_and_rows(count, true, deadline, allow_interrupt);
+            self.resp_phase = RESP_UNSYNCED;
             try self.drain_more_results(true, deadline);
+            self.resp_phase = RESP_NOT_SENT;
             return ok(self.proto_state.last_affected_rows);
         },
     }
@@ -1698,12 +1876,14 @@ fn MySqlConn.drain_columns_and_rows(
     self: &mut Self,
     count: usize,
     is_text: bool,
-    deadline: Instant?
+    deadline: Instant?,
+    allow_interrupt: bool
 ) fails SqlError {
-    var cols = ArrayList<ColumnDef>.with_capacity(count);
+    self.cursor_cols.clear();
+    self.resp_is_text = is_text;
     var i: usize = 0;
     while (i < count) {
-        try self.read_next_packet(deadline, true);
+        try self.read_next_packet(deadline, allow_interrupt);
         let cd = match proto::parse_column_def41(self.reader.payload(&self.recv)) {
             ok(c) => move c,
             err(e) => {
@@ -1712,11 +1892,11 @@ fn MySqlConn.drain_columns_and_rows(
             },
         };
         self.reader.release_current(&mut self.recv);
-        cols.push(move cd);
+        self.cursor_cols.push(move cd);
         i += 1;
     }
     if (!self.proto_state.deprecate_eof) {
-        try self.read_next_packet(deadline, true);
+        try self.read_next_packet(deadline, allow_interrupt);
         let eof = match proto::parse_column_eof(self.reader.payload(&self.recv)) {
             ok(x) => x,
             err(e) => {
@@ -1727,9 +1907,10 @@ fn MySqlConn.drain_columns_and_rows(
         self.reader.release_current(&mut self.recv);
         self.proto_state.update_from_eof(&eof);
     }
+    self.resp_phase = RESP_IN_ROWS;
     var spans = ArrayList<TextCellSpan>.new();
     while (true) {
-        try self.read_next_packet(deadline, true);
+        try self.read_next_packet(deadline, allow_interrupt);
         let rd = if (is_text) {
             proto::parse_text_row_or_done(
                 self.reader.payload(&self.recv),
@@ -1740,7 +1921,7 @@ fn MySqlConn.drain_columns_and_rows(
         } else {
             proto::parse_binary_row_or_done(
                 self.reader.payload(&self.recv),
-                cols.as_slice(),
+                self.cursor_cols.as_slice(),
                 self.proto_state.deprecate_eof,
                 &mut spans
             )
@@ -1778,12 +1959,14 @@ pub fn MySqlConn.exec_text(self: &mut Self, sql: StringView): u64 fails SqlError
     self.flush_pending_closes();
     let deadline = self.current_deadline();
     self.interrupted_kind = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = true;
     self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
-    let res = self.exec_text_inner(sql, deadline);
+    let res = self.exec_text_inner(sql, deadline, true);
     if (self.interrupted_kind != 0) {
         discard move res;
         let is_cancel = self.interrupted_kind == 1;
-        return err(self.handle_interrupt(is_cancel, false, true));
+        return err(self.handle_interrupt(is_cancel));
     }
     self.ctl.get().end_wire_call();
     discard self.waiter.take_interrupt();
@@ -1797,12 +1980,14 @@ pub fn MySqlConn.query_text(self: &mut Self, sql: StringView): ArrayList<Row> fa
     self.flush_pending_closes();
     let deadline = self.current_deadline();
     self.interrupted_kind = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = true;
     self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
     let r = self.open_text_cursor_inner(sql, deadline);
     if (self.interrupted_kind != 0) {
         discard move r;
         let is_cancel = self.interrupted_kind == 1;
-        return err(self.handle_interrupt(is_cancel, false, true));
+        return err(self.handle_interrupt(is_cancel));
     }
     self.ctl.get().end_wire_call();
     discard self.waiter.take_interrupt();
@@ -1827,6 +2012,8 @@ fn MySqlConn.open_text_cursor_inner(self: &mut Self, sql: StringView, deadline: 
     self.proto_state.reset_skipped_results();
     self.reader.reset_command(&mut self.recv);
     self.seq = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = true;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + sql.byte_len());
     match proto::write_com_query(&mut out, &mut self.seq, sql) {
         ok() => {},
@@ -1835,6 +2022,7 @@ fn MySqlConn.open_text_cursor_inner(self: &mut Self, sql: StringView, deadline: 
         },
     }
     try self.write_all_deadlined(out.as_slice(), deadline, true);
+    self.resp_phase = RESP_AWAITING_START;
     self.reader.set_seq(self.seq);
 
     try self.read_next_packet(deadline, true);
@@ -1856,16 +2044,20 @@ fn MySqlConn.open_text_cursor_inner(self: &mut Self, sql: StringView, deadline: 
             self.cursor_open = true;
             self.cursor_is_text = true;
             self.cursor_exhausted = true;
+            self.resp_phase = RESP_NOT_SENT;
             return ok();
         },
         .err_pkt { e } => {
+            self.resp_phase = RESP_NOT_SENT;
             return err(err_pkt_to_sql(&e, &mut self.broken));
         },
         .local_infile { filename: _ } => {
+            self.resp_phase = RESP_UNSYNCED;
             try self.refuse_local_infile(deadline);
             return ok();
         },
         .columns { count } => {
+            self.resp_phase = RESP_UNSYNCED;
             self.cursor_cols.clear();
             var i: usize = 0;
             while (i < count) {
@@ -1897,6 +2089,7 @@ fn MySqlConn.open_text_cursor_inner(self: &mut Self, sql: StringView, deadline: 
             self.cursor_open = true;
             self.cursor_is_text = true;
             self.cursor_exhausted = false;
+            self.resp_phase = RESP_IN_ROWS;
             return ok();
         },
     }
@@ -2025,6 +2218,8 @@ fn MySqlConn.prepare_on_wire(
 ): (u32, u16, ArrayList<ColumnDef>, bool) fails SqlError {
     self.reader.reset_command(&mut self.recv);
     self.seq = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = false;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + sql.byte_len());
     match proto::write_com_stmt_prepare(&mut out, &mut self.seq, sql) {
         ok() => {},
@@ -2033,6 +2228,7 @@ fn MySqlConn.prepare_on_wire(
         },
     }
     try self.write_all_deadlined(out.as_slice(), deadline, true);
+    self.resp_phase = RESP_UNSYNCED;
     self.reader.set_seq(self.seq);
     try self.read_next_packet(deadline, true);
 
@@ -2047,6 +2243,7 @@ fn MySqlConn.prepare_on_wire(
 
     match move resp {
         .err_pkt { e } => {
+            self.resp_phase = RESP_NOT_SENT;
             // ER_UNSUPPORTED_PS (1295): statement cannot be prepared (e.g. SAVEPOINT, SET, KILL).
             // Fall back to parameterless COM_QUERY when no placeholders are present.
             if (e.error_code == 1295 && param_count == 0) {
@@ -2111,6 +2308,7 @@ fn MySqlConn.prepare_on_wire(
                 self.reader.release_current(&mut self.recv);
                 self.proto_state.update_from_eof(&eof);
             }
+            self.resp_phase = RESP_NOT_SENT;
             return ok((prep.statement_id, num_params, move cols, false));
         },
     }
@@ -2119,17 +2317,24 @@ fn MySqlConn.prepare_on_wire(
 fn MySqlConn.reprepare_active_stmt(self: &mut Self, handle: u32, deadline: Instant?) fails SqlError {
     var sql_copy = String.new();
     var old_sid: u32 = 0;
-    if let slot = &self.active_stmts[handle as usize] {
+    var old_np: u16 = 0;
+    if let slot = &mut self.active_stmts[handle as usize] {
         sql_copy = String.from(slot.sql.view());
         old_sid = slot.stmt_id;
+        old_np = slot.num_params;
+        // Detach old_sid BEFORE checking unpinned references / closing on server.
+        slot.stmt_id = 0;
+        slot.from_cache = false;
     } else {
         return err(SqlError.with_detail(.invalid_argument, 0, "invalid statement handle"));
     }
-    discard self.stmt_cache.remove(sql_copy.view());
+    if let removed = self.stmt_cache.remove(sql_copy.view()) {
+        self.untrack_cached_stmt_id(removed.stmt_id);
+    }
     self.queue_or_close_stmt_id(old_sid);
     self.flush_pending_closes();
 
-    let prep = try self.prepare_on_wire(sql_copy.view(), 0, deadline);
+    let prep = try self.prepare_on_wire(sql_copy.view(), old_np as usize, deadline);
     if (prep.3) {
         return err(
             SqlError.with_detail(
@@ -2148,12 +2353,15 @@ fn MySqlConn.reprepare_active_stmt(self: &mut Self, handle: u32, deadline: Insta
         slot.stmt_id = new_sid;
         slot.num_params = new_np;
         slot.cols = move new_cols;
+        slot.text_only = false;
     }
     if (self.stmt_cache.capacity() > 0) {
+        self.cached_stmt_ids.push(new_sid);
         if let evicted = self.stmt_cache.insert(
             sql_copy.view(),
             CachedStmt { stmt_id: new_sid, num_params: new_np, cols: move cache_cols }
         ) {
+            self.untrack_cached_stmt_id(evicted.value.stmt_id);
             self.queue_or_close_stmt_id(evicted.value.stmt_id);
         }
         if let slot = &mut self.active_stmts[handle as usize] {
@@ -2180,6 +2388,8 @@ fn MySqlConn.send_stmt_execute(
     self.proto_state.reset_skipped_results();
     self.reader.reset_command(&mut self.recv);
     self.seq = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = false;
     var out = WriteBuf.with_hint(self.config.max_packet + 1024, 16 + payload.len());
     match proto::write_com_stmt_execute(
         &mut out,
@@ -2195,6 +2405,7 @@ fn MySqlConn.send_stmt_execute(
         },
     }
     try self.write_all_deadlined(out.as_slice(), deadline, true);
+    self.resp_phase = RESP_AWAITING_START;
     self.reader.set_seq(self.seq);
     return ok();
 }
@@ -2243,19 +2454,20 @@ pub fn MySqlConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails
             cols: clone_col_defs(cached.cols.as_slice()),
             text_only: false,
             from_cache: true,
-            close_on_drop: false,
         };
         return ok(self.alloc_active_slot(move slot));
     }
 
     let deadline = self.current_deadline();
     self.interrupted_kind = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = false;
     self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
     let prep_res = self.prepare_on_wire(sql, rew.params, deadline);
     if (self.interrupted_kind != 0) {
         discard move prep_res;
         let is_cancel = self.interrupted_kind == 1;
-        return err(self.handle_interrupt(is_cancel, false, false));
+        return err(self.handle_interrupt(is_cancel));
     }
     self.ctl.get().end_wire_call();
     discard self.waiter.take_interrupt();
@@ -2274,7 +2486,6 @@ pub fn MySqlConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails
             cols: ArrayList<ColumnDef>.new(),
             text_only: true,
             from_cache: false,
-            close_on_drop: false,
         };
         return ok(self.alloc_active_slot(move slot));
     }
@@ -2282,10 +2493,12 @@ pub fn MySqlConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails
     var cached_here = false;
     if (self.stmt_cache.capacity() > 0) {
         let cache_cols = clone_col_defs(cols.as_slice());
+        self.cached_stmt_ids.push(stmt_id);
         if let evicted = self.stmt_cache.insert(
             sql,
             CachedStmt { stmt_id: stmt_id, num_params: num_params, cols: move cache_cols }
         ) {
+            self.untrack_cached_stmt_id(evicted.value.stmt_id);
             self.queue_or_close_stmt_id(evicted.value.stmt_id);
             self.flush_pending_closes();
         }
@@ -2299,7 +2512,6 @@ pub fn MySqlConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails
         cols: move cols,
         text_only: false,
         from_cache: cached_here,
-        close_on_drop: !cached_here,
     };
     return ok(self.alloc_active_slot(move slot));
 }
@@ -2310,9 +2522,7 @@ pub fn MySqlConn.WireDriver.close_stmt(self: &mut Self, id: u32) {
         return;
     }
     if let st = memory::replace(&mut self.active_stmts[idx], null) {
-        if (!st.text_only && (st.close_on_drop || !st.from_cache || !self.stmt_cache.contains(
-            st.sql.view()
-        ))) {
+        if (!st.text_only) {
             self.queue_or_close_stmt_id(st.stmt_id);
         }
     }
@@ -2345,7 +2555,7 @@ fn MySqlConn.execute_inner(self: &mut Self, id: u32, args: &WireArgs, deadline: 
                 SqlError.with_detail(.invalid_argument, 0, "parameter count mismatch")
             );
         }
-        return self.exec_text_inner(sql_copy.view(), deadline);
+        return self.exec_text_inner(sql_copy.view(), deadline, true);
     }
 
     var attempt: usize = 0;
@@ -2367,10 +2577,12 @@ fn MySqlConn.execute_inner(self: &mut Self, id: u32, args: &WireArgs, deadline: 
             .ok_pkt { ok_p } => {
                 self.proto_state.update_from_ok(&ok_p);
                 try self.drain_more_results(false, deadline);
+                self.resp_phase = RESP_NOT_SENT;
                 return ok(ok_p.affected_rows);
             },
             .err_pkt { e } => {
                 if (e.error_code == 1615 && attempt == 0) {
+                    self.resp_phase = RESP_NOT_SENT;
                     try self.reprepare_active_stmt(id, deadline);
                     if let st = &self.active_stmts[idx] {
                         stmt_id = st.stmt_id;
@@ -2379,15 +2591,20 @@ fn MySqlConn.execute_inner(self: &mut Self, id: u32, args: &WireArgs, deadline: 
                     attempt += 1;
                     continue;
                 }
+                self.resp_phase = RESP_NOT_SENT;
                 return err(err_pkt_to_sql(&e, &mut self.broken));
             },
             .local_infile { filename: _ } => {
+                self.resp_phase = RESP_UNSYNCED;
                 try self.refuse_local_infile(deadline);
                 return ok(0);
             },
             .columns { count } => {
-                try self.drain_columns_and_rows(count, false, deadline);
+                self.resp_phase = RESP_UNSYNCED;
+                try self.drain_columns_and_rows(count, false, deadline, true);
+                self.resp_phase = RESP_UNSYNCED;
                 try self.drain_more_results(false, deadline);
+                self.resp_phase = RESP_NOT_SENT;
                 return ok(self.proto_state.last_affected_rows);
             },
         }
@@ -2401,12 +2618,14 @@ pub fn MySqlConn.WireDriver.execute(self: &mut Self, id: u32, args: &WireArgs): 
     self.flush_pending_closes();
     let deadline = self.current_deadline();
     self.interrupted_kind = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = false;
     self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
     let res = self.execute_inner(id, args, deadline);
     if (self.interrupted_kind != 0) {
         discard move res;
         let is_cancel = self.interrupted_kind == 1;
-        return err(self.handle_interrupt(is_cancel, false, false));
+        return err(self.handle_interrupt(is_cancel));
     }
     self.ctl.get().end_wire_call();
     discard self.waiter.take_interrupt();
@@ -2472,10 +2691,12 @@ fn MySqlConn.open_cursor_inner(
                 self.cursor_open = true;
                 self.cursor_is_text = false;
                 self.cursor_exhausted = true;
+                self.resp_phase = RESP_NOT_SENT;
                 return ok();
             },
             .err_pkt { e } => {
                 if (e.error_code == 1615 && attempt == 0) {
+                    self.resp_phase = RESP_NOT_SENT;
                     try self.reprepare_active_stmt(id, deadline);
                     if let st = &self.active_stmts[idx] {
                         stmt_id = st.stmt_id;
@@ -2484,13 +2705,16 @@ fn MySqlConn.open_cursor_inner(
                     attempt += 1;
                     continue;
                 }
+                self.resp_phase = RESP_NOT_SENT;
                 return err(err_pkt_to_sql(&e, &mut self.broken));
             },
             .local_infile { filename: _ } => {
+                self.resp_phase = RESP_UNSYNCED;
                 try self.refuse_local_infile(deadline);
                 return ok();
             },
             .columns { count } => {
+                self.resp_phase = RESP_UNSYNCED;
                 self.cursor_cols.clear();
                 var i: usize = 0;
                 while (i < count) {
@@ -2526,6 +2750,7 @@ fn MySqlConn.open_cursor_inner(
                 self.cursor_open = true;
                 self.cursor_is_text = false;
                 self.cursor_exhausted = false;
+                self.resp_phase = RESP_IN_ROWS;
                 return ok();
             },
         }
@@ -2539,12 +2764,14 @@ pub fn MySqlConn.WireDriver.open_cursor(self: &mut Self, id: u32, args: &WireArg
     self.flush_pending_closes();
     let deadline = self.current_deadline();
     self.interrupted_kind = 0;
+    self.resp_phase = RESP_NOT_SENT;
+    self.resp_is_text = false;
     self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
     let res = self.open_cursor_inner(id, args, deadline);
     if (self.interrupted_kind != 0) {
         discard move res;
         let is_cancel = self.interrupted_kind == 1;
-        return err(self.handle_interrupt(is_cancel, false, false));
+        return err(self.handle_interrupt(is_cancel));
     }
     self.ctl.get().end_wire_call();
     discard self.waiter.take_interrupt();
@@ -2556,6 +2783,8 @@ pub fn MySqlConn.WireDriver.header(self: &Self): &RowHeader from self {
 }
 
 fn MySqlConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlError {
+    self.resp_phase = RESP_IN_ROWS;
+    self.resp_is_text = self.cursor_is_text;
     try self.read_next_packet(deadline, true);
     let payload = self.reader.payload(&self.recv);
     let rd = if (self.cursor_is_text) {
@@ -2577,37 +2806,52 @@ fn MySqlConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlErr
         ok(k) => move k,
         err(e) => {
             self.reader.release_current(&mut self.recv);
+            self.cursor_exhausted = true;
+            self.cursor_open = false;
             self.broken = true;
             return err(proto_err_to_sql(e));
         },
     };
     match move kind {
         .row => {
-            if (self.cursor_is_text) {
-                try codec::decode_text_cells(
+            let dec_res = if (self.cursor_is_text) {
+                self.cursor_scratch.clear();
+                codec::decode_text_cells(
                     payload,
                     self.cursor_cols.as_slice(),
                     self.cursor_spans.as_slice(),
                     &mut self.cursor_cells
-                );
-                self.cursor_scratch.clear();
+                )
             } else {
-                try codec::decode_binary_cells(
+                codec::decode_binary_cells(
                     payload,
                     self.cursor_cols.as_slice(),
                     self.cursor_spans.as_slice(),
                     &mut self.cursor_cells,
                     &mut self.cursor_scratch
-                );
+                )
+            };
+            match move dec_res {
+                ok() => {
+                    return ok(true);
+                },
+                err(e) => {
+                    self.reader.release_current(&mut self.recv);
+                    self.cursor_exhausted = true;
+                    self.cursor_open = false;
+                    self.broken = true;
+                    return err(move e);
+                },
             }
-            return ok(true);
         },
         .ok_pkt { ok_p } => {
             self.reader.release_current(&mut self.recv);
             self.proto_state.update_from_ok(&ok_p);
             self.cursor_exhausted = true;
             self.cursor_open = false;
+            self.resp_phase = RESP_UNSYNCED;
             try self.drain_more_results(self.cursor_is_text, deadline);
+            self.resp_phase = RESP_NOT_SENT;
             return ok(false);
         },
         .eof_pkt { eof } => {
@@ -2615,13 +2859,16 @@ fn MySqlConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlErr
             self.proto_state.update_from_eof(&eof);
             self.cursor_exhausted = true;
             self.cursor_open = false;
+            self.resp_phase = RESP_UNSYNCED;
             try self.drain_more_results(self.cursor_is_text, deadline);
+            self.resp_phase = RESP_NOT_SENT;
             return ok(false);
         },
         .err_pkt { e } => {
             self.reader.release_current(&mut self.recv);
             self.cursor_exhausted = true;
             self.cursor_open = false;
+            self.resp_phase = RESP_NOT_SENT;
             return err(err_pkt_to_sql(&e, &mut self.broken));
         },
     }
@@ -2634,12 +2881,14 @@ pub fn MySqlConn.WireDriver.fetch(self: &mut Self): bool fails SqlError {
     try self.check_live();
     let deadline = self.current_deadline();
     self.interrupted_kind = 0;
+    self.resp_phase = RESP_IN_ROWS;
+    self.resp_is_text = self.cursor_is_text;
     self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
     let res = self.fetch_inner(deadline);
     if (self.interrupted_kind != 0) {
         discard move res;
         let is_cancel = self.interrupted_kind == 1;
-        return err(self.handle_interrupt(is_cancel, true, self.cursor_is_text));
+        return err(self.handle_interrupt(is_cancel));
     }
     self.ctl.get().end_wire_call();
     discard self.waiter.take_interrupt();

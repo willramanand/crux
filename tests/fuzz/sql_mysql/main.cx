@@ -9,14 +9,23 @@ import std::collection::ArrayList;
 import std::env;
 import std::fs;
 import std::memory::AllocRef;
+import std::sql::mysql::auth;
+import std::sql::mysql::auth::AuthMachine;
+import std::sql::mysql::auth::AuthPolicy;
+import std::sql::mysql::codec;
+import std::sql::mysql::codec::DecodedCell;
 import std::sql::mysql::packet;
 import std::sql::mysql::packet::PacketReader;
 import std::sql::mysql::proto;
+import std::sql::mysql::proto::AuthStepPacket;
 import std::sql::mysql::proto::ColumnDef;
+import std::sql::mysql::proto::ProtoState;
 import std::sql::mysql::proto::TextCellSpan;
 import std::sql::wire::buf::Reader;
 import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::secret::Secret;
 import std::string::String;
+import std::string::StringView;
 
 fn fuzz_packet_reader(data: Slice<u8>) {
     var recv = RecvBuf.new(1048576);
@@ -112,6 +121,73 @@ pub fn parse(data: Slice<u8>) {
     cols.push(make_col(proto::MYSQL_TYPE_BLOB));
     discard proto::parse_binary_row_or_done(data, cols.as_slice(), true, &mut spans);
     discard proto::parse_binary_row_or_done(data, cols.as_slice(), false, &mut spans);
+
+    // Exercise text & binary cell decoders on parsed spans or raw payload slices.
+    var cells = ArrayList<DecodedCell>.new();
+    var scratch = ArrayList<u8>.new();
+    if (spans.len() == cols.len()) {
+        discard codec::decode_binary_cells(
+            data,
+            cols.as_slice(),
+            spans.as_slice(),
+            &mut cells,
+            &mut scratch
+        );
+    }
+    var k: usize = 0;
+    while (k < cols.len()) {
+        discard codec::decode_binary_cell(data, 0, data.len(), &cols[k], &mut scratch);
+        k += 1;
+    }
+    var tcols = ArrayList<ColumnDef>.new();
+    tcols.push(make_col(proto::MYSQL_TYPE_VAR_STRING));
+    if (data.len() >= 1) {
+        var tspans = ArrayList<TextCellSpan>.new();
+        match proto::parse_text_row_or_done(data, 1, true, &mut tspans) {
+            ok(rd) => {
+                match move rd {
+                    .row => {
+                        discard codec::decode_text_cells(
+                            data,
+                            tcols.as_slice(),
+                            tspans.as_slice(),
+                            &mut cells
+                        );
+                    },
+                    _ => {},
+                }
+            },
+            err(_) => {},
+        }
+    }
+
+    // Exercise AuthMachine state transitions on untrusted auth packets.
+    let pw = Secret.from_text("fuzz_pw");
+    let plugins: StringView[4] = [
+        "caching_sha2_password",
+        "mysql_native_password",
+        "sha256_password",
+        "mysql_clear_password"
+    ];
+    var pi: usize = 0;
+    while (pi < plugins.len()) {
+        var pol = AuthPolicy.default(data.len() % 2 == 0);
+        pol.allow_public_key_retrieval = true;
+        match AuthMachine.start(plugins[pi], data, &pw, move pol) {
+            ok(pair) => {
+                var m = move pair.0;
+                var st = ProtoState.new();
+                match proto::parse_auth_step_packet(data) {
+                    ok(pkt) => {
+                        discard m.on_step(move pkt, &mut st, &pw);
+                    },
+                    err(_) => {},
+                }
+            },
+            err(_) => {},
+        }
+        pi += 1;
+    }
 }
 
 fn main(): i32 {

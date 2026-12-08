@@ -5,6 +5,7 @@
 module std::sql::mysql::proto;
 
 import std::collection::ArrayList;
+import std::crypto;
 import std::fmt;
 import std::ops::Eq;
 import std::sql::mysql::packet;
@@ -83,6 +84,7 @@ pub const MYSQL_TYPE_BIT: u8 = 16;
 pub const MYSQL_TYPE_TIMESTAMP2: u8 = 17;
 pub const MYSQL_TYPE_DATETIME2: u8 = 18;
 pub const MYSQL_TYPE_TIME2: u8 = 19;
+pub const MYSQL_TYPE_VECTOR: u8 = 242;
 pub const MYSQL_TYPE_JSON: u8 = 245;
 pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246;
 pub const MYSQL_TYPE_ENUM: u8 = 247;
@@ -323,8 +325,10 @@ pub fn ColumnDef.is_binary_blob(self: &Self): bool {
     if (t == MYSQL_TYPE_BIT || t == MYSQL_TYPE_GEOMETRY) {
         return true;
     }
-    if ((t == MYSQL_TYPE_TINY_BLOB || t == MYSQL_TYPE_MEDIUM_BLOB || t == MYSQL_TYPE_LONG_BLOB || t == MYSQL_TYPE_BLOB || t == MYSQL_TYPE_VARCHAR || t == MYSQL_TYPE_VAR_STRING || t == MYSQL_TYPE_STRING) && self.character_set == CHARSET_BINARY) {
-        return true;
+    if (self.character_set == CHARSET_BINARY) {
+        if (t == MYSQL_TYPE_TINY_BLOB || t == MYSQL_TYPE_MEDIUM_BLOB || t == MYSQL_TYPE_LONG_BLOB || t == MYSQL_TYPE_BLOB || t == MYSQL_TYPE_VARCHAR || t == MYSQL_TYPE_VAR_STRING || t == MYSQL_TYPE_STRING || t == MYSQL_TYPE_VECTOR) {
+            return true;
+        }
     }
     return false;
 }
@@ -1102,39 +1106,101 @@ pub fn negotiate_capabilities(
     return desired & server_caps;
 }
 
-fn write_handshake_header_fields(
-    body: &mut WriteBuf,
+fn put_u32_le_raw(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn put_cstr_raw(out: &mut ArrayList<u8>, bytes: Slice<u8>): bool {
+    if (bytes.contains(&0)) {
+        return false;
+    }
+    out.extend_from_slice(bytes);
+    out.push(0);
+    return true;
+}
+
+fn put_lenenc_bytes_raw(out: &mut ArrayList<u8>, bytes: Slice<u8>) {
+    let v = bytes.len() as u64;
+    if (v < 251) {
+        out.push(v as u8);
+    } else if (v < 65536) {
+        out.push(0xFC);
+        out.push((v & 0xFF) as u8);
+        out.push(((v >> 8) & 0xFF) as u8);
+    } else if (v < 16777216) {
+        out.push(0xFD);
+        out.push((v & 0xFF) as u8);
+        out.push(((v >> 8) & 0xFF) as u8);
+        out.push(((v >> 16) & 0xFF) as u8);
+    } else {
+        out.push(0xFE);
+        put_u32_le_raw(out, (v & 0xFFFFFFFF) as u32);
+        put_u32_le_raw(out, ((v >> 32) & 0xFFFFFFFF) as u32);
+    }
+    out.extend_from_slice(bytes);
+}
+
+fn write_handshake_header_raw(
+    body: &mut ArrayList<u8>,
     caps: u32,
     max_packet: u32,
     charset: u8
-) fails ProtoError {
-    match body.put_u32_le(caps) {
-        ok() => {},
-        err(e) => {
-            return err(from_buf_write(e));
-        },
-    }
-    match body.put_u32_le(max_packet) {
-        ok() => {},
-        err(e) => {
-            return err(from_buf_write(e));
-        },
-    }
-    match body.put_u8(charset) {
-        ok() => {},
-        err(e) => {
-            return err(from_buf_write(e));
-        },
-    }
+) {
+    put_u32_le_raw(body, caps);
+    put_u32_le_raw(body, max_packet);
+    body.push(charset);
     var z: usize = 0;
     while (z < 23) {
-        match body.put_u8(0) {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
+        body.push(0);
         z += 1;
+    }
+}
+
+fn build_handshake_response_raw(
+    body: &mut ArrayList<u8>,
+    caps: u32,
+    max_packet: u32,
+    charset: u8,
+    username: StringView,
+    auth_response: Slice<u8>,
+    database: StringView,
+    auth_plugin_name: StringView
+) fails ProtoError {
+    write_handshake_header_raw(body, caps, max_packet, charset);
+    if (!put_cstr_raw(body, username.bytes())) {
+        return err(ProtoError.buffer_error);
+    }
+    if ((caps & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA) != 0) {
+        put_lenenc_bytes_raw(body, auth_response);
+    } else if ((caps & CLIENT_SECURE_CONNECTION) != 0) {
+        if (auth_response.len() > 255) {
+            return err(ProtoError.buffer_error);
+        }
+        body.push(auth_response.len() as u8); // bounded: <= 255
+        body.extend_from_slice(auth_response);
+    } else {
+        if (!put_cstr_raw(body, auth_response)) {
+            return err(ProtoError.buffer_error);
+        }
+    }
+    if ((caps & CLIENT_CONNECT_WITH_DB) != 0) {
+        if (!put_cstr_raw(body, database.bytes())) {
+            return err(ProtoError.buffer_error);
+        }
+    }
+    if ((caps & CLIENT_PLUGIN_AUTH) != 0) {
+        if (!put_cstr_raw(body, auth_plugin_name.bytes())) {
+            return err(ProtoError.buffer_error);
+        }
+    }
+    if ((caps & CLIENT_CONNECT_ATTRS) != 0) {
+        var attrs = ArrayList<u8>.with_capacity(64);
+        put_lenenc_bytes_raw(&mut attrs, "_client_name".bytes());
+        put_lenenc_bytes_raw(&mut attrs, "crux".bytes());
+        put_lenenc_bytes_raw(body, attrs.as_slice());
     }
     return ok();
 }
@@ -1147,8 +1213,8 @@ pub fn write_ssl_request(
     max_packet: u32,
     charset: u8
 ) fails ProtoError {
-    var body = WriteBuf.new(64);
-    try write_handshake_header_fields(&mut body, caps | CLIENT_SSL, max_packet, charset);
+    var body = ArrayList<u8>.with_capacity(64);
+    write_handshake_header_raw(&mut body, caps | CLIENT_SSL, max_packet, charset);
     match packet::write_packet(out, seq, body.as_slice()) {
         ok() => {
             return ok();
@@ -1159,7 +1225,7 @@ pub fn write_ssl_request(
     }
 }
 
-/// Appends a `HandshakeResponse41` packet to `out`, advancing `seq`.
+/// Appends a `HandshakeResponse41` packet to `out`, advancing `seq` and cleansing scratch buffers.
 pub fn write_handshake_response41(
     out: &mut WriteBuf,
     seq: &mut u8,
@@ -1171,83 +1237,68 @@ pub fn write_handshake_response41(
     database: StringView,
     auth_plugin_name: StringView
 ) fails ProtoError {
-    var body = WriteBuf.new(4096);
-    try write_handshake_header_fields(&mut body, caps, max_packet, charset);
-    match body.put_cstr(username.bytes()) {
+    var body = ArrayList<u8>.with_capacity(512);
+    match build_handshake_response_raw(
+        &mut body,
+        caps,
+        max_packet,
+        charset,
+        username,
+        auth_response,
+        database,
+        auth_plugin_name
+    ) {
         ok() => {},
+        err(e) => {
+            crypto::cleanse(body.as_mut_slice());
+            return err(e);
+        },
+    }
+    let res = packet::write_packet(out, seq, body.as_slice());
+    crypto::cleanse(body.as_mut_slice());
+    match res {
+        ok() => {
+            return ok();
+        },
         err(e) => {
             return err(from_buf_write(e));
         },
     }
-    if ((caps & CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA) != 0) {
-        match write_lenenc_bytes(&mut body, auth_response) {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-    } else if ((caps & CLIENT_SECURE_CONNECTION) != 0) {
-        if (auth_response.len() > 255) {
-            return err(ProtoError.buffer_error);
-        }
-        match body.put_u8(auth_response.len() as u8) { // bounded: <= 255
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-        match body.put_bytes(auth_response) {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-    } else {
-        match body.put_cstr(auth_response) {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
+}
+
+/// Appends a `HandshakeResponse41` packet into an erasable `ArrayList<u8>` buffer for `conn.cx`.
+pub fn write_handshake_response41_secret(
+    out: &mut ArrayList<u8>,
+    seq: &mut u8,
+    caps: u32,
+    max_packet: u32,
+    charset: u8,
+    username: StringView,
+    auth_response: Slice<u8>,
+    database: StringView,
+    auth_plugin_name: StringView,
+    buf_cap: usize
+) fails ProtoError {
+    var body = ArrayList<u8>.with_capacity(512);
+    match build_handshake_response_raw(
+        &mut body,
+        caps,
+        max_packet,
+        charset,
+        username,
+        auth_response,
+        database,
+        auth_plugin_name
+    ) {
+        ok() => {},
+        err(e) => {
+            crypto::cleanse(body.as_mut_slice());
+            return err(e);
+        },
     }
-    if ((caps & CLIENT_CONNECT_WITH_DB) != 0) {
-        match body.put_cstr(database.bytes()) {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-    }
-    if ((caps & CLIENT_PLUGIN_AUTH) != 0) {
-        match body.put_cstr(auth_plugin_name.bytes()) {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-    }
-    if ((caps & CLIENT_CONNECT_ATTRS) != 0) {
-        var attrs = WriteBuf.new(256);
-        match write_lenenc_str(&mut attrs, "_client_name") {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-        match write_lenenc_str(&mut attrs, "crux") {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-        match write_lenenc_bytes(&mut body, attrs.as_slice()) {
-            ok() => {},
-            err(e) => {
-                return err(from_buf_write(e));
-            },
-        }
-    }
-    match packet::write_packet(out, seq, body.as_slice()) {
+    let res = packet::write_packet_bytes(out, seq, body.as_slice(), buf_cap);
+    crypto::cleanse(body.as_mut_slice());
+    match res {
         ok() => {
             return ok();
         },
@@ -1273,6 +1324,23 @@ pub fn write_empty_packet(out: &mut WriteBuf, seq: &mut u8) fails ProtoError {
 /// Appends a raw authentication continuation packet (e.g. `AuthSwitchResponse` or RSA payload).
 pub fn write_auth_data(out: &mut WriteBuf, seq: &mut u8, payload: Slice<u8>) fails ProtoError {
     match packet::write_packet(out, seq, payload) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(from_buf_write(e));
+        },
+    }
+}
+
+/// Appends an authentication continuation packet into an erasable `ArrayList<u8>` buffer for `conn.cx`.
+pub fn write_auth_data_secret(
+    out: &mut ArrayList<u8>,
+    seq: &mut u8,
+    payload: Slice<u8>,
+    buf_cap: usize
+) fails ProtoError {
+    match packet::write_packet_bytes(out, seq, payload, buf_cap) {
         ok() => {
             return ok();
         },

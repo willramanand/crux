@@ -495,6 +495,32 @@ fn test_binary_and_prepared(t: &mut T) {
             t.ok(false, "parse_binary_row_or_done failed");
         },
     }
+
+    // MAX_COLUMNS (4096) overflow -> ProtoError.too_many_columns
+    let too_many_q: u8[3] = [0xFC, 0x01, 0x10]; // 4097
+    match proto::parse_query_response_start(too_many_q[0..3]) {
+        ok(_) => {
+            t.ok(false, "query >4096 columns must fail");
+        },
+        err(e) => {
+            t.ok(e == ProtoError.too_many_columns, "query 4097 columns -> too_many_columns");
+        },
+    }
+    var pw = WriteBuf.new(16);
+    discard pw.put_u8(0x00);
+    discard pw.put_u32_le(1);
+    discard pw.put_u16_le(4097);
+    discard pw.put_u16_le(0);
+    discard pw.put_u8(0);
+    discard pw.put_u16_le(0);
+    match proto::parse_stmt_prepare_response(pw.as_slice()) {
+        ok(_) => {
+            t.ok(false, "prepare >4096 columns must fail");
+        },
+        err(e) => {
+            t.ok(e == ProtoError.too_many_columns, "prepare 4097 columns -> too_many_columns");
+        },
+    }
 }
 
 fn main(): i32 {
