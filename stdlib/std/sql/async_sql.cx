@@ -1294,7 +1294,7 @@ pub fn AsyncConnection.in_transaction(self: &Self): bool {
     return g.get().wire.driver_ref().in_transaction();
 }
 
-/// Sets the per-query timeout (`null` disables timeout).
+/// Sets the per-operation / cursor fetch-step timeout (`null` disables timeout).
 pub fn AsyncConnection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     var g = self.conn.get().inner.lock();
     let st = g.get_mut();

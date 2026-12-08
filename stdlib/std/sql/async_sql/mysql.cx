@@ -3071,7 +3071,6 @@ pub fn AsyncMySqlConn.AsyncDriver.mark_broken(self: &mut Self) {
     self.broken = true;
     self.cursor_open = false;
     self.row_has_current = false;
-    self.recv.clear();
 }
 
 pub fn AsyncMySqlConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {

@@ -457,14 +457,16 @@ fn run_checks(t: &mut T, rx: &mut OsReactor) {
         "live recovery after timeout"
     );
 
-    // Wave 5 regression: live SQL Server mid-fetch cursor timeout after row 1 delivered
+    // Wave 5 regression: live SQL Server mid-fetch cursor timeout after row 1 delivered.
+    // Row 1 exceeds the 4 KiB default TDS packet size and RAISERROR ... WITH NOWAIT flushes
+    // SQL Server's TDS buffer deterministically before WAITFOR DELAY stalls row 2.
     discard conn.set_query_timeout(Duration.from_millis(400));
     var live_mf_row1 = false;
     var live_mf_to = false;
     match wait_op(
         rx,
         conn.cursor_sv(
-            "SELECT CAST(11 AS BIGINT) AS v, REPLICATE(CAST(N'x' AS NVARCHAR(MAX)), 2500) AS pad UNION ALL SELECT CAST(22 AS BIGINT), REPLICATE(CAST(N'y' AS NVARCHAR(MAX)), 2500); WAITFOR DELAY '00:00:05'; SELECT CAST(33 AS BIGINT) AS v, CAST(N'' AS NVARCHAR(MAX)) AS pad;"
+            "SELECT CAST(11 AS BIGINT) AS v, REPLICATE(CAST(N'x' AS NVARCHAR(MAX)), 4096) AS pad; RAISERROR('', 0, 1) WITH NOWAIT; WAITFOR DELAY '00:00:05'; SELECT CAST(33 AS BIGINT) AS v, CAST(N'' AS NVARCHAR(MAX)) AS pad;"
         )
     ) {
         ok(cur_v) => {

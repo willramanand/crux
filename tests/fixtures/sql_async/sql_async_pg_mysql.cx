@@ -1724,7 +1724,9 @@ fn test_wave5_regressions(
                 return;
             },
         };
-        var cur_sql: StringView = "SELECT 1 AS n UNION ALL SELECT (pg_sleep(5)::text IS NULL)::int AS n";
+        // Pad row 1 above PG's 8 KiB pqcomm output buffer so RowDescription + row 1 flush on TCP
+        // before pg_sleep(5) stalls row 2, ensuring row 1 arrives and row 2 exercises lazy mid-fetch timeout.
+        var cur_sql: StringView = "SELECT 1 AS n, repeat('a', 65536) AS pad UNION ALL SELECT (pg_sleep(5)::text IS NULL)::int AS n, '' AS pad";
         if (ui == 1) {
             discard wait_op(rx, c.exec_sv("DROP TEMPORARY TABLE IF EXISTS mf_t"));
             discard wait_op(
