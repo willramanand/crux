@@ -1,0 +1,904 @@
+/// Asynchronous SQL transport, wake slot, and erased driver seam (`std::sql::async::driver`).
+///
+/// Mirrors `std::sql::wire::{transport, driver}` for non-blocking `async fn` / `Operation`
+/// execution over `AsyncTcpStream` and `AsyncTlsStream<AsyncTcpStream>` without naming TLS
+/// directly in the transport type (preserving A6 pay-for-what-you-use).
+///
+/// Layer: os.
+module std::sql::async_sql::driver;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::io;
+import std::memory::core as memory;
+import std::net::async_tcp;
+import std::net::async_tcp::AsyncIoResult;
+import std::net::async_tcp::AsyncTcpStream;
+import std::sql::control::SqlCancel;
+import std::sql::dialect::Dialect;
+import std::sql::error::SqlError;
+import std::sql::value::ColReader;
+import std::sql::value::RowHeader;
+import std::sql::value::TxOptions;
+import std::sql::wire::boxed::box_value;
+import std::sql::wire::boxed::BoxPtr;
+import std::sql::wire::boxed::RawParts;
+import std::sql::wire::boxed::release_boxed;
+import std::sql::wire::boxed::ReleaseFn;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::driver::WireArgs;
+import std::string::StringView;
+import std::sync::AtomicShared;
+import std::sync::Mutex;
+import std::task;
+import std::time::Duration;
+
+/// An asynchronous byte stream underlying `AsyncTransport.stream` (e.g. `AsyncTlsStream`).
+pub(std) interface AsyncStream {
+    fn poll_read(self: &mut Self, cx: &mut task::Context, buf: SliceMut<u8>): task::Poll<AsyncIoResult<usize>>;
+    fn poll_write(self: &mut Self, cx: &mut task::Context, bytes: Slice<u8>): task::Poll<AsyncIoResult<usize>>;
+    fn poll_flush(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>;
+    fn poll_shutdown(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>;
+    fn clear_read_watch(self: &mut Self);
+    fn clear_write_watch(self: &mut Self);
+    fn has_buffered_input(self: &Self): bool {
+        discard self;
+        return false;
+    }
+}
+
+type DynAsyncStream = &AsyncStream;
+type DynAsyncStreamMut = &mut AsyncStream;
+
+/// Owned type-erased `AsyncStream` (`box_value<S>` + vtable + `release_boxed<S>`).
+///
+/// SAFETY (`Transfer`): `new` requires `S: Transfer`, and `AsyncStreamBox` owns the block alone.
+pub(std) struct AsyncStreamBox {
+    data: u8*;
+    table: usize*;
+    release: ReleaseFn;
+}
+
+/// SAFETY: see `AsyncStreamBox`.
+AsyncStreamBox impl unsafe Transfer;
+
+pub(std) fn AsyncStreamBox.new<S: AsyncStream + Transfer>(stream: S): AsyncStreamBox {
+    let raw = box_value<S>(move stream);
+    unsafe {
+        let typed = memory::transmute<BoxPtr<S>>(raw);
+        let erased: &mut AsyncStream = &mut *typed;
+        let parts = memory::transmute<RawParts>(move erased);
+        let rel: ReleaseFn = release_boxed<S>;
+        return AsyncStreamBox { data: parts.data, table: parts.table, release: rel };
+    }
+}
+
+pub(std) fn AsyncStreamBox.get(self: &mut Self): &mut AsyncStream from self {
+    unsafe {
+        return memory::transmute<DynAsyncStreamMut>(
+            RawParts { data: self.data, table: self.table }
+        );
+    }
+}
+
+pub(std) fn AsyncStreamBox.get_ref(self: &Self): &AsyncStream from self {
+    unsafe {
+        return memory::transmute<DynAsyncStream>(
+            RawParts { data: self.data, table: self.table }
+        );
+    }
+}
+
+drop fn AsyncStreamBox(self: &mut AsyncStreamBox) {
+    let f = self.release;
+    f(self.data);
+}
+
+/// Non-blocking byte transport for async SQL drivers: plain `AsyncTcpStream` or an erased
+/// `AsyncStreamBox` (e.g. `AsyncTlsStream<AsyncTcpStream>`).
+pub(std) enum AsyncTransport {
+    tcp { pub s: AsyncTcpStream },
+    stream { pub b: AsyncStreamBox },
+}
+
+/// Wraps `stream` as `AsyncTransport.stream`.
+pub(std) fn AsyncTransport.of_stream<S: AsyncStream + Transfer>(stream: S): AsyncTransport {
+    return AsyncTransport.stream { b: AsyncStreamBox.new(move stream) };
+}
+
+/// Polls a non-blocking read into `buf`.
+pub(std) fn AsyncTransport.poll_read(
+    self: &mut Self,
+    cx: &mut task::Context,
+    buf: SliceMut<u8>
+): task::Poll<AsyncIoResult<usize>> {
+    match self {
+        .tcp { s } => {
+            return s.poll_read(cx, move buf);
+        },
+        .stream { b } => {
+            return b.get().poll_read(cx, move buf);
+        },
+    }
+}
+
+/// Polls a non-blocking write of a prefix of `bytes`.
+pub(std) fn AsyncTransport.poll_write(
+    self: &mut Self,
+    cx: &mut task::Context,
+    bytes: Slice<u8>
+): task::Poll<AsyncIoResult<usize>> {
+    match self {
+        .tcp { s } => {
+            return s.poll_write(cx, bytes);
+        },
+        .stream { b } => {
+            return b.get().poll_write(cx, bytes);
+        },
+    }
+}
+
+/// Polls flushing buffered outgoing bytes.
+pub(std) fn AsyncTransport.poll_flush(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    match self {
+        .tcp { s } => {
+            return s.poll_flush(cx);
+        },
+        .stream { b } => {
+            return b.get().poll_flush(cx);
+        },
+    }
+}
+
+/// Polls shutting down the write half cleanly.
+pub(std) fn AsyncTransport.poll_shutdown(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    match self {
+        .tcp { s } => {
+            return s.poll_shutdown(cx);
+        },
+        .stream { b } => {
+            return b.get().poll_shutdown(cx);
+        },
+    }
+}
+
+/// Clears any pending reactor watches on cancellation.
+pub(std) fn AsyncTransport.clear_watches(self: &mut Self) {
+    match self {
+        .tcp { s } => {
+            s.clear_read_watch();
+            s.clear_write_watch();
+        },
+        .stream { b } => {
+            let st = b.get();
+            st.clear_read_watch();
+            st.clear_write_watch();
+        },
+    }
+}
+
+/// Extracts the underlying plain `AsyncTcpStream` from an `AsyncTransport` (returns `null` if wrapped).
+pub(std) fn async_transport_into_tcp(tr: AsyncTransport): AsyncTcpStream? {
+    return match move tr {
+        .tcp { s } => move s,
+        .stream { b: _ } => null,
+    };
+}
+
+/// True when the transport holds decrypted/buffered input readable without socket polling.
+pub(std) fn AsyncTransport.has_buffered_input(self: &Self): bool {
+    match self {
+        .tcp { s: _ } => {
+            return false;
+        },
+        .stream { b } => {
+            return b.get_ref().has_buffered_input();
+        },
+    }
+}
+
+ref struct TransportReadOp impl task::Operation {
+    tr: &mut AsyncTransport;
+    buf: SliceMut<u8>;
+    pending: bool;
+}
+
+type TransportReadOp.Output = AsyncIoResult<usize>;
+
+drop fn TransportReadOp(self: &mut TransportReadOp) {
+    if (self.pending) {
+        self.tr.clear_watches();
+        self.pending = false;
+    }
+}
+
+fn TransportReadOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<usize>> {
+    let b = self.buf[0..self.buf.len()];
+    match self.tr.poll_read(cx, move b) {
+        .ready { value } => {
+            self.pending = false;
+            return task::Poll<AsyncIoResult<usize>>.ready { value: move value };
+        },
+        .pending => {
+            self.pending = true;
+            return task::Poll<AsyncIoResult<usize>>.pending;
+        },
+    }
+}
+
+ref struct TransportWriteOp impl task::Operation {
+    tr: &mut AsyncTransport;
+    bytes: Slice<u8>;
+    pending: bool;
+}
+
+type TransportWriteOp.Output = AsyncIoResult<usize>;
+
+drop fn TransportWriteOp(self: &mut TransportWriteOp) {
+    if (self.pending) {
+        self.tr.clear_watches();
+        self.pending = false;
+    }
+}
+
+fn TransportWriteOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<usize>> {
+    match self.tr.poll_write(cx, self.bytes) {
+        .ready { value } => {
+            self.pending = false;
+            return task::Poll<AsyncIoResult<usize>>.ready { value: move value };
+        },
+        .pending => {
+            self.pending = true;
+            return task::Poll<AsyncIoResult<usize>>.pending;
+        },
+    }
+}
+
+ref struct TransportFlushOp impl task::Operation {
+    tr: &mut AsyncTransport;
+    pending: bool;
+}
+
+type TransportFlushOp.Output = io::Error?;
+
+drop fn TransportFlushOp(self: &mut TransportFlushOp) {
+    if (self.pending) {
+        self.tr.clear_watches();
+        self.pending = false;
+    }
+}
+
+fn TransportFlushOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    match self.tr.poll_flush(cx) {
+        .ready { value } => {
+            self.pending = false;
+            return task::Poll<io::Error?>.ready { value: value };
+        },
+        .pending => {
+            self.pending = true;
+            return task::Poll<io::Error?>.pending;
+        },
+    }
+}
+
+fn make_tr_read_op(tr: &mut AsyncTransport, buf: SliceMut<u8>): TransportReadOp from tr, buf {
+    return TransportReadOp { tr: move tr, buf: move buf, pending: false };
+}
+
+fn make_tr_write_op(tr: &mut AsyncTransport, bytes: Slice<u8>): TransportWriteOp from tr, bytes {
+    return TransportWriteOp { tr: move tr, bytes: bytes, pending: false };
+}
+
+fn make_tr_flush_op(tr: &mut AsyncTransport): TransportFlushOp from tr {
+    return TransportFlushOp { tr: move tr, pending: false };
+}
+
+/// Reads asynchronously into `buf` (`0` = EOF).
+pub(std) async fn AsyncTransport.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    match await make_tr_read_op(move self, move buf) {
+        .ok { value } => {
+            return ok(value);
+        },
+        .err { error } => {
+            return err(error);
+        },
+    }
+}
+
+/// Writes all of `bytes` and flushes asynchronously.
+pub(std) async fn AsyncTransport.write_all(self: &mut Self, bytes: Slice<u8>) fails io::Error {
+    var done: usize = 0;
+    while (done < bytes.len()) {
+        let rem = bytes.len() - done;
+        let res = await make_tr_write_op(&mut *self, bytes[done..bytes.len()]);
+        let n = match res {
+            .ok { value } => value,
+            .err { error } => {
+                return err(error);
+            },
+        };
+        if (n == 0) {
+            return err(io::Error { kind: .write_zero, code: 0 });
+        }
+        if (n > rem) {
+            return err(io::Error { kind: .other, code: 0 });
+        }
+        done += n;
+    }
+    if let e = await make_tr_flush_op(move self) {
+        return err(e);
+    }
+    return ok();
+}
+
+/// Cross-thread async cancel wake target registered with `QueryControl.begin_wire_call`.
+pub(std) struct AsyncWakeSlot impl unsafe Share, unsafe Transfer {
+    waker: Mutex<task::Waker?>;
+    cancelled: Atomic<bool>;
+}
+
+/// Creates a new `AsyncWakeSlot`.
+pub(std) fn AsyncWakeSlot.new(): AtomicShared<AsyncWakeSlot> {
+    return AtomicShared<AsyncWakeSlot>.new(
+        AsyncWakeSlot {
+            waker: Mutex<task::Waker?>.new(null),
+            cancelled: Atomic<bool>.new(false),
+        }
+    );
+}
+
+/// Updates the stored waker for the currently polling async call.
+pub(std) fn AsyncWakeSlot.arm(self: &Self, w: &task::Waker) {
+    var g = self.waker.lock();
+    if let cur = g.get() {
+        if (cur.will_wake(w)) {
+            return;
+        }
+    }
+    *g.get_mut() = w.clone();
+}
+
+/// Clears the stored waker and resets the cancelled flag when a call ends.
+pub(std) fn AsyncWakeSlot.disarm(self: &Self) {
+    self.cancelled.store(false);
+    var g = self.waker.lock();
+    *g.get_mut() = null;
+}
+
+/// Returns true if `async_wire_wake` fired for the active call.
+pub(std) fn AsyncWakeSlot.was_cancelled(self: &Self): bool {
+    return self.cancelled.load();
+}
+
+/// Marks the slot cancelled and wakes the registered `Waker`, if any.
+pub(std) fn AsyncWakeSlot.trigger(self: &Self) {
+    self.cancelled.store(true);
+    var woken: task::Waker? = null;
+    {
+        var g = self.waker.lock();
+        if let w = g.get() {
+            woken = w.clone();
+        }
+    }
+    if let w = move woken {
+        w.wake();
+    }
+}
+
+type WakeSlotPtr = AsyncWakeSlot*;
+
+/// `WireWakeFn` passed to `QueryControl.begin_wire_call` by async drivers.
+pub(std) fn async_wire_wake(addr: usize) {
+    if (addr == 0) {
+        return;
+    }
+    unsafe {
+        let p = memory::with_exposed_provenance<AsyncWakeSlot>(addr);
+        (*p).trigger();
+    }
+}
+
+/// Asynchronous native protocol driver interface (erased behind `AsyncWireConn`).
+pub(std) interface AsyncDriver {
+    fn driver_tag(self: &Self): u32;
+    fn dialect(self: &Self): Dialect;
+    fn last_insert_id(self: &Self): u64?;
+    fn start_prepare(self: &mut Self, sql: StringView) fails SqlError;
+    fn poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>;
+    fn close_stmt(self: &mut Self, id: u32);
+    fn start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError;
+    fn poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>;
+    fn start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError;
+    fn poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>;
+    fn header(self: &Self): &RowHeader from self;
+    fn start_fetch(self: &mut Self) fails SqlError;
+    fn poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>;
+    fn row(self: &Self): &ColReader from self;
+    fn try_close_cursor_nowait(self: &mut Self): bool;
+    fn start_close_cursor(self: &mut Self);
+    fn poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>;
+    fn has_open_cursor(self: &Self): bool;
+    fn start_begin(self: &mut Self, opts: &TxOptions) fails SqlError;
+    fn start_commit(self: &mut Self) fails SqlError;
+    fn start_rollback(self: &mut Self) fails SqlError;
+    fn poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>;
+    fn in_transaction(self: &Self): bool;
+    fn is_broken(self: &Self): bool;
+    fn mark_broken(self: &mut Self);
+    fn set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError;
+    fn cancel_handle(self: &mut Self): SqlCancel;
+    fn reset_controls(self: &mut Self);
+    fn abort_inflight(self: &mut Self);
+}
+
+type DynAsyncDriver = &AsyncDriver;
+type DynAsyncDriverMut = &mut AsyncDriver;
+
+/// Owned type-erased `AsyncDriver`.
+///
+/// SAFETY (`Transfer`): `new` takes `D: Transfer`, and nothing else reaches the boxed block.
+pub(std) struct AsyncWireConn {
+    data: u8*;
+    table: usize*;
+    release: ReleaseFn;
+}
+
+/// SAFETY: see `AsyncWireConn`.
+AsyncWireConn impl unsafe Transfer;
+
+pub(std) fn AsyncWireConn.new<D: AsyncDriver + Transfer>(driver: D): AsyncWireConn {
+    let raw = box_value<D>(move driver);
+    unsafe {
+        let typed = memory::transmute<BoxPtr<D>>(raw);
+        let erased: &mut AsyncDriver = &mut *typed;
+        let parts = memory::transmute<RawParts>(move erased);
+        let rel: ReleaseFn = release_boxed<D>;
+        return AsyncWireConn { data: raw, table: parts.table, release: rel };
+    }
+}
+
+pub(std) fn AsyncWireConn.driver(self: &mut Self): &mut AsyncDriver from self {
+    unsafe {
+        return memory::transmute<DynAsyncDriverMut>(
+            RawParts { data: self.data, table: self.table }
+        );
+    }
+}
+
+pub(std) fn AsyncWireConn.driver_ref(self: &Self): &AsyncDriver from self {
+    unsafe {
+        return memory::transmute<DynAsyncDriver>(
+            RawParts { data: self.data, table: self.table }
+        );
+    }
+}
+
+pub(std) fn AsyncWireConn.as_driver_ptr(self: &mut Self, tag: u32): u8*? {
+    if (self.driver_ref().driver_tag() == tag) {
+        return self.data;
+    }
+    return null;
+}
+
+drop fn AsyncWireConn(self: &mut AsyncWireConn) {
+    let f = self.release;
+    f(self.data);
+}
+
+fn poll_boxed_unit_op<O: task::Operation>(raw: u8*, cx: &mut task::Context): bool {
+    unsafe {
+        let typed = memory::transmute<BoxPtr<O>>(raw);
+        return match (*typed).poll(cx) {
+            .ready { value: _ } => true,
+            .pending => false,
+        };
+    }
+}
+
+/// Owned type-erased unit `task::Operation` (used for out-of-band async `KILL QUERY` etc.).
+pub(std) struct AsyncUnitBox {
+    data: u8*;
+    poll_fn: fn(u8*, &mut task::Context): bool;
+    release: ReleaseFn;
+}
+
+/// SAFETY: `AsyncUnitBox.new` requires `O: Transfer`.
+AsyncUnitBox impl unsafe Transfer;
+
+pub(std) fn AsyncUnitBox.new<O: task::Operation + Transfer>(op: O): AsyncUnitBox {
+    let raw = box_value<O>(move op);
+    let pf: fn(u8*, &mut task::Context): bool = poll_boxed_unit_op<O>;
+    let rel: ReleaseFn = release_boxed<O>;
+    return AsyncUnitBox { data: raw, poll_fn: pf, release: rel };
+}
+
+pub(std) fn AsyncUnitBox.poll_done(self: &mut Self, cx: &mut task::Context): bool {
+    let f = self.poll_fn;
+    return f(self.data, cx);
+}
+
+drop fn AsyncUnitBox(self: &mut AsyncUnitBox) {
+    let f = self.release;
+    f(self.data);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Owned startup I/O Operations (zero local-frame borrows across await)
+// ---------------------------------------------------------------------------------------------
+
+/// Paired transport + receive buffer moved across async startup awaits without borrows.
+pub(std) struct AsyncIoPair {
+    pub tr: AsyncTransport;
+    pub recv: RecvBuf;
+}
+
+/// Reply from `AsyncIoRecvOp`, keeping the `AsyncIoPair` whole to avoid partial moves.
+pub(std) struct AsyncIoRecvReply {
+    pub io: AsyncIoPair;
+    pub res: AsyncIoResult<usize>;
+}
+
+/// Unwraps `io` out of `AsyncIoRecvReply` cleanly outside `async fn`.
+pub(std) fn async_io_recv_into_io(reply: AsyncIoRecvReply): AsyncIoPair {
+    return move reply.io;
+}
+
+/// Reply from `AsyncIoSendOp`, keeping the `AsyncIoPair` whole to avoid partial moves.
+pub(std) struct AsyncIoSendReply {
+    pub io: AsyncIoPair;
+    pub err: io::Error?;
+}
+
+/// Unwraps `io` out of `AsyncIoSendReply` cleanly outside `async fn`.
+pub(std) fn async_io_send_into_io(reply: AsyncIoSendReply): AsyncIoPair {
+    return move reply.io;
+}
+
+/// Reads at least one chunk from `io.tr` and feeds it into `io.recv`.
+pub(std) struct AsyncIoRecvOp impl task::Operation {
+    io: AsyncIoPair?;
+    pending: bool;
+}
+
+type AsyncIoRecvOp.Output = AsyncIoRecvReply;
+
+drop fn AsyncIoRecvOp(self: &mut AsyncIoRecvOp) {
+    if (self.pending) {
+        if let p = &mut self.io {
+            p.tr.clear_watches();
+        }
+        self.pending = false;
+    }
+}
+
+pub(std) fn AsyncIoRecvOp.new(io: AsyncIoPair): AsyncIoRecvOp {
+    return AsyncIoRecvOp { io: move io, pending: false };
+}
+
+pub(std) fn AsyncIoRecvOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoRecvReply> {
+    var scratch: u8[16384] = [0; 16384];
+    var res_out: AsyncIoResult<usize>? = null;
+    if let p = &mut self.io {
+        match p.tr.poll_read(cx, &mut scratch[..]) {
+            .pending => {
+                self.pending = true;
+                return task::Poll<AsyncIoRecvReply>.pending;
+            },
+            .ready { value } => {
+                self.pending = false;
+                match value {
+                    .ok { value: n } => {
+                        if (n == 0) {
+                            res_out = AsyncIoResult.ok { value: 0 };
+                        } else {
+                            match p.recv.feed(scratch[0..n]) {
+                                ok() => {
+                                    res_out = AsyncIoResult.ok { value: n };
+                                },
+                                err(_) => {
+                                    res_out = AsyncIoResult.err {
+                                        error: io::Error { kind: .invalid_data, code: 0 },
+                                    };
+                                },
+                            }
+                        }
+                    },
+                    .err { error: e } => {
+                        res_out = AsyncIoResult.err { error: e };
+                    },
+                }
+            },
+        }
+    }
+    let io_out = memory::replace(&mut self.io, null);
+    if let io_v = move io_out {
+        if let ro = move res_out {
+            return task::Poll<AsyncIoRecvReply>.ready {
+                value: AsyncIoRecvReply { io: move io_v, res: move ro },
+            };
+        }
+    }
+    assert(false, "AsyncIoRecvOp: polled after completion");
+    while (true) {}
+}
+
+/// Writes all of `bytes` and flushes on `io.tr`, returning `AsyncIoSendReply`.
+pub(std) struct AsyncIoSendOp impl task::Operation {
+    io: AsyncIoPair?;
+    bytes: ArrayList<u8>;
+    pos: usize;
+    flushing: bool;
+    pending: bool;
+}
+
+type AsyncIoSendOp.Output = AsyncIoSendReply;
+
+drop fn AsyncIoSendOp(self: &mut AsyncIoSendOp) {
+    if (self.pending) {
+        if let p = &mut self.io {
+            p.tr.clear_watches();
+        }
+        self.pending = false;
+    }
+}
+
+pub(std) fn AsyncIoSendOp.new(io: AsyncIoPair, bytes: ArrayList<u8>): AsyncIoSendOp {
+    return AsyncIoSendOp {
+        io: move io,
+        bytes: move bytes,
+        pos: 0,
+        flushing: false,
+        pending: false,
+    };
+}
+
+pub(std) fn AsyncIoSendOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoSendReply> {
+    var err_out: io::Error? = null;
+    var done = false;
+    if let p = &mut self.io {
+        while (!done) {
+            if (!self.flushing && self.pos < self.bytes.len()) {
+                let rem = self.bytes.len() - self.pos;
+                match p.tr.poll_write(
+                    cx,
+                    self.bytes.as_slice()[self.pos..self.bytes.len()]
+                ) {
+                    .pending => {
+                        self.pending = true;
+                        return task::Poll<AsyncIoSendReply>.pending;
+                    },
+                    .ready { value } => {
+                        self.pending = false;
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    err_out = io::Error { kind: .write_zero, code: 0 };
+                                    done = true;
+                                } else if (n > rem) {
+                                    err_out = io::Error { kind: .other, code: 0 };
+                                    done = true;
+                                } else {
+                                    self.pos += n;
+                                }
+                            },
+                            .err { error: e } => {
+                                err_out = e;
+                                done = true;
+                            },
+                        }
+                    },
+                }
+            } else {
+                self.flushing = true;
+                match p.tr.poll_flush(cx) {
+                    .pending => {
+                        self.pending = true;
+                        return task::Poll<AsyncIoSendReply>.pending;
+                    },
+                    .ready { value: e_opt } => {
+                        self.pending = false;
+                        err_out = e_opt;
+                        done = true;
+                    },
+                }
+            }
+        }
+    }
+    let io_out = memory::replace(&mut self.io, null);
+    if let io_v = move io_out {
+        return task::Poll<AsyncIoSendReply>.ready {
+            value: AsyncIoSendReply { io: move io_v, err: err_out },
+        };
+    }
+    assert(false, "AsyncIoSendOp: polled after completion");
+    while (true) {}
+}
+
+pub(std) struct TcpSslReply {
+    pub tcp: AsyncTcpStream;
+    pub res: AsyncIoResult<u8>;
+}
+
+/// Sends `req` bytes on `tcp`, flushes, and reads a single reply byte (for PG SSLRequest).
+pub(std) struct TcpSslExchangeOp impl task::Operation {
+    tcp: AsyncTcpStream?;
+    req: ArrayList<u8>;
+    pos: usize;
+    reading: bool;
+    pending: bool;
+}
+
+type TcpSslExchangeOp.Output = TcpSslReply;
+
+drop fn TcpSslExchangeOp(self: &mut TcpSslExchangeOp) {
+    if (self.pending) {
+        if let s = &mut self.tcp {
+            s.clear_read_watch();
+            s.clear_write_watch();
+        }
+        self.pending = false;
+    }
+}
+
+pub(std) fn TcpSslExchangeOp.new(tcp: AsyncTcpStream, req: ArrayList<u8>): TcpSslExchangeOp {
+    return TcpSslExchangeOp {
+        tcp: move tcp,
+        req: move req,
+        pos: 0,
+        reading: false,
+        pending: false,
+    };
+}
+
+pub(std) fn TcpSslExchangeOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<TcpSslReply> {
+    var err_out: io::Error? = null;
+    var byte_out: u8 = 0;
+    var done = false;
+    if let s = &mut self.tcp {
+        while (!done) {
+            if (!self.reading) {
+                if (self.pos < self.req.len()) {
+                    match s.poll_write(
+                        cx,
+                        self.req.as_slice()[self.pos..self.req.len()]
+                    ) {
+                        .pending => {
+                            self.pending = true;
+                            return task::Poll<TcpSslReply>.pending;
+                        },
+                        .ready { value } => {
+                            self.pending = false;
+                            match value {
+                                .ok { value: n } => {
+                                    if (n == 0) {
+                                        err_out = io::Error { kind: .write_zero, code: 0 };
+                                        done = true;
+                                    } else {
+                                        self.pos += n;
+                                    }
+                                },
+                                .err { error: e } => {
+                                    err_out = e;
+                                    done = true;
+                                },
+                            }
+                        },
+                    }
+                } else {
+                    self.reading = true;
+                }
+            } else {
+                var rep: u8[1] = [0];
+                match s.poll_read(cx, &mut rep[..]) {
+                    .pending => {
+                        self.pending = true;
+                        return task::Poll<TcpSslReply>.pending;
+                    },
+                    .ready { value } => {
+                        self.pending = false;
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    err_out = io::Error { kind: .unexpected_eof, code: 0 };
+                                } else {
+                                    byte_out = rep[0];
+                                }
+                                done = true;
+                            },
+                            .err { error: e } => {
+                                err_out = e;
+                                done = true;
+                            },
+                        }
+                    },
+                }
+            }
+        }
+    }
+    let s_out = memory::replace(&mut self.tcp, null);
+    if let s_v = move s_out {
+        if let e = err_out {
+            return task::Poll<TcpSslReply>.ready {
+                value: TcpSslReply { tcp: move s_v, res: AsyncIoResult.err { error: e } },
+            };
+        }
+        return task::Poll<TcpSslReply>.ready {
+            value: TcpSslReply { tcp: move s_v, res: AsyncIoResult.ok { value: byte_out } },
+        };
+    }
+    assert(false, "TcpSslExchangeOp: polled after completion");
+    while (true) {}
+}
+
+/// Operation leaf reading a chunk from `&mut AsyncTransport` (for `async fn` with `&mut` parameter).
+pub(std) ref struct AsyncReadChunkOp impl task::Operation {
+    tr: &mut AsyncTransport;
+    pending: bool;
+}
+
+type AsyncReadChunkOp.Output = AsyncIoResult<ArrayList<u8>>;
+
+drop fn AsyncReadChunkOp(self: &mut AsyncReadChunkOp) {
+    if (self.pending) {
+        self.tr.clear_watches();
+        self.pending = false;
+    }
+}
+
+pub(std) fn AsyncReadChunkOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<ArrayList<u8>>> {
+    var scratch: u8[16384] = [0; 16384];
+    match self.tr.poll_read(cx, &mut scratch[..]) {
+        .pending => {
+            self.pending = true;
+            return task::Poll<AsyncIoResult<ArrayList<u8>>>.pending;
+        },
+        .ready { value } => {
+            self.pending = false;
+            match value {
+                .ok { value: n } => {
+                    var chunk = ArrayList<u8>.with_capacity(n);
+                    var i: usize = 0;
+                    while (i < n) {
+                        chunk.push(scratch[i]);
+                        i += 1;
+                    }
+                    return task::Poll<AsyncIoResult<ArrayList<u8>>>.ready {
+                        value: AsyncIoResult.ok { value: move chunk },
+                    };
+                },
+                .err { error: e } => {
+                    return task::Poll<AsyncIoResult<ArrayList<u8>>>.ready {
+                        value: AsyncIoResult.err { error: e },
+                    };
+                },
+            }
+        },
+    }
+}
+
+pub(std) fn make_read_chunk_op(tr: &mut AsyncTransport): AsyncReadChunkOp from tr {
+    return AsyncReadChunkOp { tr: move tr, pending: false };
+}
+
+/// Reads at least one chunk from `tr` into `recv` (`0` = EOF).
+pub(std) async fn recv_feed_async(tr: &mut AsyncTransport, recv: &mut RecvBuf): usize fails io::Error {
+    match await make_read_chunk_op(move tr) {
+        .ok { value: chunk } => {
+            let n = chunk.len();
+            if (n == 0) {
+                return ok(0);
+            }
+            match recv.feed(chunk.as_slice()) {
+                ok() => {
+                    return ok(n);
+                },
+                err(_) => {
+                    return err(io::Error { kind: .invalid_data, code: 0 });
+                },
+            }
+        },
+        .err { error } => {
+            return err(error);
+        },
+    }
+}

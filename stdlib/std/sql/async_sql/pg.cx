@@ -1,0 +1,3937 @@
+/// Asynchronous native PostgreSQL 3.0 / 3.2 driver (`AsyncPgConn`,
+/// `docs/architecture/sql-native-drivers.md` A3).
+///
+/// Drives the sans-IO PostgreSQL state machine (`std::sql::pg::{proto,auth,codec}`) over
+/// `AsyncTcpStream` / `AsyncTlsStream<AsyncTcpStream>` without blocking the executor thread.
+///
+/// Layer: os.
+module std::sql::async_sql::pg;
+
+import std::collection::ArrayList;
+import std::fs;
+import std::io;
+import std::memory::core as memory;
+import std::memory::AllocRef;
+import std::net::addr::SocketAddr;
+import std::net::async_tcp;
+import std::net::async_tcp::AsyncIoResult;
+import std::net::async_tcp::AsyncTcpStream;
+import std::net::async_tls::AsyncTlsResult;
+import std::net::async_tls::AsyncTlsStream;
+import std::net::async_tls::TlsConnectOp;
+import std::net::tcp;
+import std::net::tls;
+import std::net::tls::ClientConfig;
+import std::net::tls::ClientContext;
+import std::net::tls::Identity;
+import std::net::tls::TlsError;
+import std::net::tls::Trust;
+import std::sql::async_sql::driver::async_wire_wake;
+import std::sql::async_sql::driver::async_io_recv_into_io;
+import std::sql::async_sql::driver::async_io_send_into_io;
+import std::sql::async_sql::driver::AsyncDriver;
+import std::sql::async_sql::driver::AsyncIoPair;
+import std::sql::async_sql::driver::AsyncIoRecvOp;
+import std::sql::async_sql::driver::AsyncIoSendOp;
+import std::sql::async_sql::driver::AsyncStream;
+import std::sql::async_sql::driver::AsyncTransport;
+import std::sql::async_sql::driver::AsyncWakeSlot;
+import std::sql::async_sql::driver::AsyncWireConn;
+import std::sql::async_sql::driver::TcpSslExchangeOp;
+import std::sql::async_sql::driver::TcpSslReply;
+import std::sql::control;
+import std::sql::control::QueryControl;
+import std::sql::control::SqlCancel;
+import std::sql::dialect::Dialect;
+import std::sql::error::SqlCause;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::pg::auth::AuthPolicy;
+import std::sql::pg::auth::AuthSession;
+import std::sql::pg::codec;
+import std::sql::pg::conn::PgConfig;
+import std::sql::pg::conn::PgNoticeFn;
+import std::sql::pg::conn::SslMode;
+import std::sql::pg::conn::SslNegotiation;
+import std::sql::pg::proto;
+import std::sql::pg::proto::BackendMsg;
+import std::sql::pg::proto::ColumnDesc;
+import std::sql::pg::proto::DataCell;
+import std::sql::pg::proto::ErrorFields;
+import std::sql::pg::proto::ProtoState;
+import std::sql::pg::proto::ServerParams;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::types::Timestamp;
+import std::sql::types::Uuid;
+import std::sql::value;
+import std::sql::value::COL_BLOB;
+import std::sql::value::COL_BOOL;
+import std::sql::value::COL_DATE;
+import std::sql::value::COL_DECIMAL;
+import std::sql::value::COL_FLOAT;
+import std::sql::value::COL_INTEGER;
+import std::sql::value::COL_NULL;
+import std::sql::value::COL_TEXT;
+import std::sql::value::COL_TIME;
+import std::sql::value::COL_TIMESTAMP;
+import std::sql::value::COL_UUID;
+import std::sql::value::ColReader;
+import std::sql::value::ParamSink;
+import std::sql::value::RowHeader;
+import std::sql::value::SqlParam;
+import std::sql::value::SqlValue;
+import std::sql::value::TxOptions;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::sql::wire::cache::StmtCache;
+import std::sql::wire::driver::WireArgs;
+import std::sql::wire::secret::Secret;
+import std::sql::wire::sqltext;
+import std::sql::wire::sqltext::ParamStyle;
+import std::string::float as str_float;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::sync::arc::AtomicShared;
+import std::task;
+import std::task::timer;
+import std::time::Duration;
+import std::time::Instant;
+
+pub(std) const ASYNC_PG_DRIVER_TAG: u32 = 1;
+
+const DEFAULT_RECV_CAP: usize = 1073741824 + 64;
+const DEFAULT_WRITE_CAP: usize = 1073741824 + 64;
+const CANCEL_DRAIN_MS: u64 = 5000;
+const CANCEL_CONNECT_MS: u64 = 5000;
+const IO_SCRATCH_BYTES: usize = 16384;
+
+const OP_NONE: u8 = 0;
+const OP_PREPARE: u8 = 1;
+const OP_EXEC: u8 = 2;
+const OP_OPEN_CURSOR: u8 = 3;
+const OP_FETCH: u8 = 4;
+const OP_CLOSE_CURSOR: u8 = 5;
+const OP_UNIT: u8 = 6;
+
+const IO_READY_IMMEDIATE: u8 = 0;
+const IO_WRITE: u8 = 1;
+const IO_READ: u8 = 2;
+const IO_CANCEL_CONNECT: u8 = 3;
+const IO_CANCEL_SSL_WRITE: u8 = 4;
+const IO_CANCEL_SSL_READ: u8 = 5;
+const IO_CANCEL_TLS: u8 = 6;
+const IO_CANCEL_WRITE: u8 = 7;
+const IO_CANCEL_FLUSH: u8 = 8;
+const IO_CANCEL_DRAIN: u8 = 9;
+
+// ---------------------------------------------------------------------------------------------
+// Async TLS adapter (isolated to TLS path -> A6)
+// ---------------------------------------------------------------------------------------------
+
+struct AsyncPgTlsStream impl AsyncStream {
+    inner: AsyncTlsStream<AsyncTcpStream>;
+}
+
+/// SAFETY: `AsyncTlsStream<AsyncTcpStream>` is `Transfer`.
+AsyncPgTlsStream impl unsafe Transfer;
+
+fn AsyncPgTlsStream.poll_read(
+    self: &mut Self,
+    cx: &mut task::Context,
+    buf: SliceMut<u8>
+): task::Poll<AsyncIoResult<usize>> {
+    return self.inner.poll_read(cx, move buf);
+}
+
+fn AsyncPgTlsStream.poll_write(
+    self: &mut Self,
+    cx: &mut task::Context,
+    bytes: Slice<u8>
+): task::Poll<AsyncIoResult<usize>> {
+    return self.inner.poll_write(cx, bytes);
+}
+
+fn AsyncPgTlsStream.poll_flush(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    return self.inner.poll_flush(cx);
+}
+
+fn AsyncPgTlsStream.poll_shutdown(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
+    return self.inner.poll_shutdown(cx);
+}
+
+fn AsyncPgTlsStream.clear_read_watch(self: &mut Self) {
+    self.inner.clear_read_watch();
+}
+
+fn AsyncPgTlsStream.clear_write_watch(self: &mut Self) {
+    self.inner.clear_write_watch();
+}
+
+fn AsyncPgTlsStream.has_buffered_input(self: &Self): bool {
+    return self.inner.has_buffered_input();
+}
+
+fn eq_ascii_ci(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn io_err(detail: StringView, code: i32): SqlError {
+    return SqlError.with_detail(.io_error, code, detail);
+}
+
+fn map_tls_err(e: TlsError): SqlError {
+    var msg = String.from("PostgreSQL TLS error: ");
+    msg.push_str(e.description());
+    return SqlError.with_detail(.io_error, 0, msg.view());
+}
+
+fn build_pg_tls_context(cfg: &PgConfig, mode: SslMode, use_alpn: bool): ClientContext fails SqlError {
+    let verify_peer = match mode {
+        .verify_ca => true,
+        .verify_full => true,
+        _ => false,
+    };
+    let verify_host = match mode {
+        .verify_full => true,
+        _ => false,
+    };
+
+    var trust = Trust.system();
+    if (verify_peer && !cfg.sslrootcert.is_empty() && !eq_ascii_ci(
+        cfg.sslrootcert.view(),
+        "system"
+    )) {
+        let pem = match fs::read_file(cfg.sslrootcert.view(), AllocRef.heap()) {
+            ok(bytes) => move bytes,
+            err(_) => {
+                return err(io_err("cannot read sslrootcert file", 0));
+            },
+        };
+        trust = Trust.from_ca_pem(pem.as_slice());
+    }
+
+    let cc0 = ClientConfig.new(move trust);
+    let cc1 = if (!verify_peer) {
+        (move cc0).without_cert_verify()
+    } else if (!verify_host) {
+        (move cc0).without_hostname_check()
+    } else {
+        move cc0
+    };
+    let cc2 = if (use_alpn) {
+        let protos: StringView[1] = ["postgresql"];
+        match (move cc1).with_alpn(&protos) {
+            ok(c) => move c,
+            err(e) => {
+                return err(map_tls_err(move e));
+            },
+        }
+    } else {
+        move cc1
+    };
+    let cc3 = if (!cfg.sslcert.is_empty() || !cfg.sslkey.is_empty()) {
+        if (cfg.sslcert.is_empty() || cfg.sslkey.is_empty()) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "both sslcert and sslkey are required for client certificate auth"
+                )
+            );
+        }
+        let cert_pem = match fs::read_file(cfg.sslcert.view(), AllocRef.heap()) {
+            ok(b) => move b,
+            err(_) => {
+                return err(io_err("cannot read sslcert file", 0));
+            },
+        };
+        let key_pem = match fs::read_file(cfg.sslkey.view(), AllocRef.heap()) {
+            ok(b) => move b,
+            err(_) => {
+                return err(io_err("cannot read sslkey file", 0));
+            },
+        };
+        let id = match Identity.from_pem(cert_pem.as_slice(), key_pem.as_slice()) {
+            ok(i) => move i,
+            err(e) => {
+                return err(map_tls_err(move e));
+            },
+        };
+        (move cc2).with_identity(move id)
+    } else {
+        move cc2
+    };
+
+    return match ClientContext.new(move cc3) {
+        ok(ctx) => ok(move ctx),
+        err(e) => err(map_tls_err(move e)),
+    };
+}
+
+struct PgConnectState {
+    cfg: PgConfig;
+    io: AsyncIoPair?;
+    tls_active: bool;
+    cb_data: ArrayList<u8>?;
+    proto_state: ProtoState;
+    server_params: ServerParams;
+    write_buf: WriteBuf;
+    pid_val: i32;
+    backend_secret: Secret;
+}
+
+fn build_pg_connect_state(
+    cfg: PgConfig,
+    tr: AsyncTransport,
+    tls_active: bool,
+    cb_data: ArrayList<u8>?
+): PgConnectState {
+    let ver = cfg.protocol_version;
+    return PgConnectState {
+        cfg: move cfg,
+        io: AsyncIoPair { tr: move tr, recv: RecvBuf.new(DEFAULT_RECV_CAP) },
+        tls_active: tls_active,
+        cb_data: move cb_data,
+        proto_state: ProtoState.new_with_version(ver),
+        server_params: ServerParams.new(),
+        write_buf: WriteBuf.new(DEFAULT_WRITE_CAP),
+        pid_val: 0,
+        backend_secret: Secret.empty(),
+    };
+}
+
+fn pg_take_io(st: &mut PgConnectState): AsyncIoPair {
+    let opt = memory::replace(&mut st.io, null);
+    if let p = move opt {
+        return move p;
+    }
+    assert(false, "PgConnectState: missing AsyncIoPair");
+    while (true) {}
+}
+
+fn pg_put_io(st: &mut PgConnectState, io: AsyncIoPair) {
+    st.io = move io;
+}
+
+fn finish_pg_connect(var st: PgConnectState): AsyncPgConn {
+    let cache_cap = st.cfg.stmt_cache_capacity;
+    let io = pg_take_io(&mut st);
+    return AsyncPgConn {
+        cfg: move st.cfg,
+        transport: move io.tr,
+        tls_active: st.tls_active,
+        ctl: QueryControl.new(),
+        wake_slot: AsyncWakeSlot.new(),
+        proto_state: move st.proto_state,
+        server_params: move st.server_params,
+        pid_val: st.pid_val,
+        backend_secret: move st.backend_secret,
+        write_buf: move st.write_buf,
+        write_pos: 0,
+        row_reader: AsyncPgRowReader.with_recv(move io.recv),
+        cur_header: RowHeader.new(ArrayList<String>.new()),
+        cursor_open: false,
+        cursor_has_rows: false,
+        cursor_ready_seen: false,
+        broken: false,
+        stmt_cache: StmtCache<PgCachedStmt>.new(cache_cap),
+        pending_closes: ArrayList<String>.new(),
+        next_stmt_seq: 0,
+        handles: ArrayList<PgPreparedHandle>.new(),
+        notice_handler: null,
+        op_kind: OP_NONE,
+        io_phase: IO_READY_IMMEDIATE,
+        sub_need_prepare: false,
+        sub_preparing: false,
+        active_handle: 0,
+        active_wire_sql: String.new(),
+        active_stmt_name: String.new(),
+        active_param_oids: ArrayList<u32>.new(),
+        active_cols: ArrayList<ColumnDesc>.new(),
+        active_want_rows: false,
+        active_simple: false,
+        active_was_in_tx: false,
+        active_attempt: 0,
+        saved_bind_params: ArrayList<u8>.new(),
+        saved_param_count: 0,
+        op_err: null,
+        op_affected: 0,
+        op_ready_handle: 0,
+        cursor_first_row_len: 0,
+        cursor_first_row_ready: false,
+        call_timed_out: false,
+        call_cancelled: false,
+        cursor_timed_out: false,
+        cursor_cancelled: false,
+        cancel_dispatched: false,
+        timeout_sleep: null,
+        drain_sleep: null,
+        cancel_connect_op: null,
+        cancel_tls_op: null,
+        cancel_tcp: null,
+        cancel_tr: null,
+        cancel_buf: WriteBuf.new(512),
+        cancel_pos: 0,
+        cancel_ssl_buf: [0; 8],
+        cancel_ssl_pos: 0,
+        cancel_ssl_rep: [0; 1],
+    };
+}
+
+async fn upgrade_async_tls(
+    tcp: AsyncTcpStream,
+    var cfg: PgConfig,
+    mode: SslMode,
+    use_alpn: bool
+): PgConnectState fails SqlError {
+    let ctx = try build_pg_tls_context(&cfg, mode, use_alpn);
+    let verify_host = match mode {
+        .verify_full => true,
+        _ => false,
+    };
+    let sess = match ctx.new_session_sql(cfg.host.view(), verify_host) {
+        ok(s) => move s,
+        err(e) => {
+            return err(map_tls_err(move e));
+        },
+    };
+    var stream = match await AsyncTlsStream<AsyncTcpStream>.from_session(move tcp, move sess) {
+        ok(s) => move s,
+        err(e) => {
+            return err(map_tls_err(move e));
+        },
+    };
+    if (use_alpn) {
+        if let alpn = stream.alpn_protocol() {
+            if (alpn.view() != "postgresql") {
+                return err(io_err("PostgreSQL direct TLS ALPN mismatch", 0));
+            }
+        } else {
+            return err(io_err("server did not negotiate postgresql ALPN on direct TLS", 0));
+        }
+    }
+    var cb_data: ArrayList<u8>? = null;
+    if (stream.peer_cert_der() != null) {
+        match stream.tls_server_end_point() {
+            ok(ep) => {
+                cb_data = move ep;
+            },
+            err(_) => {},
+        }
+    }
+    let tr = AsyncTransport.of_stream(AsyncPgTlsStream { inner: move stream });
+    return ok(build_pg_connect_state(move cfg, move tr, true, move cb_data));
+}
+
+fn ssl_reply_into_tcp(reply: TcpSslReply): AsyncTcpStream {
+    return move reply.tcp;
+}
+
+async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlError {
+    let mode = cfg.effective_sslmode();
+    match cfg.sslnegotiation {
+        .direct => {
+            if (mode == .disable || mode == .prefer) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "sslnegotiation=direct requires sslmode=require, verify-ca, or verify-full"
+                    )
+                );
+            }
+        },
+        _ => {},
+    }
+
+    let deadline = Instant.now().checked_add(cfg.connect_timeout);
+    let addrs = match tcp::resolve_host(cfg.host.view(), cfg.port) {
+        ok(a) => move a,
+        err(e) => {
+            cfg.password.wipe();
+            return err(io_err("PostgreSQL DNS resolution failed", e.code));
+        },
+    };
+    if (addrs.is_empty()) {
+        cfg.password.wipe();
+        return err(io_err("PostgreSQL host resolved to no addresses", 0));
+    }
+    var tcp_opt: AsyncTcpStream? = null;
+    var last_err: io::Error? = null;
+    var ai: usize = 0;
+    while (ai < addrs.len()) {
+        match await async_tcp::TcpConnectOp.new(addrs[ai], deadline) {
+            .ok { value: s } => {
+                tcp_opt = move s;
+                break;
+            },
+            .err { error: e } => {
+                last_err = e;
+            },
+        }
+        ai += 1;
+    }
+    var tcp = if let s = move tcp_opt {
+        move s
+    } else {
+        cfg.password.wipe();
+        let code = if let le = last_err { le.code } else { 0 };
+        return err(io_err("failed to connect to PostgreSQL host", code));
+    };
+    discard tcp.set_nodelay(true);
+
+    if (mode == .disable) {
+        return ok(
+            build_pg_connect_state(move cfg, AsyncTransport.tcp { s: move tcp }, false, null)
+        );
+    }
+
+    match cfg.sslnegotiation {
+        .direct => {
+            return await upgrade_async_tls(move tcp, move cfg, mode, true);
+        },
+        .postgres => {
+            var wb = WriteBuf.new(64);
+            try proto::write_ssl_request(&mut wb);
+            var req = ArrayList<u8>.with_capacity(wb.len());
+            req.extend_from_slice(wb.as_slice());
+            let reply = await TcpSslExchangeOp.new(move tcp, move req);
+            var rep_byte: u8 = 0;
+            match reply.res {
+                .ok { value: b } => {
+                    rep_byte = b;
+                },
+                .err { error: e } => {
+                    return err(io_err("PostgreSQL SSLRequest exchange failed", e.code));
+                },
+            }
+            let tcp_s = ssl_reply_into_tcp(move reply);
+            if (rep_byte == b'S') {
+                return await upgrade_async_tls(move tcp_s, move cfg, mode, false);
+            }
+            if (rep_byte == b'N') {
+                let require_tls = match mode {
+                    .prefer => false,
+                    _ => true,
+                };
+                if (require_tls) {
+                    return err(io_err("PostgreSQL server refused TLS connection", 0));
+                }
+                return ok(
+                    build_pg_connect_state(
+                        move cfg,
+                        AsyncTransport.tcp { s: move tcp_s },
+                        false,
+                        null
+                    )
+                );
+            }
+            return err(
+                SqlError.with_detail(
+                    .protocol_error,
+                    0,
+                    "unexpected reply byte to PostgreSQL SSLRequest"
+                )
+            );
+        },
+    }
+}
+
+async fn open_async_state(cfg: &PgConfig): PgConnectState fails SqlError {
+    return await open_async_state_owned(cfg.clone());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zero-copy AsyncPgRowReader (ColReader over RecvBuf)
+// ---------------------------------------------------------------------------------------------
+
+enum CellSlot {
+    raw,
+    text_slot { idx: usize },
+    synthetic_bool { v: bool },
+    synthetic_i64 { v: i64 },
+    synthetic_f64 { v: f64 },
+    synthetic_date { v: Date },
+    synthetic_time { v: Time },
+    synthetic_ts { v: Timestamp },
+    synthetic_uuid { v: Uuid },
+}
+
+struct AsyncPgRowReader impl ColReader {
+    recv: RecvBuf;
+    frame_len: usize;
+    col_descs: ArrayList<ColumnDesc>;
+    cells: ArrayList<DataCell>;
+    cell_kinds: ArrayList<i32>;
+    cell_slots: ArrayList<CellSlot>;
+    text_bufs: ArrayList<String>;
+}
+
+fn AsyncPgRowReader.with_recv(recv: RecvBuf): AsyncPgRowReader {
+    return AsyncPgRowReader {
+        recv: move recv,
+        frame_len: 0,
+        col_descs: ArrayList<ColumnDesc>.new(),
+        cells: ArrayList<DataCell>.new(),
+        cell_kinds: ArrayList<i32>.new(),
+        cell_slots: ArrayList<CellSlot>.new(),
+        text_bufs: ArrayList<String>.new(),
+    };
+}
+
+fn AsyncPgRowReader.new(): AsyncPgRowReader {
+    return AsyncPgRowReader.with_recv(RecvBuf.new(DEFAULT_RECV_CAP));
+}
+
+fn AsyncPgRowReader.release_current_row(self: &mut Self) {
+    if (self.frame_len > 0) {
+        discard self.recv.consume(self.frame_len);
+        self.frame_len = 0;
+    }
+    self.cells.clear();
+    self.cell_kinds.clear();
+    self.cell_slots.clear();
+    self.text_bufs.clear();
+}
+
+fn AsyncPgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
+    self.cells.clear();
+    self.cell_kinds.clear();
+    self.cell_slots.clear();
+    self.text_bufs.clear();
+    let unread = self.recv.unread();
+    let body = unread[5..total_len];
+    let n = try proto::decode_data_row(body, self.col_descs.len(), &mut self.cells);
+    var i: usize = 0;
+    while (i < n) {
+        let c = &self.cells[i];
+        if (c.is_null) {
+            self.cell_kinds.push(COL_NULL);
+            self.cell_slots.push(CellSlot.raw);
+            i += 1;
+            continue;
+        }
+        let raw = body[c.offset..c.offset + c.len];
+        let desc = &self.col_descs[i];
+        let oid = desc.type_oid;
+        if (desc.format == 1) {
+            if (oid == codec::OID_BOOL) {
+                let v = try codec::decode_bool_bin(raw);
+                self.cell_kinds.push(COL_BOOL);
+                self.cell_slots.push(CellSlot.synthetic_bool { v: v });
+            } else if (oid == codec::OID_INT2) {
+                let v = try codec::decode_i16_bin(raw);
+                self.cell_kinds.push(COL_INTEGER);
+                self.cell_slots.push(CellSlot.synthetic_i64 { v: v });
+            } else if (oid == codec::OID_INT4) {
+                let v = try codec::decode_i32_bin(raw);
+                self.cell_kinds.push(COL_INTEGER);
+                self.cell_slots.push(CellSlot.synthetic_i64 { v: v });
+            } else if (oid == codec::OID_INT8) {
+                let v = try codec::decode_i64_bin(raw);
+                self.cell_kinds.push(COL_INTEGER);
+                self.cell_slots.push(CellSlot.synthetic_i64 { v: v });
+            } else if (oid == codec::OID_OID) {
+                let v = try codec::decode_oid_bin(raw);
+                self.cell_kinds.push(COL_INTEGER);
+                self.cell_slots.push(CellSlot.synthetic_i64 { v: v });
+            } else if (oid == codec::OID_FLOAT4) {
+                let v = try codec::decode_f32_bin(raw);
+                self.cell_kinds.push(COL_FLOAT);
+                self.cell_slots.push(CellSlot.synthetic_f64 { v: v });
+            } else if (oid == codec::OID_FLOAT8) {
+                let v = try codec::decode_f64_bin(raw);
+                self.cell_kinds.push(COL_FLOAT);
+                self.cell_slots.push(CellSlot.synthetic_f64 { v: v });
+            } else if (oid == codec::OID_BYTEA) {
+                self.cell_kinds.push(COL_BLOB);
+                self.cell_slots.push(CellSlot.raw);
+            } else if (oid == codec::OID_UUID) {
+                let u = try codec::decode_uuid_bin(raw);
+                self.cell_kinds.push(COL_UUID);
+                self.cell_slots.push(CellSlot.synthetic_uuid { v: u });
+            } else if (oid == codec::OID_DATE) {
+                let dc = try codec::decode_date_cell(raw);
+                match move dc {
+                    .date { v } => {
+                        self.cell_kinds.push(COL_DATE);
+                        self.cell_slots.push(CellSlot.synthetic_date { v: v });
+                    },
+                    .text { s } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move s);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                }
+            } else if (oid == codec::OID_TIME) {
+                let tc = try codec::decode_time_cell(raw);
+                match move tc {
+                    .time { v } => {
+                        self.cell_kinds.push(COL_TIME);
+                        self.cell_slots.push(CellSlot.synthetic_time { v: v });
+                    },
+                    .text { s } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move s);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                }
+            } else if (oid == codec::OID_TIMESTAMP) {
+                let tsc = try codec::decode_timestamp_cell(raw, false);
+                match move tsc {
+                    .ts { v } => {
+                        self.cell_kinds.push(COL_TIMESTAMP);
+                        self.cell_slots.push(CellSlot.synthetic_ts { v: v });
+                    },
+                    .text { s } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move s);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                }
+            } else if (oid == codec::OID_TIMESTAMPTZ) {
+                let tsc = try codec::decode_timestamp_cell(raw, true);
+                match move tsc {
+                    .ts { v } => {
+                        let sidx = self.text_bufs.len();
+                        var txt = v.to_text();
+                        txt.push_str("+00");
+                        self.text_bufs.push(move txt);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                    .text { s } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move s);
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                }
+            } else if (oid == codec::OID_NUMERIC) {
+                let nv = try codec::decode_numeric_bin(raw);
+                match move nv {
+                    .finite { text } => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(move text);
+                        self.cell_kinds.push(COL_DECIMAL);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                    .nan => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(String.from("NaN"));
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                    .pos_inf => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(String.from("Infinity"));
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                    .neg_inf => {
+                        let sidx = self.text_bufs.len();
+                        self.text_bufs.push(String.from("-Infinity"));
+                        self.cell_kinds.push(COL_TEXT);
+                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                    },
+                }
+            } else if (oid == codec::OID_JSONB) {
+                discard try codec::decode_jsonb_bin(raw);
+                self.cell_kinds.push(COL_TEXT);
+                self.cell_slots.push(CellSlot.raw);
+            } else {
+                discard try codec::decode_text_utf8(raw);
+                self.cell_kinds.push(COL_TEXT);
+                self.cell_slots.push(CellSlot.raw);
+            }
+        } else {
+            let sv = try codec::decode_text_utf8(raw);
+            if (oid == codec::OID_BOOL && (sv == "t" || sv == "f")) {
+                self.cell_kinds.push(COL_BOOL);
+                self.cell_slots.push(CellSlot.synthetic_bool { v: sv == "t" });
+            } else {
+                self.cell_kinds.push(COL_TEXT);
+                self.cell_slots.push(CellSlot.raw);
+            }
+        }
+        i += 1;
+    }
+    self.frame_len = total_len;
+    return ok();
+}
+
+fn AsyncPgRowReader.raw_cell(self: &Self, idx: usize): Slice<u8> from self {
+    let c = &self.cells[idx];
+    let unread = self.recv.unread();
+    let start = 5 + c.offset;
+    return unread[start..start + c.len];
+}
+
+fn AsyncPgRowReader.col_type(self: &Self, idx: usize): i32 {
+    return self.cell_kinds[idx];
+}
+
+fn AsyncPgRowReader.col_int64(self: &Self, idx: usize): i64 {
+    match &self.cell_slots[idx] {
+        .synthetic_i64 { v } => {
+            return *v;
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not an INTEGER cell");
+            return 0;
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_double(self: &Self, idx: usize): f64 {
+    match &self.cell_slots[idx] {
+        .synthetic_f64 { v } => {
+            return *v;
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not a FLOAT cell");
+            return 0.0;
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self {
+    match &self.cell_slots[idx] {
+        .text_slot { idx: sidx } => {
+            return ok(self.text_bufs[*sidx].view());
+        },
+        _ => {
+            let raw = self.raw_cell(idx);
+            if (self.col_descs[idx].format == 1 && self.col_descs[idx].type_oid == codec::OID_JSONB) {
+                return codec::decode_jsonb_bin(raw);
+            }
+            return codec::decode_text_utf8(raw);
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_blob(self: &Self, idx: usize): Slice<u8> from self {
+    return self.raw_cell(idx);
+}
+
+fn AsyncPgRowReader.col_typed_value(self: &Self, idx: usize): SqlValue {
+    return value::typed_cell_value(self, idx);
+}
+
+fn AsyncPgRowReader.col_bool(self: &Self, idx: usize): bool {
+    match &self.cell_slots[idx] {
+        .synthetic_bool { v } => {
+            return *v;
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not a BOOL cell");
+            return false;
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_date(self: &Self, idx: usize): Date {
+    match &self.cell_slots[idx] {
+        .synthetic_date { v } => {
+            return Date { year: v.year, month: v.month, day: v.day };
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not a DATE cell");
+            return Date { year: 1, month: 1, day: 1 };
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_time(self: &Self, idx: usize): Time {
+    match &self.cell_slots[idx] {
+        .synthetic_time { v } => {
+            return Time {
+                hour: v.hour,
+                minute: v.minute,
+                second: v.second,
+                nanosecond: v.nanosecond,
+            };
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not a TIME cell");
+            return Time { hour: 0, minute: 0, second: 0, nanosecond: 0 };
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_timestamp(self: &Self, idx: usize): Timestamp {
+    match &self.cell_slots[idx] {
+        .synthetic_ts { v } => {
+            return Timestamp {
+                date: Date {
+                    year: v.date.year,
+                    month: v.date.month,
+                    day: v.date.day
+                },
+                time: Time {
+                    hour: v.time.hour,
+                    minute: v.time.minute,
+                    second: v.time.second,
+                    nanosecond: v.time.nanosecond,
+                },
+            };
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not a TIMESTAMP cell");
+            return Timestamp {
+                date: Date { year: 1, month: 1, day: 1 },
+                time: Time { hour: 0, minute: 0, second: 0, nanosecond: 0 },
+            };
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_decimal(self: &Self, idx: usize): StringView from self {
+    match &self.cell_slots[idx] {
+        .text_slot { idx: sidx } => {
+            return self.text_bufs[*sidx].view();
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not a DECIMAL cell");
+            return "0";
+        },
+    }
+}
+
+fn AsyncPgRowReader.col_uuid(self: &Self, idx: usize): Uuid {
+    match &self.cell_slots[idx] {
+        .synthetic_uuid { v } => {
+            return Uuid { bytes: v.bytes };
+        },
+        _ => {
+            assert(false, "AsyncPgRowReader: not a UUID cell");
+            return Uuid { bytes: [0; 16] };
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zero-copy AsyncPgParamSink
+// ---------------------------------------------------------------------------------------------
+
+ref struct AsyncPgParamSink impl ParamSink {
+    buf: &mut WriteBuf;
+    fmt_offset: usize;
+    param_oids: Slice<u32>;
+    idx: usize;
+    err: SqlError?;
+}
+
+fn AsyncPgParamSink.expected_oid(self: &Self): u32 {
+    if (self.idx < self.param_oids.len()) {
+        return self.param_oids[self.idx];
+    }
+    return 0;
+}
+
+fn AsyncPgParamSink.fail_if_none(self: &mut Self, e: SqlError) {
+    if (self.err == null) {
+        self.err = move e;
+    }
+}
+
+fn AsyncPgParamSink.set_fmt(self: &mut Self, fmt: i16) {
+    discard self.buf.patch_u16_be(self.fmt_offset + self.idx * 2, fmt as u16);
+}
+
+fn AsyncPgParamSink.begin_value(self: &mut Self): usize? {
+    let at = self.buf.len();
+    match self.buf.put_i32_be(0) {
+        ok() => {
+            return at;
+        },
+        err(_) => {
+            self.fail_if_none(
+                SqlError.with_detail(.invalid_argument, 0, "Bind parameter buffer overflow")
+            );
+            return null;
+        },
+    }
+}
+
+fn AsyncPgParamSink.finish_value(self: &mut Self, len_at: usize, fmt: i16) {
+    let payload_len = self.buf.len() - (len_at + 4);
+    if (payload_len > proto::MAX_FIELD_BYTES) {
+        self.fail_if_none(
+            SqlError.with_detail(.invalid_argument, 0, "Bind parameter exceeds 1 GiB")
+        );
+        return;
+    }
+    discard self.buf.patch_u32_be(len_at, payload_len as u32);
+    self.set_fmt(fmt);
+    self.idx += 1;
+}
+
+fn AsyncPgParamSink.put_u8_checked(self: &mut Self, b: u8): bool {
+    match self.buf.put_u8(b) {
+        ok() => {
+            return true;
+        },
+        err(_) => {
+            self.fail_if_none(
+                SqlError.with_detail(.invalid_argument, 0, "Bind parameter buffer overflow")
+            );
+            return false;
+        },
+    }
+}
+
+fn AsyncPgParamSink.put_bytes_checked(self: &mut Self, bytes: Slice<u8>): bool {
+    if (bytes.len() > proto::MAX_FIELD_BYTES) {
+        self.fail_if_none(
+            SqlError.with_detail(.invalid_argument, 0, "Bind parameter exceeds 1 GiB")
+        );
+        return false;
+    }
+    match self.buf.put_bytes(bytes) {
+        ok() => {
+            return true;
+        },
+        err(_) => {
+            self.fail_if_none(
+                SqlError.with_detail(.invalid_argument, 0, "Bind parameter buffer overflow")
+            );
+            return false;
+        },
+    }
+}
+
+fn AsyncPgParamSink.put_ascii_i64(self: &mut Self, v: i64): bool {
+    var digits: u8[24] = [0; 24];
+    var pos: usize = 24;
+    var x: u64 = if (v < 0) { ((-(v + 1)) as u64) + 1 } else { v as u64 };
+    while (true) {
+        pos -= 1;
+        digits[pos] = b'0' + ((x % 10) as u8);
+        x /= 10;
+        if (x == 0) {
+            break;
+        }
+    }
+    if (v < 0) {
+        pos -= 1;
+        digits[pos] = b'-';
+    }
+    while (pos < 24) {
+        if (!self.put_u8_checked(digits[pos])) {
+            return false;
+        }
+        pos += 1;
+    }
+    return true;
+}
+
+fn AsyncPgParamSink.null_value(self: &mut Self) {
+    if (self.err != null) {
+        return;
+    }
+    match self.buf.put_i32_be(-1) {
+        ok() => {},
+        err(_) => {
+            self.fail_if_none(
+                SqlError.with_detail(.invalid_argument, 0, "Bind buffer overflow")
+            );
+            return;
+        },
+    }
+    self.set_fmt(0);
+    self.idx += 1;
+}
+
+fn AsyncPgParamSink.int64(self: &mut Self, v: i64) {
+    if (self.err != null) {
+        return;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return;
+    };
+    if (oid == codec::OID_INT2) {
+        match codec::encode_i16_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (oid == codec::OID_INT4) {
+        match codec::encode_i32_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (oid == codec::OID_OID) {
+        match codec::encode_oid_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (oid == codec::OID_BOOL) {
+        if (v != 0 && v != 1) {
+            self.fail_if_none(SqlError.of(.narrowing_overflow));
+            return;
+        }
+        match codec::encode_bool_bin(self.buf, v == 1) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (oid == codec::OID_INT8 || oid == 0) {
+        match codec::encode_i64_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (oid == codec::OID_FLOAT4) {
+        match codec::encode_f32_bin(self.buf, v as f64) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (oid == codec::OID_FLOAT8) {
+        match codec::encode_f64_bin(self.buf, v as f64) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (self.put_ascii_i64(v)) {
+        self.finish_value(len_at, 0);
+    }
+}
+
+fn AsyncPgParamSink.double(self: &mut Self, v: f64) {
+    if (self.err != null) {
+        return;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return;
+    };
+    if (oid == codec::OID_FLOAT4) {
+        match codec::encode_f32_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    if (oid == codec::OID_FLOAT8 || oid == 0) {
+        match codec::encode_f64_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+        return;
+    }
+    var fbuf: u8[32] = [0; 32];
+    let n = str_float::format_f64(v, (&mut fbuf)[0..32]);
+    if (self.put_bytes_checked((&fbuf)[0..n])) {
+        self.finish_value(len_at, 0);
+    }
+}
+
+fn AsyncPgParamSink.text(self: &mut Self, v: StringView) {
+    if (self.err != null) {
+        return;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return;
+    };
+    if (oid == codec::OID_JSONB) {
+        if (self.put_u8_checked(1) && self.put_bytes_checked(v.bytes())) {
+            self.finish_value(len_at, 1);
+        }
+        return;
+    }
+    if (!self.put_bytes_checked(v.bytes())) {
+        return;
+    }
+    let fmt: i16 = if (oid == 0 || oid == codec::OID_TEXT || oid == codec::OID_VARCHAR || oid == codec::OID_BPCHAR || oid == codec::OID_NAME || oid == codec::OID_JSON || oid == codec::OID_XML) {
+        1
+    } else {
+        0
+    };
+    self.finish_value(len_at, fmt);
+}
+
+fn AsyncPgParamSink.blob(self: &mut Self, v: Slice<u8>) {
+    if (self.err != null) {
+        return;
+    }
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return;
+    };
+    if (self.put_bytes_checked(v)) {
+        self.finish_value(len_at, 1);
+    }
+}
+
+fn AsyncPgParamSink.date(self: &mut Self, v: &Date): bool {
+    if (self.err != null) {
+        return true;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return true;
+    };
+    if (oid == codec::OID_DATE || oid == 0) {
+        match codec::encode_date_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+    } else {
+        let s = v.to_text();
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
+    }
+    return true;
+}
+
+fn AsyncPgParamSink.time(self: &mut Self, v: &Time): bool {
+    if (self.err != null) {
+        return true;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return true;
+    };
+    if (oid == codec::OID_TIME || oid == 0) {
+        match codec::encode_time_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+    } else {
+        let s = v.to_text();
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
+    }
+    return true;
+}
+
+fn AsyncPgParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
+    if (self.err != null) {
+        return true;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return true;
+    };
+    if (oid == codec::OID_TIMESTAMP || oid == codec::OID_TIMESTAMPTZ || oid == 0) {
+        match codec::encode_timestamp_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+    } else {
+        let s = v.to_text();
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
+    }
+    return true;
+}
+
+fn AsyncPgParamSink.decimal(self: &mut Self, v: &Decimal): bool {
+    if (self.err != null) {
+        return true;
+    }
+    if (v.scale() > codec::MAX_PG_NUMERIC_SCALE) {
+        self.fail_if_none(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "Decimal scale exceeds PostgreSQL NUMERIC limit (16383)"
+            )
+        );
+        return true;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return true;
+    };
+    if (oid == codec::OID_NUMERIC || oid == 0) {
+        match codec::encode_decimal_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+    } else {
+        if (self.put_bytes_checked(v.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
+    }
+    return true;
+}
+
+fn AsyncPgParamSink.uuid(self: &mut Self, v: &Uuid): bool {
+    if (self.err != null) {
+        return true;
+    }
+    let oid = self.expected_oid();
+    let len_at = if let a = self.begin_value() {
+        a
+    } else {
+        return true;
+    };
+    if (oid == codec::OID_UUID || oid == 0) {
+        match codec::encode_uuid_bin(self.buf, v) {
+            ok() => {
+                self.finish_value(len_at, 1);
+            },
+            err(e) => {
+                self.fail_if_none(move e);
+            },
+        }
+    } else {
+        let s = v.to_text();
+        if (self.put_bytes_checked(s.view().bytes())) {
+            self.finish_value(len_at, 0);
+        }
+    }
+    return true;
+}
+
+fn AsyncPgParamSink.param_copied(self: &mut Self, p: &SqlParam) {
+    if (self.err != null) {
+        return;
+    }
+    match p {
+        .null_val => {
+            self.null_value();
+        },
+        .bool_val { v } => {
+            self.int64(if (*v) { 1 } else { 0 });
+        },
+        .i64_val { v } => {
+            self.int64(*v);
+        },
+        .f64_val { v } => {
+            self.double(*v);
+        },
+        .text_val { v } => {
+            self.text(v.view());
+        },
+        .bytes_val { v } => {
+            self.blob(v.as_slice());
+        },
+        .date_val { v } => {
+            discard self.date(v);
+        },
+        .time_val { v } => {
+            discard self.time(v);
+        },
+        .timestamp_val { v } => {
+            discard self.timestamp(v);
+        },
+        .decimal_val { v } => {
+            discard self.decimal(v);
+        },
+        .uuid_val { v } => {
+            discard self.uuid(v);
+        },
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Statement cache & handles
+// ---------------------------------------------------------------------------------------------
+
+struct PgCachedStmt {
+    name: String;
+    param_oids: ArrayList<u32>;
+    cols: ArrayList<ColumnDesc>;
+}
+
+struct PgPreparedHandle {
+    alive: bool;
+    raw_sql: String;
+    wire_sql: String;
+    expected_params: usize;
+    simple_query: bool;
+    cacheable: bool;
+    unnamed_stmt: PgCachedStmt?;
+}
+
+// ---------------------------------------------------------------------------------------------
+// AsyncPgConn & AsyncDriver
+// ---------------------------------------------------------------------------------------------
+
+/// Live asynchronous PostgreSQL connection.
+pub struct AsyncPgConn impl AsyncDriver {
+    cfg: PgConfig;
+    transport: AsyncTransport;
+    tls_active: bool;
+    ctl: AtomicShared<QueryControl>;
+    wake_slot: AtomicShared<AsyncWakeSlot>;
+    proto_state: ProtoState;
+    server_params: ServerParams;
+    pid_val: i32;
+    backend_secret: Secret;
+    write_buf: WriteBuf;
+    write_pos: usize;
+    row_reader: AsyncPgRowReader;
+    cur_header: RowHeader;
+    cursor_open: bool;
+    cursor_has_rows: bool;
+    cursor_ready_seen: bool;
+    broken: bool;
+    stmt_cache: StmtCache<PgCachedStmt>;
+    pending_closes: ArrayList<String>;
+    next_stmt_seq: u64;
+    handles: ArrayList<PgPreparedHandle>;
+    notice_handler: PgNoticeFn?;
+    // Active operation state
+    op_kind: u8;
+    io_phase: u8;
+    sub_need_prepare: bool;
+    sub_preparing: bool;
+    active_handle: u32;
+    active_wire_sql: String;
+    active_stmt_name: String;
+    active_param_oids: ArrayList<u32>;
+    active_cols: ArrayList<ColumnDesc>;
+    active_want_rows: bool;
+    active_simple: bool;
+    active_was_in_tx: bool;
+    active_attempt: i32;
+    saved_bind_params: ArrayList<u8>;
+    saved_param_count: usize;
+    op_err: SqlError?;
+    op_affected: u64;
+    op_ready_handle: u32;
+    cursor_first_row_len: usize;
+    cursor_first_row_ready: bool;
+    // Cancel / timeout tracking
+    call_timed_out: bool;
+    call_cancelled: bool;
+    cursor_timed_out: bool;
+    cursor_cancelled: bool;
+    cancel_dispatched: bool;
+    timeout_sleep: timer::Sleep?;
+    drain_sleep: timer::Sleep?;
+    cancel_connect_op: async_tcp::TcpConnectOp?;
+    cancel_tls_op: TlsConnectOp<AsyncTcpStream>?;
+    cancel_tcp: AsyncTcpStream?;
+    cancel_tr: AsyncTransport?;
+    cancel_buf: WriteBuf;
+    cancel_pos: usize;
+    cancel_ssl_buf: u8[8];
+    cancel_ssl_pos: usize;
+    cancel_ssl_rep: u8[1];
+}
+
+/// SAFETY: `AsyncPgConn` owns its transport/buffers exclusively; `ctl` & `wake_slot` are `Share + Transfer`.
+AsyncPgConn impl unsafe Transfer;
+
+drop fn AsyncPgConn(self: &mut AsyncPgConn) {
+    self.ctl.get().end_wire_call();
+    self.wake_slot.get().disarm();
+    self.timeout_sleep = null;
+    self.drain_sleep = null;
+    self.cancel_connect_op = null;
+    self.cancel_tls_op = null;
+    self.cancel_tcp = null;
+    self.cancel_tr = null;
+    self.transport.clear_watches();
+}
+
+/// Configures an optional notice handler (`NoticeResponse`).
+pub fn AsyncPgConn.set_notice_handler(self: &mut Self, handler: PgNoticeFn?) {
+    self.notice_handler = handler;
+}
+
+/// Returns the backend process ID (`BackendKeyData`).
+pub fn AsyncPgConn.backend_pid(self: &Self): i32 {
+    return self.pid_val;
+}
+
+/// Returns true when TLS is active on this connection.
+pub fn AsyncPgConn.is_tls(self: &Self): bool {
+    return self.tls_active;
+}
+
+/// Returns the number of cached prepared statements currently retained by LRU.
+pub fn AsyncPgConn.stmt_cache_len(self: &Self): usize {
+    return self.stmt_cache.len();
+}
+
+/// Looks up a server `ParameterStatus` value (e.g. `"server_version"`).
+pub fn AsyncPgConn.server_param(self: &Self, name: StringView): StringView? from self {
+    return self.server_params.get(name);
+}
+
+fn AsyncPgConn.mark_broken_internal(self: &mut Self) {
+    self.broken = true;
+    self.proto_state.phase = .broken;
+    self.row_reader.release_current_row();
+    self.row_reader.recv.clear();
+}
+
+fn clone_cols(cols: &ArrayList<ColumnDesc>): ArrayList<ColumnDesc> {
+    var out = ArrayList<ColumnDesc>.with_capacity(cols.len());
+    var i: usize = 0;
+    while (i < cols.len()) {
+        out.push(
+            ColumnDesc {
+                name: String.from(cols[i].name.view()),
+                table_oid: cols[i].table_oid,
+                col_attr: cols[i].col_attr,
+                type_oid: cols[i].type_oid,
+                type_size: cols[i].type_size,
+                type_mod: cols[i].type_mod,
+                format: cols[i].format,
+            }
+        );
+        i += 1;
+    }
+    return move out;
+}
+
+fn clone_u32s(src: &ArrayList<u32>): ArrayList<u32> {
+    var out = ArrayList<u32>.with_capacity(src.len());
+    out.extend_from_slice(src.as_slice());
+    return move out;
+}
+
+fn wb_is_ok<E>(r: Result<void, E>): bool {
+    return match move r {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+fn is_ddl_or_multi(wire_sql: StringView): bool {
+    let b = wire_sql.bytes();
+    var i: usize = 0;
+    while (i < b.len() && (b[i] == b' ' || b[i] == b'\t' || b[i] == b'\r' || b[i] == b'\n')) {
+        i += 1;
+    }
+    var in_sq = false;
+    var in_dq = false;
+    var k = i;
+    while (k < b.len()) {
+        let c = b[k];
+        if (c == b'\'' && !in_dq) {
+            in_sq = !in_sq;
+        } else if (c == b'"' && !in_sq) {
+            in_dq = !in_dq;
+        } else if (c == b';' && !in_sq && !in_dq) {
+            var m = k + 1;
+            while (m < b.len() && (b[m] == b' ' || b[m] == b'\t' || b[m] == b'\r' || b[m] == b'\n')) {
+                m += 1;
+            }
+            if (m < b.len()) {
+                return true;
+            }
+        }
+        k += 1;
+    }
+    let rest = match utf8::view(b[i..b.len()]) {
+        ok(sv) => sv,
+        err(_) => "",
+    };
+    var w: usize = 0;
+    let rb = rest.bytes();
+    while (w < rb.len() && ((rb[w] >= b'A' && rb[w] <= b'Z') || (rb[w] >= b'a' && rb[w] <= b'z') || rb[w] == b'_')) {
+        w += 1;
+    }
+    let kw = match utf8::view(rb[0..w]) {
+        ok(sv) => sv,
+        err(_) => "",
+    };
+    return eq_ascii_ci(kw, "CREATE") || eq_ascii_ci(kw, "DROP") || eq_ascii_ci(kw, "ALTER") || eq_ascii_ci(
+        kw,
+        "TRUNCATE"
+    ) || eq_ascii_ci(kw, "BEGIN") || eq_ascii_ci(kw, "COMMIT") || eq_ascii_ci(kw, "ROLLBACK") || eq_ascii_ci(
+        kw,
+        "SAVEPOINT"
+    ) || eq_ascii_ci(kw, "RELEASE") || eq_ascii_ci(kw, "SET") || eq_ascii_ci(kw, "RESET") || eq_ascii_ci(
+        kw,
+        "SHOW"
+    ) || eq_ascii_ci(kw, "VACUUM") || eq_ascii_ci(kw, "REINDEX") || eq_ascii_ci(kw, "LISTEN") || eq_ascii_ci(
+        kw,
+        "UNLISTEN"
+    ) || eq_ascii_ci(kw, "NOTIFY");
+}
+
+fn should_retry_cached_stmt(e: &SqlError): bool {
+    if (e.sqlstate_is("26000")) {
+        return true;
+    }
+    return e.sqlstate_is("0A000") && e.detail.view().contains(
+        "cached plan must not change result type"
+    );
+}
+
+fn AsyncPgConn.alloc_stmt_name(self: &mut Self): String {
+    self.next_stmt_seq += 1;
+    var s = String.from("cx");
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var x = self.next_stmt_seq;
+    while (x > 0) {
+        digits[n] = b'0' + ((x % 10) as u8);
+        x /= 10;
+        n += 1;
+    }
+    while (n > 0) {
+        n -= 1;
+        var arr: u8[1] = [digits[n]];
+        match utf8::view(&arr) {
+            ok(sv) => {
+                s.push_str(sv);
+            },
+            err(_) => {},
+        }
+    }
+    return move s;
+}
+
+fn AsyncPgConn.flush_pending_closes_into_buf(self: &mut Self) fails SqlError {
+    var i: usize = 0;
+    while (i < self.pending_closes.len()) {
+        try proto::write_close(
+            &mut self.write_buf,
+            b'S',
+            self.pending_closes[i].view()
+        );
+        i += 1;
+    }
+    return ok();
+}
+
+fn AsyncPgConn.invalidate_cached_stmt(self: &mut Self, wire_sql: StringView) {
+    if let removed = self.stmt_cache.remove(wire_sql) {
+        if (!removed.name.is_empty()) {
+            self.pending_closes.push(move removed.name);
+        }
+    }
+}
+
+fn AsyncPgConn.adjust_error_cause(self: &Self, e: SqlError): SqlError {
+    var out = move e;
+    if (out.sqlstate_is("57014")) {
+        if (self.call_cancelled || self.cursor_cancelled || self.ctl.get().cancel_was_sent()) {
+            out.cause = .cancelled;
+        } else if (self.call_timed_out || self.cursor_timed_out) {
+            out.cause = .timeout;
+        }
+    }
+    return move out;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Async startup & auth
+// ---------------------------------------------------------------------------------------------
+
+fn pg_write_buf_bytes(wb: &WriteBuf): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(wb.len());
+    out.extend_from_slice(wb.as_slice());
+    return move out;
+}
+
+fn pg_unwrap_msg(opt: BackendMsg?): BackendMsg {
+    if let m = move opt {
+        return move m;
+    }
+    assert(false, "pg_unwrap_msg: null");
+    while (true) {}
+}
+
+fn pg_try_next_msg(st: &mut PgConnectState, recv: &mut RecvBuf): BackendMsg? fails SqlError {
+    while (true) {
+        let fst = try proto::next_frame(recv);
+        match fst {
+            .incomplete { hint: _ } => {
+                return ok(null);
+            },
+            .ready { tag, total_len } => {
+                let unread = recv.unread();
+                let body = unread[5..total_len];
+                let msg = try proto::decode_body(tag, body, &mut st.server_params);
+                try st.proto_state.on_msg(&msg);
+                match &msg {
+                    .notice_response { fields: _ } => {
+                        discard recv.consume(total_len);
+                        continue;
+                    },
+                    .notification_response { pid: _, channel: _, payload: _ } => {
+                        discard recv.consume(total_len);
+                        continue;
+                    },
+                    .parameter_status { name: _, value: _ } => {
+                        discard recv.consume(total_len);
+                        continue;
+                    },
+                    _ => {},
+                }
+                discard recv.consume(total_len);
+                return ok(move msg);
+            },
+        }
+    }
+}
+
+async fn run_startup_async(var st: PgConnectState): AsyncPgConn fails SqlError {
+    let deadline = Instant.now().checked_add(st.cfg.connect_timeout);
+    let policy = try AuthPolicy.parse(st.cfg.require_auth.view());
+    let cb_slice: Slice<u8>? = if let d = &st.cb_data { d.as_slice() } else { null };
+    var auth_sess = AuthSession.new(
+        st.cfg.user.view(),
+        &st.cfg.password,
+        st.tls_active,
+        cb_slice,
+        st.cfg.channel_binding,
+        policy
+    );
+
+    st.write_buf.clear();
+    try proto::write_startup_message(
+        &mut st.write_buf,
+        st.cfg.protocol_version,
+        st.cfg.user.view(),
+        st.cfg.database.view(),
+        st.cfg.application_name.view()
+    );
+    var io = pg_take_io(&mut st);
+    let startup_bytes = pg_write_buf_bytes(&st.write_buf);
+    let sr0 = await AsyncIoSendOp.new(move io, move startup_bytes);
+    if let e = sr0.err {
+        st.cfg.password.wipe();
+        return err(io_err("PostgreSQL startup write error", e.code));
+    }
+    io = async_io_send_into_io(move sr0);
+
+    while (true) {
+        if let dl = deadline {
+            if (Instant.now() >= dl) {
+                st.cfg.password.wipe();
+                var te = io_err("PostgreSQL startup timed out", 0);
+                te.cause = .timeout;
+                return err(move te);
+            }
+        }
+        var msg_opt: BackendMsg? = null;
+        while (msg_opt == null) {
+            match pg_try_next_msg(&mut st, &mut io.recv) {
+                ok(m) => {
+                    msg_opt = move m;
+                },
+                err(e) => {
+                    st.cfg.password.wipe();
+                    return err(move e);
+                },
+            }
+            if (msg_opt == null) {
+                if let dl = deadline {
+                    if (Instant.now() >= dl) {
+                        st.cfg.password.wipe();
+                        var te = io_err("PostgreSQL startup timed out", 0);
+                        te.cause = .timeout;
+                        return err(move te);
+                    }
+                }
+                let rr = await AsyncIoRecvOp.new(move io);
+                var read_err_opt: SqlError? = null;
+                match rr.res {
+                    .ok { value: n } => {
+                        if (n == 0) {
+                            var se = io_err(
+                                "PostgreSQL server closed connection during startup",
+                                0
+                            );
+                            se.cause = .connection_lost;
+                            read_err_opt = move se;
+                        }
+                    },
+                    .err { error: e } => {
+                        var se = io_err("PostgreSQL startup read error", e.code);
+                        se.cause = .connection_lost;
+                        read_err_opt = move se;
+                    },
+                }
+                io = async_io_recv_into_io(move rr);
+                if let re = move read_err_opt {
+                    st.cfg.password.wipe();
+                    return err(move re);
+                }
+            }
+        }
+        let msg = pg_unwrap_msg(move msg_opt);
+        var need_auth_write = false;
+        var ready_done = false;
+        match move msg {
+            .negotiate_protocol_version { newest_minor, unrecognized } => {
+                let req_minor = st.cfg.protocol_version & 0xffff;
+                if (newest_minor < 0 || newest_minor > req_minor || !unrecognized.is_empty()) {
+                    st.cfg.password.wipe();
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "PostgreSQL server rejected startup protocol version or option"
+                        )
+                    );
+                }
+            },
+            .auth { msg: auth_msg } => {
+                st.write_buf.clear();
+                match auth_sess.step(&auth_msg, &mut st.write_buf) {
+                    ok(_) => {},
+                    err(e) => {
+                        st.cfg.password.wipe();
+                        return err(move e);
+                    },
+                }
+                if (auth_sess.is_authenticated()) {
+                    st.cfg.password.wipe();
+                }
+                need_auth_write = !st.write_buf.is_empty();
+            },
+            .backend_key_data { pid, secret } => {
+                st.pid_val = pid;
+                st.backend_secret = move secret;
+            },
+            .error_response { fields } => {
+                st.cfg.password.wipe();
+                return err(fields.to_sql_error());
+            },
+            .ready_for_query { status: _ } => {
+                st.cfg.password.wipe();
+                if (!auth_sess.is_authenticated()) {
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "ReadyForQuery received before authentication completed"
+                        )
+                    );
+                }
+                if (!st.server_params.server_encoding_utf8 || !st.server_params.integer_datetimes || !st.server_params.standard_conforming_strings) {
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "PostgreSQL server encoding/datetime/escaping invariants violated"
+                        )
+                    );
+                }
+                ready_done = true;
+            },
+            _ => {
+                st.cfg.password.wipe();
+                return err(
+                    SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "unexpected message during PostgreSQL startup"
+                    )
+                );
+            },
+        }
+        if (ready_done) {
+            pg_put_io(&mut st, move io);
+            return ok(finish_pg_connect(move st));
+        }
+        if (need_auth_write) {
+            let auth_bytes = pg_write_buf_bytes(&st.write_buf);
+            let sr1 = await AsyncIoSendOp.new(move io, move auth_bytes);
+            if let e = sr1.err {
+                st.cfg.password.wipe();
+                return err(io_err("PostgreSQL auth write error", e.code));
+            }
+            io = async_io_send_into_io(move sr1);
+        }
+    }
+}
+
+/// Connects and authenticates asynchronously to PostgreSQL using `cfg`.
+/// @fails SqlError on TCP, TLS, authentication, or protocol error.
+pub async fn AsyncPgConn.connect(cfg: &PgConfig): AsyncPgConn fails SqlError {
+    let st = try await open_async_state(cfg);
+    return await run_startup_async(move st);
+}
+
+/// Connects asynchronously using `cfg` and returns an erased `AsyncWireConn`.
+pub(std) async fn connect_wire_async(cfg: &PgConfig): AsyncWireConn fails SqlError {
+    let c = try await AsyncPgConn.connect(cfg);
+    return ok(AsyncWireConn.new(move c));
+}
+
+/// Connects asynchronously using `var cfg` (owned) and returns an erased `AsyncWireConn`.
+pub(std) async fn connect_wire_cfg_owned_async(var cfg: PgConfig): AsyncWireConn fails SqlError {
+    let st = try await open_async_state_owned(move cfg);
+    let c = try await run_startup_async(move st);
+    return ok(AsyncWireConn.new(move c));
+}
+
+/// Parses `url` synchronously and connects asynchronously to PostgreSQL without borrowing across `await`.
+pub(std) async fn connect_wire_url_async(url: StringView): AsyncWireConn fails SqlError {
+    let cfg = try PgConfig.from_url(url);
+    return await connect_wire_cfg_owned_async(move cfg);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Call lifecycle, timeout, and async CancelRequest state machine
+// ---------------------------------------------------------------------------------------------
+
+fn AsyncPgConn.begin_call_controls(self: &mut Self) {
+    self.call_timed_out = false;
+    self.call_cancelled = false;
+    self.cancel_dispatched = false;
+    self.drain_sleep = null;
+    self.timeout_sleep = null;
+    self.cancel_connect_op = null;
+    self.cancel_tls_op = null;
+    self.cancel_tcp = null;
+    self.cancel_tr = null;
+    self.wake_slot.get().disarm();
+
+    var addr: usize = 0;
+    unsafe {
+        addr = (&raw *self.wake_slot.get()).expose_provenance();
+    }
+    let ctl = self.ctl.get();
+    ctl.begin_wire_call(addr, async_wire_wake);
+    let limit = ctl.timeout_limit_ns();
+    if (limit != 0) {
+        self.timeout_sleep = timer::sleep(Duration.from_nanos(limit));
+    }
+}
+
+fn AsyncPgConn.end_call_controls(self: &mut Self) {
+    self.ctl.get().end_wire_call();
+    self.wake_slot.get().disarm();
+    self.timeout_sleep = null;
+    self.drain_sleep = null;
+    self.cancel_connect_op = null;
+    self.cancel_tls_op = null;
+    self.cancel_tcp = null;
+    self.cancel_tr = null;
+    self.op_kind = OP_NONE;
+}
+
+fn AsyncPgConn.start_async_cancel(self: &mut Self) {
+    if (self.cancel_dispatched) {
+        return;
+    }
+    self.cancel_dispatched = true;
+    self.drain_sleep = timer::sleep(Duration.from_millis(CANCEL_DRAIN_MS));
+    if (self.pid_val == 0 || self.backend_secret.is_empty()) {
+        self.io_phase = IO_CANCEL_DRAIN;
+        return;
+    }
+    self.cancel_buf.clear();
+    match proto::write_cancel_request(
+        &mut self.cancel_buf,
+        self.pid_val,
+        self.backend_secret.expose()
+    ) {
+        ok() => {},
+        err(_) => {
+            self.io_phase = IO_CANCEL_DRAIN;
+            return;
+        },
+    }
+    let addrs = match tcp::resolve_host(self.cfg.host.view(), self.cfg.port) {
+        ok(a) => move a,
+        err(_) => {
+            self.io_phase = IO_CANCEL_DRAIN;
+            return;
+        },
+    };
+    if (addrs.is_empty()) {
+        self.io_phase = IO_CANCEL_DRAIN;
+        return;
+    }
+    let dl = Instant.now().checked_add(Duration.from_millis(CANCEL_CONNECT_MS));
+    self.cancel_connect_op = async_tcp::TcpConnectOp.new(addrs[0], dl);
+    self.cancel_pos = 0;
+    self.io_phase = IO_CANCEL_CONNECT;
+}
+
+fn AsyncPgConn.check_cancel_and_timeout(self: &mut Self, cx: &mut task::Context) {
+    self.wake_slot.get().arm(cx.waker());
+    if (!self.cancel_dispatched) {
+        if (self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled()) {
+            self.call_cancelled = true;
+            self.start_async_cancel();
+            return;
+        }
+        var fired = false;
+        if let slp = &mut self.timeout_sleep {
+            match slp.poll(cx) {
+                .ready { value: _ } => {
+                    fired = true;
+                },
+                .pending => {},
+            }
+        }
+        if (fired) {
+            self.timeout_sleep = null;
+            self.call_timed_out = true;
+            self.start_async_cancel();
+        }
+    }
+}
+
+fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Poll<bool> {
+    while (true) {
+        if (self.io_phase == IO_CANCEL_CONNECT) {
+            var res_opt: AsyncIoResult<AsyncTcpStream>? = null;
+            if let cop = &mut self.cancel_connect_op {
+                match cop.poll(cx) {
+                    .pending => {
+                        return task::Poll<bool>.pending;
+                    },
+                    .ready { value } => {
+                        res_opt = move value;
+                    },
+                }
+            }
+            self.cancel_connect_op = null;
+            if let res = move res_opt {
+                match move res {
+                    .ok { value: s } => {
+                        discard s.set_nodelay(true);
+                        if (!self.tls_active) {
+                            self.cancel_tr = AsyncTransport.tcp { s: move s };
+                            self.cancel_pos = 0;
+                            self.io_phase = IO_CANCEL_WRITE;
+                            continue;
+                        }
+                        match self.cfg.sslnegotiation {
+                            .direct => {
+                                let mode = self.cfg.effective_sslmode();
+                                let verify_host = mode == .verify_full;
+                                match build_pg_tls_context(&self.cfg, mode, true) {
+                                    ok(ctx) => {
+                                        match ctx.new_session_sql(
+                                            self.cfg.host.view(),
+                                            verify_host
+                                        ) {
+                                            ok(sess) => {
+                                                self.cancel_tls_op = TlsConnectOp<AsyncTcpStream>.new(
+                                                    AsyncTlsStream<AsyncTcpStream>.unstarted(
+                                                        move s,
+                                                        move sess
+                                                    )
+                                                );
+                                                self.io_phase = IO_CANCEL_TLS;
+                                                continue;
+                                            },
+                                            err(_) => {},
+                                        }
+                                    },
+                                    err(_) => {},
+                                }
+                                self.io_phase = IO_CANCEL_DRAIN;
+                                return task::Poll<bool>.ready { value: true };
+                            },
+                            .postgres => {
+                                var wb = WriteBuf.new(16);
+                                match proto::write_ssl_request(&mut wb) {
+                                    ok() => {},
+                                    err(_) => {
+                                        self.io_phase = IO_CANCEL_DRAIN;
+                                        return task::Poll<bool>.ready { value: true };
+                                    },
+                                }
+                                let b = wb.as_slice();
+                                var k: usize = 0;
+                                while (k < 8 && k < b.len()) {
+                                    self.cancel_ssl_buf[k] = b[k];
+                                    k += 1;
+                                }
+                                self.cancel_ssl_pos = 0;
+                                self.cancel_tcp = move s;
+                                self.io_phase = IO_CANCEL_SSL_WRITE;
+                                continue;
+                            },
+                        }
+                    },
+                    .err { error: _ } => {
+                        self.io_phase = IO_CANCEL_DRAIN;
+                        return task::Poll<bool>.ready { value: true };
+                    },
+                }
+            }
+            self.io_phase = IO_CANCEL_DRAIN;
+            return task::Poll<bool>.ready { value: true };
+        } else if (self.io_phase == IO_CANCEL_SSL_WRITE) {
+            if (self.cancel_ssl_pos >= 8) {
+                self.cancel_ssl_pos = 0;
+                self.io_phase = IO_CANCEL_SSL_READ;
+                continue;
+            }
+            if let s = &mut self.cancel_tcp {
+                match s.poll_write(cx, (&self.cancel_ssl_buf)[self.cancel_ssl_pos..8]) {
+                    .pending => {
+                        return task::Poll<bool>.pending;
+                    },
+                    .ready { value } => {
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    self.cancel_tcp = null;
+                                    self.io_phase = IO_CANCEL_DRAIN;
+                                    return task::Poll<bool>.ready { value: true };
+                                }
+                                self.cancel_ssl_pos += n;
+                            },
+                            .err { error: _ } => {
+                                self.cancel_tcp = null;
+                                self.io_phase = IO_CANCEL_DRAIN;
+                                return task::Poll<bool>.ready { value: true };
+                            },
+                        }
+                    },
+                }
+            }
+        } else if (self.io_phase == IO_CANCEL_SSL_READ) {
+            if let s = &mut self.cancel_tcp {
+                match s.poll_read(cx, (&mut self.cancel_ssl_rep)[0..1]) {
+                    .pending => {
+                        return task::Poll<bool>.pending;
+                    },
+                    .ready { value } => {
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 1 && self.cancel_ssl_rep[0] == b'S') {
+                                    let sock = memory::replace(&mut self.cancel_tcp, null);
+                                    if let tcp_s = move sock {
+                                        let mode = self.cfg.effective_sslmode();
+                                        let verify_host = mode == .verify_full;
+                                        match build_pg_tls_context(&self.cfg, mode, false) {
+                                            ok(ctx) => {
+                                                match ctx.new_session_sql(
+                                                    self.cfg.host.view(),
+                                                    verify_host
+                                                ) {
+                                                    ok(sess) => {
+                                                        self.cancel_tls_op = TlsConnectOp<AsyncTcpStream>.new(
+                                                            AsyncTlsStream<AsyncTcpStream>.unstarted(
+                                                                move tcp_s,
+                                                                move sess
+                                                            )
+                                                        );
+                                                        self.io_phase = IO_CANCEL_TLS;
+                                                        continue;
+                                                    },
+                                                    err(_) => {},
+                                                }
+                                            },
+                                            err(_) => {},
+                                        }
+                                    }
+                                }
+                                self.cancel_tcp = null;
+                                self.io_phase = IO_CANCEL_DRAIN;
+                                return task::Poll<bool>.ready { value: true };
+                            },
+                            .err { error: _ } => {
+                                self.cancel_tcp = null;
+                                self.io_phase = IO_CANCEL_DRAIN;
+                                return task::Poll<bool>.ready { value: true };
+                            },
+                        }
+                    },
+                }
+            }
+        } else if (self.io_phase == IO_CANCEL_TLS) {
+            var res_opt: AsyncTlsResult<AsyncTlsStream<AsyncTcpStream>>? = null;
+            if let top = &mut self.cancel_tls_op {
+                match top.poll(cx) {
+                    .pending => {
+                        return task::Poll<bool>.pending;
+                    },
+                    .ready { value } => {
+                        res_opt = move value;
+                    },
+                }
+            }
+            self.cancel_tls_op = null;
+            if let res = move res_opt {
+                match move res {
+                    .ok { value: ts } => {
+                        self.cancel_tr = AsyncTransport.of_stream(
+                            AsyncPgTlsStream { inner: move ts }
+                        );
+                        self.cancel_pos = 0;
+                        self.io_phase = IO_CANCEL_WRITE;
+                        continue;
+                    },
+                    .err { error: _ } => {},
+                }
+            }
+            self.io_phase = IO_CANCEL_DRAIN;
+            return task::Poll<bool>.ready { value: true };
+        } else if (self.io_phase == IO_CANCEL_WRITE) {
+            let bytes = self.cancel_buf.as_slice();
+            if (self.cancel_pos >= bytes.len()) {
+                self.io_phase = IO_CANCEL_FLUSH;
+                continue;
+            }
+            if let tr = &mut self.cancel_tr {
+                match tr.poll_write(cx, bytes[self.cancel_pos..bytes.len()]) {
+                    .pending => {
+                        return task::Poll<bool>.pending;
+                    },
+                    .ready { value } => {
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    self.cancel_tr = null;
+                                    self.io_phase = IO_CANCEL_DRAIN;
+                                    return task::Poll<bool>.ready { value: true };
+                                }
+                                self.cancel_pos += n;
+                            },
+                            .err { error: _ } => {
+                                self.cancel_tr = null;
+                                self.io_phase = IO_CANCEL_DRAIN;
+                                return task::Poll<bool>.ready { value: true };
+                            },
+                        }
+                    },
+                }
+            }
+        } else if (self.io_phase == IO_CANCEL_FLUSH) {
+            if let tr = &mut self.cancel_tr {
+                match tr.poll_flush(cx) {
+                    .pending => {
+                        return task::Poll<bool>.pending;
+                    },
+                    .ready { value: _ } => {
+                        self.cancel_tr = null;
+                        self.io_phase = IO_CANCEL_DRAIN;
+                        return task::Poll<bool>.ready { value: true };
+                    },
+                }
+            }
+            self.io_phase = IO_CANCEL_DRAIN;
+            return task::Poll<bool>.ready { value: true };
+        } else {
+            return task::Poll<bool>.ready { value: true };
+        }
+    }
+}
+
+fn AsyncPgConn.poll_write_buf(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
+    let bytes = self.write_buf.as_slice();
+    while (self.write_pos < bytes.len()) {
+        self.check_cancel_and_timeout(cx);
+        if (self.io_phase >= IO_CANCEL_CONNECT) {
+            return task::Poll<SqlError?>.ready { value: null };
+        }
+        match self.transport.poll_write(cx, bytes[self.write_pos..bytes.len()]) {
+            .pending => {
+                return task::Poll<SqlError?>.pending;
+            },
+            .ready { value } => {
+                match value {
+                    .ok { value: n } => {
+                        if (n == 0) {
+                            self.mark_broken_internal();
+                            return task::Poll<SqlError?>.ready {
+                                value: io_err("PostgreSQL socket closed on write", 0),
+                            };
+                        }
+                        self.write_pos += n;
+                    },
+                    .err { error: e } => {
+                        self.mark_broken_internal();
+                        var se = io_err("PostgreSQL write error", e.code);
+                        se.cause = .connection_lost;
+                        return task::Poll<SqlError?>.ready { value: move se };
+                    },
+                }
+            },
+        }
+    }
+    while (true) {
+        self.check_cancel_and_timeout(cx);
+        if (self.io_phase >= IO_CANCEL_CONNECT) {
+            return task::Poll<SqlError?>.ready { value: null };
+        }
+        match self.transport.poll_flush(cx) {
+            .pending => {
+                return task::Poll<SqlError?>.pending;
+            },
+            .ready { value: opt_e } => {
+                if let e = opt_e {
+                    self.mark_broken_internal();
+                    var se = io_err("PostgreSQL flush error", e.code);
+                    se.cause = .connection_lost;
+                    return task::Poll<SqlError?>.ready { value: move se };
+                }
+                return task::Poll<SqlError?>.ready { value: null };
+            },
+        }
+    }
+}
+
+fn AsyncPgConn.poll_next_msg(self: &mut Self, cx: &mut task::Context, keep_data_row: bool): task::Poll<Result<(u8, usize, BackendMsg), SqlError>> {
+    var scratch: u8[IO_SCRATCH_BYTES] = [0; IO_SCRATCH_BYTES];
+    while (true) {
+        let st = match proto::next_frame(&mut self.row_reader.recv) {
+            ok(s) => s,
+            err(e) => {
+                self.mark_broken_internal();
+                return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                    value: err(move e)
+                };
+            },
+        };
+        match st {
+            .incomplete { hint: _ } => {
+                if (self.io_phase < IO_CANCEL_CONNECT) {
+                    self.check_cancel_and_timeout(cx);
+                }
+                if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
+                    match self.step_cancel_io(cx) {
+                        .pending => {
+                            return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.pending;
+                        },
+                        .ready { value: _ } => {},
+                    }
+                }
+                if (self.io_phase == IO_CANCEL_DRAIN) {
+                    var timed_out = false;
+                    if let dslp = &mut self.drain_sleep {
+                        match dslp.poll(cx) {
+                            .ready { value: _ } => {
+                                timed_out = true;
+                            },
+                            .pending => {},
+                        }
+                    }
+                    if (timed_out) {
+                        self.mark_broken_internal();
+                        if (self.call_cancelled) {
+                            var e = SqlError.with_detail(
+                                .io_error,
+                                0,
+                                "PostgreSQL query cancelled (drain timed out)"
+                            );
+                            e.cause = .cancelled;
+                            return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                                value: err(move e),
+                            };
+                        }
+                        var e = SqlError.with_detail(
+                            .io_error,
+                            0,
+                            "PostgreSQL query timed out (drain timed out)"
+                        );
+                        e.cause = .timeout;
+                        return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                            value: err(move e),
+                        };
+                    }
+                }
+                match self.transport.poll_read(cx, &mut scratch[..]) {
+                    .pending => {
+                        return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.pending;
+                    },
+                    .ready { value } => {
+                        match value {
+                            .ok { value: n } => {
+                                if (n == 0) {
+                                    self.mark_broken_internal();
+                                    var se = io_err(
+                                        "PostgreSQL server closed connection unexpectedly",
+                                        0
+                                    );
+                                    se.cause = .connection_lost;
+                                    return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                                        value: err(move se),
+                                    };
+                                }
+                                match self.row_reader.recv.feed(scratch[0..n]) {
+                                    ok() => {},
+                                    err(be) => {
+                                        self.mark_broken_internal();
+                                        return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                                            value: err(
+                                                SqlError.with_detail(
+                                                    .protocol_error,
+                                                    0,
+                                                    be.description()
+                                                )
+                                            ),
+                                        };
+                                    },
+                                }
+                            },
+                            .err { error: e } => {
+                                self.mark_broken_internal();
+                                var se = io_err("PostgreSQL read error", e.code);
+                                se.cause = .connection_lost;
+                                return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                                    value: err(move se),
+                                };
+                            },
+                        }
+                    },
+                }
+            },
+            .ready { tag, total_len } => {
+                let unread = self.row_reader.recv.unread();
+                let body = unread[5..total_len];
+                let msg = match proto::decode_body(tag, body, &mut self.server_params) {
+                    ok(m) => move m,
+                    err(e) => {
+                        self.mark_broken_internal();
+                        return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                            value: err(move e),
+                        };
+                    },
+                };
+                match self.proto_state.on_msg(&msg) {
+                    ok() => {},
+                    err(e) => {
+                        self.mark_broken_internal();
+                        return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                            value: err(move e),
+                        };
+                    },
+                }
+                match &msg {
+                    .notice_response { fields } => {
+                        if let h = self.notice_handler {
+                            h(fields);
+                        }
+                        discard self.row_reader.recv.consume(total_len);
+                        continue;
+                    },
+                    .notification_response { pid: _, channel: _, payload: _ } => {
+                        discard self.row_reader.recv.consume(total_len);
+                        continue;
+                    },
+                    .parameter_status { name: _, value: _ } => {
+                        discard self.row_reader.recv.consume(total_len);
+                        continue;
+                    },
+                    _ => {},
+                }
+                if (!(keep_data_row && tag == b'D')) {
+                    discard self.row_reader.recv.consume(total_len);
+                }
+                return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                    value: ok((tag, total_len, move msg)),
+                };
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Bind / Prepare Encoding helpers
+// ---------------------------------------------------------------------------------------------
+
+fn AsyncPgConn.encode_prepare_buf(self: &mut Self, name: StringView, wire_sql: StringView) fails SqlError {
+    self.write_buf.clear();
+    self.write_pos = 0;
+    try self.flush_pending_closes_into_buf();
+    let empty_oids: u32[0] = [];
+    try proto::write_parse(&mut self.write_buf, name, wire_sql, &empty_oids);
+    try proto::write_describe(&mut self.write_buf, b'S', name);
+    try proto::write_sync(&mut self.write_buf);
+    try self.proto_state.begin_extended_query();
+    return ok();
+}
+
+fn AsyncPgConn.encode_bind_execute_sync_from_args(
+    self: &mut Self,
+    stmt_name: StringView,
+    param_oids: Slice<u32>,
+    cols: &ArrayList<ColumnDesc>,
+    args: &WireArgs,
+    want_rows: bool
+) fails SqlError {
+    self.write_buf.clear();
+    self.write_pos = 0;
+    try self.flush_pending_closes_into_buf();
+
+    if (!wb_is_ok(self.write_buf.put_u8(b'B'))) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "Bind write overflow"));
+    }
+    let len_at = match self.write_buf.begin_len32_be() {
+        ok(at) => at,
+        err(_) => {
+            return err(SqlError.with_detail(.invalid_argument, 0, "Bind write overflow"));
+        },
+    };
+    if (!wb_is_ok(self.write_buf.put_cstr("".bytes())) || !wb_is_ok(
+        self.write_buf.put_cstr(stmt_name.bytes())
+    )) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "Bind header write overflow")
+        );
+    }
+    let n = args.len();
+    let param_block_start = self.write_buf.len();
+    if (!wb_is_ok(self.write_buf.put_u16_be(n as u16))) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "Bind param count overflow"));
+    }
+    let fmt_offset = self.write_buf.len();
+    var i: usize = 0;
+    while (i < n) {
+        if (!wb_is_ok(self.write_buf.put_u16_be(0))) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "Bind format write overflow")
+            );
+        }
+        i += 1;
+    }
+    if (!wb_is_ok(self.write_buf.put_u16_be(n as u16))) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "Bind value count overflow"));
+    }
+
+    var sink = AsyncPgParamSink {
+        buf: &mut self.write_buf,
+        fmt_offset: fmt_offset,
+        param_oids: param_oids,
+        idx: 0,
+        err: null,
+    };
+    try args.bind_all(&mut sink);
+    if let e = move sink.err {
+        self.write_buf.clear();
+        return err(move e);
+    }
+    let param_block_end = self.write_buf.len();
+    self.saved_bind_params.clear();
+    self.saved_bind_params.extend_from_slice(
+        self.write_buf.as_slice()[param_block_start..param_block_end]
+    );
+    self.saved_param_count = n;
+
+    if (want_rows && !cols.is_empty()) {
+        if (!wb_is_ok(self.write_buf.put_u16_be(cols.len() as u16))) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "Bind result format count overflow")
+            );
+        }
+        var c: usize = 0;
+        while (c < cols.len()) {
+            let rf: i16 = if (codec::supports_binary_result(cols[c].type_oid)) { 1 } else { 0 };
+            if (!wb_is_ok(self.write_buf.put_i16_be(rf))) {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "Bind result format overflow")
+                );
+            }
+            c += 1;
+        }
+    } else {
+        if (!wb_is_ok(self.write_buf.put_u16_be(0))) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "Bind result format count overflow")
+            );
+        }
+    }
+    match self.write_buf.finish_len32_be(len_at) {
+        ok() => {},
+        err(_) => {
+            return err(SqlError.with_detail(.invalid_argument, 0, "Bind frame too large"));
+        },
+    }
+    try proto::write_execute(&mut self.write_buf, "", 0);
+    try proto::write_sync(&mut self.write_buf);
+    return ok();
+}
+
+fn AsyncPgConn.encode_bind_execute_sync_from_saved(
+    self: &mut Self,
+    stmt_name: StringView,
+    cols: &ArrayList<ColumnDesc>,
+    want_rows: bool
+) fails SqlError {
+    self.write_buf.clear();
+    self.write_pos = 0;
+    try self.flush_pending_closes_into_buf();
+
+    if (!wb_is_ok(self.write_buf.put_u8(b'B'))) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "Bind write overflow"));
+    }
+    let len_at = match self.write_buf.begin_len32_be() {
+        ok(at) => at,
+        err(_) => {
+            return err(SqlError.with_detail(.invalid_argument, 0, "Bind write overflow"));
+        },
+    };
+    if (!wb_is_ok(self.write_buf.put_cstr("".bytes())) || !wb_is_ok(
+        self.write_buf.put_cstr(stmt_name.bytes())
+    )) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "Bind header write overflow")
+        );
+    }
+    if (!wb_is_ok(self.write_buf.put_bytes(self.saved_bind_params.as_slice()))) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "Bind saved params overflow")
+        );
+    }
+    if (want_rows && !cols.is_empty()) {
+        if (!wb_is_ok(self.write_buf.put_u16_be(cols.len() as u16))) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "Bind result format count overflow")
+            );
+        }
+        var c: usize = 0;
+        while (c < cols.len()) {
+            let rf: i16 = if (codec::supports_binary_result(cols[c].type_oid)) { 1 } else { 0 };
+            if (!wb_is_ok(self.write_buf.put_i16_be(rf))) {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "Bind result format overflow")
+                );
+            }
+            c += 1;
+        }
+    } else {
+        if (!wb_is_ok(self.write_buf.put_u16_be(0))) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "Bind result format count overflow")
+            );
+        }
+    }
+    match self.write_buf.finish_len32_be(len_at) {
+        ok() => {},
+        err(_) => {
+            return err(SqlError.with_detail(.invalid_argument, 0, "Bind frame too large"));
+        },
+    }
+    try proto::write_execute(&mut self.write_buf, "", 0);
+    try proto::write_sync(&mut self.write_buf);
+    return ok();
+}
+
+// ---------------------------------------------------------------------------------------------
+// AsyncDriver implementation
+// ---------------------------------------------------------------------------------------------
+
+pub fn AsyncPgConn.AsyncDriver.driver_tag(self: &Self): u32 {
+    discard self;
+    return ASYNC_PG_DRIVER_TAG;
+}
+
+pub fn AsyncPgConn.AsyncDriver.dialect(self: &Self): Dialect {
+    discard self;
+    return Dialect.postgres;
+}
+
+pub fn AsyncPgConn.AsyncDriver.last_insert_id(self: &Self): u64? {
+    discard self;
+    return null;
+}
+
+fn AsyncPgConn.alloc_handle(
+    self: &mut Self,
+    sql: StringView,
+    wire_sql: String,
+    expected_params: usize,
+    simple: bool,
+    cacheable: bool
+): u32 {
+    var slot: usize = self.handles.len();
+    var i: usize = 0;
+    while (i < self.handles.len()) {
+        if (!self.handles[i].alive) {
+            slot = i;
+            break;
+        }
+        i += 1;
+    }
+    let handle = PgPreparedHandle {
+        alive: true,
+        raw_sql: String.from(sql),
+        wire_sql: move wire_sql,
+        expected_params: expected_params,
+        simple_query: simple,
+        cacheable: cacheable,
+        unnamed_stmt: null,
+    };
+    if (slot == self.handles.len()) {
+        self.handles.push(move handle);
+    } else {
+        self.handles[slot] = move handle;
+    }
+    return (slot + 1) as u32;
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError {
+    if (self.broken) {
+        var e = io_err("PostgreSQL connection is broken", 0);
+        e.cause = .connection_lost;
+        return err(move e);
+    }
+    if (self.cursor_open) {
+        self.mark_broken_internal();
+        return err(
+            SqlError.with_detail(.protocol_error, 0, "previous cursor was not closed")
+        );
+    }
+    let rewritten = match sqltext::rewrite(
+        sql,
+        ParamStyle.postgres,
+        sqltext::MAX_PARAMS_16BIT,
+        false
+    ) {
+        ok(r) => move r,
+        err(e) => {
+            return err(SqlError.with_detail(.invalid_argument, 0, e.description()));
+        },
+    };
+    let ddl_or_multi = is_ddl_or_multi(rewritten.sql.view());
+    let simple = rewritten.params == 0 && ddl_or_multi;
+    let cacheable = !ddl_or_multi && self.stmt_cache.capacity() > 0;
+    let need_net = !simple && cacheable && !self.stmt_cache.contains(rewritten.sql.view());
+
+    if (!need_net) {
+        let hid = self.alloc_handle(
+            sql,
+            move rewritten.sql,
+            rewritten.params,
+            simple,
+            cacheable
+        );
+        self.op_kind = OP_PREPARE;
+        self.io_phase = IO_READY_IMMEDIATE;
+        self.op_ready_handle = hid;
+        return ok();
+    }
+
+    let sname = self.alloc_stmt_name();
+    self.active_wire_sql = String.from(rewritten.sql.view());
+    self.active_stmt_name = String.from(sname.view());
+    self.active_param_oids.clear();
+    self.active_cols.clear();
+    self.op_err = null;
+    try self.encode_prepare_buf(sname.view(), rewritten.sql.view());
+    let hid = self.alloc_handle(
+        sql,
+        move rewritten.sql,
+        rewritten.params,
+        simple,
+        cacheable
+    );
+    self.op_ready_handle = hid;
+    self.op_kind = OP_PREPARE;
+    self.io_phase = IO_WRITE;
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncPgConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>> {
+    if (self.io_phase == IO_READY_IMMEDIATE) {
+        self.op_kind = OP_NONE;
+        return task::Poll<Result<u32, SqlError>>.ready { value: ok(self.op_ready_handle) };
+    }
+    while (true) {
+        if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
+            match self.step_cancel_io(cx) {
+                .pending => {
+                    return task::Poll<Result<u32, SqlError>>.pending;
+                },
+                .ready { value: _ } => {},
+            }
+        }
+        if (self.io_phase == IO_WRITE) {
+            match self.poll_write_buf(cx) {
+                .pending => {
+                    return task::Poll<Result<u32, SqlError>>.pending;
+                },
+                .ready { value: opt_e } => {
+                    if let e = move opt_e {
+                        self.end_call_controls();
+                        return task::Poll<Result<u32, SqlError>>.ready { value: err(move e) };
+                    }
+                    if (self.io_phase == IO_WRITE) {
+                        self.pending_closes.clear();
+                        self.io_phase = IO_READ;
+                    }
+                },
+            }
+            continue;
+        }
+        // IO_READ or IO_CANCEL_DRAIN
+        let (_tag, _len, msg) = match self.poll_next_msg(cx, false) {
+            .pending => {
+                return task::Poll<Result<u32, SqlError>>.pending;
+            },
+            .ready { value } => match move value {
+                ok(t) => move t,
+                err(e) => {
+                    self.end_call_controls();
+                    return task::Poll<Result<u32, SqlError>>.ready { value: err(move e) };
+                },
+            },
+        };
+        match move msg {
+            .close_complete => {},
+            .parse_complete => {},
+            .parameter_description { oids } => {
+                self.active_param_oids = move oids;
+            },
+            .row_description { cols } => {
+                self.active_cols = move cols;
+            },
+            .no_data => {
+                self.active_cols.clear();
+            },
+            .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
+                if (fields.breaks_connection()) {
+                    self.mark_broken_internal();
+                    self.end_call_controls();
+                    if let prev = memory::replace(&mut self.op_err, null) {
+                        return task::Poll<Result<u32, SqlError>>.ready { value: err(move prev) };
+                    }
+                    return task::Poll<Result<u32, SqlError>>.ready { value: err(move err_val) };
+                }
+                if (self.op_err == null) {
+                    self.op_err = move err_val;
+                }
+            },
+            .ready_for_query { status: _ } => {
+                self.end_call_controls();
+                if let e = memory::replace(&mut self.op_err, null) {
+                    if (self.op_ready_handle > 0) {
+                        self.handles[(self.op_ready_handle - 1) as usize].alive = false;
+                    }
+                    return task::Poll<Result<u32, SqlError>>.ready { value: err(move e) };
+                }
+                let st = PgCachedStmt {
+                    name: String.from(self.active_stmt_name.view()),
+                    param_oids: memory::replace(
+                        &mut self.active_param_oids,
+                        ArrayList<u32>.new()
+                    ),
+                    cols: memory::replace(
+                        &mut self.active_cols,
+                        ArrayList<ColumnDesc>.new()
+                    ),
+                };
+                if let evicted = self.stmt_cache.insert(
+                    self.active_wire_sql.view(),
+                    move st
+                ) {
+                    self.pending_closes.push(move evicted.value.name);
+                }
+                return task::Poll<Result<u32, SqlError>>.ready {
+                    value: ok(self.op_ready_handle)
+                };
+            },
+            _ => {
+                self.mark_broken_internal();
+                self.end_call_controls();
+                return task::Poll<Result<u32, SqlError>>.ready {
+                    value: err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "unexpected response to Parse/Describe/Sync"
+                        )
+                    ),
+                };
+            },
+        }
+    }
+}
+
+pub fn AsyncPgConn.AsyncDriver.close_stmt(self: &mut Self, id: u32) {
+    if (id == 0) {
+        return;
+    }
+    let idx = (id - 1) as usize;
+    if (idx < self.handles.len()) {
+        self.handles[idx].alive = false;
+        self.handles[idx].raw_sql = String.new();
+        self.handles[idx].wire_sql = String.new();
+        self.handles[idx].unnamed_stmt = null;
+    }
+}
+
+fn AsyncPgConn.start_exec_or_cursor(
+    self: &mut Self,
+    id: u32,
+    args: &WireArgs,
+    want_rows: bool
+) fails SqlError {
+    if (self.broken) {
+        var e = io_err("PostgreSQL connection is broken", 0);
+        e.cause = .connection_lost;
+        return err(move e);
+    }
+    if (self.cursor_open) {
+        self.mark_broken_internal();
+        return err(
+            SqlError.with_detail(.protocol_error, 0, "previous cursor was not closed")
+        );
+    }
+    if (id == 0) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "invalid statement id"));
+    }
+    let idx = (id - 1) as usize;
+    if (idx >= self.handles.len() || !self.handles[idx].alive) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "invalid statement id"));
+    }
+    if (args.len() != self.handles[idx].expected_params) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "SQL parameter count mismatch")
+        );
+    }
+
+    let simple = self.handles[idx].simple_query;
+    let wire_sql = String.from(self.handles[idx].wire_sql.view());
+    let cacheable = self.handles[idx].cacheable;
+
+    self.active_handle = id;
+    self.active_wire_sql = String.from(wire_sql.view());
+    self.active_want_rows = want_rows;
+    self.active_simple = simple;
+    self.active_was_in_tx = self.in_transaction();
+    self.active_attempt = 0;
+    self.op_err = null;
+    self.op_affected = 0;
+    self.cursor_first_row_len = 0;
+    self.cursor_first_row_ready = false;
+    if (want_rows) {
+        self.cursor_timed_out = false;
+        self.cursor_cancelled = false;
+    }
+
+    if (simple) {
+        self.write_buf.clear();
+        self.write_pos = 0;
+        try proto::write_query(&mut self.write_buf, wire_sql.view());
+        try self.proto_state.begin_simple_query();
+        self.sub_need_prepare = false;
+        self.sub_preparing = false;
+        self.op_kind = if (want_rows) { OP_OPEN_CURSOR } else { OP_EXEC };
+        self.io_phase = IO_WRITE;
+        self.begin_call_controls();
+        return ok();
+    }
+
+    if (cacheable && self.stmt_cache.capacity() > 0) {
+        if let hit = self.stmt_cache.get(wire_sql.view()) {
+            let sname = String.from(hit.name.view());
+            let oids = clone_u32s(&hit.param_oids);
+            let cols = clone_cols(&hit.cols);
+            if (args.len() != oids.len() && oids.len() != 0) {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "SQL parameter count mismatch")
+                );
+            }
+            self.active_stmt_name = move sname;
+            self.active_param_oids = move oids;
+            self.active_cols = move cols;
+            try self.encode_bind_execute_sync_from_args(
+                self.active_stmt_name.view(),
+                self.active_param_oids.as_slice(),
+                &self.active_cols,
+                args,
+                want_rows
+            );
+            try self.proto_state.begin_extended_query_with_desc(
+                !self.active_cols.is_empty()
+            );
+            self.sub_need_prepare = false;
+            self.sub_preparing = false;
+            self.op_kind = if (want_rows) { OP_OPEN_CURSOR } else { OP_EXEC };
+            self.io_phase = IO_WRITE;
+            self.begin_call_controls();
+            return ok();
+        }
+    }
+
+    // Cache miss or unnamed mode (`stmt_cache_capacity == 0`): pre-encode Bind params with OID=0
+    // for potential re-use after Parse+Describe+Sync!
+    let empty_oids: u32[0] = [];
+    let empty_cols = ArrayList<ColumnDesc>.new();
+    try self.encode_bind_execute_sync_from_args(
+        "",
+        &empty_oids,
+        &empty_cols,
+        args,
+        want_rows
+    );
+
+    let sname = if (cacheable && self.stmt_cache.capacity() > 0) {
+        self.alloc_stmt_name()
+    } else {
+        String.from("")
+    };
+    self.active_stmt_name = String.from(sname.view());
+    self.active_param_oids.clear();
+    self.active_cols.clear();
+    try self.encode_prepare_buf(sname.view(), wire_sql.view());
+    self.sub_need_prepare = true;
+    self.sub_preparing = true;
+    self.op_kind = if (want_rows) { OP_OPEN_CURSOR } else { OP_EXEC };
+    self.io_phase = IO_WRITE;
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
+    return self.start_exec_or_cursor(id, args, false);
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
+    return self.start_exec_or_cursor(id, args, true);
+}
+
+fn AsyncPgConn.handle_prepare_step_msg(self: &mut Self, msg: BackendMsg): bool fails SqlError {
+    match move msg {
+        .close_complete => {},
+        .parse_complete => {},
+        .parameter_description { oids } => {
+            self.active_param_oids = move oids;
+        },
+        .row_description { cols } => {
+            self.active_cols = move cols;
+        },
+        .no_data => {
+            self.active_cols.clear();
+        },
+        .error_response { fields } => {
+            let err_val = self.adjust_error_cause(fields.to_sql_error());
+            if (fields.breaks_connection()) {
+                self.mark_broken_internal();
+                if let prev = memory::replace(&mut self.op_err, null) {
+                    return err(move prev);
+                }
+                return err(move err_val);
+            }
+            if (self.op_err == null) {
+                self.op_err = move err_val;
+            }
+        },
+        .ready_for_query { status: _ } => {
+            if let e = memory::replace(&mut self.op_err, null) {
+                return err(move e);
+            }
+            if (self.active_handle == 0) {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "invalid statement id")
+                );
+            }
+            let idx = (self.active_handle - 1) as usize;
+            let cacheable = self.handles[idx].cacheable;
+            if (cacheable && self.stmt_cache.capacity() > 0) {
+                let st = PgCachedStmt {
+                    name: String.from(self.active_stmt_name.view()),
+                    param_oids: clone_u32s(&self.active_param_oids),
+                    cols: clone_cols(&self.active_cols),
+                };
+                if let evicted = self.stmt_cache.insert(
+                    self.active_wire_sql.view(),
+                    move st
+                ) {
+                    self.pending_closes.push(move evicted.value.name);
+                }
+            }
+            if (self.saved_param_count != self.active_param_oids.len() && self.active_param_oids.len() != 0) {
+                return err(
+                    SqlError.with_detail(.invalid_argument, 0, "SQL parameter count mismatch")
+                );
+            }
+            try self.encode_bind_execute_sync_from_saved(
+                self.active_stmt_name.view(),
+                &self.active_cols,
+                self.active_want_rows
+            );
+            try self.proto_state.begin_extended_query_with_desc(
+                !self.active_cols.is_empty()
+            );
+            self.sub_preparing = false;
+            self.io_phase = IO_WRITE;
+            return ok(true);
+        },
+        _ => {
+            self.mark_broken_internal();
+            return err(
+                SqlError.with_detail(
+                    .protocol_error,
+                    0,
+                    "unexpected response to Parse/Describe/Sync"
+                )
+            );
+        },
+    }
+    return ok(false);
+}
+
+pub fn AsyncPgConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>> {
+    while (true) {
+        if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
+            match self.step_cancel_io(cx) {
+                .pending => {
+                    return task::Poll<Result<u64, SqlError>>.pending;
+                },
+                .ready { value: _ } => {},
+            }
+        }
+        if (self.io_phase == IO_WRITE) {
+            match self.poll_write_buf(cx) {
+                .pending => {
+                    return task::Poll<Result<u64, SqlError>>.pending;
+                },
+                .ready { value: opt_e } => {
+                    if let e = move opt_e {
+                        self.end_call_controls();
+                        return task::Poll<Result<u64, SqlError>>.ready { value: err(move e) };
+                    }
+                    if (self.io_phase == IO_WRITE) {
+                        if (!self.active_simple) {
+                            self.pending_closes.clear();
+                        }
+                        self.io_phase = IO_READ;
+                    }
+                },
+            }
+            continue;
+        }
+        let (_tag, _len, msg) = match self.poll_next_msg(cx, false) {
+            .pending => {
+                return task::Poll<Result<u64, SqlError>>.pending;
+            },
+            .ready { value } => match move value {
+                ok(t) => move t,
+                err(e) => {
+                    self.end_call_controls();
+                    return task::Poll<Result<u64, SqlError>>.ready { value: err(move e) };
+                },
+            },
+        };
+        if (self.sub_preparing) {
+            match self.handle_prepare_step_msg(move msg) {
+                ok(_) => {
+                    continue;
+                },
+                err(e) => {
+                    self.end_call_controls();
+                    return task::Poll<Result<u64, SqlError>>.ready { value: err(move e) };
+                },
+            }
+        }
+        match move msg {
+            .command_complete { tag: _, affected_rows } => {
+                self.op_affected = affected_rows;
+            },
+            .empty_query_response => {},
+            .parse_complete => {},
+            .bind_complete => {},
+            .close_complete => {},
+            .no_data => {},
+            .parameter_description { oids: _ } => {},
+            .row_description { cols: _ } => {},
+            .data_row { col_count: _ } => {},
+            .portal_suspended => {},
+            .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
+                if (fields.breaks_connection()) {
+                    self.mark_broken_internal();
+                    self.end_call_controls();
+                    if let prev = memory::replace(&mut self.op_err, null) {
+                        return task::Poll<Result<u64, SqlError>>.ready { value: err(move prev) };
+                    }
+                    return task::Poll<Result<u64, SqlError>>.ready { value: err(move err_val) };
+                }
+                if (self.op_err == null) {
+                    self.op_err = move err_val;
+                }
+            },
+            .ready_for_query { status: _ } => {
+                if let e = memory::replace(&mut self.op_err, null) {
+                    if (!self.active_simple && self.active_attempt == 0 && !self.active_was_in_tx && !self.broken && should_retry_cached_stmt(
+                        &e
+                    )) {
+                        self.invalidate_cached_stmt(self.active_wire_sql.view());
+                        self.active_attempt += 1;
+                        let sname = self.alloc_stmt_name();
+                        self.active_stmt_name = String.from(sname.view());
+                        self.active_param_oids.clear();
+                        self.active_cols.clear();
+                        match self.encode_prepare_buf(
+                            sname.view(),
+                            self.active_wire_sql.view()
+                        ) {
+                            ok() => {
+                                self.sub_preparing = true;
+                                self.io_phase = IO_WRITE;
+                                continue;
+                            },
+                            err(pe) => {
+                                self.end_call_controls();
+                                return task::Poll<Result<u64, SqlError>>.ready {
+                                    value: err(move pe)
+                                };
+                            },
+                        }
+                    }
+                    if (!self.active_simple && should_retry_cached_stmt(&e)) {
+                        self.invalidate_cached_stmt(self.active_wire_sql.view());
+                    }
+                    self.end_call_controls();
+                    return task::Poll<Result<u64, SqlError>>.ready { value: err(move e) };
+                }
+                let out = self.op_affected;
+                self.end_call_controls();
+                return task::Poll<Result<u64, SqlError>>.ready { value: ok(out) };
+            },
+            _ => {
+                self.mark_broken_internal();
+                self.end_call_controls();
+                return task::Poll<Result<u64, SqlError>>.ready {
+                    value: err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "unexpected PostgreSQL backend message"
+                        )
+                    ),
+                };
+            },
+        }
+    }
+}
+
+pub fn AsyncPgConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
+    while (true) {
+        if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
+            match self.step_cancel_io(cx) {
+                .pending => {
+                    return task::Poll<SqlError?>.pending;
+                },
+                .ready { value: _ } => {},
+            }
+        }
+        if (self.io_phase == IO_WRITE) {
+            match self.poll_write_buf(cx) {
+                .pending => {
+                    return task::Poll<SqlError?>.pending;
+                },
+                .ready { value: opt_e } => {
+                    if let e = move opt_e {
+                        self.end_call_controls();
+                        return task::Poll<SqlError?>.ready { value: move e };
+                    }
+                    if (self.io_phase == IO_WRITE) {
+                        if (!self.active_simple) {
+                            self.pending_closes.clear();
+                        }
+                        self.io_phase = IO_READ;
+                    }
+                },
+            }
+            continue;
+        }
+        let (_tag, total_len, msg) = match self.poll_next_msg(cx, true) {
+            .pending => {
+                return task::Poll<SqlError?>.pending;
+            },
+            .ready { value } => match move value {
+                ok(t) => move t,
+                err(e) => {
+                    self.end_call_controls();
+                    return task::Poll<SqlError?>.ready { value: move e };
+                },
+            },
+        };
+        if (self.sub_preparing) {
+            match self.handle_prepare_step_msg(move msg) {
+                ok(_) => {
+                    continue;
+                },
+                err(e) => {
+                    self.end_call_controls();
+                    return task::Poll<SqlError?>.ready { value: move e };
+                },
+            }
+        }
+        var has_row = false;
+        var row_len: usize = 0;
+        var ready_seen = false;
+        match move msg {
+            .close_complete => {
+                continue;
+            },
+            .bind_complete => {
+                continue;
+            },
+            .row_description { cols } => {
+                self.active_cols = move cols;
+                continue;
+            },
+            .no_data => {
+                self.active_cols.clear();
+                continue;
+            },
+            .command_complete { tag: _, affected_rows: _ } => {
+                continue;
+            },
+            .empty_query_response => {
+                continue;
+            },
+            .portal_suspended => {
+                continue;
+            },
+            .data_row { col_count: _ } => {
+                has_row = true;
+                row_len = total_len;
+            },
+            .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
+                if (fields.breaks_connection()) {
+                    self.mark_broken_internal();
+                    self.end_call_controls();
+                    if let prev = memory::replace(&mut self.op_err, null) {
+                        return task::Poll<SqlError?>.ready { value: move prev };
+                    }
+                    return task::Poll<SqlError?>.ready { value: move err_val };
+                }
+                if (self.op_err == null) {
+                    self.op_err = move err_val;
+                }
+                continue;
+            },
+            .ready_for_query { status: _ } => {
+                ready_seen = true;
+            },
+            _ => {
+                self.mark_broken_internal();
+                self.end_call_controls();
+                return task::Poll<SqlError?>.ready {
+                    value: SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "unexpected message opening PostgreSQL cursor"
+                    ),
+                };
+            },
+        }
+
+        if (ready_seen) {
+            if let e = memory::replace(&mut self.op_err, null) {
+                if (!self.active_simple && self.active_attempt == 0 && !self.active_was_in_tx && !self.broken && should_retry_cached_stmt(
+                    &e
+                )) {
+                    self.invalidate_cached_stmt(self.active_wire_sql.view());
+                    self.active_attempt += 1;
+                    let sname = self.alloc_stmt_name();
+                    self.active_stmt_name = String.from(sname.view());
+                    self.active_param_oids.clear();
+                    self.active_cols.clear();
+                    match self.encode_prepare_buf(
+                        sname.view(),
+                        self.active_wire_sql.view()
+                    ) {
+                        ok() => {
+                            self.sub_preparing = true;
+                            self.io_phase = IO_WRITE;
+                            continue;
+                        },
+                        err(pe) => {
+                            self.end_call_controls();
+                            return task::Poll<SqlError?>.ready { value: move pe };
+                        },
+                    }
+                }
+                if (!self.active_simple && should_retry_cached_stmt(&e)) {
+                    self.invalidate_cached_stmt(self.active_wire_sql.view());
+                }
+                self.end_call_controls();
+                return task::Poll<SqlError?>.ready { value: move e };
+            }
+        }
+
+        let open_cancelled = self.call_cancelled || self.ctl.get().cancel_was_sent();
+        let open_timed_out = self.call_timed_out;
+        self.end_call_controls();
+        self.cursor_cancelled = open_cancelled;
+        self.cursor_timed_out = open_timed_out;
+
+        if (!self.active_simple) {
+            var ci: usize = 0;
+            while (ci < self.active_cols.len()) {
+                if (codec::supports_binary_result(self.active_cols[ci].type_oid)) {
+                    self.active_cols[ci].format = 1;
+                }
+                ci += 1;
+            }
+        }
+        var names = ArrayList<String>.with_capacity(self.active_cols.len());
+        var ni: usize = 0;
+        while (ni < self.active_cols.len()) {
+            names.push(String.from(self.active_cols[ni].name.view()));
+            ni += 1;
+        }
+        self.cur_header = RowHeader.new(move names);
+        self.row_reader.col_descs = memory::replace(
+            &mut self.active_cols,
+            ArrayList<ColumnDesc>.new()
+        );
+
+        if (has_row) {
+            match self.row_reader.bind_row(row_len) {
+                ok() => {},
+                err(e) => {
+                    self.mark_broken_internal();
+                    self.row_reader.release_current_row();
+                    self.cursor_open = false;
+                    self.cursor_has_rows = false;
+                    self.cursor_ready_seen = false;
+                    return task::Poll<SqlError?>.ready { value: move e };
+                },
+            }
+            self.cursor_open = true;
+            self.cursor_has_rows = true;
+            self.cursor_ready_seen = false;
+            return task::Poll<SqlError?>.ready { value: null };
+        }
+        self.cursor_open = true;
+        self.cursor_has_rows = false;
+        self.cursor_ready_seen = ready_seen;
+        self.cursor_cancelled = false;
+        self.cursor_timed_out = false;
+        return task::Poll<SqlError?>.ready { value: null };
+    }
+}
+
+pub fn AsyncPgConn.AsyncDriver.header(self: &Self): &RowHeader from self {
+    return &self.cur_header;
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
+    if (!self.cursor_open) {
+        self.op_kind = OP_FETCH;
+        self.io_phase = IO_READY_IMMEDIATE;
+        self.cursor_first_row_ready = false;
+        return ok();
+    }
+    if (self.cursor_has_rows) {
+        self.cursor_has_rows = false;
+        self.op_kind = OP_FETCH;
+        self.io_phase = IO_READY_IMMEDIATE;
+        self.cursor_first_row_ready = true;
+        return ok();
+    }
+    if (self.cursor_ready_seen) {
+        self.row_reader.release_current_row();
+        self.cursor_open = false;
+        self.cursor_cancelled = false;
+        self.cursor_timed_out = false;
+        self.op_kind = OP_FETCH;
+        self.io_phase = IO_READY_IMMEDIATE;
+        self.cursor_first_row_ready = false;
+        return ok();
+    }
+    self.row_reader.release_current_row();
+    self.op_err = null;
+    self.op_kind = OP_FETCH;
+    self.io_phase = IO_READ;
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>> {
+    if (self.io_phase == IO_READY_IMMEDIATE) {
+        self.op_kind = OP_NONE;
+        return task::Poll<Result<bool, SqlError>>.ready {
+            value: ok(self.cursor_first_row_ready)
+        };
+    }
+    while (true) {
+        if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
+            match self.step_cancel_io(cx) {
+                .pending => {
+                    return task::Poll<Result<bool, SqlError>>.pending;
+                },
+                .ready { value: _ } => {},
+            }
+        }
+        let (_tag, total_len, msg) = match self.poll_next_msg(cx, true) {
+            .pending => {
+                return task::Poll<Result<bool, SqlError>>.pending;
+            },
+            .ready { value } => match move value {
+                ok(t) => move t,
+                err(e) => {
+                    self.end_call_controls();
+                    self.cursor_open = false;
+                    return task::Poll<Result<bool, SqlError>>.ready { value: err(move e) };
+                },
+            },
+        };
+        match move msg {
+            .row_description { cols: rcols } => {
+                var names = ArrayList<String>.with_capacity(rcols.len());
+                var ni: usize = 0;
+                while (ni < rcols.len()) {
+                    names.push(String.from(rcols[ni].name.view()));
+                    ni += 1;
+                }
+                self.cur_header = RowHeader.new(move names);
+                self.row_reader.col_descs = move rcols;
+            },
+            .no_data => {
+                self.row_reader.col_descs.clear();
+                self.cur_header = RowHeader.new(ArrayList<String>.new());
+            },
+            .data_row { col_count: _ } => {
+                self.end_call_controls();
+                match self.row_reader.bind_row(total_len) {
+                    ok() => {
+                        return task::Poll<Result<bool, SqlError>>.ready { value: ok(true) };
+                    },
+                    err(e) => {
+                        self.mark_broken_internal();
+                        self.cursor_open = false;
+                        return task::Poll<Result<bool, SqlError>>.ready { value: err(move e) };
+                    },
+                }
+            },
+            .command_complete { tag: _, affected_rows: _ } => {},
+            .empty_query_response => {},
+            .portal_suspended => {},
+            .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
+                if (fields.breaks_connection()) {
+                    self.mark_broken_internal();
+                    self.end_call_controls();
+                    self.cursor_open = false;
+                    if let prev = memory::replace(&mut self.op_err, null) {
+                        return task::Poll<Result<bool, SqlError>>.ready { value: err(move prev) };
+                    }
+                    return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_val) };
+                }
+                if (self.op_err == null) {
+                    self.op_err = move err_val;
+                }
+            },
+            .ready_for_query { status: _ } => {
+                self.end_call_controls();
+                self.cursor_ready_seen = true;
+                self.cursor_open = false;
+                self.cursor_cancelled = false;
+                self.cursor_timed_out = false;
+                if let e = memory::replace(&mut self.op_err, null) {
+                    return task::Poll<Result<bool, SqlError>>.ready { value: err(move e) };
+                }
+                return task::Poll<Result<bool, SqlError>>.ready { value: ok(false) };
+            },
+            _ => {
+                self.mark_broken_internal();
+                self.end_call_controls();
+                self.cursor_open = false;
+                return task::Poll<Result<bool, SqlError>>.ready {
+                    value: err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "unexpected message fetching PostgreSQL row"
+                        )
+                    ),
+                };
+            },
+        }
+    }
+}
+
+pub fn AsyncPgConn.AsyncDriver.row(self: &Self): &ColReader from self {
+    return &self.row_reader;
+}
+
+pub fn AsyncPgConn.AsyncDriver.has_open_cursor(self: &Self): bool {
+    return self.cursor_open;
+}
+
+pub fn AsyncPgConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool {
+    if (!self.cursor_open) {
+        return true;
+    }
+    self.row_reader.release_current_row();
+    self.cursor_has_rows = false;
+    if (self.cursor_ready_seen || self.broken) {
+        self.cursor_open = false;
+        self.cursor_ready_seen = false;
+        self.cursor_cancelled = false;
+        self.cursor_timed_out = false;
+        return true;
+    }
+    let nw = task::Waker.noop();
+    var ncx = task::Context.from_waker(&nw);
+    self.start_close_cursor();
+    match self.poll_close_cursor(&mut ncx) {
+        .ready { value: _ } => {
+            return true;
+        },
+        .pending => {
+            self.transport.clear_watches();
+            self.end_call_controls();
+            return false;
+        },
+    }
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_close_cursor(self: &mut Self) {
+    if (!self.cursor_open) {
+        self.op_kind = OP_CLOSE_CURSOR;
+        self.io_phase = IO_READY_IMMEDIATE;
+        return;
+    }
+    self.row_reader.release_current_row();
+    self.cursor_has_rows = false;
+    if (self.cursor_ready_seen || self.broken) {
+        self.cursor_open = false;
+        self.cursor_ready_seen = false;
+        self.cursor_cancelled = false;
+        self.cursor_timed_out = false;
+        self.op_kind = OP_CLOSE_CURSOR;
+        self.io_phase = IO_READY_IMMEDIATE;
+        return;
+    }
+    self.op_kind = OP_CLOSE_CURSOR;
+    self.io_phase = IO_READ;
+    self.begin_call_controls();
+}
+
+pub fn AsyncPgConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool> {
+    if (self.io_phase == IO_READY_IMMEDIATE) {
+        self.op_kind = OP_NONE;
+        return task::Poll<bool>.ready { value: true };
+    }
+    while (true) {
+        if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
+            match self.step_cancel_io(cx) {
+                .pending => {
+                    return task::Poll<bool>.pending;
+                },
+                .ready { value: _ } => {},
+            }
+        }
+        let (_tag, _len, msg) = match self.poll_next_msg(cx, false) {
+            .pending => {
+                return task::Poll<bool>.pending;
+            },
+            .ready { value } => match move value {
+                ok(t) => move t,
+                err(_) => {
+                    self.mark_broken_internal();
+                    self.end_call_controls();
+                    self.cursor_open = false;
+                    self.cursor_ready_seen = false;
+                    self.cursor_cancelled = false;
+                    self.cursor_timed_out = false;
+                    return task::Poll<bool>.ready { value: true };
+                },
+            },
+        };
+        match move msg {
+            .ready_for_query { status: _ } => {
+                self.end_call_controls();
+                self.cursor_open = false;
+                self.cursor_ready_seen = false;
+                self.cursor_cancelled = false;
+                self.cursor_timed_out = false;
+                return task::Poll<bool>.ready { value: true };
+            },
+            .error_response { fields } => {
+                if (fields.breaks_connection()) {
+                    self.mark_broken_internal();
+                    self.end_call_controls();
+                    self.cursor_open = false;
+                    return task::Poll<bool>.ready { value: true };
+                }
+            },
+            .command_complete { tag: _, affected_rows: _ } => {},
+            .empty_query_response => {},
+            .parse_complete => {},
+            .bind_complete => {},
+            .close_complete => {},
+            .no_data => {},
+            .parameter_description { oids: _ } => {},
+            .row_description { cols: _ } => {},
+            .data_row { col_count: _ } => {},
+            .portal_suspended => {},
+            _ => {
+                self.mark_broken_internal();
+                self.end_call_controls();
+                self.cursor_open = false;
+                return task::Poll<bool>.ready { value: true };
+            },
+        }
+    }
+}
+
+fn AsyncPgConn.start_simple_unit(self: &mut Self, sql: StringView) fails SqlError {
+    if (self.broken) {
+        var e = io_err("PostgreSQL connection is broken", 0);
+        e.cause = .connection_lost;
+        return err(move e);
+    }
+    if (self.cursor_open) {
+        self.mark_broken_internal();
+        return err(
+            SqlError.with_detail(.protocol_error, 0, "previous cursor was not closed")
+        );
+    }
+    self.write_buf.clear();
+    self.write_pos = 0;
+    try proto::write_query(&mut self.write_buf, sql);
+    try self.proto_state.begin_simple_query();
+    self.op_err = null;
+    self.op_kind = OP_UNIT;
+    self.io_phase = IO_WRITE;
+    self.begin_call_controls();
+    return ok();
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError {
+    if (self.in_transaction()) {
+        return err(
+            SqlError.server(.postgres, "25001", 0, "PostgreSQL transaction already active")
+        );
+    }
+    var sql = String.from("BEGIN");
+    if let iso = opts.isolation {
+        sql.push_str(" ISOLATION LEVEL ");
+        match iso {
+            .snapshot => {
+                sql.push_str("REPEATABLE READ");
+            },
+            _ => {
+                sql.push_str(iso.sql_name());
+            },
+        }
+    }
+    if (opts.read_only) {
+        sql.push_str(" READ ONLY");
+    }
+    return self.start_simple_unit(sql.view());
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
+    return self.start_simple_unit("COMMIT");
+}
+
+pub fn AsyncPgConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError {
+    return self.start_simple_unit("ROLLBACK");
+}
+
+pub fn AsyncPgConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
+    while (true) {
+        if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
+            match self.step_cancel_io(cx) {
+                .pending => {
+                    return task::Poll<SqlError?>.pending;
+                },
+                .ready { value: _ } => {},
+            }
+        }
+        if (self.io_phase == IO_WRITE) {
+            match self.poll_write_buf(cx) {
+                .pending => {
+                    return task::Poll<SqlError?>.pending;
+                },
+                .ready { value: opt_e } => {
+                    if let e = move opt_e {
+                        self.end_call_controls();
+                        return task::Poll<SqlError?>.ready { value: move e };
+                    }
+                    if (self.io_phase == IO_WRITE) {
+                        self.io_phase = IO_READ;
+                    }
+                },
+            }
+            continue;
+        }
+        let (_tag, _len, msg) = match self.poll_next_msg(cx, false) {
+            .pending => {
+                return task::Poll<SqlError?>.pending;
+            },
+            .ready { value } => match move value {
+                ok(t) => move t,
+                err(e) => {
+                    self.end_call_controls();
+                    return task::Poll<SqlError?>.ready { value: move e };
+                },
+            },
+        };
+        match move msg {
+            .command_complete { tag: _, affected_rows: _ } => {},
+            .empty_query_response => {},
+            .error_response { fields } => {
+                let err_val = self.adjust_error_cause(fields.to_sql_error());
+                if (fields.breaks_connection()) {
+                    self.mark_broken_internal();
+                    self.end_call_controls();
+                    if let prev = memory::replace(&mut self.op_err, null) {
+                        return task::Poll<SqlError?>.ready { value: move prev };
+                    }
+                    return task::Poll<SqlError?>.ready { value: move err_val };
+                }
+                if (self.op_err == null) {
+                    self.op_err = move err_val;
+                }
+            },
+            .ready_for_query { status: _ } => {
+                self.end_call_controls();
+                if let e = memory::replace(&mut self.op_err, null) {
+                    return task::Poll<SqlError?>.ready { value: move e };
+                }
+                return task::Poll<SqlError?>.ready { value: null };
+            },
+            _ => {
+                self.mark_broken_internal();
+                self.end_call_controls();
+                return task::Poll<SqlError?>.ready {
+                    value: SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "unexpected PostgreSQL backend message"
+                    ),
+                };
+            },
+        }
+    }
+}
+
+pub fn AsyncPgConn.AsyncDriver.in_transaction(self: &Self): bool {
+    return match self.proto_state.tx_status {
+        .idle => false,
+        _ => true,
+    };
+}
+
+pub fn AsyncPgConn.AsyncDriver.is_broken(self: &Self): bool {
+    return self.broken;
+}
+
+pub fn AsyncPgConn.AsyncDriver.mark_broken(self: &mut Self) {
+    self.mark_broken_internal();
+}
+
+pub fn AsyncPgConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
+    var ns: u64 = 0;
+    if let t = timeout {
+        ns = control::duration_ns(t);
+    }
+    self.ctl.get().set_timeout_ns(ns);
+    return ok();
+}
+
+pub fn AsyncPgConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel {
+    return SqlCancel.of(&self.ctl);
+}
+
+pub fn AsyncPgConn.AsyncDriver.reset_controls(self: &mut Self) {
+    self.ctl = QueryControl.new();
+}
+
+pub fn AsyncPgConn.AsyncDriver.abort_inflight(self: &mut Self) {
+    self.transport.clear_watches();
+    if (self.op_kind != OP_NONE && self.io_phase != IO_READY_IMMEDIATE) {
+        self.mark_broken_internal();
+    }
+    self.end_call_controls();
+}

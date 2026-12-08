@@ -59183,6 +59183,99 @@ fn main(): i32 {
             self.assertTrue(notices.exists(), f"Async TLS binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
             self.assertIn("aws-lc", notices.read_text(encoding="utf-8").lower())
 
+    def test_std_sql_async_pg_mysql(self):
+        # Milestones A3 + M2.3: Async PostgreSQL + Async MySQL drivers, TLS/auth, prepared/LRU/cursors,
+        # AsyncTx, timeout/SqlCancel, Pool.acquire_async waiters/timeout/cancellation/mixed handoff,
+        # 1000 concurrent async queries on 1 thread, and 75 simultaneous DB sockets (>63 WFMO cap).
+        pg_port = sql_backends.PORTS["postgres"]
+        mysql_port = sql_backends.PORTS["mysql"]
+        if not sql_backends.port_open(pg_port) or not sql_backends.port_open(mysql_port):
+            self.skipTest(f"PostgreSQL ({pg_port}) or MySQL ({mysql_port}) server not listening on 127.0.0.1")
+        EXE = ".exe" if os.name == "nt" else ""
+        source = ROOT / "tests" / "fixtures" / "sql_async" / "sql_async_pg_mysql.cx"
+        ca_path = ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"
+        if not ca_path.exists():
+            # Worktrees omit gitignored certs; check main repository checkout if nested under .claude/worktrees/<name>.
+            alt_ca = ROOT.parent.parent.parent / "tests" / "sql_servers" / "certs" / "ca.crt"
+            if alt_ca.exists():
+                ca_path = alt_ca
+        env = dict(
+            os.environ,
+            CRUX_PG_PORT=str(pg_port),
+            CRUX_MYSQL_PORT=str(mysql_port),
+            CRUX_PG_CA=str(ca_path),
+            CRUX_MYSQL_CA=str(ca_path),
+        )
+        for fe, flag in (
+            ("cxx", "--debug=full"),
+            ("cxx", "--release"),
+            ("clynx", "--debug=full"),
+            ("clynx", "--release"),
+        ):
+            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+            exe = RUN / f"sql_async_pg_mysql_{tag}{EXE}"
+            r = self.invoke("build", source, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=180)
+            self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr[-2000:]))
+            self.assertIn("SQL_ASYNC_PG_MYSQL_PASS", run.stdout, tag)
+
+    def test_std_sql_async_link_size(self):
+        # A6 pay-for-what-you-use: sync-only Connection and Pool binaries using std::sql without
+        # calling acquire_async / AsyncConnection must NOT link async_sql, AsyncPgConn, AsyncMySqlConn,
+        # or OsReactor.
+        EXE = ".exe" if os.name == "nt" else ""
+        cases = (
+            (
+                "sync_pool_sqlite",
+                "module t::a6_sync_pool_sq;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    var pool = match sql::Pool.sqlite_memory(sql::PoolConfig.default()) {\n"
+                "        ok(p) => move p,\n"
+                "        err(_) => { return 1; },\n"
+                "    };\n"
+                "    match pool.acquire() {\n"
+                "        ok(lease) => {\n"
+                "            var l = move lease;\n"
+                "            discard l.scalar_args<i64>(\"SELECT 1\");\n"
+                "        },\n"
+                "        err(_) => { return 2; },\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+            (
+                "sync_pool_pg",
+                "module t::a6_sync_pool_pg;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    discard sql::Pool.connect(\"postgres://127.0.0.1:1/db?sslmode=disable\", sql::PoolConfig.default());\n"
+                "    return 0;\n"
+                "}\n",
+            ),
+        )
+        forbidden = (
+            "AsyncConnection",
+            "AsyncPooledConn",
+            "async_sql",
+            "AsyncPgConn",
+            "AsyncMySqlConn",
+            "OsReactor",
+        )
+        for label, code in cases:
+            with self.subTest(case=label):
+                src = self.fixture(code)
+                out_exe = src.with_name(f"a6_async_{label}{EXE}")
+                link_map = src.with_name(f"a6_async_{label}.map")
+                env = {"CRUX_INTERNAL_LINK_MAP": str(link_map)}
+                r = self.invoke("build", src, "--release", "-o", out_exe, "--format", "json", env=env, timeout=180)
+                self.assertEqual(r.returncode, 0, (label, self.envelope(r)))
+                self.assertTrue(link_map.exists(), (label, link_map))
+                text = link_map.read_text(encoding="utf-8", errors="ignore")
+                for sym in forbidden:
+                    self.assertNotIn(sym, text, (label, sym, f"size={out_exe.stat().st_size}"))
+
     def test_std_validate(self):
         code = (
             "module test_std_validate;\n"
