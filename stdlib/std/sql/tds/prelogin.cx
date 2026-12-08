@@ -149,8 +149,8 @@ pub fn write_prelogin(
         try out.put_bytes(inst_raw);
     }
     try out.put_u8(0);
-    // ThreadID (u32 LE)
-    try out.put_u32_le(thread_id);
+    // ThreadID (u32 BE per [MS-TDS] 2.2.6.4)
+    try out.put_u32_be(thread_id);
     // MARS = 0 (disabled)
     return out.put_u8(0);
 }
@@ -270,7 +270,7 @@ pub fn parse_prelogin(payload: Slice<u8>): PreloginData fails PreloginError {
             }
         } else if (sp.token == OPT_THREADID) {
             if (sp.len == 4) {
-                let tid = (slice[0] as u32) | ((slice[1] as u32) << 8) | ((slice[2] as u32) << 16) | ((slice[3] as u32) << 24);
+                let tid = (((slice[0] as u32) << 24) | ((slice[1] as u32) << 16) | ((slice[2] as u32) << 8) | (slice[3] as u32));
                 out.thread_id = tid;
             } else if (sp.len != 0) {
                 return err(PreloginError.malformed);

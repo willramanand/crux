@@ -265,6 +265,11 @@ pub fn build_tm_rollback(tx_desc: u8[8]): ArrayList<u8> {
 
 /// Encodes `TM_SAVE_XACT` (`0x0E`) message payload.
 pub fn build_tm_save(name: StringView, tx_desc: u8[8]): ArrayList<u8> fails SqlError {
+    if (name.byte_len() == 0) {
+        return err(
+            SqlError.with_detail(.invalid_argument, 0, "TDS savepoint name must not be empty")
+        );
+    }
     var out = ArrayList<u8>.with_capacity(32 + name.byte_len() * 2);
     append_all_headers(&mut out, tx_desc);
     append_u16_le(&mut out, TM_SAVE_XACT);
@@ -292,10 +297,7 @@ pub fn infer_param_type(p: &TdsParam, fallback: &TdsParamType?): TdsParamType fa
         .bool_val { v: _ } => {
             return ok(TdsParamType.bit_t);
         },
-        .i64_val { v } => {
-            if (*v >= -2147483648 && *v <= 2147483647) {
-                return ok(TdsParamType.int_t);
-            }
+        .i64_val { v: _ } => {
             return ok(TdsParamType.bigint_t);
         },
         .f64_val { v: _ } => {

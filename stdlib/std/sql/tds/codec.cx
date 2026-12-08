@@ -1522,6 +1522,66 @@ pub fn decode_varchar_to_scratch(
     return ok((true, start, scratch.len()));
 }
 
+/// Encodes UTF-8 `s` into single-byte Windows code page or UTF-8 bytes according to `coll`.
+pub fn encode_varchar_for_collation(
+    s: StringView,
+    coll: &TdsCollation,
+    out: &mut ArrayList<u8>
+): void fails SqlError {
+    let cp = code_page_for_collation(coll);
+    if (cp == 932 || cp == 936 || cp == 949 || cp == 950) {
+        return err(dbcs_hint_err(cp));
+    }
+    let b = s.bytes();
+    if (cp == 0) {
+        if (!utf8::validate(b)) {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "invalid UTF-8 in TDS VARCHAR text")
+            );
+        }
+        out.extend_from_slice(b);
+        return ok();
+    }
+    discard out.try_reserve(b.len());
+    var i: usize = 0;
+    while (i < b.len()) {
+        if let dec = utf8::decode_next(b, i) {
+            i += dec.length;
+            let scalar = dec.scalar as u32;
+            if (scalar < 0x80) {
+                out.push(scalar as u8);
+            } else {
+                var found: u8? = null;
+                if (scalar <= 0xFFFF) {
+                    let target = scalar as u16;
+                    var idx: usize = 0;
+                    while (idx < 128) {
+                        if (cp_lookup(cp, idx) == target) {
+                            found = (0x80 + idx) as u8;
+                            break;
+                        }
+                        idx += 1;
+                    }
+                }
+                if let byte_val = found {
+                    out.push(byte_val);
+                } else {
+                    return err(
+                        mismatch_err(
+                            "character cannot be encoded into non-UTF8 VARCHAR column; use NVARCHAR or UTF-8 collation"
+                        )
+                    );
+                }
+            }
+        } else {
+            return err(
+                SqlError.with_detail(.invalid_argument, 0, "invalid UTF-8 in TDS VARCHAR text")
+            );
+        }
+    }
+    return ok();
+}
+
 /// Decodes UTF-16LE bytes into UTF-8 appended to `scratch`.
 pub fn decode_utf16le_to_scratch(raw: Slice<u8>, scratch: &mut ArrayList<u8>): (usize, usize) fails SqlError {
     if ((raw.len() & 1) != 0) {
@@ -2251,10 +2311,31 @@ pub fn decode_row_cells(
             i += 1;
             continue;
         }
+        var scalar_tmp: u8[32] = [0; 32];
+        var scalar_from_tmp = false;
         if (sp.from_scratch) {
-            return err(proto_err("unexpected PLP buffer source for scalar TDS column"));
+            let n = sp.end - sp.start;
+            if (n <= 32) {
+                let src = scratch.as_slice();
+                var k: usize = 0;
+                while (k < n) {
+                    scalar_tmp[k] = src[sp.start + k];
+                    k += 1;
+                }
+                scalar_from_tmp = true;
+            } else if (ty == token::TY_SSVARIANT || ty == token::TY_UDT) {
+                return err(
+                    mismatch_err("SQL_VARIANT / UDT / TVP columns require explicit CAST in SQL")
+                );
+            } else {
+                return err(mismatch_err("unsupported TDS column type"));
+            }
         }
-        let bytes = raw[sp.start..sp.end];
+        let bytes = if (scalar_from_tmp) {
+            scalar_tmp[0..sp.end - sp.start]
+        } else {
+            raw[sp.start..sp.end]
+        };
 
         if (ty == token::TY_INT1 || ty == token::TY_INT2 || ty == token::TY_INT4 || ty == token::TY_INT8 || ty == token::TY_INTN) {
             var cell = default_cell(COL_INTEGER);
@@ -2351,60 +2432,6 @@ pub fn decode_row_cells(
         } else if (ty == token::TY_GUID) {
             var cell = default_cell(COL_UUID);
             cell.uuid_val = try decode_tds_guid(bytes);
-            out_cells.push(cell);
-        } else if (ty == token::TY_BIGVARBINARY || ty == token::TY_BIGBINARY || ty == token::TY_IMAGE) {
-            var cell = default_cell(COL_BLOB);
-            cell.start = sp.start;
-            cell.end = sp.end;
-            cell.from_scratch = sp.from_scratch;
-            out_cells.push(cell);
-        } else if (ty == token::TY_NVARCHAR || ty == token::TY_NCHAR || ty == token::TY_NTEXT || ty == token::TY_XML) {
-            var cell = default_cell(COL_TEXT);
-            if (sp.from_scratch) {
-                // Copy PLP raw UTF-16LE bytes to avoid reading while appending to `scratch`.
-                var tmp = ArrayList<u8>.with_capacity(bytes.len());
-                tmp.extend_from_slice(bytes);
-                let span = try decode_utf16le_to_scratch(tmp.as_slice(), scratch);
-                cell.start = span.0;
-                cell.end = span.1;
-            } else {
-                let span = try decode_utf16le_to_scratch(bytes, scratch);
-                cell.start = span.0;
-                cell.end = span.1;
-            }
-            cell.from_scratch = true;
-            out_cells.push(cell);
-        } else if (ty == token::TY_BIGVARCHAR || ty == token::TY_BIGCHAR || ty == token::TY_TEXT) {
-            var cell = default_cell(COL_TEXT);
-            if (sp.from_scratch) {
-                var tmp = ArrayList<u8>.with_capacity(bytes.len());
-                tmp.extend_from_slice(bytes);
-                let res = try decode_varchar_to_scratch(
-                    tmp.as_slice(),
-                    &ti.collation,
-                    scratch
-                );
-                if (res.0) {
-                    cell.start = res.1;
-                    cell.end = res.2;
-                    cell.from_scratch = true;
-                } else {
-                    cell.start = sp.start;
-                    cell.end = sp.end;
-                    cell.from_scratch = true;
-                }
-            } else {
-                let res = try decode_varchar_to_scratch(bytes, &ti.collation, scratch);
-                if (res.0) {
-                    cell.start = res.1;
-                    cell.end = res.2;
-                    cell.from_scratch = true;
-                } else {
-                    cell.start = sp.start;
-                    cell.end = sp.end;
-                    cell.from_scratch = false;
-                }
-            }
             out_cells.push(cell);
         } else if (ty == token::TY_SSVARIANT || ty == token::TY_UDT) {
             return err(

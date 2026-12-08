@@ -20,6 +20,7 @@ import std::sql::tds::rpc;
 import std::sql::tds::token;
 import std::sql::tds::token::CellSpan;
 import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::RowStreamState;
 import std::sql::tds::token::TdsCollation;
 import std::sql::tds::token::TdsToken;
 import std::sql::tds::token::TokenStep;
@@ -66,13 +67,14 @@ fn feed_packets(data: Slice<u8>, chunk_size: usize) {
     }
 }
 
-fn feed_token_stream(stream: Slice<u8>) {
+fn feed_token_stream(stream: Slice<u8>): (usize, bool) {
     var cols = ArrayList<ColumnMeta>.new();
     var spans = ArrayList<CellSpan>.new();
     var scratch = ArrayList<u8>.new();
     var cells = ArrayList<DecodedCell>.new();
     var off: usize = 0;
     var steps: usize = 0;
+    var tok_count: usize = 0;
     while (off < stream.len() && steps < 256) {
         steps += 1;
         let rem = stream[off..stream.len()];
@@ -85,15 +87,16 @@ fn feed_token_stream(stream: Slice<u8>) {
         ) {
             ok(s) => move s,
             err(_) => {
-                return;
+                return (tok_count, true);
             },
         };
         match move step {
             .need_more => {
-                return;
+                return (tok_count, false);
             },
             .token { tok, consumed } => {
                 assert(consumed > 0 && consumed <= rem.len(), "invalid token consumed count");
+                tok_count += 1;
                 match move tok {
                     .col_metadata { cols: new_cols } => {
                         cols = move new_cols;
@@ -122,12 +125,114 @@ fn feed_token_stream(stream: Slice<u8>) {
             },
         }
     }
+    return (tok_count, false);
+}
+
+fn feed_token_stream_chunked(stream: Slice<u8>, chunk_size: usize): (usize, bool) {
+    var rbuf = RecvBuf.new(stream.len() + 64);
+    var state = RowStreamState.new();
+    var cols = ArrayList<ColumnMeta>.new();
+    var spans = ArrayList<CellSpan>.new();
+    var scratch = ArrayList<u8>.new();
+    var cells = ArrayList<DecodedCell>.new();
+    var off: usize = 0;
+    var tok_count: usize = 0;
+    var steps: usize = 0;
+    while ((off < stream.len() || !rbuf.is_empty()) && steps < 4096) {
+        if (off < stream.len()) {
+            var end = off + chunk_size;
+            if (end > stream.len()) {
+                end = stream.len();
+            }
+            discard rbuf.feed(stream[off..end]);
+            off = end;
+        }
+        while (!rbuf.is_empty() && steps < 4096) {
+            steps += 1;
+            let step = match token::parse_next_token_stream(
+                rbuf.unread(),
+                cols.as_slice(),
+                65536,
+                &mut state,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(s) => move s,
+                err(_) => {
+                    return (tok_count, true);
+                },
+            };
+            match move step {
+                .need_more => {
+                    if (state.consumed_on_pause > 0) {
+                        assert(
+                            state.consumed_on_pause <= rbuf.unread().len(),
+                            "invalid consumed_on_pause"
+                        );
+                        discard rbuf.consume(state.consumed_on_pause);
+                        state.consumed_on_pause = 0;
+                    }
+                    break;
+                },
+                .token { tok, consumed } => {
+                    state.consumed_on_pause = 0;
+                    assert(
+                        consumed > 0 && consumed <= rbuf.unread().len(),
+                        "invalid chunked consumed count"
+                    );
+                    tok_count += 1;
+                    match move tok {
+                        .col_metadata { cols: new_cols } => {
+                            cols = move new_cols;
+                        },
+                        .row => {
+                            match codec::decode_row_cells(
+                                rbuf.unread(),
+                                cols.as_slice(),
+                                spans.as_slice(),
+                                &mut scratch,
+                                &mut cells
+                            ) {
+                                ok() => {
+                                    var ci: usize = 0;
+                                    while (ci < cells.len()) {
+                                        discard cells[ci].to_sql_value(
+                                            rbuf.unread(),
+                                            scratch.as_slice()
+                                        );
+                                        ci += 1;
+                                    }
+                                },
+                                err(_) => {},
+                            }
+                        },
+                        _ => {},
+                    }
+                    discard rbuf.consume(consumed);
+                },
+            }
+        }
+        if (off >= stream.len() && rbuf.is_empty()) {
+            break;
+        }
+        if (off >= stream.len()) {
+            break;
+        }
+    }
+    return (tok_count, false);
 }
 
 pub fn parse(data: Slice<u8>) {
     feed_packets(data, 65536);
     feed_packets(data, 7);
-    feed_token_stream(data);
+    let whole = feed_token_stream(data);
+    if (whole.0 < 250 && data.len() <= 4096) {
+        let chunked = feed_token_stream_chunked(data, 7);
+        assert(
+            whole.0 == chunked.0 && whole.1 == chunked.1,
+            "chunked vs whole RowStreamState parity mismatch"
+        );
+    }
     discard packet::parse_header(data);
     discard prelogin::parse_prelogin(data);
     discard token::decode_utf16le(data);

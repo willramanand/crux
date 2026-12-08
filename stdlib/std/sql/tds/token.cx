@@ -307,6 +307,53 @@ pub enum TokenStep {
     token { pub tok: TdsToken, pub consumed: usize },
 }
 
+/// Incremental resume state for streaming multi-packet `ROW` / `NBCROW` / `PLP` cells in O(N) time.
+pub struct RowStreamState {
+    pub active: bool;
+    pub is_nbc: bool;
+    pub col_idx: usize;
+    pub null_bmp: ArrayList<u8>;
+    pub in_plp: bool;
+    pub plp_have_total: bool;
+    pub plp_declared_total: u64;
+    pub plp_total_read: usize;
+    pub plp_chunk_rem: usize;
+    pub plp_cell_start: usize;
+    pub consumed_on_pause: usize;
+}
+
+/// Creates a clean `RowStreamState`.
+pub fn RowStreamState.new(): RowStreamState {
+    return RowStreamState {
+        active: false,
+        is_nbc: false,
+        col_idx: 0,
+        null_bmp: ArrayList<u8>.new(),
+        in_plp: false,
+        plp_have_total: false,
+        plp_declared_total: 0,
+        plp_total_read: 0,
+        plp_chunk_rem: 0,
+        plp_cell_start: 0,
+        consumed_on_pause: 0,
+    };
+}
+
+/// Clears any partial incremental row / PLP state.
+pub fn RowStreamState.reset(self: &mut Self) {
+    self.active = false;
+    self.is_nbc = false;
+    self.col_idx = 0;
+    self.null_bmp.clear();
+    self.in_plp = false;
+    self.plp_have_total = false;
+    self.plp_declared_total = 0;
+    self.plp_total_read = 0;
+    self.plp_chunk_rem = 0;
+    self.plp_cell_start = 0;
+    self.consumed_on_pause = 0;
+}
+
 /// Decodes a UTF-16LE byte slice (exact even byte length) into a UTF-8 `String`.
 /// Rejects odd byte lengths and unpaired UTF-16 surrogates.
 pub fn decode_utf16le(raw: Slice<u8>): String fails TokenError {
@@ -622,45 +669,73 @@ pub fn read_type_info(r: &mut Reader): TdsTypeInfo? fails TokenError {
     return err(proto_err("unsupported TDS column type ID"));
 }
 
-fn read_plp_cell(
+fn read_plp_cell_incremental(
     r: &mut Reader,
     max_field_bytes: usize,
+    state: &mut RowStreamState,
     scratch: &mut ArrayList<u8>,
     span_out: &mut CellSpan
 ): bool fails TokenError {
-    let total_len = match r.read_u64_le() {
-        ok(x) => x,
-        err(_) => {
+    if (!state.in_plp) {
+        if (r.remaining() < 8) {
             return ok(false);
-        },
-    };
-    if (total_len == PLP_NULL_LEN) {
-        *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
-        return ok(true);
-    }
-    if (total_len != PLP_UNKNOWN_LEN && total_len > (max_field_bytes as u64)) {
-        return err(TokenError.too_large);
-    }
-    let start = scratch.len();
-    var total_read: usize = 0;
-    if (total_len != PLP_UNKNOWN_LEN) {
-        let hint = buf::clamp_reserve(total_len as usize, max_field_bytes);
-        discard scratch.try_reserve(hint);
-    }
-    while (true) {
-        let chunk_len = match r.read_u32_le() {
-            ok(x) => x as usize,
+        }
+        let total_len = match r.read_u64_le() {
+            ok(x) => x,
             err(_) => {
                 return ok(false);
             },
         };
-        if (chunk_len == 0) {
-            break;
+        if (total_len == PLP_NULL_LEN) {
+            *span_out = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+            return ok(true);
         }
-        if (chunk_len > max_field_bytes || total_read > max_field_bytes - chunk_len) {
+        if (total_len != PLP_UNKNOWN_LEN && total_len > (max_field_bytes as u64)) {
             return err(TokenError.too_large);
         }
-        let chunk = match r.take(chunk_len) {
+        state.in_plp = true;
+        state.plp_have_total = total_len != PLP_UNKNOWN_LEN;
+        state.plp_declared_total = total_len;
+        state.plp_total_read = 0;
+        state.plp_chunk_rem = 0;
+        state.plp_cell_start = scratch.len();
+        if (state.plp_have_total) {
+            let hint = buf::clamp_reserve(total_len as usize, max_field_bytes);
+            discard scratch.try_reserve(hint);
+        }
+    }
+    while (state.in_plp) {
+        if (state.plp_chunk_rem == 0) {
+            if (r.remaining() < 4) {
+                return ok(false);
+            }
+            let chunk_len = match r.read_u32_le() {
+                ok(x) => x as usize,
+                err(_) => {
+                    return ok(false);
+                },
+            };
+            if (chunk_len == 0) {
+                state.in_plp = false;
+                *span_out = CellSpan {
+                    is_null: false,
+                    start: state.plp_cell_start,
+                    end: scratch.len(),
+                    from_scratch: true,
+                };
+                return ok(true);
+            }
+            if (chunk_len > max_field_bytes || state.plp_total_read > max_field_bytes - chunk_len) {
+                return err(TokenError.too_large);
+            }
+            state.plp_chunk_rem = chunk_len;
+        }
+        let rem = r.remaining();
+        if (rem == 0) {
+            return ok(false);
+        }
+        let take_n = if (rem < state.plp_chunk_rem) { rem } else { state.plp_chunk_rem };
+        let chunk = match r.take(take_n) {
             ok(s) => s,
             err(_) => {
                 return ok(false);
@@ -672,14 +747,9 @@ fn read_plp_cell(
                 return err(TokenError.too_large);
             },
         }
-        total_read += chunk_len;
+        state.plp_total_read += take_n;
+        state.plp_chunk_rem -= take_n;
     }
-    *span_out = CellSpan {
-        is_null: false,
-        start: start,
-        end: scratch.len(),
-        from_scratch: true,
-    };
     return ok(true);
 }
 
@@ -841,17 +911,103 @@ fn read_non_plp_cell(
     return err(proto_err("unsupported TDS column type in row"));
 }
 
-fn read_cell_span(
-    r: &mut Reader,
-    ti: &TdsTypeInfo,
-    max_field_bytes: usize,
-    scratch: &mut ArrayList<u8>,
-    span_out: &mut CellSpan
-): bool fails TokenError {
-    if (ti.is_plp) {
-        return read_plp_cell(r, max_field_bytes, scratch, span_out);
+fn promote_spans_to_scratch(
+    data: Slice<u8>,
+    row_cells: &mut ArrayList<CellSpan>,
+    row_scratch: &mut ArrayList<u8>,
+    state: &mut RowStreamState
+) {
+    // Move completed non-scratch spans out of `data` before `token_buf` consumes them.
+    var any_unpromoted = false;
+    var k: usize = 0;
+    while (k < row_cells.len()) {
+        if (!row_cells[k].is_null && !row_cells[k].from_scratch) {
+            any_unpromoted = true;
+            break;
+        }
+        k += 1;
     }
-    return read_non_plp_cell(r, ti, max_field_bytes, span_out);
+    if (!any_unpromoted) {
+        return;
+    }
+    var saved_plp = ArrayList<u8>.new();
+    let had_plp = state.in_plp && row_scratch.len() >= state.plp_cell_start;
+    if (had_plp) {
+        saved_plp.extend_from_slice(
+            row_scratch.as_slice()[state.plp_cell_start..row_scratch.len()]
+        );
+        while (row_scratch.len() > state.plp_cell_start) {
+            discard row_scratch.pop();
+        }
+    }
+    var i: usize = 0;
+    while (i < row_cells.len()) {
+        let sp = row_cells[i];
+        if (!sp.is_null && !sp.from_scratch) {
+            let dst_start = row_scratch.len();
+            row_scratch.extend_from_slice(data[sp.start..sp.end]);
+            let dst_end = row_scratch.len();
+            row_cells[i] = CellSpan {
+                is_null: false,
+                start: dst_start,
+                end: dst_end,
+                from_scratch: true,
+            };
+        }
+        i += 1;
+    }
+    if (had_plp) {
+        state.plp_cell_start = row_scratch.len();
+        row_scratch.extend_from_slice(saved_plp.as_slice());
+    }
+}
+
+fn continue_row_parse(
+    r: &mut Reader,
+    data: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    max_field_bytes: usize,
+    state: &mut RowStreamState,
+    row_cells: &mut ArrayList<CellSpan>,
+    row_scratch: &mut ArrayList<u8>
+): TokenStep fails TokenError {
+    while (state.col_idx < cols.len()) {
+        let ci = state.col_idx;
+        if (state.is_nbc) {
+            let is_null = (state.null_bmp[ci / 8] & ((1 as u8) << ((ci % 8) as u8))) != 0;
+            if (is_null) {
+                row_cells.push(
+                    CellSpan { is_null: true, start: 0, end: 0, from_scratch: false }
+                );
+                state.col_idx += 1;
+                continue;
+            }
+        }
+        var sp = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
+        let cell_start_pos = r.position();
+        let ti = &cols[ci].ti;
+        let done_res = if (ti.is_plp) {
+            read_plp_cell_incremental(r, max_field_bytes, state, row_scratch, &mut sp)
+        } else {
+            read_non_plp_cell(r, ti, max_field_bytes, &mut sp)
+        };
+        let done = match move done_res {
+            ok(b) => b,
+            err(e) => {
+                state.reset();
+                return err(move e);
+            },
+        };
+        if (!done) {
+            promote_spans_to_scratch(data, row_cells, row_scratch, state);
+            state.consumed_on_pause = if (ti.is_plp) { r.position() } else { cell_start_pos };
+            return ok(TokenStep.need_more);
+        }
+        row_cells.push(sp);
+        state.col_idx += 1;
+    }
+    state.reset();
+    return ok(TokenStep.token { tok: TdsToken.row, consumed: r.position() });
 }
 
 fn parse_diag(r: &mut Reader, is_error: bool): TokenStep fails TokenError {
@@ -1145,9 +1301,21 @@ fn parse_envchange(r: &mut Reader): TokenStep fails TokenError {
     );
 }
 
-/// Parses one TDS token from `data`, using `cols` for `ROW` / `NBCROW` decoding.
-/// For `ROW` / `NBCROW`, spans are written into `row_cells` (and PLP payloads into `row_scratch`).
-/// Returns `TokenStep.need_more` if `data` ends mid-token, or `TokenError` on malformed/oversized data.
+fn read_cell_span(
+    r: &mut Reader,
+    ti: &TdsTypeInfo,
+    max_field_bytes: usize,
+    scratch: &mut ArrayList<u8>,
+    span_out: &mut CellSpan
+): bool fails TokenError {
+    if (ti.is_plp) {
+        var st = RowStreamState.new();
+        return read_plp_cell_incremental(r, max_field_bytes, &mut st, scratch, span_out);
+    }
+    return read_non_plp_cell(r, ti, max_field_bytes, span_out);
+}
+
+/// Parses one TDS token from `data` without caller-retained incremental row state.
 pub fn parse_next_token(
     data: Slice<u8>,
     cols: Slice<ColumnMeta>,
@@ -1155,10 +1323,43 @@ pub fn parse_next_token(
     row_cells: &mut ArrayList<CellSpan>,
     row_scratch: &mut ArrayList<u8>
 ): TokenStep fails TokenError {
+    var st = RowStreamState.new();
+    return parse_next_token_stream(
+        data,
+        cols,
+        max_field_bytes,
+        &mut st,
+        row_cells,
+        row_scratch
+    );
+}
+
+/// Parses one TDS token from `data`, preserving incremental `ROW`/`NBCROW`/`PLP` progress in
+/// `state` across `TokenStep.need_more` boundaries so multi-packet LOBs stream in O(N) time.
+pub fn parse_next_token_stream(
+    data: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    max_field_bytes: usize,
+    state: &mut RowStreamState,
+    row_cells: &mut ArrayList<CellSpan>,
+    row_scratch: &mut ArrayList<u8>
+): TokenStep fails TokenError {
     if (data.len() == 0) {
+        state.consumed_on_pause = 0;
         return ok(TokenStep.need_more);
     }
     var r = Reader.new(data);
+    if (state.active) {
+        return continue_row_parse(
+            &mut r,
+            data,
+            cols,
+            max_field_bytes,
+            state,
+            row_cells,
+            row_scratch
+        );
+    }
     let tag = match r.read_u8() {
         ok(x) => x,
         err(_) => {
@@ -1224,60 +1425,34 @@ pub fn parse_next_token(
         );
     }
 
-    if (tag == TOK_ROW) {
-        row_cells.clear();
-        row_scratch.clear();
-        var ci: usize = 0;
-        while (ci < cols.len()) {
-            var sp = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
-            if (!(try read_cell_span(
-                &mut r,
-                &cols[ci].ti,
-                max_field_bytes,
-                row_scratch,
-                &mut sp
-            ))) {
-                return ok(TokenStep.need_more);
-            }
-            row_cells.push(sp);
-            ci += 1;
+    if (tag == TOK_ROW || tag == TOK_NBCROW) {
+        if (cols.is_empty()) {
+            return err(proto_err("received TDS ROW/NBCROW without active COLMETADATA"));
         }
-        return ok(TokenStep.token { tok: TdsToken.row, consumed: r.position() });
-    }
-
-    if (tag == TOK_NBCROW) {
-        let bmp_bytes = (cols.len() + 7) / 8;
-        let bmp = match r.take(bmp_bytes) {
-            ok(s) => s,
-            err(_) => {
-                return ok(TokenStep.need_more);
-            },
-        };
-        row_cells.clear();
-        row_scratch.clear();
-        var ci: usize = 0;
-        while (ci < cols.len()) {
-            let is_null = (bmp[ci / 8] & ((1 as u8) << ((ci % 8) as u8))) != 0;
-            if (is_null) {
-                row_cells.push(
-                    CellSpan { is_null: true, start: 0, end: 0, from_scratch: false }
-                );
-            } else {
-                var sp = CellSpan { is_null: true, start: 0, end: 0, from_scratch: false };
-                if (!(try read_cell_span(
-                    &mut r,
-                    &cols[ci].ti,
-                    max_field_bytes,
-                    row_scratch,
-                    &mut sp
-                ))) {
+        state.reset();
+        state.is_nbc = tag == TOK_NBCROW;
+        if (state.is_nbc) {
+            let bmp_bytes = (cols.len() + 7) / 8;
+            let bmp = match r.take(bmp_bytes) {
+                ok(s) => s,
+                err(_) => {
                     return ok(TokenStep.need_more);
-                }
-                row_cells.push(sp);
-            }
-            ci += 1;
+                },
+            };
+            state.null_bmp.extend_from_slice(bmp);
         }
-        return ok(TokenStep.token { tok: TdsToken.row, consumed: r.position() });
+        row_cells.clear();
+        row_scratch.clear();
+        state.active = true;
+        return continue_row_parse(
+            &mut r,
+            data,
+            cols,
+            max_field_bytes,
+            state,
+            row_cells,
+            row_scratch
+        );
     }
 
     if (tag == TOK_DONE || tag == TOK_DONEPROC || tag == TOK_DONEINPROC) {

@@ -55888,7 +55888,7 @@ fn main(): i32 {
         self.sql_wire_fixture("tds_codec_unit")
 
     def test_std_sql_tds_conn(self):
-        # T2.2-T2.6: SQLBatch, LRU sp_prepexec/sp_unprepare, 581 reprepare, ATTENTION cancel, BulkLoadBCP, broken guards.
+        # T2.2-T2.6: SQLBatch, LRU sp_prepexec/sp_unprepare, 8179/586 reprepare, ATTENTION cancel, BulkLoadBCP, broken guards.
         self.sql_wire_fixture("tds_conn_unit")
 
     def test_std_sql_tds_live(self):
@@ -56029,6 +56029,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "PgConn.", "PgConnector.", "ScramClient.", "std.crypto.saslprep$", "std.sql.pg"),
+                (),
             ),
             (
                 "mysql_connect",
@@ -56039,6 +56040,7 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql"),
+                (),
             ),
             (
                 "tds_connect",
@@ -56049,9 +56051,52 @@ fn main(): i32 {
                 "    return 0;\n"
                 "}\n",
                 ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "TdsConnector.", "std.sql.tds"),
+                (),
+            ),
+            (
+                "pg_typed_isolated",
+                "module t::a6_comb_pg_iso;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    match sql::PgConfig.from_url(\"postgres://127.0.0.1:55432/crux\") {\n"
+                "        ok(cfg) => { discard sql::Connection.connect_pg(&cfg); },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "PgConn.", "ScramClient.", "std.sql.pg"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "MySqlConn", "std.sql.mysql"),
+            ),
+            (
+                "mysql_typed_isolated",
+                "module t::a6_comb_mysql_iso;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    match sql::MySqlConfig.from_url(\"mysql://127.0.0.1:53306/crux\") {\n"
+                "        ok(cfg) => { discard sql::Connection.connect_mysql(&cfg); },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "MySqlConn", "std.sql.mysql"),
+                ("TdsConn.", "TdsConnector.", "std.sql.tds", "PgConn.", "PgConnector.", "std.sql.pg"),
+            ),
+            (
+                "tds_typed_isolated",
+                "module t::a6_comb_tds_iso;\n"
+                "import std::sql;\n"
+                "fn main(): i32 {\n"
+                "    match sql::TdsConfig.from_url(\"sqlserver://127.0.0.1:51433/tempdb\") {\n"
+                "        ok(cfg) => { discard sql::Connection.connect_tds(&cfg); },\n"
+                "        err(_) => {},\n"
+                "    }\n"
+                "    return 0;\n"
+                "}\n",
+                ("SSL_CTX_new", "SSL_new", "SSL_do_handshake", "TdsConn.", "std.sql.tds"),
+                ("PgConn.", "PgConnector.", "std.sql.pg", "MySqlConn", "std.sql.mysql"),
             ),
         )
-        for label, code, expected in pos_cases:
+        for label, code, expected, excluded in pos_cases:
             with self.subTest(kind="positive", backend=label):
                 src = self.fixture(code, name=f"sql_a6_comb_{label}.cx")
                 exe = RUN / f"sql_a6_comb_{label}{EXE}"
@@ -56064,6 +56109,8 @@ fn main(): i32 {
                 text = map_file.read_text(encoding="utf-8", errors="replace")
                 missing = [sym for sym in expected if sym not in text]
                 self.assertEqual(missing, [], (label, missing))
+                leaked = [sym for sym in excluded if sym in text]
+                self.assertEqual(leaked, [], (label, leaked))
 
     def test_std_sql_odbc_wide_text(self):
         # R6 (sql-design-review M2): UTF-8 <-> UTF-16 helpers behind the ODBC *W calls. Pure; no

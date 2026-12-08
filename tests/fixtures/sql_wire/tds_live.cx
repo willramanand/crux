@@ -12,9 +12,11 @@ import std::fs;
 import std::io::stdio;
 import std::memory::AllocRef;
 import std::sql;
+import std::sql::error::SqlCause;
 import std::sql::error::SqlError;
 import std::sql::tds::login::TdsConfig;
 import std::sql::tds::login::TdsEncrypt;
+import std::sql::types::Timestamp;
 import std::sql::value::IsolationLevel;
 import std::sql::value::SqlParam;
 import std::sql::value::TxOptions;
@@ -22,11 +24,41 @@ import std::sql::wire::secret::Secret;
 import std::string::String;
 import std::string::StringView;
 import std::string::utf8;
+import std::thread;
+import std::time::Duration;
 
 struct BulkItem {
     pub id: i64;
     pub label: String;
     pub val: f64;
+}
+
+struct BulkSmallDtItem {
+    pub d: Timestamp;
+    pub s: String;
+}
+
+fn parse_port_u16(s: StringView, fallback: u16): u16 {
+    let b = s.bytes();
+    if (b.is_empty()) {
+        return fallback;
+    }
+    var acc: u32 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] < b'0' || b[i] > b'9') {
+            return fallback;
+        }
+        acc = acc * 10 + ((b[i] - b'0') as u32);
+        if (acc > 65535) {
+            return fallback;
+        }
+        i += 1;
+    }
+    if (acc == 0) {
+        return fallback;
+    }
+    return acc as u16;
 }
 
 struct T {
@@ -140,11 +172,12 @@ fn run_checks(t: &mut T) fails SqlError {
     // 2. Connection.connect_tds(&TdsConfig) + as_tds() + ping()
     var cfg = TdsConfig.default();
     cfg.host = String.from(host);
-    cfg.port = 51433;
+    cfg.port = parse_port_u16(port_s.view(), 51433);
     cfg.user = String.from(user);
     cfg.password = Secret.from_text(pw);
     cfg.database = String.from("tempdb");
     cfg.encrypt = TdsEncrypt.mandatory;
+    cfg.stmt_cache_capacity = 2;
     if (!ca_path.is_empty()) {
         match fs::read_file(ca_path.view(), AllocRef.heap()) {
             ok(pem_bytes) => {
@@ -220,6 +253,150 @@ fn run_checks(t: &mut T) fails SqlError {
     let check_last = try conn.scalar<i64>("SELECT MAX(id) FROM dbo.crux_tds_bcp_t", &empty);
     t.ok(check_last == 99999, "MAX(id) == 99999");
     discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_bcp_t", &empty);
+
+    // 5. Live NULL param typing (INT, VARBINARY, NVARCHAR, DATETIME2) + cache hit on repeat
+    discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_null_t", &empty);
+    discard try conn.exec(
+        "CREATE TABLE dbo.crux_tds_null_t (id INT NULL, bin VARBINARY(16) NULL, txt NVARCHAR(32) NULL, ts DATETIME2 NULL)",
+        &empty
+    );
+    let np4: SqlParam[4] = [.null_val, .null_val, .null_val, .null_val];
+    let n1 = try conn.exec(
+        "INSERT INTO dbo.crux_tds_null_t (id, bin, txt, ts) VALUES (?, ?, ?, ?)",
+        &np4
+    );
+    t.ok(n1 == 1, "NULL params insert #1 (INT/VARBINARY/NVARCHAR/DATETIME2)");
+    let n2 = try conn.exec(
+        "INSERT INTO dbo.crux_tds_null_t (id, bin, txt, ts) VALUES (?, ?, ?, ?)",
+        &np4
+    );
+    t.ok(n2 == 1, "NULL params insert #2 (cached types)");
+    let null_cnt = try conn.scalar<i64>(
+        "SELECT COUNT(*) FROM dbo.crux_tds_null_t WHERE id IS NULL AND bin IS NULL AND txt IS NULL AND ts IS NULL",
+        &empty
+    );
+    t.ok(null_cnt == 2, "NULL params persisted 2 rows cleanly");
+    discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_null_t", &empty);
+
+    // 6. Live parameterized SELECT sp_prepexec cache hit + LRU(2) eviction + live 8179 stale handle auto re-prepare
+    var c_prep = try sql::Connection.connect_tds(&cfg);
+    let sp_a: SqlParam[1] = [.i64_val { v: 5 }];
+    t.ok(
+        (try c_prep.scalar<i64>("SELECT ? + 10", &sp_a)) == 15,
+        "fresh conn SELECT sp_prepexec (handle 1)"
+    );
+    // Force handle 1 stale directly on server while stmt_cache still holds it -> triggers real error 8179 -> auto re-prepare!
+    discard try c_prep.exec("EXEC sp_unprepare 1", &empty);
+    t.ok(
+        (try c_prep.scalar<i64>("SELECT ? + 10", &sp_a)) == 15,
+        "live 8179 stale handle auto re-prepare"
+    );
+    // Fill LRU(2) and evict cleanly via subsequent parameterized SELECTs
+    t.ok(
+        (try c_prep.scalar<i64>("SELECT ? + 20", &sp_a)) == 25,
+        "SELECT cache slot 2"
+    );
+    t.ok(
+        (try c_prep.scalar<i64>("SELECT ? + 30", &sp_a)) == 35,
+        "SELECT cache slot 3 evicts handle + unprepare"
+    );
+    t.ok(
+        (try c_prep.scalar<i64>("SELECT ? + 30", &sp_a)) == 35,
+        "SELECT cache hit sp_execute after eviction"
+    );
+
+    // 7. Live early cursor close (>64 rows -> ATTENTION) + live CancelHandle ATTENTION
+    {
+        var big_stmt = try conn.prepare(
+            "SELECT TOP 2000 ROW_NUMBER() OVER (ORDER BY a.object_id) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b"
+        );
+        var big_rows = try big_stmt.cursor(&empty);
+        let got_first = (try big_rows.next()) != null;
+        t.ok(got_first, "early close cursor fetched row 1");
+    }
+    t.ok(
+        (try conn.scalar<i64>("SELECT 77", &empty)) == 77,
+        "conn healthy after early cursor close"
+    );
+
+    let ch = conn.cancel_handle();
+    let cancel_th = thread::start(
+        fn [move ch](): i32 {
+            thread::sleep(Duration.from_millis(120));
+            ch.cancel();
+            return 0;
+        }
+    );
+    var live_cancelled = false;
+    match conn.exec("WAITFOR DELAY '00:00:05'", &empty) {
+        ok(_) => {},
+        err(e) => {
+            var brk = true;
+            if let tc = conn.as_tds() {
+                brk = tc.is_broken();
+            }
+            live_cancelled = (e.cause == SqlCause.cancelled && !brk);
+        },
+    }
+    discard (move cancel_th).join();
+    t.ok(live_cancelled, "live CancelHandle ATTENTION -> SqlCause.cancelled & healthy");
+    if let tc = conn.as_tds() {
+        try tc.ping();
+        t.ok(!tc.is_broken(), "ping healthy after live ATTENTION");
+    }
+
+    // 8. Live BulkLoadBCP SMALLDATETIME + CP1252 VARCHAR + bulk_copy_abort
+    discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_bcp_ext", &empty);
+    discard try conn.exec(
+        "CREATE TABLE dbo.crux_tds_bcp_ext (d SMALLDATETIME NOT NULL, s VARCHAR(32) COLLATE SQL_Latin1_General_CP1_CI_AS NOT NULL)",
+        &empty
+    );
+    let sdt_rows: BulkSmallDtItem[1] = [
+        BulkSmallDtItem {
+            d: try Timestamp.parse("1970-01-02 01:00:00"),
+            s: String.from("café"),
+        },
+    ];
+    let ext_ins = try conn.bulk_insert<BulkSmallDtItem>("dbo.crux_tds_bcp_ext", &sdt_rows);
+    t.ok(ext_ins == 1, "live BulkLoadBCP SMALLDATETIME + CP1252 VARCHAR inserted 1 row");
+    let dt_str = try conn.scalar<String>(
+        "SELECT CONVERT(VARCHAR(19), d, 120) FROM dbo.crux_tds_bcp_ext",
+        &empty
+    );
+    let vc_str = try conn.scalar<String>(
+        "SELECT CAST(s AS NVARCHAR(32)) FROM dbo.crux_tds_bcp_ext",
+        &empty
+    );
+    t.ok(dt_str.view() == "1970-01-02 01:00:00", "SMALLDATETIME exact value");
+    t.ok(vc_str.view() == "café", "CP1252 VARCHAR cafe roundtrip");
+
+    // Live bulk_copy_abort mid-stream (>4 KiB flushed on wire, then CP1252 failure aborts cleanly via STATUS_IGNORE|STATUS_EOM)
+    var ab_rows = ArrayList<BulkSmallDtItem>.with_capacity(201);
+    var ai: usize = 0;
+    let ab_ts = try Timestamp.parse("1970-01-02 00:00:00");
+    while (ai < 200) {
+        ab_rows.push(
+            BulkSmallDtItem { d: ab_ts, s: String.from("bulk_abort_pad_1234567890"), }
+        );
+        ai += 1;
+    }
+    ab_rows.push(BulkSmallDtItem { d: ab_ts, s: String.from("🔥"), });
+    var ab_failed_ok = false;
+    match conn.bulk_insert<BulkSmallDtItem>("dbo.crux_tds_bcp_ext", ab_rows.as_slice()) {
+        ok(_) => {},
+        err(_) => {
+            ab_failed_ok = true;
+        },
+    }
+    t.ok(ab_failed_ok, "live bulk_insert row failure triggers abort");
+    if let tc = conn.as_tds() {
+        try tc.ping();
+        t.ok(!tc.is_broken(), "live bulk_copy_abort keeps conn healthy");
+    }
+    let after_ab_cnt = try conn.scalar<i64>("SELECT COUNT(*) FROM dbo.crux_tds_bcp_ext", &empty);
+    t.ok(after_ab_cnt == 1, "live bulk_copy_abort did not commit aborted row");
+    discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_bcp_ext", &empty);
+
     return ok();
 }
 

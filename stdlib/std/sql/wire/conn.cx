@@ -20,9 +20,8 @@ pub import std::sql::wire::driver::WireStmt;
 import std::string::StringView;
 
 /// The native driver for `url`'s scheme (`postgres://` / `postgresql://`, `mysql://`,
-/// `sqlserver://`). `postgres://`, `postgresql://`, and `mysql://` route to their native
-/// drivers; `sqlserver://` fails with `driver_unavailable` until its milestone lands.
-/// @fails SqlError `driver_unavailable` for an unbuilt known scheme, `invalid_argument` otherwise.
+/// `sqlserver://`). All three route to their native wire drivers.
+/// @fails SqlError `invalid_argument` for unknown or malformed schemes.
 pub(std) fn connector_for_url(url: StringView): WireConnector fails SqlError {
     let b = url.bytes();
     var end: usize = 0;

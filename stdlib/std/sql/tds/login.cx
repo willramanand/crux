@@ -256,8 +256,17 @@ fn parse_encrypt_param(val: StringView): TdsEncrypt fails SqlError {
     if (eq_ascii_ci(val, "mandatory") || eq_ascii_ci(val, "true") || eq_ascii_ci(val, "yes") || val == "1") {
         return ok(TdsEncrypt.mandatory);
     }
-    if (eq_ascii_ci(val, "optional") || eq_ascii_ci(val, "false") || eq_ascii_ci(val, "no") || val == "0") {
+    if (eq_ascii_ci(val, "optional")) {
         return ok(TdsEncrypt.optional);
+    }
+    if (eq_ascii_ci(val, "false") || eq_ascii_ci(val, "no") || val == "0") {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "encrypt=false is refused; pass encrypt=optional, encrypt=mandatory, or encrypt=strict"
+            )
+        );
     }
     return err(
         SqlError.with_detail(
@@ -420,6 +429,17 @@ pub fn validate_config(cfg: &TdsConfig) fails SqlError {
             )
         );
     }
+    if let ns = cfg.connect_timeout.as_nanos() {
+        if (ns == 0) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "SQL Server connect_timeout must be > 0"
+                )
+            );
+        }
+    }
     let has_cert = cfg.ssl_cert_pem != null;
     let has_key = cfg.ssl_key_pem != null;
     if (has_cert != has_key) {
@@ -487,7 +507,7 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
                     )
                 );
             } else if (eq_ascii_ci(v, "false") || v == "0" || eq_ascii_ci(v, "no")) {
-                cfg.server_cert_sha256 = null;
+                // Explicit TrustServerCertificate=false preserves any configured SHA-256 pin.
             } else {
                 cfg.server_cert_sha256 = try parse_sha256_hex(v);
             }
@@ -512,6 +532,15 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
             "connect_timeout"
         ) || eq_ascii_ci(k, "connectiontimeout")) {
             let secs = try parse_uint_param(v, k);
+            if (secs == 0) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "SQL Server connect-timeout must be > 0"
+                    )
+                );
+            }
             cfg.connect_timeout = Duration.from_secs(secs as u64);
         } else if (eq_ascii_ci(k, "packetsize") || eq_ascii_ci(k, "packet-size") || eq_ascii_ci(
             k,
@@ -539,6 +568,10 @@ pub fn TdsConfig.from_url(conn_str: StringView): TdsConfig fails SqlError {
             }
         } else if (eq_ascii_ci(k, "instance")) {
             cfg.instance = String.from(v);
+        } else {
+            var msg = String.from("unknown SQL Server connection parameter: ");
+            msg.push_str(k);
+            return err(SqlError.with_detail(.invalid_argument, 0, msg.view()));
         }
         i += 1;
     }
@@ -625,8 +658,22 @@ pub fn obfuscate_password_byte(b: u8): u8 {
 }
 
 /// Builds a TDS 7.4 `LOGIN7` (`0x10`) payload in `out` (cleansed by caller after sending).
-/// `out` is pre-reserved up front so sensitive password bytes never copy across reallocations.
+/// `out` is pre-reserved up front so sensitive password bytes never copy across reallocations,
+/// and `out` is cleansed on every error path.
 pub fn write_login7(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
+    match write_login7_inner(cfg, out) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            crypto::cleanse(out.as_mut_slice());
+            out.clear();
+            return err(move e);
+        },
+    }
+}
+
+fn write_login7_inner(cfg: &TdsConfig, out: &mut ArrayList<u8>) fails SqlError {
     let host_name: StringView = "crux";
     let clt_int_name: StringView = "CruxTDS";
     let pw_raw = cfg.password.expose();

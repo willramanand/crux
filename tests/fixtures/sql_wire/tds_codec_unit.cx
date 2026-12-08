@@ -11,9 +11,11 @@ import std::sql::tds::codec::DecodedCell;
 import std::sql::tds::token;
 import std::sql::tds::token::CellSpan;
 import std::sql::tds::token::ColumnMeta;
+import std::sql::tds::token::RowStreamState;
 import std::sql::tds::token::TdsCollation;
 import std::sql::tds::token::TdsToken;
 import std::sql::tds::token::TokenStep;
+import std::sql::wire::buf::RecvBuf;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
 import std::sql::types::Time;
@@ -356,6 +358,259 @@ fn check_codepages_and_plp_errors(t: &mut T) {
         err(_) => true,
     };
     t.ok(cap_err, "PLP max_field_bytes limit enforced");
+
+    // 5. Reject ROW / NBCROW when no active COLMETADATA is set
+    let empty_cols = ArrayList<ColumnMeta>.new();
+    let orphan_row: u8[2] = [token::TOK_ROW, 0x01];
+    let orphan_nbc: u8[2] = [token::TOK_NBCROW, 0x01];
+    t.ok(
+        (
+            match token::parse_next_token(
+                &orphan_row,
+                empty_cols.as_slice(),
+                1024,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(_) => false,
+                err(_) => true,
+            }
+        ),
+        "ROW without COLMETADATA rejected"
+    );
+    t.ok(
+        (
+            match token::parse_next_token(
+                &orphan_nbc,
+                empty_cols.as_slice(),
+                1024,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(_) => false,
+                err(_) => true,
+            }
+        ),
+        "NBCROW without COLMETADATA rejected"
+    );
+}
+
+fn push_u32_le(out: &mut ArrayList<u8>, v: u32) {
+    out.push((v & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 24) & 0xFF) as u8);
+}
+
+fn check_incremental_large_plp_and_varchar_encode(t: &mut T) {
+    // Multi-packet >64 KiB NVARCHAR(MAX) PLP streamed 17 bytes at a time via RowStreamState
+    var msg = ArrayList<u8>.with_capacity(72000);
+    // COLMETADATA: 1 col NVARCHAR(MAX) named "s"
+    msg.push(token::TOK_COLMETADATA);
+    msg.push(1);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0);
+    msg.push(0x09);
+    msg.push(0);
+    msg.push(token::TY_NVARCHAR);
+    msg.push(0xFF);
+    msg.push(0xFF);
+    msg.push(0x09);
+    msg.push(0x04);
+    msg.push(0xD0);
+    msg.push(0x00);
+    msg.push(0x34);
+    msg.push(1);
+    msg.push(b's');
+    msg.push(0);
+
+    // TOK_ROW: 70000 bytes (35000 ASCII UTF-16LE chars) split across 3 PLP chunks + terminator
+    let total_bytes: usize = 70000;
+    msg.push(token::TOK_ROW);
+    push_u32_le(&mut msg, total_bytes as u32);
+    push_u32_le(&mut msg, 0);
+    // Chunk 1: 32768 bytes
+    push_u32_le(&mut msg, 32768);
+    var k: usize = 0;
+    while (k < 16384) {
+        msg.push(b'A' + ((k % 26) as u8));
+        msg.push(0);
+        k += 1;
+    }
+    // Chunk 2: 32768 bytes
+    push_u32_le(&mut msg, 32768);
+    while (k < 32768) {
+        msg.push(b'A' + ((k % 26) as u8));
+        msg.push(0);
+        k += 1;
+    }
+    // Chunk 3: 4464 bytes
+    push_u32_le(&mut msg, 4464);
+    while (k < 35000) {
+        msg.push(b'A' + ((k % 26) as u8));
+        msg.push(0);
+        k += 1;
+    }
+    push_u32_le(&mut msg, 0);
+
+    var rbuf = RecvBuf.new(131072);
+    var state = RowStreamState.new();
+    var cols = ArrayList<ColumnMeta>.new();
+    var spans = ArrayList<CellSpan>.new();
+    var scratch = ArrayList<u8>.new();
+    var cells = ArrayList<DecodedCell>.new();
+    var off: usize = 0;
+    var decoded_len: usize = 0;
+    var first_last_ok = false;
+
+    while (off < msg.len() || !rbuf.is_empty()) {
+        if (off < msg.len()) {
+            let rem = msg.len() - off;
+            let take: usize = if (rem > 17) { 17 } else { rem };
+            discard rbuf.feed(msg.as_slice()[off..off + take]);
+            off += take;
+        }
+        while (!rbuf.is_empty()) {
+            let step = match token::parse_next_token_stream(
+                rbuf.unread(),
+                cols.as_slice(),
+                262144,
+                &mut state,
+                &mut spans,
+                &mut scratch
+            ) {
+                ok(s) => move s,
+                err(_) => {
+                    t.ok(false, "incremental PLP error");
+                    return;
+                },
+            };
+            match move step {
+                .need_more => {
+                    if (state.consumed_on_pause > 0) {
+                        discard rbuf.consume(state.consumed_on_pause);
+                        state.consumed_on_pause = 0;
+                    }
+                    break;
+                },
+                .token { tok, consumed } => {
+                    state.consumed_on_pause = 0;
+                    match move tok {
+                        .col_metadata { cols: c } => {
+                            cols = move c;
+                            discard rbuf.consume(consumed);
+                        },
+                        .row => {
+                            discard try_decode_plp(
+                                rbuf.unread(),
+                                cols.as_slice(),
+                                spans.as_slice(),
+                                &mut scratch,
+                                &mut cells,
+                                &mut decoded_len,
+                                &mut first_last_ok
+                            );
+                            discard rbuf.consume(consumed);
+                        },
+                        _ => {
+                            discard rbuf.consume(consumed);
+                        },
+                    }
+                },
+            }
+        }
+    }
+    t.ok(decoded_len == 35000 && first_last_ok, "incremental 70KB PLP streamed in 17B chunks");
+
+    // encode_varchar_for_collation roundtrip for CP1250, CP1251, CP1252, UTF-8 + rejection
+    var out = ArrayList<u8>.new();
+    let cp1250 = TdsCollation {
+        lcid: 0x0405,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    match codec::encode_varchar_for_collation("č", &cp1250, &mut out) {
+        ok() => {
+            t.ok(out.len() == 1 && out[0] == 0xE8, "CP1250 encode cz");
+        },
+        err(_) => t.ok(false, "CP1250 encode"),
+    }
+    out.clear();
+    let cp1251 = TdsCollation {
+        lcid: 0x0419,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    match codec::encode_varchar_for_collation("Ж", &cp1251, &mut out) {
+        ok() => {
+            t.ok(out.len() == 1 && out[0] == 0xC6, "CP1251 encode Zhe");
+        },
+        err(_) => t.ok(false, "CP1251 encode"),
+    }
+    out.clear();
+    let cp1252 = TdsCollation {
+        lcid: 0x0409,
+        flags: 0,
+        sort_id: 0,
+        is_utf8: false,
+        raw: [0; 5]
+    };
+    match codec::encode_varchar_for_collation("café", &cp1252, &mut out) {
+        ok() => {
+            t.ok(out.len() == 4 && out[3] == 0xE9, "CP1252 encode cafe");
+        },
+        err(_) => t.ok(false, "CP1252 encode"),
+    }
+    out.clear();
+    let unenc = match codec::encode_varchar_for_collation("🔥", &cp1252, &mut out) {
+        ok() => false,
+        err(e) => e.kind == SqlErrorKind.type_mismatch,
+    };
+    t.ok(unenc, "CP1252 rejects emoji with type_mismatch");
+}
+
+fn try_decode_plp(
+    raw: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    spans: Slice<CellSpan>,
+    scratch: &mut ArrayList<u8>,
+    cells: &mut ArrayList<DecodedCell>,
+    len_out: &mut usize,
+    fl_out: &mut bool
+): bool {
+    match codec::decode_row_cells(raw, cols, spans, scratch, cells) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    if (cells.len() != 1) {
+        return false;
+    }
+    let v = match (*cells)[0].to_sql_value(raw, scratch.as_slice()) {
+        ok(sv) => move sv,
+        err(_) => {
+            return false;
+        },
+    };
+    match move v {
+        .text_val { v: s } => {
+            *len_out = s.view().byte_len();
+            let b = s.view().bytes();
+            *fl_out = (b.len() == 35000 && b[0] == b'A' && b[34999] == b'A' + ((34999 % 26) as u8));
+            return true;
+        },
+        _ => {
+            return false;
+        },
+    }
 }
 
 fn main(): i32 {
@@ -364,6 +619,7 @@ fn main(): i32 {
     check_decimal_and_money(&mut t);
     check_temporal(&mut t);
     check_codepages_and_plp_errors(&mut t);
+    check_incremental_large_plp_and_varchar_encode(&mut t);
     if (t.first == 0) {
         discard stdio::println("tds_codec_unit PASS");
     }

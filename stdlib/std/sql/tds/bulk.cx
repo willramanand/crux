@@ -557,51 +557,75 @@ fn append_bulk_cell_null(out: &mut ArrayList<u8>, col: &ColumnMeta) fails SqlErr
     );
 }
 
-fn append_bulk_varchar_bytes(out: &mut ArrayList<u8>, s: StringView, ti: &TdsTypeInfo) fails SqlError {
-    var encoded = ArrayList<u8>.with_capacity(s.byte_len());
-    if (ti.collation.is_utf8) {
-        encoded.extend_from_slice(s.bytes());
-    } else {
-        // Single-byte ASCII/Windows-1252 subset check; non-ASCII fails cleanly if not CP1252-mappable
-        let b = s.bytes();
-        var i: usize = 0;
-        while (i < b.len()) {
-            let dec = if let d = utf8::decode_next(b, i) {
-                d
-            } else {
-                return err(
-                    SqlError.with_detail(
-                        .invalid_argument,
-                        0,
-                        "invalid UTF-8 in BulkLoadBCP text"
-                    )
-                );
-            };
-            i += dec.length;
-            let cp = dec.scalar as u32;
-            if (cp < 0x80) {
-                encoded.push(cp as u8);
-            } else if (cp >= 0xA0 && cp <= 0xFF) {
-                encoded.push(cp as u8);
-            } else {
-                return err(
-                    SqlError.with_detail(
-                        .type_mismatch,
-                        0,
-                        "non-Latin1 character cannot be encoded into non-UTF8 VARCHAR column; use NVARCHAR or UTF-8 collation"
-                    )
-                );
-            }
-        }
+fn append_legacy_lob_hdr(out: &mut ArrayList<u8>, data_len: usize) {
+    // Legacy TEXT/NTEXT/IMAGE non-null prefix in ROW: 1B TextPtrLen (16), 16B TextPtr, 8B Timestamp, 4B length.
+    out.push(16);
+    var i: usize = 0;
+    while (i < 24) {
+        out.push(0);
+        i += 1;
     }
-    if (ti.is_plp) {
-        let n = encoded.len();
-        append_u64_le(out, n as u64);
-        if (n > 0) {
-            append_u32_le(out, n as u32);
-            out.extend_from_slice(encoded.as_slice());
+    append_u32_le(out, data_len as u32);
+}
+
+fn append_bulk_plp(out: &mut ArrayList<u8>, bytes: Slice<u8>, max_field_bytes: usize) fails SqlError {
+    let n = bytes.len();
+    if (n > max_field_bytes) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "BulkLoadBCP PLP field exceeds max_field_bytes"
+            )
+        );
+    }
+    append_u64_le(out, n as u64);
+    var off: usize = 0;
+    while (off < n) {
+        var chunk = n - off;
+        if (chunk > 0x7FFF0000) {
+            chunk = 0x7FFF0000;
         }
-        append_u32_le(out, 0);
+        append_u32_le(out, chunk as u32);
+        out.extend_from_slice(bytes[off..off + chunk]);
+        off += chunk;
+    }
+    append_u32_le(out, 0);
+    return ok();
+}
+
+fn append_bulk_varchar_bytes(
+    out: &mut ArrayList<u8>,
+    s: StringView,
+    ti: &TdsTypeInfo,
+    max_field_bytes: usize
+) fails SqlError {
+    var encoded = ArrayList<u8>.with_capacity(s.byte_len());
+    try codec::encode_varchar_for_collation(s, &ti.collation, &mut encoded);
+    if (ti.is_plp) {
+        return append_bulk_plp(out, encoded.as_slice(), max_field_bytes);
+    }
+    if (encoded.len() > max_field_bytes) {
+        return err(
+            SqlError.with_detail(
+                .invalid_argument,
+                0,
+                "BulkLoadBCP VARCHAR exceeds max_field_bytes"
+            )
+        );
+    }
+    if (ti.type_id == token::TY_TEXT) {
+        if (encoded.len() > 0xFFFFFFFF) {
+            return err(
+                SqlError.with_detail(
+                    .invalid_argument,
+                    0,
+                    "BulkLoadBCP TEXT exceeds 32-bit length"
+                )
+            );
+        }
+        append_legacy_lob_hdr(out, encoded.len());
+        out.extend_from_slice(encoded.as_slice());
         return ok();
     }
     if (encoded.len() > ti.max_len as usize) {
@@ -613,11 +637,7 @@ fn append_bulk_varchar_bytes(out: &mut ArrayList<u8>, s: StringView, ti: &TdsTyp
             )
         );
     }
-    if (ti.type_id == token::TY_TEXT) {
-        append_u32_le(out, encoded.len() as u32);
-    } else {
-        append_u16_le(out, encoded.len() as u16);
-    }
+    append_u16_le(out, encoded.len() as u16);
     out.extend_from_slice(encoded.as_slice());
     return ok();
 }
@@ -626,7 +646,8 @@ fn append_bulk_varchar_bytes(out: &mut ArrayList<u8>, s: StringView, ti: &TdsTyp
 pub fn append_bulk_row(
     out: &mut ArrayList<u8>,
     cols: Slice<ColumnMeta>,
-    params: Slice<TdsParam>
+    params: Slice<TdsParam>,
+    max_field_bytes: usize
 ) fails SqlError {
     if (cols.len() != params.len()) {
         return err(
@@ -758,15 +779,18 @@ pub fn append_bulk_row(
                     var utf16 = ArrayList<u8>.with_capacity(v.len() * 2);
                     discard try rpc::append_utf16le_units(&mut utf16, v.view());
                     if (c.ti.is_plp || ty == token::TY_XML) {
-                        let n = utf16.len();
-                        append_u64_le(out, n as u64);
-                        if (n > 0) {
-                            append_u32_le(out, n as u32);
-                            out.extend_from_slice(utf16.as_slice());
-                        }
-                        append_u32_le(out, 0);
+                        try append_bulk_plp(out, utf16.as_slice(), max_field_bytes);
                     } else if (ty == token::TY_NTEXT) {
-                        append_u32_le(out, utf16.len() as u32);
+                        if (utf16.len() > max_field_bytes || utf16.len() > 0xFFFFFFFF) {
+                            return err(
+                                SqlError.with_detail(
+                                    .invalid_argument,
+                                    0,
+                                    "BulkLoadBCP NTEXT exceeds field length limit"
+                                )
+                            );
+                        }
+                        append_legacy_lob_hdr(out, utf16.len());
                         out.extend_from_slice(utf16.as_slice());
                     } else {
                         if (utf16.len() > c.ti.max_len as usize) {
@@ -782,7 +806,7 @@ pub fn append_bulk_row(
                         out.extend_from_slice(utf16.as_slice());
                     }
                 } else if (ty == token::TY_BIGVARCHAR || ty == token::TY_BIGCHAR || ty == token::TY_TEXT) {
-                    try append_bulk_varchar_bytes(out, v.view(), &c.ti);
+                    try append_bulk_varchar_bytes(out, v.view(), &c.ti, max_field_bytes);
                 } else {
                     return err(
                         SqlError.with_detail(
@@ -796,15 +820,18 @@ pub fn append_bulk_row(
             .bytes_val { v } => {
                 if (ty == token::TY_BIGVARBINARY || ty == token::TY_BIGBINARY || ty == token::TY_IMAGE) {
                     if (c.ti.is_plp) {
-                        let n = v.len();
-                        append_u64_le(out, n as u64);
-                        if (n > 0) {
-                            append_u32_le(out, n as u32);
-                            out.extend_from_slice(v.as_slice());
-                        }
-                        append_u32_le(out, 0);
+                        try append_bulk_plp(out, v.as_slice(), max_field_bytes);
                     } else if (ty == token::TY_IMAGE) {
-                        append_u32_le(out, v.len() as u32);
+                        if (v.len() > max_field_bytes || v.len() > 0xFFFFFFFF) {
+                            return err(
+                                SqlError.with_detail(
+                                    .invalid_argument,
+                                    0,
+                                    "BulkLoadBCP IMAGE exceeds field length limit"
+                                )
+                            );
+                        }
+                        append_legacy_lob_hdr(out, v.len());
                         out.extend_from_slice(v.as_slice());
                     } else {
                         if (v.len() > c.ti.max_len as usize) {
@@ -892,6 +919,27 @@ pub fn append_bulk_row(
                     out.push((nb + 3) as u8);
                     append_scaled_time(out, ticks, c.ti.scale, nb);
                     append_u24_le(out, days as u32);
+                } else if (ty == token::TY_DATETIM4 || (ty == token::TY_DATETIMN && c.ti.max_len == 4)) {
+                    let days1900 = codec::days_from_civil(
+                        v.date.year,
+                        v.date.month,
+                        v.date.day
+                    ) + codec::DAYS_1900_TO_1970;
+                    if (days1900 < 0 || days1900 > 65535) {
+                        return err(
+                            SqlError.with_detail(
+                                .invalid_argument,
+                                0,
+                                "SMALLDATETIME date out of range (1900-2079)"
+                            )
+                        );
+                    }
+                    let mins = (v.time.hour as u16) * 60 + (v.time.minute as u16);
+                    if (ty == token::TY_DATETIMN) {
+                        out.push(4);
+                    }
+                    append_u16_le(out, days1900 as u16);
+                    append_u16_le(out, mins);
                 } else if (ty == token::TY_DATETIME || ty == token::TY_DATETIMN) {
                     let days1900 = codec::days_from_civil(
                         v.date.year,
