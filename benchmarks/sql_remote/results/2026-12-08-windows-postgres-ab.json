@@ -1,15 +1,15 @@
 {
   "date": "2026-12-08",
-  "git_rev": "4e64a59d7",
+  "git_rev": "aa7db6c3c",
   "host": "windows",
   "platform": "Windows-11-10.0.26300-SP0",
   "cpu_count": 32,
   "server": "PostgreSQL 17 (docker, scripts/sql_servers.py)",
   "server_key": "postgres",
   "odbc_driver": "PostgreSQL Unicode(x64)",
-  "host_noisy": true,
-  "cpu_load_pct_at_start": 97.0,
-  "cpu_load_pct_at_end": 74.0,
+  "host_noisy": false,
+  "cpu_load_pct_at_start": 5.0,
+  "cpu_load_pct_at_end": 15.0,
   "deps": {
     "rust": {
       "bb8": "0.9.1",
@@ -67,17 +67,17 @@
   },
   "impls": {
     "crux_native": {
-      "clean_build_s": 6.557838200125843,
-      "incr_build_s": 0.10748509992845356,
+      "clean_build_s": 2.468810199992731,
+      "incr_build_s": 0.040820900117978454,
       "toolchain": "cruxc 0.4.1-prototype",
       "binary_bytes": 5690368,
       "label": "Crux std::sql (native)"
     },
     "crux_async": {
-      "clean_build_s": 6.512057499960065,
-      "incr_build_s": 0.1292610999662429,
+      "clean_build_s": 2.412548900116235,
+      "incr_build_s": 0.07974159996956587,
       "toolchain": "cruxc 0.4.1-prototype",
-      "binary_bytes": 5513216,
+      "binary_bytes": 5522432,
       "label": "Crux std::sql (async)"
     },
     "crux_native_preopt": {
@@ -100,15 +100,15 @@
       "insert_bulk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 869201.42,
-        "ns_per_op_min": 586299.54,
-        "ns_per_op_max": 1501770.14,
-        "spread_pct": 105.32318274399503,
-        "ops_per_s_median": 1150.4813234198352,
+        "ns_per_op_median": 308367.76,
+        "ns_per_op_min": 297743.68,
+        "ns_per_op_max": 353762.9,
+        "spread_pct": 18.166367327116177,
+        "ops_per_s_median": 3242.881162414644,
         "samples_ns": [
-          7508850700,
-          4346007100,
-          2931497700
+          1541838800,
+          1768814500,
+          1488718400
         ],
         "rounds": [
           0,
@@ -120,15 +120,15 @@
       "insert_batch": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 10084.1,
-        "ns_per_op_min": 9605.76,
-        "ns_per_op_max": 17209.1,
-        "spread_pct": 75.39929195466128,
-        "ops_per_s_median": 99166.01382374232,
+        "ns_per_op_median": 4802.66,
+        "ns_per_op_min": 4441.9,
+        "ns_per_op_max": 5396.96,
+        "spread_pct": 19.88606314000992,
+        "ops_per_s_median": 208217.94588832022,
         "samples_ns": [
-          86045500,
-          48028800,
-          50420500
+          26984800,
+          24013300,
+          22209500
         ],
         "rounds": [
           0,
@@ -140,15 +140,15 @@
       "select_pk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 752166.2,
-        "ns_per_op_min": 652260.14,
-        "ns_per_op_max": 917828.16,
-        "spread_pct": 35.30709303342799,
-        "ops_per_s_median": 1329.493401857196,
+        "ns_per_op_median": 338306.16,
+        "ns_per_op_min": 293707.38,
+        "ns_per_op_max": 356544.52,
+        "spread_pct": 18.574045474075916,
+        "ops_per_s_median": 2955.902428734966,
         "samples_ns": [
-          4589140800,
-          3760831000,
-          3261300700
+          1691530800,
+          1468536900,
+          1782722600
         ],
         "rounds": [
           0,
@@ -160,15 +160,15 @@
       "scan": {
         "runs": 3,
         "ops": 50000,
-        "ns_per_op_median": 917.182,
-        "ns_per_op_min": 629.038,
-        "ns_per_op_max": 1718.976,
-        "spread_pct": 118.83552010397065,
-        "ops_per_s_median": 1090296.1462392416,
+        "ns_per_op_median": 864.112,
+        "ns_per_op_min": 641.116,
+        "ns_per_op_max": 903.41,
+        "spread_pct": 30.35416705241913,
+        "ops_per_s_median": 1157257.3925602238,
         "samples_ns": [
-          85948800,
-          45859100,
-          31451900
+          45170500,
+          32055800,
+          43205600
         ],
         "rounds": [
           0,
@@ -180,15 +180,15 @@
       "scan_rich": {
         "runs": 3,
         "ops": 50000,
-        "ns_per_op_median": 1234.344,
-        "ns_per_op_min": 908.29,
-        "ns_per_op_max": 1541.068,
-        "spread_pct": 51.26431529622212,
-        "ops_per_s_median": 810146.9282469068,
+        "ns_per_op_median": 1089.634,
+        "ns_per_op_min": 785.604,
+        "ns_per_op_max": 1189.752,
+        "spread_pct": 37.090252323257154,
+        "ops_per_s_median": 917739.3510114405,
         "samples_ns": [
-          61717200,
-          77053400,
-          45414500
+          39280200,
+          54481700,
+          59487600
         ],
         "rounds": [
           0,
@@ -200,15 +200,15 @@
       "pool_read": {
         "runs": 3,
         "ops": 20000,
-        "ns_per_op_median": 299652.46,
-        "ns_per_op_min": 202933.295,
-        "ns_per_op_max": 315014.19,
-        "spread_pct": 37.403629190963414,
-        "ops_per_s_median": 3337.199367560673,
+        "ns_per_op_median": 100184.61,
+        "ns_per_op_min": 88914.2,
+        "ns_per_op_max": 106161.095,
+        "spread_pct": 17.215114177716522,
+        "ops_per_s_median": 9981.573018051375,
         "samples_ns": [
-          6300283800,
-          5993049200,
-          4058665900
+          2003692200,
+          1778284000,
+          2123221900
         ],
         "rounds": [
           0,
@@ -220,15 +220,15 @@
       "batch": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 27051.28,
-        "ns_per_op_min": 26864.92,
-        "ns_per_op_max": 27398.4,
-        "spread_pct": 1.9721063106810592,
-        "ops_per_s_median": 36966.82744772152,
+        "ns_per_op_median": 15062.22,
+        "ns_per_op_min": 12742.44,
+        "ns_per_op_max": 17777.84,
+        "spread_pct": 33.43066294344393,
+        "ops_per_s_median": 66391.2756552487,
         "samples_ns": [
-          134324600,
-          135256400,
-          136992000
+          88889200,
+          75311100,
+          63712200
         ],
         "rounds": [
           0,
@@ -240,15 +240,15 @@
       "bulk": {
         "runs": 3,
         "ops": 100000,
-        "ns_per_op_median": 1661.87,
-        "ns_per_op_min": 1439.136,
-        "ns_per_op_max": 1695.454,
-        "spread_pct": 15.423468743042477,
-        "ops_per_s_median": 601731.7840745667,
+        "ns_per_op_median": 939.238,
+        "ns_per_op_min": 868.692,
+        "ns_per_op_max": 1115.752,
+        "spread_pct": 26.304301998002625,
+        "ops_per_s_median": 1064692.868048354,
         "samples_ns": [
-          143913600,
-          169545400,
-          166187000
+          111575200,
+          93923800,
+          86869200
         ],
         "rounds": [
           0,
@@ -265,15 +265,15 @@
       "insert_bulk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 789759.9,
-        "ns_per_op_min": 641807.22,
-        "ns_per_op_max": 2153798.62,
-        "spread_pct": 191.4495025640071,
-        "ops_per_s_median": 1266.2076157576498,
+        "ns_per_op_median": 327991.5,
+        "ns_per_op_min": 283064.36,
+        "ns_per_op_max": 345092.88,
+        "spread_pct": 18.91162423416461,
+        "ops_per_s_median": 3048.8594978833294,
         "samples_ns": [
-          10768993100,
-          3948799500,
-          3209036100
+          1415321800,
+          1725464400,
+          1639957500
         ],
         "rounds": [
           0,
@@ -288,15 +288,15 @@
       "select_pk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 819737.2,
-        "ns_per_op_min": 586187.88,
-        "ns_per_op_max": 875654.16,
-        "spread_pct": 35.31208294560745,
-        "ops_per_s_median": 1219.9031592076096,
+        "ns_per_op_median": 297527.2,
+        "ns_per_op_min": 261313.74,
+        "ns_per_op_max": 309275.64,
+        "spread_pct": 16.12017321441536,
+        "ops_per_s_median": 3361.037242981482,
         "samples_ns": [
-          4378270800,
-          4098686000,
-          2930939400
+          1487636000,
+          1546378200,
+          1306568700
         ],
         "rounds": [
           0,
@@ -308,15 +308,15 @@
       "scan": {
         "runs": 3,
         "ops": 50000,
-        "ns_per_op_median": 1117.268,
-        "ns_per_op_min": 923.812,
-        "ns_per_op_max": 1269.27,
-        "spread_pct": 30.9198867236867,
-        "ops_per_s_median": 895040.4021237518,
+        "ns_per_op_median": 1293.794,
+        "ns_per_op_min": 1161.838,
+        "ns_per_op_max": 1670.36,
+        "spread_pct": 39.30471156922972,
+        "ops_per_s_median": 772920.5731360633,
         "samples_ns": [
-          55863400,
-          63463500,
-          46190600
+          64689700,
+          83518000,
+          58091900
         ],
         "rounds": [
           0,
@@ -331,15 +331,15 @@
       "pool_read": {
         "runs": 3,
         "ops": 20000,
-        "ns_per_op_median": 261452.925,
-        "ns_per_op_min": 186460.01,
-        "ns_per_op_max": 361831.095,
-        "spread_pct": 67.07558731653126,
-        "ops_per_s_median": 3824.780311790354,
+        "ns_per_op_median": 97424.305,
+        "ns_per_op_min": 94872.36,
+        "ns_per_op_max": 117391.665,
+        "spread_pct": 23.11466835714147,
+        "ops_per_s_median": 10264.379099240175,
         "samples_ns": [
-          7236621900,
-          5229058500,
-          3729200200
+          2347833300,
+          1948486100,
+          1897447200
         ],
         "rounds": [
           0,
@@ -357,15 +357,15 @@
       "concurrent": {
         "runs": 3,
         "ops": 20480,
-        "ns_per_op_median": 55164.90234375,
-        "ns_per_op_min": 49254.0869140625,
-        "ns_per_op_max": 61269.150390625,
-        "spread_pct": 21.780267826258132,
-        "ops_per_s_median": 18127.467964480074,
+        "ns_per_op_median": 23199.3603515625,
+        "ns_per_op_min": 22791.220703125,
+        "ns_per_op_max": 32442.4951171875,
+        "spread_pct": 41.60146774655568,
+        "ops_per_s_median": 43104.63671610019,
         "samples_ns": [
-          1008723700,
-          1254792200,
-          1129777200
+          664422300,
+          466764200,
+          475122900
         ],
         "rounds": [
           0,
@@ -379,15 +379,15 @@
       "insert_bulk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 747628.86,
-        "ns_per_op_min": 546949.88,
-        "ns_per_op_max": 1931681.14,
-        "spread_pct": 185.2164000196568,
-        "ops_per_s_median": 1337.5620625453116,
+        "ns_per_op_median": 357931.4,
+        "ns_per_op_min": 328016.04,
+        "ns_per_op_max": 534213.38,
+        "spread_pct": 57.60806120949434,
+        "ops_per_s_median": 2793.8314436788723,
         "samples_ns": [
-          9658405700,
-          3738144300,
-          2734749400
+          1640080200,
+          2671066900,
+          1789657000
         ],
         "rounds": [
           0,
@@ -399,15 +399,15 @@
       "insert_batch": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 9933.12,
-        "ns_per_op_min": 9292.3,
-        "ns_per_op_max": 14253.1,
-        "spread_pct": 49.94201217744274,
-        "ops_per_s_median": 100673.30305080376,
+        "ns_per_op_median": 4457.46,
+        "ns_per_op_min": 4342.74,
+        "ns_per_op_max": 7193.54,
+        "spread_pct": 63.95570571581125,
+        "ops_per_s_median": 224343.01149084905,
         "samples_ns": [
-          71265500,
-          49665600,
-          46461500
+          21713700,
+          35967700,
+          22287300
         ],
         "rounds": [
           0,
@@ -419,15 +419,15 @@
       "select_pk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 916891.2,
-        "ns_per_op_min": 677523.8,
-        "ns_per_op_max": 1034676.4,
-        "spread_pct": 38.95256056552839,
-        "ops_per_s_median": 1090.6419431225866,
+        "ns_per_op_median": 307268.0,
+        "ns_per_op_min": 291083.9,
+        "ns_per_op_max": 387920.1,
+        "spread_pct": 31.51522449457801,
+        "ops_per_s_median": 3254.4879388676986,
         "samples_ns": [
-          4584456000,
-          5173382000,
-          3387619000
+          1536340000,
+          1939600500,
+          1455419500
         ],
         "rounds": [
           0,
@@ -439,15 +439,15 @@
       "scan": {
         "runs": 3,
         "ops": 50000,
-        "ns_per_op_median": 2179.182,
-        "ns_per_op_min": 1944.548,
-        "ns_per_op_max": 2949.056,
-        "spread_pct": 46.09564506314755,
-        "ops_per_s_median": 458887.78449895425,
+        "ns_per_op_median": 1580.618,
+        "ns_per_op_min": 1375.832,
+        "ns_per_op_max": 1738.19,
+        "spread_pct": 22.925083733071492,
+        "ops_per_s_median": 632663.9327149255,
         "samples_ns": [
-          97227400,
-          147452800,
-          108959100
+          79030900,
+          86909500,
+          68791600
         ],
         "rounds": [
           0,
@@ -459,15 +459,15 @@
       "scan_rich": {
         "runs": 3,
         "ops": 50000,
-        "ns_per_op_median": 3420.924,
-        "ns_per_op_min": 2986.414,
-        "ns_per_op_max": 3632.632,
-        "spread_pct": 18.890159500766455,
-        "ops_per_s_median": 292318.6834901915,
+        "ns_per_op_median": 1940.928,
+        "ns_per_op_min": 1906.344,
+        "ns_per_op_max": 2272.224,
+        "spread_pct": 18.85077653576022,
+        "ops_per_s_median": 515217.4629867774,
         "samples_ns": [
-          171046200,
-          181631600,
-          149320700
+          113611200,
+          97046400,
+          95317200
         ],
         "rounds": [
           0,
@@ -479,15 +479,15 @@
       "pool_read": {
         "runs": 3,
         "ops": 20000,
-        "ns_per_op_median": 219738.865,
-        "ns_per_op_min": 207130.115,
-        "ns_per_op_max": 316757.325,
-        "spread_pct": 49.88976802078231,
-        "ops_per_s_median": 4550.85630846414,
+        "ns_per_op_median": 100229.39,
+        "ns_per_op_min": 91230.23,
+        "ns_per_op_max": 117741.05,
+        "spread_pct": 26.450146010067517,
+        "ops_per_s_median": 9977.113499343855,
         "samples_ns": [
-          6335146500,
-          4142602300,
-          4394777300
+          2354821000,
+          1824604600,
+          2004587800
         ],
         "rounds": [
           0,
@@ -499,15 +499,15 @@
       "batch": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 28383.78,
-        "ns_per_op_min": 27472.64,
-        "ns_per_op_max": 39031.5,
-        "spread_pct": 40.72346953083768,
-        "ops_per_s_median": 35231.38919481479,
+        "ns_per_op_median": 12839.12,
+        "ns_per_op_min": 12792.5,
+        "ns_per_op_max": 16595.56,
+        "spread_pct": 29.62087744331388,
+        "ops_per_s_median": 77886.95798465938,
         "samples_ns": [
-          137363200,
-          195157500,
-          141918900
+          82977800,
+          63962500,
+          64195600
         ],
         "rounds": [
           0,
@@ -519,15 +519,15 @@
       "bulk": {
         "runs": 3,
         "ops": 100000,
-        "ns_per_op_median": 1252.964,
-        "ns_per_op_min": 1167.34,
-        "ns_per_op_max": 1534.818,
-        "spread_pct": 29.328695796527278,
-        "ops_per_s_median": 798107.5274309558,
+        "ns_per_op_median": 925.205,
+        "ns_per_op_min": 848.458,
+        "ns_per_op_max": 948.679,
+        "spread_pct": 10.83230203036084,
+        "ops_per_s_median": 1080841.5432255554,
         "samples_ns": [
-          116734000,
-          153481800,
-          125296400
+          94867900,
+          84845800,
+          92520500
         ],
         "rounds": [
           0,
@@ -544,15 +544,15 @@
       "insert_bulk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 818894.52,
-        "ns_per_op_min": 616880.08,
-        "ns_per_op_max": 986501.28,
-        "spread_pct": 45.13660684895047,
-        "ops_per_s_median": 1221.1584954799796,
+        "ns_per_op_median": 297097.6,
+        "ns_per_op_min": 266159.84,
+        "ns_per_op_max": 461382.32,
+        "spread_pct": 65.70988119729006,
+        "ops_per_s_median": 3365.8972674299625,
         "samples_ns": [
-          4932506400,
-          4094472600,
-          3084400400
+          1485488000,
+          2306911600,
+          1330799200
         ],
         "rounds": [
           0,
@@ -567,15 +567,15 @@
       "select_pk": {
         "runs": 3,
         "ops": 5000,
-        "ns_per_op_median": 899783.7,
-        "ns_per_op_min": 633604.62,
-        "ns_per_op_max": 989628.14,
-        "spread_pct": 39.567678320912016,
-        "ops_per_s_median": 1111.3782123414771,
+        "ns_per_op_median": 284587.6,
+        "ns_per_op_min": 271209.58,
+        "ns_per_op_max": 323964.36,
+        "spread_pct": 18.537272881882405,
+        "ops_per_s_median": 3513.8565418872786,
         "samples_ns": [
-          4498918500,
-          4948140700,
-          3168023100
+          1619821800,
+          1422938000,
+          1356047900
         ],
         "rounds": [
           0,
@@ -587,15 +587,15 @@
       "scan": {
         "runs": 3,
         "ops": 50000,
-        "ns_per_op_median": 1667.194,
-        "ns_per_op_min": 1409.542,
-        "ns_per_op_max": 3104.002,
-        "spread_pct": 101.63544254597845,
-        "ops_per_s_median": 599810.2200463774,
+        "ns_per_op_median": 955.906,
+        "ns_per_op_min": 812.402,
+        "ns_per_op_max": 1216.094,
+        "spread_pct": 42.23134910754823,
+        "ops_per_s_median": 1046127.9665573812,
         "samples_ns": [
-          83359700,
-          155200100,
-          70477100
+          60804700,
+          40620100,
+          47795300
         ],
         "rounds": [
           0,
@@ -610,15 +610,15 @@
       "pool_read": {
         "runs": 3,
         "ops": 20000,
-        "ns_per_op_median": 205421.475,
-        "ns_per_op_min": 200238.455,
-        "ns_per_op_max": 229538.93,
-        "spread_pct": 14.26358904296642,
-        "ops_per_s_median": 4868.040208551711,
+        "ns_per_op_median": 110301.005,
+        "ns_per_op_min": 104554.59,
+        "ns_per_op_max": 149694.13,
+        "spread_pct": 40.923960756295926,
+        "ops_per_s_median": 9066.100530996975,
         "samples_ns": [
-          4590778600,
-          4004769100,
-          4108429500
+          2993882600,
+          2206020100,
+          2091091800
         ],
         "rounds": [
           0,
@@ -636,15 +636,15 @@
       "concurrent": {
         "runs": 3,
         "ops": 20480,
-        "ns_per_op_median": 45015.1806640625,
-        "ns_per_op_min": 40187.3681640625,
-        "ns_per_op_max": 53138.4375,
-        "spread_pct": 28.770448424028828,
-        "ops_per_s_median": 22214.728126112837,
+        "ns_per_op_median": 26016.42578125,
+        "ns_per_op_min": 25070.419921875,
+        "ns_per_op_max": 33865.4345703125,
+        "spread_pct": 33.80562234946222,
+        "ops_per_s_median": 38437.25530970893,
         "samples_ns": [
-          1088275200,
-          921910900,
-          823037300
+          693564100,
+          513442200,
+          532816400
         ],
         "rounds": [
           0,
@@ -657,9 +657,9 @@
   },
   "check_mismatches": [],
   "cpu_load_pct_per_round": [
-    100.0,
-    100.0,
-    71.0
+    17.0,
+    68.0,
+    13.0
   ],
   "paired": {
     "crux_native": {
@@ -675,29 +675,29 @@
     },
     "crux_async": {
       "insert_bulk": {
-        "median": 1.0946746095008022,
-        "min": 0.9086040149359167,
-        "max": 1.4341732883302636,
+        "median": 0.9754920032598104,
+        "min": 0.9179440807949573,
+        "max": 1.1015901328283442,
         "pairs": 3
       },
       "insert_batch": null,
       "select_pk": {
-        "median": 0.9540502222115304,
-        "min": 0.8987025943360574,
-        "max": 1.0898351986568926,
+        "median": 0.8794613730947141,
+        "min": 0.7329063422430387,
+        "max": 1.053006022524868,
         "pairs": 3
       },
       "scan": {
-        "median": 1.383880189537082,
-        "min": 0.6499613723519118,
-        "max": 1.4686107993475752,
+        "median": 1.432122734970833,
+        "min": 1.344545614457385,
+        "max": 2.605394343613324,
         "pairs": 3
       },
       "scan_rich": null,
       "pool_read": {
-        "median": 0.9188241387397765,
-        "min": 0.872520535956888,
-        "max": 1.1486184003330135,
+        "median": 1.0957114274210418,
+        "min": 0.8936641054804493,
+        "max": 1.1717534759081258,
         "pairs": 3
       },
       "batch": null,
@@ -706,88 +706,88 @@
     },
     "crux_native_preopt": {
       "insert_bulk": {
-        "median": 0.9328847162322521,
-        "min": 0.8601330402796626,
-        "max": 1.2862695085947042,
+        "median": 1.202146087534083,
+        "min": 1.0637170370858482,
+        "max": 1.5100887628408743,
         "pairs": 3
       },
       "insert_batch": {
-        "median": 0.9214803502543607,
-        "min": 0.8282304129791798,
-        "max": 1.0340795522686388,
+        "median": 1.003503005470632,
+        "min": 0.8046641072010909,
+        "max": 1.4978241224654671,
         "pairs": 3
       },
       "select_pk": {
-        "median": 1.0387324909966138,
-        "min": 0.9989791553137789,
-        "max": 1.375595446857357,
+        "median": 0.9082542274725356,
+        "min": 0.8164026753236875,
+        "max": 1.3207706936066774,
         "pairs": 3
       },
       "scan": {
-        "median": 3.2153443918437126,
-        "min": 1.1312246360623999,
-        "max": 3.4643089924615045,
+        "median": 1.7496131324647723,
+        "min": 1.5921917529209177,
+        "max": 2.7111942300613308,
         "pairs": 3
       },
       "scan_rich": {
-        "median": 2.7714510703661213,
-        "min": 2.3572172026153293,
-        "max": 3.287952085787579,
+        "median": 1.7812660030799334,
+        "min": 1.6023036733705849,
+        "max": 2.8923274321413843,
         "pairs": 3
       },
       "pool_read": {
-        "median": 1.0055335126331928,
-        "min": 0.6912344887807694,
-        "max": 1.0828132712278682,
+        "median": 1.026047920354679,
+        "min": 0.9441254350287174,
+        "max": 1.175240887797038,
         "pairs": 3
       },
       "batch": {
-        "median": 1.0359648738612472,
-        "min": 1.0226213217832028,
-        "max": 1.4428707255257422,
+        "median": 0.9334969827605604,
+        "min": 0.8493103938197689,
+        "max": 1.0075872438873559,
         "pairs": 3
       },
       "bulk": {
-        "median": 0.8111394614546505,
-        "min": 0.7539482631012053,
-        "max": 0.9052548756852147,
+        "median": 0.9033471814385703,
+        "min": 0.8502597351382745,
+        "max": 1.0650552785106804,
         "pairs": 3
       },
       "concurrent": null
     },
     "crux_async_preopt": {
       "insert_bulk": {
-        "median": 0.9611610165432541,
-        "min": 0.45802855979172274,
-        "max": 1.0368904777262051,
+        "median": 1.0495761458630821,
+        "min": 0.8114839561391073,
+        "max": 1.336980119670971,
         "pairs": 3
       },
       "insert_batch": null,
       "select_pk": {
-        "median": 1.080890004071732,
-        "min": 1.0275560159504067,
-        "max": 1.2072504944267506,
+        "median": 1.037869573945863,
+        "min": 0.9201746377438584,
+        "max": 1.0888562793586603,
         "pairs": 3
       },
       "scan": {
-        "median": 1.5257887968547712,
-        "min": 1.4922059881783063,
-        "max": 2.445501745097576,
+        "median": 0.822753258199508,
+        "min": 0.4863634186642401,
+        "max": 0.9399440714673278,
         "pairs": 3
       },
       "scan_rich": null,
       "pool_read": {
-        "median": 0.7658681003473187,
-        "min": 0.6343814370072313,
-        "max": 1.101691858752984,
+        "median": 1.132171330347186,
+        "min": 1.1020553299190616,
+        "max": 1.2751683009181274,
         "pairs": 3
       },
       "batch": null,
       "bulk": null,
       "concurrent": {
-        "median": 0.7347120104826919,
-        "min": 0.7284952289708094,
-        "max": 1.0788635183251867,
+        "median": 1.1000033850068194,
+        "min": 1.0438603580885228,
+        "max": 1.1214285819521643,
         "pairs": 3
       }
     }

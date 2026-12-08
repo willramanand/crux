@@ -1,34 +1,34 @@
 # MySQL 8.4 remote SQL bench 2026-12-08 (windows)
 
-> **WARNING — HOST NOISY**: host CPU load was 82% (above quiet threshold 30.0%) when the timed run began. Rerun on a quiet host before trusting absolute timings.
+> **WARNING — HOST NOISY**: host CPU load was 99% (above quiet threshold 30.0%) when the timed run began. Rerun on a quiet host before trusting absolute timings.
 
-Server: MySQL 8.4 (docker, scripts/sql_servers.py). ODBC driver: MySQL ODBC 9.5 Unicode Driver. Commit: `4e64a59d7`. Threads (`pool_read`): 4. Concurrency (`concurrent`): 256 on 1 OS thread. Repeats: 3 (median ns/op, [spread %], ratio vs Crux; lower ns/op = faster).
-Host CPU load: 82% at start, 63% at end. `NOISY` = spread above 25% (rerun on a quiet host before trusting that cell).
+Server: MySQL 8.4 (docker, scripts/sql_servers.py). ODBC driver: MySQL ODBC 9.5 Unicode Driver. Commit: `aa7db6c3c`. Threads (`pool_read`): 4. Concurrency (`concurrent`): 256 on 1 OS thread. Repeats: 3 (median ns/op, [spread %], ratio vs Crux; lower ns/op = faster).
+Host CPU load: 99% at start, 100% at end. `NOISY` = spread above 25% (rerun on a quiet host before trusting that cell).
 
 | workload | ops | Crux MySQL (off) | Crux MySQL (zlib) | Crux MySQL (zstd) |
 |---|---|---|---|---|
-| insert_bulk (NOISY) | 5000 | 492.05 us (2.0 k/s) [51% NOISY] | 445.92 us (2.2 k/s) [51% NOISY, 0.91x] | 531.67 us (1.9 k/s) [30% NOISY, 1.08x] |
-| insert_batch (NOISY) | 5000 | 41.40 us (24.2 k/s) [57% NOISY] | 39.05 us (25.6 k/s) [10%, 0.94x] | 37.43 us (26.7 k/s) [20%, 0.90x] |
-| select_pk (NOISY) | 5000 | 511.92 us (2.0 k/s) [37% NOISY] | 447.67 us (2.2 k/s) [51% NOISY, 0.87x] | 537.20 us (1.9 k/s) [35% NOISY, 1.05x] |
-| scan | 50000 | 659 ns (1.52 M/s) [14%] | 1.46 us (686.3 k/s) [4%, 2.21x] | 468 ns (2.14 M/s) [12%, 0.71x] |
-| scan_rich (NOISY) | 50000 | 1.26 us (792.5 k/s) [41% NOISY] | 2.30 us (434.9 k/s) [9%, 1.82x] | 853 ns (1.17 M/s) [19%, 0.68x] |
-| pool_read (NOISY) | 20000 | 125.88 us (7.9 k/s) [39% NOISY] | 119.87 us (8.3 k/s) [41% NOISY, 0.95x] | 118.51 us (8.4 k/s) [33% NOISY, 0.94x] |
-| batch (NOISY) | 5000 | 138.05 us (7.2 k/s) [46% NOISY] | 174.21 us (5.7 k/s) [28% NOISY, 1.26x] | 135.96 us (7.4 k/s) [11%, 0.98x] |
-| bulk | 100000 | 6.46 us (154.8 k/s) [13%] | 7.03 us (142.2 k/s) [15%, 1.09x] | 6.70 us (149.2 k/s) [13%, 1.04x] |
+| insert_bulk | 5000 | 659.34 us (1.5 k/s) [20%] | 665.57 us (1.5 k/s) [8%, 1.01x] | 615.13 us (1.6 k/s) [22%, 0.93x] |
+| insert_batch | 5000 | 40.30 us (24.8 k/s) [10%] | 38.37 us (26.1 k/s) [1%, 0.95x] | 38.91 us (25.7 k/s) [13%, 0.97x] |
+| select_pk | 5000 | 602.73 us (1.7 k/s) [16%] | 661.24 us (1.5 k/s) [6%, 1.10x] | 609.61 us (1.6 k/s) [20%, 1.01x] |
+| scan (NOISY) | 50000 | 592 ns (1.69 M/s) [78% NOISY] | 2.69 us (372.1 k/s) [48% NOISY, 4.54x] | 909 ns (1.10 M/s) [40% NOISY, 1.54x] |
+| scan_rich (NOISY) | 50000 | 875 ns (1.14 M/s) [27% NOISY] | 5.78 us (173.0 k/s) [63% NOISY, 6.61x] | 1.63 us (612.5 k/s) [105% NOISY, 1.87x] |
+| pool_read | 20000 | 164.76 us (6.1 k/s) [4%] | 172.20 us (5.8 k/s) [4%, 1.05x] | 176.23 us (5.7 k/s) [16%, 1.07x] |
+| batch (NOISY) | 5000 | 164.60 us (6.1 k/s) [9%] | 191.31 us (5.2 k/s) [41% NOISY, 1.16x] | 160.16 us (6.2 k/s) [26% NOISY, 0.97x] |
+| bulk (NOISY) | 100000 | 11.52 us (86.8 k/s) [43% NOISY] | 9.69 us (103.2 k/s) [32% NOISY, 0.84x] | 9.35 us (106.9 k/s) [14%, 0.81x] |
 | concurrent |  | skip: sync client (see crux_async) | skip: sync client (see crux_async) | skip: sync client (see crux_async) |
 
 Paired per-round ratio impl / Crux (median [min-max]; > 1.00 = Crux faster; `crux_async` ref for `concurrent`, `crux_native` ref for other workloads; variants compared against their matching base impl):
 
 | workload | Crux MySQL (zlib) | Crux MySQL (zstd) |
 |---|---|---|
-| insert_bulk | 1.019x [0.867-1.149] | 1.081x [0.910-1.094] |
-| insert_batch | 0.943x [0.676-1.006] | 0.803x [0.676-1.024] |
-| select_pk | 1.173x [0.874-1.190] | 1.075x [1.049-1.118] |
-| scan | 2.164x [2.152-2.526] | 0.710x [0.687-0.890] |
-| scan_rich | 1.822x [1.723-3.122] | 0.676x [0.642-1.267] |
-| pool_read | 1.012x [0.952-1.021] | 0.924x [0.890-1.041] |
-| batch | 1.031x [0.903-1.470] | 0.985x [0.771-1.027] |
-| bulk | 1.126x [1.061-1.142] | 0.978x [0.973-1.037] |
+| insert_bulk | 1.007x [0.987-1.161] | 1.006x [0.933-1.009] |
+| insert_batch | 0.956x [0.890-0.989] | 0.990x [0.966-1.011] |
+| select_pk | 1.110x [0.984-1.126] | 1.011x [0.982-1.020] |
+| scan | 2.785x [2.567-5.055] | 1.561x [0.595-1.667] |
+| scan_rich | 5.757x [3.143-8.318] | 1.866x [1.215-3.799] |
+| pool_read | 1.060x [1.004-1.070] | 1.052x [0.979-1.181] |
+| batch | 1.162x [1.044-1.428] | 1.041x [0.963-1.210] |
+| bulk | 0.697x [0.677-0.841] | 0.814x [0.523-0.861] |
 | concurrent | n/a | n/a |
 
 | impl | toolchain | clean build | incr build | binary |
@@ -37,4 +37,4 @@ Paired per-round ratio impl / Crux (median [min-max]; > 1.00 = Crux faster; `cru
 | Crux MySQL (zlib) | cruxc 0.4.1-prototype | 3.3 s | 0.1 s | 5.43 MiB |
 | Crux MySQL (zstd) | cruxc 0.4.1-prototype | 3.3 s | 0.1 s | 5.43 MiB |
 
-Host CPU load per round: 88%, 36%, 59%
+Host CPU load per round: 99%, 80%, 94%
