@@ -2711,6 +2711,7 @@ fn TdsConn.execute_stmt_inner(
     sink.params.clear();
     sink.params.reserve(num_params);
     if let err(e) = args.bind_all(&mut sink) {
+        sink.params.clear();
         self.tx_params = move sink;
         return err(move e);
     }
@@ -2729,6 +2730,7 @@ fn TdsConn.execute_stmt_inner(
         let sent = match move sent_res {
             ok(s) => move s,
             err(e) => {
+                sink.params.clear();
                 self.tx_params = move sink;
                 return err(move e);
             },
@@ -2747,6 +2749,7 @@ fn TdsConn.execute_stmt_inner(
         let res = match move res_r {
             ok(r) => r,
             err(e) => {
+                sink.params.clear();
                 self.tx_params = move sink;
                 return err(move e);
             },
@@ -2755,9 +2758,11 @@ fn TdsConn.execute_stmt_inner(
             attempt += 1;
             continue;
         }
+        sink.params.clear();
         self.tx_params = move sink;
         return ok(res.0);
     }
+    sink.params.clear();
     self.tx_params = move sink;
     return ok(0);
 }
@@ -2776,6 +2781,7 @@ fn TdsConn.open_cursor_inner(
     sink.params.clear();
     sink.params.reserve(num_params);
     if let err(e) = args.bind_all(&mut sink) {
+        sink.params.clear();
         self.tx_params = move sink;
         return err(move e);
     }
@@ -2794,6 +2800,7 @@ fn TdsConn.open_cursor_inner(
         let sent = match move sent_res {
             ok(s) => move s,
             err(e) => {
+                sink.params.clear();
                 self.tx_params = move sink;
                 return err(move e);
             },
@@ -2814,6 +2821,7 @@ fn TdsConn.open_cursor_inner(
             let tok_opt = match self.read_next_token_step(deadline, true) {
                 ok(t) => move t,
                 err(e) => {
+                    sink.params.clear();
                     self.tx_params = move sink;
                     return err(move e);
                 },
@@ -2880,6 +2888,7 @@ fn TdsConn.open_cursor_inner(
                 let t = match self.read_next_token_step(deadline, true) {
                     ok(v) => move v,
                     err(e) => {
+                        sink.params.clear();
                         self.tx_params = move sink;
                         return err(move e);
                     },
@@ -2900,12 +2909,14 @@ fn TdsConn.open_cursor_inner(
                 self.pending_cursor_err = move fe;
             }
             discard move ptypes;
+            sink.params.clear();
             self.tx_params = move sink;
             return ok();
         }
 
         self.resp_phase = RESP_NOT_SENT;
         if let fe = move first_err {
+            sink.params.clear();
             self.tx_params = move sink;
             return err(move fe);
         }
@@ -2914,9 +2925,11 @@ fn TdsConn.open_cursor_inner(
         self.cursor_header = RowHeader.new(ArrayList<String>.new());
         self.cursor_open = true;
         self.cursor_exhausted = true;
+        sink.params.clear();
         self.tx_params = move sink;
         return ok();
     }
+    sink.params.clear();
     self.tx_params = move sink;
     return ok();
 }

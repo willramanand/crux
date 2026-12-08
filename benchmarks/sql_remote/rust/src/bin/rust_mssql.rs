@@ -214,6 +214,7 @@ async fn bulk(url: &str, n: u64) -> Res<()> {
     reset_table(&mut client, 0).await?;
     let (texts, blobs) = (texts(), blobs());
     let t0 = Instant::now();
+    client.begin_transaction().await?;
     {
         let mut req = client.bulk_insert("crux_remote_bench").await?;
         for k in 0..n {
@@ -235,6 +236,7 @@ async fn bulk(url: &str, n: u64) -> Res<()> {
         }
         req.finalize().await?;
     }
+    client.commit_transaction().await?;
     let ns = t0.elapsed().as_nanos();
     report("bulk", n, ns, count(&mut client).await?);
     Ok(())

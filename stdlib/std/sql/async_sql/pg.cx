@@ -1064,10 +1064,15 @@ fn AsyncPgRowReader.col_decimal(self: &Self, idx: usize): StringView from self {
             return self.text_bufs[*sidx].view();
         },
         .scratch_slot { start, end } => {
-            return match utf8::view(self.scratch.as_slice()[*start..*end]) {
-                ok(v) => v,
-                err(_) => "0",
-            };
+            match utf8::view(self.scratch.as_slice()[*start..*end]) {
+                ok(v) => {
+                    return v;
+                },
+                err(_) => {
+                    assert(false, "unreachable: PG numeric ASCII is valid UTF-8");
+                    return "";
+                },
+            }
         },
         _ => {
             assert(false, "AsyncPgRowReader: not a DECIMAL cell");
@@ -2160,9 +2165,15 @@ fn AsyncPgConn.begin_call_controls(self: &mut Self) {
     }
 }
 
-fn AsyncPgConn.ensure_call_controls(self: &mut Self) {
-    if (!self.controls_armed) {
-        self.begin_call_controls();
+fn AsyncPgConn.begin_fetch_controls(self: &mut Self, cx: &mut task::Context) {
+    let pre_cancel = self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled();
+    self.begin_call_controls();
+    if (pre_cancel) {
+        self.call_cancelled = true;
+        self.start_async_cancel();
+    }
+    if (self.io_phase < IO_CANCEL_CONNECT) {
+        self.check_cancel_and_timeout(cx);
     }
 }
 
@@ -2579,8 +2590,9 @@ fn AsyncPgConn.poll_next_msg(self: &mut Self, cx: &mut task::Context, keep_data_
         };
         match st {
             .incomplete { hint: _ } => {
-                self.ensure_call_controls();
-                if (self.io_phase < IO_CANCEL_CONNECT) {
+                if (!self.controls_armed) {
+                    self.begin_fetch_controls(cx);
+                } else if (self.io_phase < IO_CANCEL_CONNECT) {
                     self.check_cancel_and_timeout(cx);
                 }
                 if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
@@ -3725,6 +3737,12 @@ pub fn AsyncPgConn.AsyncDriver.header(self: &Self): &RowHeader from self {
 }
 
 pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
+    if (self.controls_armed) {
+        self.end_call_controls();
+    }
+    if (self.broken) {
+        return err(io_err("PostgreSQL connection is broken", 0));
+    }
     if (!self.cursor_open) {
         self.op_kind = OP_FETCH;
         self.io_phase = IO_READY_IMMEDIATE;
@@ -3764,9 +3782,8 @@ pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Contex
         };
     }
     while (true) {
-        if (!self.controls_armed && self.ctl.get().cancel_was_sent()) {
-            self.begin_call_controls();
-            self.check_cancel_and_timeout(cx);
+        if (!self.controls_armed && (self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled())) {
+            self.begin_fetch_controls(cx);
         }
         if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
             match self.step_cancel_io(cx) {

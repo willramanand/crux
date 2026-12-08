@@ -573,7 +573,10 @@ fn Decimal.from_parts(negative: bool, int_digits: Slice<u8>, frac_digits: Slice<
     }
     let text = match String.from_utf8(move out) {
         ok(s) => move s,
-        err(_) => String.from("0"),
+        err(_) => {
+            assert(false, "unreachable: Decimal ASCII digits are valid UTF-8");
+            return Decimal { text: String.new() };
+        },
     };
     return Decimal { text: move text };
 }

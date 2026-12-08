@@ -1706,6 +1706,260 @@ fn test_pool_async(ck: &mut Checker, rx: &mut OsReactor, pg_url: StringView) {
     pool_dirty.close();
 }
 
+fn test_wave5_regressions(
+    ck: &mut Checker,
+    rx: &mut OsReactor,
+    pg_url: StringView,
+    my_url: StringView
+) {
+    // 1. Mid-fetch cursor timeout on PG and MySQL (verifies lazy fetch controls start OS timer!)
+    let mut_urls: StringView[2] = [pg_url, my_url];
+    let tags: StringView[2] = ["MidFetchPG", "MidFetchMySQL"];
+    var ui: usize = 0;
+    while (ui < 2) {
+        var c = match wait_op(rx, AsyncConnection.connect(mut_urls[ui])) {
+            ok(v) => move v,
+            err(e) => {
+                ck.check(false, tags[ui], e.detail.view());
+                return;
+            },
+        };
+        var cur_sql: StringView = "SELECT 1 AS n UNION ALL SELECT (pg_sleep(5)::text IS NULL)::int AS n";
+        if (ui == 1) {
+            discard wait_op(rx, c.exec_sv("DROP TEMPORARY TABLE IF EXISTS mf_t"));
+            discard wait_op(
+                rx,
+                c.exec_sv("CREATE TEMPORARY TABLE mf_t (id INT PRIMARY KEY)")
+            );
+            discard wait_op(rx, c.exec_sv("INSERT INTO mf_t VALUES (1), (2)"));
+            cur_sql = "SELECT id, IF(id = 1, REPEAT('a', 65536), CAST(SLEEP(5) AS CHAR)) FROM mf_t ORDER BY id";
+        }
+        discard c.set_query_timeout(Duration.from_millis(180));
+        match wait_op(rx, c.cursor_sv(cur_sql)) {
+            ok(cur_v) => {
+                var cur = move cur_v;
+                match wait_op(rx, cur.next()) {
+                    ok(r1_opt) => {
+                        if let row1 = move r1_opt {
+                            ck.check(true, tags[ui], "row 1 buffered/arrives before timeout");
+                            match row1.get_at(0) {
+                                .i64_val { v } => ck.check(
+                                    *v == 1,
+                                    tags[ui],
+                                    "row 1 value == 1"
+                                ),
+                                _ => ck.check(false, tags[ui], "row 1 expected i64"),
+                            }
+                        } else {
+                            ck.check(false, tags[ui], "row 1 missing");
+                        }
+                    },
+                    err(e) => ck.check(false, tags[ui], e.detail.view()),
+                }
+                let t0 = Instant.now();
+                match wait_op(rx, cur.next()) {
+                    ok(r2_opt) => {
+                        if (r2_opt != null) {
+                            ck.check(false, tags[ui], "2nd fetch must time out (got row2)");
+                        } else {
+                            ck.check(false, tags[ui], "2nd fetch must time out (got EOF)");
+                        }
+                    },
+                    err(e) => {
+                        ck.check(
+                            e.cause == .timeout,
+                            tags[ui],
+                            "mid-fetch cause == .timeout"
+                        );
+                        ck.check(
+                            t0.elapsed() < Duration.from_secs(3),
+                            tags[ui],
+                            "mid-fetch timeout fires promptly (<3s)"
+                        );
+                    },
+                }
+            },
+            err(e) => ck.check(false, tags[ui], e.detail.view()),
+        }
+        discard c.set_query_timeout(null);
+        match wait_op(rx, c.scalar_sv<i64>("SELECT 125")) {
+            ok(v) => ck.check(v == 125, tags[ui], "conn healthy after mid-fetch timeout"),
+            err(e) => ck.check(false, tags[ui], e.detail.view()),
+        }
+        ui += 1;
+    }
+
+    // 2. AsyncPooledConn.release() & drop synchronous QueryControl reset (no timeout leak)
+    var pcfg = sql::PoolConfig.default();
+    pcfg.max_size = 1;
+    pcfg.acquire_timeout = Duration.from_secs(3);
+    var pool_ctl = match wait_op(rx, sql::Pool.connect_async(pg_url, pcfg)) {
+        ok(p) => move p,
+        err(e) => {
+            ck.check(false, "PoolCtlReset", e.detail.view());
+            return;
+        },
+    };
+    match wait_op(rx, pool_ctl.acquire_async()) {
+        ok(lv) => {
+            var l1 = move lv;
+            discard l1.set_query_timeout(Duration.from_millis(120));
+            discard wait_op(rx, l1.scalar_sv<i64>("SELECT 1"));
+            let rel = wait_op(rx, l1.release());
+            ck.check(rel, "PoolCtlReset", "clean fast-path release returns true");
+        },
+        err(e) => ck.check(false, "PoolCtlReset", e.detail.view()),
+    }
+    match wait_op(rx, pool_ctl.acquire_async()) {
+        ok(lv2) => {
+            var l2 = move lv2;
+            match wait_op(
+                rx,
+                l2.scalar_sv<i64>("SELECT CASE WHEN pg_sleep(0.3) IS NULL THEN 1 ELSE 2 END")
+            ) {
+                ok(v) => ck.check(
+                    v == 1 || v == 2,
+                    "PoolCtlReset",
+                    "300ms query succeeds after release() reset 120ms timeout"
+                ),
+                err(e) => ck.check(false, "PoolCtlReset", e.detail.view()),
+            }
+            discard wait_op(rx, l2.release());
+        },
+        err(e) => ck.check(false, "PoolCtlReset", e.detail.view()),
+    }
+    match wait_op(rx, pool_ctl.acquire_async()) {
+        ok(lv3) => {
+            var l3 = move lv3;
+            discard l3.set_query_timeout(Duration.from_millis(120));
+            discard wait_op(rx, l3.scalar_sv<i64>("SELECT 2"));
+            // Intentionally drop l3 without .release()
+            discard move l3;
+        },
+        err(e) => ck.check(false, "PoolCtlReset", e.detail.view()),
+    }
+    match wait_op(rx, pool_ctl.acquire_async()) {
+        ok(lv4) => {
+            var l4 = move lv4;
+            match wait_op(
+                rx,
+                l4.scalar_sv<i64>("SELECT CASE WHEN pg_sleep(0.3) IS NULL THEN 1 ELSE 3 END")
+            ) {
+                ok(v) => ck.check(
+                    v == 1 || v == 3,
+                    "PoolCtlReset",
+                    "300ms query succeeds after drop reset 120ms timeout"
+                ),
+                err(e) => ck.check(false, "PoolCtlReset", e.detail.view()),
+            }
+            discard wait_op(rx, l4.release());
+        },
+        err(e) => ck.check(false, "PoolCtlReset", e.detail.view()),
+    }
+    pool_ctl.close();
+
+    // 3. QueryOneOp .not_found error keeps conn healthy & mid-flight drop marks conn broken
+    var qc = match wait_op(rx, AsyncConnection.connect(pg_url)) {
+        ok(v) => move v,
+        err(e) => {
+            ck.check(false, "QueryOneDrop", e.detail.view());
+            return;
+        },
+    };
+    let miss_id: i64 = -999999;
+    match wait_op(
+        rx,
+        qc.query_one_args<AsyncItem>(
+            "SELECT $1::bigint AS id, 'none'::text AS label, false AS active WHERE 1 = 0",
+            &miss_id
+        )
+    ) {
+        ok(_) => ck.check(false, "QueryOneDrop", "empty query_one must fail not_found"),
+        err(e) => ck.check(
+            e.kind == SqlErrorKind.not_found,
+            "QueryOneDrop",
+            "query_one empty result returns .not_found"
+        ),
+    }
+    match wait_op(rx, qc.scalar_sv<i64>("SELECT 77")) {
+        ok(v) => ck.check(v == 77, "QueryOneDrop", "conn healthy after .not_found"),
+        err(e) => ck.check(false, "QueryOneDrop", e.detail.view()),
+    }
+    {
+        var empty_p = ArrayList<sql::SqlParam>.new();
+        var qop = qc.query_one<AsyncItem>(
+            "SELECT 1::bigint AS id, 'slow'::text AS label, true AS active FROM pg_sleep(5)",
+            empty_p.as_slice()
+        );
+        let w = task::Waker.noop();
+        var cx = task::Context.with_reactor(&w, &mut *rx);
+        match qop.poll(&mut cx) {
+            .pending => ck.check(true, "QueryOneDrop", "slow query_one polled pending"),
+            .ready { value } => {
+                discard move value;
+                ck.check(false, "QueryOneDrop", "slow query_one expected pending");
+            },
+        }
+        discard move qop;
+    }
+    ck.check(qc.is_broken(), "QueryOneDrop", "dropping polled QueryOneOp marks conn broken");
+
+    // 4. Pool.connect_mysql + Pool.connect_mysql_async helper coverage
+    var mc = match sql::MySqlConfig.from_url(my_url) {
+        ok(m) => move m,
+        err(e) => {
+            ck.check(false, "PoolConnectMySQL", e.detail.view());
+            return;
+        },
+    };
+    var mcfg = sql::PoolConfig.default();
+    mcfg.max_size = 2;
+    var mpool_sync = match sql::Pool.connect_mysql(&mc, mcfg) {
+        ok(p) => move p,
+        err(e) => {
+            ck.check(false, "PoolConnectMySQL", e.detail.view());
+            return;
+        },
+    };
+    match mpool_sync.acquire() {
+        ok(mlv) => {
+            var ml = move mlv;
+            match ml.scalar_args<i64>("SELECT 88") {
+                ok(v) => ck.check(v == 88, "PoolConnectMySQL", "Pool.connect_mysql query == 88"),
+                err(e) => ck.check(false, "PoolConnectMySQL", e.detail.view()),
+            }
+        },
+        err(e) => ck.check(false, "PoolConnectMySQL", e.detail.view()),
+    }
+    mpool_sync.close();
+
+    var mcfg2 = sql::PoolConfig.default();
+    mcfg2.max_size = 2;
+    var mpool = match wait_op(rx, sql::Pool.connect_mysql_async(&mc, mcfg2)) {
+        ok(p) => move p,
+        err(e) => {
+            ck.check(false, "PoolConnectMySQL", e.detail.view());
+            return;
+        },
+    };
+    match wait_op(rx, mpool.acquire_async()) {
+        ok(mlv) => {
+            var ml = move mlv;
+            match wait_op(rx, ml.scalar_sv<i64>("SELECT 89")) {
+                ok(v) => ck.check(
+                    v == 89,
+                    "PoolConnectMySQL",
+                    "Pool.connect_mysql_async query == 89"
+                ),
+                err(e) => ck.check(false, "PoolConnectMySQL", e.detail.view()),
+            }
+            discard wait_op(rx, ml.release());
+        },
+        err(e) => ck.check(false, "PoolConnectMySQL", e.detail.view()),
+    }
+    mpool.close();
+}
+
 // ---------------------------------------------------------------------------------------------
 // 6. 1000 concurrent async query tasks on 1 thread via OsReactor + LocalExecutor
 // ---------------------------------------------------------------------------------------------
@@ -1933,6 +2187,7 @@ fn main(): i32 {
     test_timeout_and_cancel(&mut ck, &mut rx, my_plain.view(), false, "MySQL");
 
     test_pool_async(&mut ck, &mut rx, pg_plain.view());
+    test_wave5_regressions(&mut ck, &mut rx, pg_plain.view(), my_plain.view());
     test_1000_concurrent_async_queries(
         &mut ck,
         &mut rx,

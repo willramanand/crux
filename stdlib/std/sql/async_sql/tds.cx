@@ -2242,9 +2242,19 @@ fn AsyncTdsConn.begin_call_controls(self: &mut Self) {
     }
 }
 
+fn AsyncTdsConn.begin_fetch_controls(self: &mut Self, cx: &mut task::Context): bool {
+    let pre_cancel = self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled();
+    self.begin_call_controls();
+    if (pre_cancel) {
+        self.cursor_cancelled = true;
+    }
+    return self.poll_cancel_step(cx, true);
+}
+
 fn AsyncTdsConn.end_call_controls(self: &mut Self) {
     self.op_kind = OP_NONE;
     self.in_flight_unprepares.clear();
+    self.active_params.clear();
     if (!self.controls_armed) {
         return;
     }
@@ -2462,8 +2472,16 @@ fn AsyncTdsConn.poll_next_token_step(
                 break;
             }
             if (!self.controls_armed) {
-                self.begin_call_controls();
-                self.wake_slot.get().arm(cx.waker());
+                if (self.begin_fetch_controls(cx)) {
+                    if (self.op_err == null) {
+                        let err_out = self.take_op_error(self.op_kind == OP_FETCH);
+                        self.op_err = move err_out;
+                    }
+                    return -1;
+                }
+                if (self.phase == PH_ATTENTION_WRITE || self.phase == PH_ATTENTION_DRAIN) {
+                    return 3;
+                }
             }
             let scratch = self.recv.io_scratch_mut(STREAM_READ_CHUNK);
             match self.transport.poll_read(cx, scratch) {
@@ -2928,6 +2946,9 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
 
         var tok_opt: TdsToken? = null;
         let trc = self.poll_next_token_step(cx, &mut tok_opt);
+        if (trc == 3) {
+            continue;
+        }
         if (trc == 0) {
             return STEP_WAIT;
         }
@@ -3848,8 +3869,14 @@ pub fn AsyncTdsConn.AsyncDriver.header(self: &Self): &RowHeader from self {
 }
 
 pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
+    if (self.controls_armed) {
+        self.end_call_controls();
+    }
     self.release_pending_row();
     if (!self.cursor_open || self.cursor_exhausted) {
+        if (self.broken) {
+            return err(io_lost_err("SQL Server connection is broken"));
+        }
         self.cursor_open = false;
         self.cursor_cols.clear();
         self.op_kind = OP_FETCH;
@@ -3879,11 +3906,17 @@ pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Conte
         return task::Poll<Result<bool, SqlError>>.ready { value: ok(self.fetch_has_row) };
     }
     while (true) {
-        if (self.controls_armed || self.ctl.get().cancel_was_sent()) {
-            if (!self.controls_armed) {
-                self.begin_call_controls();
-            }
+        if (self.controls_armed) {
             if (self.poll_cancel_step(cx, true)) {
+                let err_out = self.take_op_error(true);
+                self.cursor_open = false;
+                self.cursor_exhausted = true;
+                self.cursor_cols.clear();
+                self.end_call_controls();
+                return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+            }
+        } else if (self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled()) {
+            if (self.begin_fetch_controls(cx)) {
                 let err_out = self.take_op_error(true);
                 self.cursor_open = false;
                 self.cursor_exhausted = true;

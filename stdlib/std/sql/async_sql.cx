@@ -55,6 +55,7 @@ struct AsyncConnState {
     broken: bool;
     open_cursor_dropped: bool;
     uncommitted_tx_dropped: bool;
+    controls_dirty: bool;
     cursor_stmt_id: u32;
     cursor_owns_stmt: bool;
     cursor_gen: u64;
@@ -87,6 +88,7 @@ fn AsyncConnBox.new(wire: AsyncWireConn): AtomicShared<AsyncConnBox> {
         broken: false,
         open_cursor_dropped: false,
         uncommitted_tx_dropped: false,
+        controls_dirty: false,
         cursor_stmt_id: 0,
         cursor_owns_stmt: false,
         cursor_gen: 0,
@@ -1295,13 +1297,17 @@ pub fn AsyncConnection.in_transaction(self: &Self): bool {
 /// Sets the per-query timeout (`null` disables timeout).
 pub fn AsyncConnection.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     var g = self.conn.get().inner.lock();
-    return g.get_mut().wire.driver().set_query_timeout(timeout);
+    let st = g.get_mut();
+    st.controls_dirty = true;
+    return st.wire.driver().set_query_timeout(timeout);
 }
 
 /// Returns a thread-safe `SqlCancel` handle for cancelling active queries on this connection.
 pub fn AsyncConnection.cancel_handle(self: &mut Self): SqlCancel {
     var g = self.conn.get().inner.lock();
-    return g.get_mut().wire.driver().cancel_handle();
+    let st = g.get_mut();
+    st.controls_dirty = true;
+    return st.wire.driver().cancel_handle();
 }
 
 /// Returns true when the underlying transport uses TLS.
@@ -1318,7 +1324,13 @@ pub fn AsyncConnection.stmt_cache_len(self: &Self): usize {
 
 /// Fast synchronous check whether this connection can return directly to an idle pool slot.
 pub fn AsyncConnection.is_clean_for_idle_sync(self: &Self): bool {
+    if (self.conn.get().busy.load()) {
+        return false;
+    }
     let g = self.conn.get().inner.lock();
+    if (self.conn.get().busy.load()) {
+        return false;
+    }
     let st = g.get();
     if (st.broken || st.uncommitted_tx_dropped || st.open_cursor_dropped) {
         return false;
@@ -1326,6 +1338,30 @@ pub fn AsyncConnection.is_clean_for_idle_sync(self: &Self): bool {
     let dr = st.wire.driver_ref();
     if (dr.is_broken() || dr.has_open_cursor() || dr.in_transaction()) {
         return false;
+    }
+    return true;
+}
+
+/// Synchronous idle check + control/deferred-statement reset for returning `self` to a pool.
+pub(std) fn AsyncConnection.clean_and_reset_for_pool_sync(self: &mut Self): bool {
+    if (self.conn.get().busy.load()) {
+        return false;
+    }
+    var g = self.conn.get().inner.lock();
+    if (self.conn.get().busy.load()) {
+        return false;
+    }
+    let st = g.get_mut();
+    if (st.broken || st.uncommitted_tx_dropped || st.open_cursor_dropped) {
+        return false;
+    }
+    if (st.wire.driver_ref().is_broken() || st.wire.driver_ref().has_open_cursor() || st.wire.driver_ref().in_transaction()) {
+        return false;
+    }
+    flush_deferred_closes_locked(st);
+    if (st.controls_dirty) {
+        st.wire.driver().reset_controls();
+        st.controls_dirty = false;
     }
     return true;
 }
@@ -1367,6 +1403,7 @@ async fn reset_conn_box_async(conn: AtomicShared<AsyncConnBox>): bool {
         return false;
     }
     st.wire.driver().reset_controls();
+    st.controls_dirty = false;
     return true;
 }
 
@@ -4143,9 +4180,10 @@ drop fn AsyncPooledConn(self: &mut AsyncPooledConn) {
     let opt = memory::replace(&mut self.inner, null);
     let f = self.release_fn;
     if let c = move opt {
-        let clean = !self.discard_flag && c.is_clean_for_idle_sync();
+        var mut_c = move c;
+        let clean = !self.discard_flag && mut_c.clean_and_reset_for_pool_sync();
         if (clean) {
-            f(self.pool_ptr, move c, true);
+            f(self.pool_ptr, move mut_c, true);
         } else {
             f(self.pool_ptr, null, false);
         }
@@ -4243,13 +4281,13 @@ pub fn AsyncPooledConn.release(self: &mut Self): AsyncOp<bool> {
         return erase_op(ReadyBoolOp { val: true });
     }
     let f = self.release_fn;
-    let c = unwrap_conn_opt(move opt);
+    var c = unwrap_conn_opt(move opt);
     if (self.discard_flag) {
         discard move c;
         f(self.pool_ptr, null, false);
         return erase_op(ReadyBoolOp { val: false });
     }
-    if (c.is_clean_for_idle_sync()) {
+    if (c.clean_and_reset_for_pool_sync()) {
         f(self.pool_ptr, move c, true);
         return erase_op(ReadyBoolOp { val: true });
     }

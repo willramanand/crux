@@ -1452,10 +1452,15 @@ fn PgRowReader.col_decimal(self: &Self, idx: usize): StringView from self {
             return self.text_bufs[*sidx].view();
         },
         .scratch_slot { start, end } => {
-            return match utf8::view(self.scratch.as_slice()[*start..*end]) {
-                ok(v) => v,
-                err(_) => "0",
-            };
+            match utf8::view(self.scratch.as_slice()[*start..*end]) {
+                ok(v) => {
+                    return v;
+                },
+                err(_) => {
+                    assert(false, "unreachable: PG numeric ASCII is valid UTF-8");
+                    return "";
+                },
+            }
         },
         _ => {
             assert(false, "PgRowReader: not a DECIMAL cell");
@@ -3611,6 +3616,11 @@ pub fn PgConn.header(self: &Self): &RowHeader from self {
 }
 
 pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
+    if (self.broken) {
+        var e = io_err("PostgreSQL connection is broken", 0);
+        e.cause = .connection_lost;
+        return err(move e);
+    }
     if (!self.cursor_open) {
         return ok(false);
     }
@@ -3648,10 +3658,7 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
         let (_tag, total_len, msg) = if let t = move next_opt {
             move t
         } else {
-            if (call.armed) {
-                self.end_call();
-            }
-            self.cursor_open = false;
+            assert(false, "unreachable: PgConn.next_msg_lazy succeeded with value");
             return ok(false);
         };
         match move msg {

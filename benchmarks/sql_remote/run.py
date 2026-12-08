@@ -493,6 +493,11 @@ def main() -> int:
         prebuilt[name] = Path(path)
         variants.setdefault(name, Path(path))
 
+    if a.mysql_compress != "off":
+        if a.server != "mysql":
+            ap.error("--mysql-compress requires --server mysql")
+        if not a.mysql_compress_ab and not a.smoke:
+            ap.error("--mysql-compress requires --mysql-compress-ab (or --smoke) so default baseline results stay uncompressed")
     if a.mysql_compress_ab:
         if a.server != "mysql":
             ap.error("--mysql-compress-ab requires --server mysql")
