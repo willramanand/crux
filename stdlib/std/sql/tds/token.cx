@@ -311,6 +311,7 @@ pub enum TokenStep {
 pub struct RowStreamState {
     pub active: bool;
     pub is_nbc: bool;
+    pub cols_expected: usize;
     pub col_idx: usize;
     pub null_bmp: ArrayList<u8>;
     pub in_plp: bool;
@@ -327,6 +328,7 @@ pub fn RowStreamState.new(): RowStreamState {
     return RowStreamState {
         active: false,
         is_nbc: false,
+        cols_expected: 0,
         col_idx: 0,
         null_bmp: ArrayList<u8>.new(),
         in_plp: false,
@@ -343,6 +345,7 @@ pub fn RowStreamState.new(): RowStreamState {
 pub fn RowStreamState.reset(self: &mut Self) {
     self.active = false;
     self.is_nbc = false;
+    self.cols_expected = 0;
     self.col_idx = 0;
     self.null_bmp.clear();
     self.in_plp = false;
@@ -971,6 +974,10 @@ fn continue_row_parse(
     row_cells: &mut ArrayList<CellSpan>,
     row_scratch: &mut ArrayList<u8>
 ): TokenStep fails TokenError {
+    if (cols.is_empty() || cols.len() != state.cols_expected) {
+        state.reset();
+        return err(proto_err("TDS ROW metadata mismatch during incremental parse"));
+    }
     while (state.col_idx < cols.len()) {
         let ci = state.col_idx;
         if (state.is_nbc) {
@@ -1443,6 +1450,7 @@ pub fn parse_next_token_stream(
         }
         row_cells.clear();
         row_scratch.clear();
+        state.cols_expected = cols.len();
         state.active = true;
         return continue_row_parse(
             &mut r,

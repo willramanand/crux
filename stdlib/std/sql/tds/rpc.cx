@@ -1114,6 +1114,42 @@ pub fn build_rpc_executesql(
     return ok(move out);
 }
 
+/// Builds `sp_prepare(@handle OUTPUT, @params, @stmt, @options)` `PKT_RPC` payload
+/// (optionally preceded by piggybacked `sp_unprepare` batch items).
+pub fn build_rpc_prepare(
+    sql: StringView,
+    param_types: Slice<TdsParamType>,
+    coll: &TdsCollation,
+    tx_desc: u8[8],
+    evict_handles: Slice<i32>
+): ArrayList<u8> fails SqlError {
+    var out = ArrayList<u8>.with_capacity(
+        160 + sql.byte_len() * 2 + param_types.len() * 24
+    );
+    append_all_headers(&mut out, tx_desc);
+    var ei: usize = 0;
+    while (ei < evict_handles.len()) {
+        try append_rpc_unprepare_body(&mut out, evict_handles[ei]);
+        out.push(RPC_BATCH_SEPARATOR);
+        ei += 1;
+    }
+    append_proc_id_header(&mut out, PROC_SP_PREPARE, RPC_OPT_NONE);
+    // Param 1: @handle INT OUTPUT (null initial value)
+    try encode_rpc_int_param(&mut out, "", RPC_PARAM_BYREF, 4, null);
+    // Param 2: @params NVARCHAR(MAX) (null when 0 params)
+    if (param_types.is_empty()) {
+        try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, null, coll);
+    } else {
+        let decls = build_param_decls(param_types);
+        try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, decls.view(), coll);
+    }
+    // Param 3: @stmt NVARCHAR(MAX)
+    try encode_rpc_nvarchar_param(&mut out, "", 0, 0, true, sql, coll);
+    // Param 4: @options INT (1 = default T-SQL parse/compile)
+    try encode_rpc_int_param(&mut out, "", 0, 4, 1);
+    return ok(move out);
+}
+
 /// Builds `sp_prepexec(@handle OUTPUT, @params, @stmt, @P1, ...)` `PKT_RPC` payload
 /// (optionally preceded by piggybacked `sp_unprepare` batch items).
 pub fn build_rpc_prepexec(

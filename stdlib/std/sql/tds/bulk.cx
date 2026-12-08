@@ -920,11 +920,19 @@ pub fn append_bulk_row(
                     append_scaled_time(out, ticks, c.ti.scale, nb);
                     append_u24_le(out, days as u32);
                 } else if (ty == token::TY_DATETIM4 || (ty == token::TY_DATETIMN && c.ti.max_len == 4)) {
-                    let days1900 = codec::days_from_civil(
+                    var days1900 = codec::days_from_civil(
                         v.date.year,
                         v.date.month,
                         v.date.day
                     ) + codec::DAYS_1900_TO_1970;
+                    var mins = (v.time.hour as u16) * 60 + (v.time.minute as u16);
+                    if (v.time.second > 29 || (v.time.second == 29 && v.time.nanosecond >= 998000000)) {
+                        mins += 1;
+                        if (mins >= 1440) {
+                            mins = 0;
+                            days1900 += 1;
+                        }
+                    }
                     if (days1900 < 0 || days1900 > 65535) {
                         return err(
                             SqlError.with_detail(
@@ -934,7 +942,6 @@ pub fn append_bulk_row(
                             )
                         );
                     }
-                    let mins = (v.time.hour as u16) * 60 + (v.time.minute as u16);
                     if (ty == token::TY_DATETIMN) {
                         out.push(4);
                     }

@@ -67,14 +67,119 @@ fn feed_packets(data: Slice<u8>, chunk_size: usize) {
     }
 }
 
-fn feed_token_stream(stream: Slice<u8>): (usize, bool) {
+fn record_token_trace(
+    tok: &TdsToken,
+    raw: Slice<u8>,
+    cols: Slice<ColumnMeta>,
+    spans: Slice<CellSpan>,
+    scratch: &mut ArrayList<u8>,
+    cells: &mut ArrayList<DecodedCell>,
+    trace: &mut ArrayList<u64>
+) {
+    var tag: u64 = 0;
+    match tok {
+        .col_metadata { cols: nc } => {
+            tag = 1000 + (nc.len() as u64);
+        },
+        .row => {
+            tag = 2;
+        },
+        .done { token_id, status, cur_cmd: _, row_count: _ } => {
+            tag = 300000 + ((*token_id as u64) << 16) + (*status as u64);
+        },
+        .diag { d } => {
+            tag = 4000 ^ (d.number.cast_unsigned() as u64);
+        },
+        .envchange { ev: _ } => {
+            tag = 5;
+        },
+        .loginack { interface_type: _, tds_version, prog_name: _, prog_ver: _ } => {
+            tag = 60000 + (*tds_version as u64);
+        },
+        .featureextack { utf8_supported } => {
+            tag = if (*utf8_supported) { 71 } else { 70 };
+        },
+        .returnvalue { rv } => {
+            tag = 8000 + (rv.data.len() as u64);
+        },
+        .returnstatus { value } => {
+            tag = 90000 ^ ((*value).cast_unsigned() as u64);
+        },
+        .order { cols: oc } => {
+            tag = 10000 + (oc.len() as u64);
+        },
+        .ignored => {
+            tag = 11;
+        },
+    }
+    trace.push(tag);
+    match tok {
+        .row => {
+            match codec::decode_row_cells(raw, cols, spans, scratch, cells) {
+                ok() => {
+                    trace.push(cells.len() as u64);
+                    var ci: usize = 0;
+                    while (ci < cells.len()) {
+                        match (*cells)[ci].to_sql_value(raw, scratch.as_slice()) {
+                            ok(v) => {
+                                var sig: u64 = 0;
+                                match &v {
+                                    .null_val => {
+                                        sig = 1;
+                                    },
+                                    .bool_val { v: b } => {
+                                        sig = if (*b) { 21 } else { 20 };
+                                    },
+                                    .i64_val { v: n } => {
+                                        sig = 3000000 ^ (n.cast_unsigned());
+                                    },
+                                    .f64_val { v: _ } => {
+                                        sig = 400;
+                                    },
+                                    .text_val { v: s } => {
+                                        let bs = s.view().bytes();
+                                        let h: u64 = if (bs.is_empty()) {
+                                            0
+                                        } else {
+                                            (bs[0] as u64) ^ ((bs[bs.len() - 1] as u64) << 8)
+                                        };
+                                        sig = 5000000 + ((bs.len() as u64) << 16) + h;
+                                    },
+                                    .bytes_val { v: bs } => {
+                                        let h: u64 = if (bs.is_empty()) {
+                                            0
+                                        } else {
+                                            (bs[0] as u64) ^ ((bs[bs.len() - 1] as u64) << 8)
+                                        };
+                                        sig = 6000000 + ((bs.len() as u64) << 16) + h;
+                                    },
+                                }
+                                trace.push(sig);
+                            },
+                            err(_) => {
+                                trace.push(0xDEAD);
+                            },
+                        }
+                        ci += 1;
+                    }
+                },
+                err(_) => {
+                    trace.push(0xBEEF);
+                },
+            }
+        },
+        _ => {},
+    }
+}
+
+fn feed_token_stream(stream: Slice<u8>): (ArrayList<u64>, bool) {
     var cols = ArrayList<ColumnMeta>.new();
     var spans = ArrayList<CellSpan>.new();
     var scratch = ArrayList<u8>.new();
     var cells = ArrayList<DecodedCell>.new();
+    var trace = ArrayList<u64>.new();
     var off: usize = 0;
     var steps: usize = 0;
-    var tok_count: usize = 0;
     while (off < stream.len() && steps < 256) {
         steps += 1;
         let rem = stream[off..stream.len()];
@@ -87,37 +192,27 @@ fn feed_token_stream(stream: Slice<u8>): (usize, bool) {
         ) {
             ok(s) => move s,
             err(_) => {
-                return (tok_count, true);
+                return (move trace, true);
             },
         };
         match move step {
             .need_more => {
-                return (tok_count, false);
+                return (move trace, false);
             },
             .token { tok, consumed } => {
                 assert(consumed > 0 && consumed <= rem.len(), "invalid token consumed count");
-                tok_count += 1;
+                record_token_trace(
+                    &tok,
+                    rem,
+                    cols.as_slice(),
+                    spans.as_slice(),
+                    &mut scratch,
+                    &mut cells,
+                    &mut trace
+                );
                 match move tok {
                     .col_metadata { cols: new_cols } => {
                         cols = move new_cols;
-                    },
-                    .row => {
-                        match codec::decode_row_cells(
-                            rem,
-                            cols.as_slice(),
-                            spans.as_slice(),
-                            &mut scratch,
-                            &mut cells
-                        ) {
-                            ok() => {
-                                var ci: usize = 0;
-                                while (ci < cells.len()) {
-                                    discard cells[ci].to_sql_value(rem, scratch.as_slice());
-                                    ci += 1;
-                                }
-                            },
-                            err(_) => {},
-                        }
                     },
                     _ => {},
                 }
@@ -125,18 +220,18 @@ fn feed_token_stream(stream: Slice<u8>): (usize, bool) {
             },
         }
     }
-    return (tok_count, false);
+    return (move trace, false);
 }
 
-fn feed_token_stream_chunked(stream: Slice<u8>, chunk_size: usize): (usize, bool) {
+fn feed_token_stream_chunked(stream: Slice<u8>, chunk_size: usize): (ArrayList<u64>, bool) {
     var rbuf = RecvBuf.new(stream.len() + 64);
     var state = RowStreamState.new();
     var cols = ArrayList<ColumnMeta>.new();
     var spans = ArrayList<CellSpan>.new();
     var scratch = ArrayList<u8>.new();
     var cells = ArrayList<DecodedCell>.new();
+    var trace = ArrayList<u64>.new();
     var off: usize = 0;
-    var tok_count: usize = 0;
     var steps: usize = 0;
     while ((off < stream.len() || !rbuf.is_empty()) && steps < 4096) {
         if (off < stream.len()) {
@@ -159,7 +254,7 @@ fn feed_token_stream_chunked(stream: Slice<u8>, chunk_size: usize): (usize, bool
             ) {
                 ok(s) => move s,
                 err(_) => {
-                    return (tok_count, true);
+                    return (move trace, true);
                 },
             };
             match move step {
@@ -180,31 +275,18 @@ fn feed_token_stream_chunked(stream: Slice<u8>, chunk_size: usize): (usize, bool
                         consumed > 0 && consumed <= rbuf.unread().len(),
                         "invalid chunked consumed count"
                     );
-                    tok_count += 1;
+                    record_token_trace(
+                        &tok,
+                        rbuf.unread(),
+                        cols.as_slice(),
+                        spans.as_slice(),
+                        &mut scratch,
+                        &mut cells,
+                        &mut trace
+                    );
                     match move tok {
                         .col_metadata { cols: new_cols } => {
                             cols = move new_cols;
-                        },
-                        .row => {
-                            match codec::decode_row_cells(
-                                rbuf.unread(),
-                                cols.as_slice(),
-                                spans.as_slice(),
-                                &mut scratch,
-                                &mut cells
-                            ) {
-                                ok() => {
-                                    var ci: usize = 0;
-                                    while (ci < cells.len()) {
-                                        discard cells[ci].to_sql_value(
-                                            rbuf.unread(),
-                                            scratch.as_slice()
-                                        );
-                                        ci += 1;
-                                    }
-                                },
-                                err(_) => {},
-                            }
                         },
                         _ => {},
                     }
@@ -216,22 +298,33 @@ fn feed_token_stream_chunked(stream: Slice<u8>, chunk_size: usize): (usize, bool
             break;
         }
         if (off >= stream.len()) {
+            if (state.active) {
+                return (move trace, false);
+            }
             break;
         }
     }
-    return (tok_count, false);
+    return (move trace, false);
 }
 
 pub fn parse(data: Slice<u8>) {
     feed_packets(data, 65536);
     feed_packets(data, 7);
     let whole = feed_token_stream(data);
-    if (whole.0 < 250 && data.len() <= 4096) {
+    if (whole.0.len() < 240 && data.len() <= 4096) {
         let chunked = feed_token_stream_chunked(data, 7);
         assert(
-            whole.0 == chunked.0 && whole.1 == chunked.1,
-            "chunked vs whole RowStreamState parity mismatch"
+            whole.1 == chunked.1 && whole.0.len() == chunked.0.len(),
+            "chunked vs whole RowStreamState trace length/error mismatch"
         );
+        var ti: usize = 0;
+        while (ti < whole.0.len()) {
+            assert(
+                whole.0[ti] == chunked.0[ti],
+                "chunked vs whole RowStreamState trace value mismatch"
+            );
+            ti += 1;
+        }
     }
     discard packet::parse_header(data);
     discard prelogin::parse_prelogin(data);

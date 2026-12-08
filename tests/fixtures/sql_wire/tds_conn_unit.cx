@@ -169,6 +169,8 @@ fn accept_tds7(listener: &TcpListener, srv_ctx: &ServerContext): TlsStream<TcpSt
             return null;
         },
     };
+    discard tcp.set_read_timeout(Duration.from_secs(5));
+    discard tcp.set_write_timeout(Duration.from_secs(5));
     var recv = RecvBuf.new(65536);
     var pr = PacketReader.new(65536);
     discard read_tds_msg(&mut tcp, &mut recv, &mut pr);
@@ -448,10 +450,17 @@ fn check_batch_lru_cancel_bcp(t: &mut T) {
             )) {
                 return 14;
             }
+            var stale_resp = ArrayList<u8>.new();
+            stale_resp.push(token::TOK_DONEPROC);
+            push_u16_le(&mut stale_resp, token::DONE_MORE);
+            push_u16_le(&mut stale_resp, 0);
+            push_u64_le(&mut stale_resp, 0);
+            let err_tail = build_error_pkt(8179, 16, "Could not find prepared statement");
+            stale_resp.extend_from_slice(err_tail.as_slice());
             discard send_tds_msg(
                 &mut ts,
                 packet::PKT_TABULAR_RESULT,
-                build_error_pkt(8179, 16, "Could not find prepared statement").as_slice()
+                stale_resp.as_slice()
             );
             let m6r = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
                 move x
@@ -885,38 +894,54 @@ fn check_select_cache_early_close_bulk_abort(t: &mut T) {
             var recv = RecvBuf.new(65536);
             var pr = PacketReader.new(65536);
 
-            // 1. Parameterized SELECT #1 -> sp_prepexec (13), trailing RETURNVALUE handle=501 after ROW!
-            let m1 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+            // 1. Parameterized SELECT #1 -> sp_prepare (11) returns handle=501 BEFORE sp_execute (12)!
+            let m1p = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
                 move x
             } else {
                 return 2;
             };
-            if (m1.0 != packet::PKT_RPC || read_rpc_proc_id(m1.1.as_slice()) != 13) {
+            if (m1p.0 != packet::PKT_RPC || read_rpc_proc_id(m1p.1.as_slice()) != 11) {
                 return 3;
+            }
+            var r1p = ArrayList<u8>.new();
+            push_colmeta_int_v(&mut r1p, "v");
+            r1p.push(token::TOK_DONEPROC);
+            push_u16_le(&mut r1p, token::DONE_MORE);
+            push_u16_le(&mut r1p, 0);
+            push_u64_le(&mut r1p, 0);
+            r1p.push(token::TOK_RETURNSTATUS);
+            push_u32_le(&mut r1p, 0);
+            r1p.push(token::TOK_RETURNVALUE);
+            push_u16_le(&mut r1p, 0);
+            r1p.push(0);
+            r1p.push(0x01);
+            push_u32_le(&mut r1p, 0);
+            push_u16_le(&mut r1p, 0);
+            r1p.push(token::TY_INTN);
+            r1p.push(4);
+            r1p.push(4);
+            push_u32_le(&mut r1p, 501);
+            r1p.push(token::TOK_DONEPROC);
+            push_u16_le(&mut r1p, token::DONE_FINAL);
+            push_u16_le(&mut r1p, 0);
+            push_u64_le(&mut r1p, 0);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r1p.as_slice());
+
+            let m1 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 18;
+            };
+            if (m1.0 != packet::PKT_RPC || read_rpc_proc_id(m1.1.as_slice()) != 12) {
+                return 19;
             }
             var r1 = ArrayList<u8>.new();
             push_colmeta_int_v(&mut r1, "v");
             push_row_int_v(&mut r1, 42);
             r1.push(token::TOK_DONEPROC);
-            push_u16_le(&mut r1, token::DONE_MORE | token::DONE_COUNT);
-            push_u16_le(&mut r1, 0x00C1);
-            push_u64_le(&mut r1, 1);
-            r1.push(token::TOK_RETURNSTATUS);
-            push_u32_le(&mut r1, 0);
-            r1.push(token::TOK_RETURNVALUE);
-            push_u16_le(&mut r1, 0);
-            r1.push(0);
-            r1.push(0x01);
-            push_u32_le(&mut r1, 0);
-            push_u16_le(&mut r1, 0);
-            r1.push(token::TY_INTN);
-            r1.push(4);
-            r1.push(4);
-            push_u32_le(&mut r1, 501);
-            r1.push(token::TOK_DONEPROC);
             push_u16_le(&mut r1, token::DONE_FINAL);
             push_u16_le(&mut r1, 0);
-            push_u64_le(&mut r1, 0);
+            push_u64_le(&mut r1, 1);
             discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r1.as_slice());
 
             // 2. Parameterized SELECT #2 -> MUST use cached sp_execute (12)!
@@ -937,14 +962,47 @@ fn check_select_cache_early_close_bulk_abort(t: &mut T) {
             push_u64_le(&mut r2, 1);
             discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r2.as_slice());
 
-            // 3. Large unfinished cursor: send COLMETADATA + 80 rows with STATUS_NORMAL (non-EOM).
-            // Client reads 1 row and drops Rows -> close_cursor drains 64 tokens, sends PKT_ATTENTION!
+            // 3. Parameterized large unfinished cursor: sp_prepare (11 -> handle 502), then sp_execute (12)
+            // returning COLMETADATA + 80 rows with STATUS_NORMAL; client closes after 1 row -> ATTENTION,
+            // AND next call to same SQL STILL hits sp_execute (12) because 502 was cached before ATTENTION!
+            let m3p = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 20;
+            };
+            if (m3p.0 != packet::PKT_RPC || read_rpc_proc_id(m3p.1.as_slice()) != 11) {
+                return 21;
+            }
+            var r3p = ArrayList<u8>.new();
+            push_colmeta_int_v(&mut r3p, "v");
+            r3p.push(token::TOK_DONEPROC);
+            push_u16_le(&mut r3p, token::DONE_MORE);
+            push_u16_le(&mut r3p, 0);
+            push_u64_le(&mut r3p, 0);
+            r3p.push(token::TOK_RETURNSTATUS);
+            push_u32_le(&mut r3p, 0);
+            r3p.push(token::TOK_RETURNVALUE);
+            push_u16_le(&mut r3p, 0);
+            r3p.push(0);
+            r3p.push(0x01);
+            push_u32_le(&mut r3p, 0);
+            push_u16_le(&mut r3p, 0);
+            r3p.push(token::TY_INTN);
+            r3p.push(4);
+            r3p.push(4);
+            push_u32_le(&mut r3p, 502);
+            r3p.push(token::TOK_DONEPROC);
+            push_u16_le(&mut r3p, token::DONE_FINAL);
+            push_u16_le(&mut r3p, 0);
+            push_u64_le(&mut r3p, 0);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r3p.as_slice());
+
             let m3 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
                 move x
             } else {
                 return 6;
             };
-            if (m3.0 != packet::PKT_SQL_BATCH) {
+            if (m3.0 != packet::PKT_RPC || read_rpc_proc_id(m3.1.as_slice()) != 12) {
                 return 7;
             }
             var r3 = ArrayList<u8>.new();
@@ -974,6 +1032,24 @@ fn check_select_cache_early_close_bulk_abort(t: &mut T) {
             push_u16_le(&mut adone, 0);
             push_u64_le(&mut adone, 0);
             discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, adone.as_slice());
+
+            // Verify handle 502 was cached even though ATTENTION closed the cursor early!
+            let m3_hit = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 22;
+            };
+            if (m3_hit.0 != packet::PKT_RPC || read_rpc_proc_id(m3_hit.1.as_slice()) != 12) {
+                return 23;
+            }
+            var r3_hit = ArrayList<u8>.new();
+            push_colmeta_int_v(&mut r3_hit, "v");
+            push_row_int_v(&mut r3_hit, 99);
+            r3_hit.push(token::TOK_DONEPROC);
+            push_u16_le(&mut r3_hit, token::DONE_FINAL);
+            push_u16_le(&mut r3_hit, 0);
+            push_u64_le(&mut r3_hit, 1);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r3_hit.as_slice());
 
             // 4. BulkLoadBCP abort: probe -> INSERT BULK -> PKT_BULK_LOAD(STATUS_IGNORE | STATUS_EOM) -> DONE
             let mb1 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
@@ -1065,14 +1141,14 @@ fn check_select_cache_early_close_bulk_abort(t: &mut T) {
 
     let empty_p: SqlParam[0] = [];
     {
-        var stmt = match conn.prepare("SELECT v FROM huge") {
+        var stmt = match conn.prepare("SELECT v FROM huge WHERE id > ?") {
             ok(s) => move s,
             err(_) => {
                 t.ok(false, "prepare huge cursor");
                 return;
             },
         };
-        var rows = match stmt.cursor(&empty_p) {
+        var rows = match stmt.cursor(&p1) {
             ok(r) => move r,
             err(_) => {
                 t.ok(false, "open huge cursor");
@@ -1085,6 +1161,11 @@ fn check_select_cache_early_close_bulk_abort(t: &mut T) {
         };
         t.ok(got_row, "huge cursor read row 0");
     }
+    let s3 = match conn.scalar<i64>("SELECT v FROM huge WHERE id > ?", &p2) {
+        ok(v) => v,
+        err(_) => -1,
+    };
+    t.ok(s3 == 99, "prepared handle 502 cached before ATTENTION early close");
 
     let bad_bulk: BulkStrRow[2] = [
         BulkStrRow { s: String.from("Ж") },
@@ -1258,6 +1339,202 @@ fn check_rpc_bulk_and_config_units(t: &mut T) {
         },
         err(_) => t.ok(false, "BulkLoadBCP append_bulk_row"),
     }
+
+    // 5. SMALLDATETIME seconds rounding (:29.997 stays, :29.998 rounds up, 23:59:30 rolls day)
+    let sdt_only: ColumnMeta[1] = [
+        ColumnMeta {
+            name: String.from("d"),
+            user_type: 0,
+            flags: 0,
+            ti: TdsTypeInfo {
+                type_id: token::TY_DATETIM4,
+                max_len: 4,
+                scale: 0,
+                precision: 0,
+                collation: TdsCollation.default(),
+                is_plp: false,
+            },
+        },
+    ];
+    let ts_stay = match Timestamp.parse("1970-01-02 01:02:29.997") {
+        ok(v) => v,
+        err(_) => ts_val,
+    };
+    let ts_up = match Timestamp.parse("1970-01-02 01:02:29.998") {
+        ok(v) => v,
+        err(_) => ts_val,
+    };
+    let ts_roll = match Timestamp.parse("1970-01-02 23:59:30") {
+        ok(v) => v,
+        err(_) => ts_val,
+    };
+    var rb1 = ArrayList<u8>.new();
+    let p_stay: TdsParam[1] = [TdsParam.timestamp_val { v: ts_stay }];
+    discard bulk::append_bulk_row(&mut rb1, &sdt_only, &p_stay, 65536);
+    var rb2 = ArrayList<u8>.new();
+    let p_up: TdsParam[1] = [TdsParam.timestamp_val { v: ts_up }];
+    discard bulk::append_bulk_row(&mut rb2, &sdt_only, &p_up, 65536);
+    var rb3 = ArrayList<u8>.new();
+    let p_roll: TdsParam[1] = [TdsParam.timestamp_val { v: ts_roll }];
+    discard bulk::append_bulk_row(&mut rb3, &sdt_only, &p_roll, 65536);
+    let m1 = (rb1[3] as u16) | ((rb1[4] as u16) << 8);
+    let m2 = (rb2[3] as u16) | ((rb2[4] as u16) << 8);
+    let d3 = (rb3[1] as u16) | ((rb3[2] as u16) << 8);
+    let m3 = (rb3[3] as u16) | ((rb3[4] as u16) << 8);
+    let expected_d3 = (25567 + 2) as u16; // 1970-01-03 days since 1900-01-01
+    t.ok(
+        m1 == 62 && m2 == 63 && d3 == expected_d3 && m3 == 0,
+        "SMALLDATETIME seconds rounding & midnight rollover"
+    );
+}
+
+fn check_cancel_exec_mid_split_row(t: &mut T) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_mid");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv_ctx = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "ctx_mid");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_mid");
+            return;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let th = thread::start(
+        fn [move listener, move srv_ctx](): i32 {
+            var ts = if let s = accept_tds7(&listener, &srv_ctx) {
+                move s
+            } else {
+                return 1;
+            };
+            var recv = RecvBuf.new(65536);
+            var pr = PacketReader.new(65536);
+
+            let m1 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 2;
+            };
+            if (m1.0 != packet::PKT_SQL_BATCH) {
+                return 3;
+            }
+            // Packet 1 (non-EOM): COLMETADATA + truncated TOK_ROW (only 2 of 4 value bytes).
+            var p1 = ArrayList<u8>.new();
+            push_colmeta_int_v(&mut p1, "v");
+            p1.push(token::TOK_ROW);
+            p1.push(4);
+            p1.push(0x2A);
+            p1.push(0x00);
+            discard send_tds_pkt(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                packet::STATUS_NORMAL,
+                p1.as_slice()
+            );
+
+            // Wait for PKT_ATTENTION from client cancel while paused mid-row!
+            let attn = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 4;
+            };
+            if (attn.0 != packet::PKT_ATTENTION) {
+                return 5;
+            }
+            // Packet 2 (EOM): remaining 2 bytes of the split ROW + DONE_ATTN!
+            var p2 = ArrayList<u8>.new();
+            p2.push(0x00);
+            p2.push(0x00);
+            p2.push(token::TOK_DONE);
+            push_u16_le(&mut p2, token::DONE_ATTN);
+            push_u16_le(&mut p2, 0);
+            push_u64_le(&mut p2, 0);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, p2.as_slice());
+
+            // Verify connection stays healthy for subsequent ping!
+            let m2 = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 6;
+            };
+            if (m2.0 != packet::PKT_SQL_BATCH) {
+                return 7;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_done_ok(0).as_slice()
+            );
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = port;
+    cfg.server_cert_sha256 = pin;
+    var conn = match sql::Connection.connect_tds(&cfg) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "connect_mid");
+            return;
+        },
+    };
+    let cancel_h = conn.cancel_handle();
+    let cth = thread::start(
+        fn [move cancel_h](): i32 {
+            thread::sleep(Duration.from_millis(80));
+            cancel_h.cancel();
+            return 0;
+        }
+    );
+    let empty_p: SqlParam[0] = [];
+    var cancelled_ok = false;
+    match conn.exec("SELECT v FROM split", &empty_p) {
+        ok(_) => {},
+        err(e) => {
+            var healthy = false;
+            if let tc = conn.as_tds() {
+                if (!tc.is_broken()) {
+                    match tc.ping() {
+                        ok() => {
+                            healthy = true;
+                        },
+                        err(pe) => {
+                            discard stdio::println($"mid ping err: {pe.description()}");
+                        },
+                    }
+                }
+            }
+            cancelled_ok = (e.cause == SqlCause.cancelled && healthy);
+            if (!cancelled_ok) {
+                discard stdio::println($"mid cancel err: {e.description()}");
+            }
+        },
+    }
+    discard (move cth).join();
+    t.ok(cancelled_ok, "cancel exec mid-split-ROW keeps cols and conn healthy");
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        discard stdio::println($"mid srv_rc={srv_rc}");
+    }
+    t.ok(srv_rc == 0, "mid-split-row mock server rc==0");
 }
 
 fn main(): i32 {
@@ -1266,6 +1543,7 @@ fn main(): i32 {
     check_unknown_token_breaks_conn(&mut t);
     check_select_cache_early_close_bulk_abort(&mut t);
     check_rpc_bulk_and_config_units(&mut t);
+    check_cancel_exec_mid_split_row(&mut t);
     if (t.first == 0) {
         discard stdio::println("tds_conn_unit PASS");
     }

@@ -861,13 +861,7 @@ pub struct TdsConn impl WireDriver, ColReader, unsafe Transfer {
     cursor_cells: ArrayList<DecodedCell>;
     cursor_scratch: ArrayList<u8>;
     pending_cursor_err: SqlError?;
-    cursor_had_err: bool;
-    cursor_prep_has: bool;
-    cursor_prep_sql: String;
-    cursor_prep_types: ArrayList<TdsParamType>;
-    cursor_prep_handle: i32?;
     bulk_active: bool;
-    bulk_sent_any: bool;
     bulk_cols: ArrayList<ColumnMeta>;
     bulk_buf: ArrayList<u8>;
     bulk_row_buf: ArrayList<u8>;
@@ -1099,13 +1093,7 @@ fn TdsConn.connect_internal(
         cursor_cells: ArrayList<DecodedCell>.new(),
         cursor_scratch: ArrayList<u8>.new(),
         pending_cursor_err: null,
-        cursor_had_err: false,
-        cursor_prep_has: false,
-        cursor_prep_sql: String.new(),
-        cursor_prep_types: ArrayList<TdsParamType>.new(),
-        cursor_prep_handle: null,
         bulk_active: false,
-        bulk_sent_any: false,
         bulk_cols: ArrayList<ColumnMeta>.new(),
         bulk_buf: ArrayList<u8>.new(),
         bulk_row_buf: ArrayList<u8>.with_capacity(256),
@@ -1583,6 +1571,17 @@ fn TdsConn.read_next_token_step(self: &mut Self, deadline: Instant?, allow_inter
             }
         }
         if (self.pkt_eom) {
+            if (self.row_state.active) {
+                self.row_state.reset();
+                self.broken = true;
+                return err(
+                    SqlError.with_detail(
+                        .protocol_error,
+                        0,
+                        "truncated TDS token at end of packet stream"
+                    )
+                );
+            }
             self.in_msg = false;
             return ok(null);
         }
@@ -1657,43 +1656,6 @@ fn TdsConn.set_cursor_cols(self: &mut Self, cols: ArrayList<ColumnMeta>) {
     self.cursor_header = RowHeader.new(move names);
 }
 
-fn TdsConn.clear_cursor_prep(self: &mut Self) {
-    self.cursor_prep_has = false;
-    self.cursor_prep_sql.clear();
-    self.cursor_prep_types.clear();
-    self.cursor_prep_handle = null;
-    self.cursor_had_err = false;
-}
-
-fn TdsConn.finalize_cursor_prep(self: &mut Self, had_err: bool) {
-    if (!self.cursor_prep_has) {
-        return;
-    }
-    self.cursor_prep_has = false;
-    let sql_owned = memory::replace(&mut self.cursor_prep_sql, String.new());
-    let types_owned = memory::replace(
-        &mut self.cursor_prep_types,
-        ArrayList<TdsParamType>.new()
-    );
-    let h_opt = self.cursor_prep_handle;
-    self.cursor_prep_handle = null;
-    if let h = h_opt {
-        if (h > 0) {
-            if (had_err || self.broken) {
-                self.pending_unprepares.push(h);
-            } else {
-                let cols_copy = token::clone_columns(self.cursor_cols.as_slice());
-                self.record_prepared_handle(
-                    sql_owned.view(),
-                    h,
-                    move types_owned,
-                    move cols_copy
-                );
-            }
-        }
-    }
-}
-
 fn TdsConn.send_attention_and_drain(self: &mut Self, attn_dl: Instant?): bool {
     var attn_pkt = WriteBuf.new(packet::HEADER_LEN);
     match packet::write_header(
@@ -1745,11 +1707,6 @@ fn TdsConn.send_attention_and_drain(self: &mut Self, attn_dl: Instant?): bool {
             .col_metadata { cols } => {
                 self.cursor_cols = move cols;
             },
-            .returnvalue { rv } => {
-                if (self.cursor_prep_has && self.cursor_prep_handle == null) {
-                    self.cursor_prep_handle = decode_returnvalue_i32(&rv);
-                }
-            },
             .envchange { ev } => {
                 self.apply_envchange(move ev);
             },
@@ -1773,7 +1730,6 @@ fn TdsConn.send_attention_and_drain(self: &mut Self, attn_dl: Instant?): bool {
     self.release_pending_row();
     self.in_msg = false;
     self.resp_phase = RESP_NOT_SENT;
-    self.finalize_cursor_prep(true);
     return saw_attn && !self.broken;
 }
 
@@ -1787,7 +1743,7 @@ fn TdsConn.handle_interrupt(self: &mut Self, is_cancel: bool): SqlError {
     discard self.waiter.take_interrupt();
 
     if (phase == RESP_NOT_SENT) {
-        self.clear_cursor_prep();
+        self.cursor_cols.clear();
         return make_interrupt_err(
             is_cancel,
             "query cancelled before send",
@@ -1796,7 +1752,7 @@ fn TdsConn.handle_interrupt(self: &mut Self, is_cancel: bool): SqlError {
     }
     if (phase == RESP_PARTIAL_WRITE) {
         self.broken = true;
-        self.clear_cursor_prep();
+        self.cursor_cols.clear();
         return make_interrupt_err(is_cancel, "query cancelled", "query timed out");
     }
 
@@ -1946,26 +1902,12 @@ fn TdsConn.resolve_null_param_types(
     );
     try self.send_tds_payload(packet::PKT_RPC, req.as_slice(), deadline, allow_interrupt);
 
-    var desc_cols = ArrayList<ColumnMeta>.new();
-    var desc_spans = ArrayList<CellSpan>.new();
-    var desc_scratch = ArrayList<u8>.new();
-    var desc_cells = ArrayList<DecodedCell>.new();
+    self.cursor_cols.clear();
     var desc_err = false;
     var fatal_err: SqlError? = null;
 
     while (true) {
-        let step = match self.read_next_token_step_with_cols(
-            &desc_cols,
-            &mut desc_spans,
-            &mut desc_scratch,
-            deadline,
-            allow_interrupt
-        ) {
-            ok(s) => move s,
-            err(e) => {
-                return err(move e);
-            },
-        };
+        let step = try self.read_next_token_step(deadline, allow_interrupt);
         let tok = if let t = move step {
             move t
         } else {
@@ -1973,21 +1915,21 @@ fn TdsConn.resolve_null_param_types(
         };
         match move tok {
             .col_metadata { cols } => {
-                desc_cols = move cols;
+                self.cursor_cols = move cols;
             },
             .row => {
-                if (!desc_err && desc_cols.len() >= 4) {
+                if (!desc_err && self.cursor_cols.len() >= 4) {
                     match codec::decode_row_cells(
                         self.token_buf.unread(),
-                        desc_cols.as_slice(),
-                        desc_spans.as_slice(),
-                        &mut desc_scratch,
-                        &mut desc_cells
+                        self.cursor_cols.as_slice(),
+                        self.cursor_spans.as_slice(),
+                        &mut self.cursor_scratch,
+                        &mut self.cursor_cells
                     ) {
                         ok() => {
-                            let ord = desc_cells[0].i64_val;
+                            let ord = self.cursor_cells[0].i64_val;
                             // `sys.sp_describe_undeclared_parameters` column 3 is `suggested_system_type_name`.
-                            let ty_cell = &desc_cells[3];
+                            let ty_cell = &self.cursor_cells[3];
                             if (ord >= 1 && (ord as usize) <= params.len() && ty_cell.col_type == value::COL_TEXT) {
                                 let idx = (ord as usize) - 1;
                                 let is_null = match &params[idx] {
@@ -1996,7 +1938,7 @@ fn TdsConn.resolve_null_param_types(
                                 };
                                 if (is_null) {
                                     let b = if (ty_cell.from_scratch) {
-                                        desc_scratch.as_slice()[ty_cell.start..ty_cell.end]
+                                        self.cursor_scratch.as_slice()[ty_cell.start..ty_cell.end]
                                     } else {
                                         self.token_buf.unread()[ty_cell.start..ty_cell.end]
                                     };
@@ -2037,6 +1979,7 @@ fn TdsConn.resolve_null_param_types(
         }
     }
     self.release_pending_row();
+    self.cursor_cols.clear();
     self.resp_phase = RESP_NOT_SENT;
     if let fe = move fatal_err {
         return err(move fe);
@@ -2050,74 +1993,6 @@ fn TdsConn.resolve_null_param_types(
     return ok();
 }
 
-fn TdsConn.read_next_token_step_with_cols(
-    self: &mut Self,
-    cols: &ArrayList<ColumnMeta>,
-    spans: &mut ArrayList<CellSpan>,
-    scratch: &mut ArrayList<u8>,
-    deadline: Instant?,
-    allow_interrupt: bool
-): TdsToken? fails SqlError {
-    self.release_pending_row();
-    while (true) {
-        if (!self.token_buf.is_empty()) {
-            let step = match token::parse_next_token_stream(
-                self.token_buf.unread(),
-                cols.as_slice(),
-                self.config.max_field_bytes,
-                &mut self.row_state,
-                spans,
-                scratch
-            ) {
-                ok(s) => move s,
-                err(e) => {
-                    self.broken = true;
-                    return err(
-                        SqlError.with_detail(.protocol_error, 0, e.description())
-                    );
-                },
-            };
-            match move step {
-                .need_more => {
-                    if (self.row_state.consumed_on_pause > 0) {
-                        discard self.token_buf.consume(self.row_state.consumed_on_pause);
-                        self.row_state.consumed_on_pause = 0;
-                    }
-                    if (self.pkt_eom) {
-                        self.broken = true;
-                        return err(
-                            SqlError.with_detail(
-                                .protocol_error,
-                                0,
-                                "truncated TDS token at end of packet stream"
-                            )
-                        );
-                    }
-                },
-                .token { tok, consumed } => {
-                    self.row_state.consumed_on_pause = 0;
-                    let keep_row = match &tok {
-                        .row => true,
-                        _ => false,
-                    };
-                    if (keep_row) {
-                        self.pending_row_consume = consumed;
-                    } else {
-                        discard self.token_buf.consume(consumed);
-                    }
-                    return ok(move tok);
-                },
-            }
-        }
-        if (self.pkt_eom) {
-            self.in_msg = false;
-            return ok(null);
-        }
-        discard try self.pump_packet_into_token_buf(deadline, allow_interrupt);
-    }
-    return ok(null);
-}
-
 fn decode_returnvalue_i32(rv: &token::ReturnValueToken): i32? {
     if (rv.is_null || rv.data.len() != 4) {
         return null;
@@ -2127,16 +2002,19 @@ fn decode_returnvalue_i32(rv: &token::ReturnValueToken): i32? {
     return u.cast_signed();
 }
 
-/// Sends either `SQLBatch` (0 params) or `sp_executesql` / `sp_prepexec` / `sp_execute` (> 0 params).
-/// Returns `(prepared_handle_opt, used_cache_hit, used_types)`.
+/// Sends either `SQLBatch` (0 params), `sp_executesql` (caching disabled), `sp_execute` (cache hit),
+/// `sp_prepare` + `sp_execute` (`use_prepare_only == true` for cursors so handle is cached before
+/// rows stream), or `sp_prepexec` (`use_prepare_only == false` for DML).
+/// Returns `(prepared_handle_opt, used_cache_hit, evict_count, used_types)`.
 fn TdsConn.send_statement(
     self: &mut Self,
     sql: StringView,
     params: Slice<TdsParam>,
     deadline: Instant?,
     allow_interrupt: bool,
-    force_reprepare: bool
-): (i32?, bool, ArrayList<TdsParamType>) fails SqlError {
+    force_reprepare: bool,
+    use_prepare_only: bool
+): (i32?, bool, usize, ArrayList<TdsParamType>) fails SqlError {
     self.cursor_cols.clear();
     if (params.is_empty()) {
         if (contains_ddl_keyword(sql)) {
@@ -2149,7 +2027,7 @@ fn TdsConn.send_statement(
             deadline,
             allow_interrupt
         );
-        return ok((null, false, ArrayList<TdsParamType>.new()));
+        return ok((null, false, 0, ArrayList<TdsParamType>.new()));
     }
 
     var cached_handle: i32? = null;
@@ -2186,16 +2064,13 @@ fn TdsConn.send_statement(
             }
         }
     } else if (force_reprepare && self.stmt_cache.capacity() > 0) {
-        if let old = self.stmt_cache.remove(sql) {
-            if (old.handle > 0) {
-                self.pending_unprepares.push(old.handle);
-            }
-        }
+        discard self.stmt_cache.remove(sql);
     }
 
     if (cache_hit) {
         if let h = cached_handle {
             var evict = self.take_pending_unprepares();
+            let evict_len = evict.len();
             let req = match rpc::build_rpc_execute(
                 h,
                 cached_types.as_slice(),
@@ -2222,7 +2097,7 @@ fn TdsConn.send_statement(
                     return err(move e);
                 },
             }
-            return ok((h, true, move cached_types));
+            return ok((h, true, evict_len, move cached_types));
         }
     }
 
@@ -2236,6 +2111,7 @@ fn TdsConn.send_statement(
     try self.resolve_null_param_types(sql, params, &mut ptypes, deadline, allow_interrupt);
 
     var evict = self.take_pending_unprepares();
+    let evict_len = evict.len();
     if (self.stmt_cache.capacity() == 0) {
         let req = match rpc::build_rpc_executesql(
             sql,
@@ -2263,7 +2139,132 @@ fn TdsConn.send_statement(
                 return err(move e);
             },
         }
-        return ok((null, false, move ptypes));
+        return ok((null, false, evict_len, move ptypes));
+    }
+
+    if (use_prepare_only) {
+        let prep_req = match rpc::build_rpc_prepare(
+            sql,
+            ptypes.as_slice(),
+            &self.collation,
+            self.tx_desc,
+            evict.as_slice()
+        ) {
+            ok(r) => move r,
+            err(e) => {
+                self.restore_pending_unprepares(move evict);
+                return err(move e);
+            },
+        };
+        match self.send_tds_payload(
+            packet::PKT_RPC,
+            prep_req.as_slice(),
+            deadline,
+            allow_interrupt
+        ) {
+            ok() => {},
+            err(e) => {
+                self.restore_pending_unprepares(move evict);
+                return err(move e);
+            },
+        }
+        var prep_handle: i32? = null;
+        var prep_cols = ArrayList<ColumnMeta>.new();
+        var prep_err: SqlError? = null;
+        var doneproc_idx: usize = 0;
+        self.cursor_cols.clear();
+        while (true) {
+            let tok_opt = try self.read_next_token_step(deadline, allow_interrupt);
+            let tok = if let t = move tok_opt {
+                move t
+            } else {
+                break;
+            };
+            match move tok {
+                .col_metadata { cols } => {
+                    if (prep_cols.is_empty() && !cols.is_empty()) {
+                        prep_cols = token::clone_columns(cols.as_slice());
+                    }
+                    self.cursor_cols = move cols;
+                },
+                .returnvalue { rv } => {
+                    if (doneproc_idx >= evict_len && prep_handle == null) {
+                        prep_handle = decode_returnvalue_i32(&rv);
+                    }
+                },
+                .envchange { ev } => {
+                    self.apply_envchange(move ev);
+                },
+                .diag { d } => {
+                    if (d.is_error) {
+                        let ignore_evict_stale = doneproc_idx < evict_len && d.class < 20 && is_stale_handle_err(
+                            d.number
+                        );
+                        if (!ignore_evict_stale) {
+                            let se = diag_to_sql(&d, &mut self.broken);
+                            if (prep_err == null) {
+                                prep_err = move se;
+                            }
+                        }
+                    }
+                },
+                .done { token_id, status, cur_cmd: _, row_count: _ } => {
+                    self.update_tx_from_done(status);
+                    if (token_id == token::TOK_DONEPROC) {
+                        doneproc_idx += 1;
+                    }
+                    if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
+                        break;
+                    }
+                },
+                _ => {},
+            }
+        }
+        self.release_pending_row();
+        self.cursor_cols.clear();
+        self.resp_phase = RESP_NOT_SENT;
+        if let pe = move prep_err {
+            if let h = prep_handle {
+                if (h > 0) {
+                    self.pending_unprepares.push(h);
+                }
+            }
+            return err(move pe);
+        }
+        let h = if let ph = prep_handle {
+            ph
+        } else {
+            return err(
+                SqlError.with_detail(.protocol_error, 0, "sp_prepare did not return a handle")
+            );
+        };
+        if (h <= 0) {
+            return err(
+                SqlError.with_detail(.protocol_error, 0, "sp_prepare returned invalid handle")
+            );
+        }
+        self.record_prepared_handle(
+            sql,
+            h,
+            clone_param_types(ptypes.as_slice()),
+            move prep_cols
+        );
+        let empty_evict = ArrayList<i32>.new();
+        let exec_req = try rpc::build_rpc_execute(
+            h,
+            ptypes.as_slice(),
+            params,
+            &self.collation,
+            self.tx_desc,
+            empty_evict.as_slice()
+        );
+        try self.send_tds_payload(
+            packet::PKT_RPC,
+            exec_req.as_slice(),
+            deadline,
+            allow_interrupt
+        );
+        return ok((h, false, 0, move ptypes));
     }
 
     let req = match rpc::build_rpc_prepexec(
@@ -2292,7 +2293,7 @@ fn TdsConn.send_statement(
             return err(move e);
         },
     }
-    return ok((null, false, move ptypes));
+    return ok((null, false, evict_len, move ptypes));
 }
 
 fn TdsConn.record_prepared_handle(
@@ -2319,6 +2320,7 @@ fn TdsConn.drain_execute_tokens(
     self: &mut Self,
     sql: StringView,
     had_cache_hit: bool,
+    evict_count: usize,
     param_types: ArrayList<TdsParamType>,
     deadline: Instant?,
     allow_interrupt: bool
@@ -2328,18 +2330,12 @@ fn TdsConn.drain_execute_tokens(
     var needs_reprepare = false;
     var new_handle: i32? = null;
     var cols_buf = ArrayList<ColumnMeta>.new();
-    var dummy_cols = ArrayList<ColumnMeta>.new();
-    var dummy_spans = ArrayList<CellSpan>.new();
-    var dummy_scratch = ArrayList<u8>.new();
+    var doneproc_idx: usize = 0;
+    var saw_exec_effect = false;
+    self.cursor_cols.clear();
 
     while (true) {
-        let tok_opt = try self.read_next_token_step_with_cols(
-            &dummy_cols,
-            &mut dummy_spans,
-            &mut dummy_scratch,
-            deadline,
-            allow_interrupt
-        );
+        let tok_opt = try self.read_next_token_step(deadline, allow_interrupt);
         let tok = if let t = move tok_opt {
             move t
         } else {
@@ -2347,14 +2343,19 @@ fn TdsConn.drain_execute_tokens(
         };
         match move tok {
             .col_metadata { cols } => {
-                dummy_cols = move cols;
-                if (cols_buf.is_empty() && !dummy_cols.is_empty()) {
-                    cols_buf = token::clone_columns(dummy_cols.as_slice());
+                if (!cols.is_empty()) {
+                    saw_exec_effect = true;
+                    if (cols_buf.is_empty()) {
+                        cols_buf = token::clone_columns(cols.as_slice());
+                    }
                 }
+                self.cursor_cols = move cols;
             },
-            .row => {},
+            .row => {
+                saw_exec_effect = true;
+            },
             .returnvalue { rv } => {
-                if (new_handle == null) {
+                if (doneproc_idx >= evict_count && new_handle == null) {
                     new_handle = decode_returnvalue_i32(&rv);
                 }
             },
@@ -2363,19 +2364,30 @@ fn TdsConn.drain_execute_tokens(
             },
             .diag { d } => {
                 if (d.is_error) {
-                    if (had_cache_hit && is_stale_handle_err(d.number)) {
-                        needs_reprepare = true;
-                    }
-                    let se = diag_to_sql(&d, &mut self.broken);
-                    if (first_err == null) {
-                        first_err = move se;
+                    let ignore_evict_stale = doneproc_idx < evict_count && d.class < 20 && is_stale_handle_err(
+                        d.number
+                    );
+                    if (!ignore_evict_stale) {
+                        if (had_cache_hit && !saw_exec_effect && doneproc_idx >= evict_count && is_stale_handle_err(
+                            d.number
+                        )) {
+                            needs_reprepare = true;
+                        }
+                        let se = diag_to_sql(&d, &mut self.broken);
+                        if (first_err == null) {
+                            first_err = move se;
+                        }
                     }
                 }
             },
-            .done { token_id: _, status, cur_cmd: _, row_count } => {
+            .done { token_id, status, cur_cmd: _, row_count } => {
                 self.update_tx_from_done(status);
-                if ((status & token::DONE_COUNT) != 0) {
+                if (doneproc_idx >= evict_count && (status & token::DONE_COUNT) != 0) {
                     affected = row_count;
+                    saw_exec_effect = true;
+                }
+                if (token_id == token::TOK_DONEPROC) {
+                    doneproc_idx += 1;
                 }
                 if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
                     break;
@@ -2385,6 +2397,7 @@ fn TdsConn.drain_execute_tokens(
         }
     }
     self.release_pending_row();
+    self.cursor_cols.clear();
     self.resp_phase = RESP_NOT_SENT;
     if (needs_reprepare) {
         discard self.stmt_cache.remove(sql);
@@ -2433,11 +2446,20 @@ fn TdsConn.execute_stmt_inner(
             sink.params.as_slice(),
             deadline,
             true,
-            force_reprep
+            force_reprep,
+            false
         );
         let cache_hit = sent.1;
-        let ptypes = move sent.2;
-        let res = try self.drain_execute_tokens(sql, cache_hit, move ptypes, deadline, true);
+        let evict_count = sent.2;
+        let ptypes = move sent.3;
+        let res = try self.drain_execute_tokens(
+            sql,
+            cache_hit,
+            evict_count,
+            move ptypes,
+            deadline,
+            true
+        );
         if (res.1 && attempt == 0) {
             attempt += 1;
             continue;
@@ -2468,19 +2490,20 @@ fn TdsConn.open_cursor_inner(
             sink.params.as_slice(),
             deadline,
             true,
-            force_reprep
+            force_reprep,
+            true
         );
         let cache_hit = sent.1;
-        let ptypes = move sent.2;
+        let evict_count = sent.2;
+        let ptypes = move sent.3;
 
         var first_err: SqlError? = null;
         var needs_reprepare = false;
-        var new_handle: i32? = null;
         var opened = false;
+        var doneproc_idx: usize = 0;
+        var saw_exec_effect = false;
         self.cursor_cols.clear();
         self.pending_cursor_err = null;
-        self.clear_cursor_prep();
-        let is_prepexec = !cache_hit && !sink.params.is_empty() && self.stmt_cache.capacity() > 0;
 
         while (true) {
             let tok_opt = try self.read_next_token_step(deadline, true);
@@ -2492,6 +2515,7 @@ fn TdsConn.open_cursor_inner(
             match move tok {
                 .col_metadata { cols } => {
                     if (!cols.is_empty()) {
+                        saw_exec_effect = true;
                         self.set_cursor_cols(move cols);
                         self.cursor_open = true;
                         self.cursor_exhausted = false;
@@ -2500,28 +2524,38 @@ fn TdsConn.open_cursor_inner(
                         break;
                     }
                 },
-                .returnvalue { rv } => {
-                    if (new_handle == null) {
-                        new_handle = decode_returnvalue_i32(&rv);
-                    }
+                .row => {
+                    saw_exec_effect = true;
                 },
                 .envchange { ev } => {
                     self.apply_envchange(move ev);
                 },
                 .diag { d } => {
                     if (d.is_error) {
-                        if (cache_hit && is_stale_handle_err(d.number)) {
-                            needs_reprepare = true;
-                        }
-                        self.cursor_had_err = true;
-                        let se = diag_to_sql(&d, &mut self.broken);
-                        if (first_err == null) {
-                            first_err = move se;
+                        let ignore_evict_stale = doneproc_idx < evict_count && d.class < 20 && is_stale_handle_err(
+                            d.number
+                        );
+                        if (!ignore_evict_stale) {
+                            if (cache_hit && !saw_exec_effect && doneproc_idx >= evict_count && is_stale_handle_err(
+                                d.number
+                            )) {
+                                needs_reprepare = true;
+                            }
+                            let se = diag_to_sql(&d, &mut self.broken);
+                            if (first_err == null) {
+                                first_err = move se;
+                            }
                         }
                     }
                 },
-                .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
+                .done { token_id, status, cur_cmd: _, row_count: _ } => {
                     self.update_tx_from_done(status);
+                    if (doneproc_idx >= evict_count && (status & token::DONE_COUNT) != 0) {
+                        saw_exec_effect = true;
+                    }
+                    if (token_id == token::TOK_DONEPROC) {
+                        doneproc_idx += 1;
+                    }
                     if ((status & token::DONE_MORE) == 0 && self.pkt_eom && self.token_buf.is_empty()) {
                         break;
                     }
@@ -2531,7 +2565,6 @@ fn TdsConn.open_cursor_inner(
         }
 
         if (needs_reprepare && !opened) {
-            // Drain rest of stream cleanly if needed before retry.
             while (self.in_msg) {
                 let t = try self.read_next_token_step(deadline, true);
                 if (t == null) {
@@ -2539,11 +2572,6 @@ fn TdsConn.open_cursor_inner(
                 }
             }
             discard self.stmt_cache.remove(sql);
-            if let h = new_handle {
-                if (h > 0) {
-                    self.pending_unprepares.push(h);
-                }
-            }
             if (attempt == 0) {
                 attempt += 1;
                 continue;
@@ -2551,31 +2579,18 @@ fn TdsConn.open_cursor_inner(
         }
 
         if (opened) {
-            if (is_prepexec) {
-                self.cursor_prep_has = true;
-                self.cursor_prep_sql = String.from(sql);
-                self.cursor_prep_types = move ptypes;
-                self.cursor_prep_handle = new_handle;
-            }
             if let fe = move first_err {
-                self.cursor_had_err = true;
                 self.pending_cursor_err = move fe;
             }
+            discard move ptypes;
             return ok();
         }
 
         self.resp_phase = RESP_NOT_SENT;
         if let fe = move first_err {
-            if let h = new_handle {
-                if (h > 0) {
-                    self.pending_unprepares.push(h);
-                }
-            }
             return err(move fe);
         }
-        if let h = new_handle {
-            self.record_prepared_handle(sql, h, move ptypes, ArrayList<ColumnMeta>.new());
-        }
+        discard move ptypes;
         self.cursor_cols.clear();
         self.cursor_header = RowHeader.new(ArrayList<String>.new());
         self.cursor_open = true;
@@ -2594,8 +2609,6 @@ fn TdsConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlError
             self.cursor_exhausted = true;
             self.cursor_open = false;
             self.resp_phase = RESP_NOT_SENT;
-            let had_err = self.pending_cursor_err != null || self.cursor_had_err;
-            self.finalize_cursor_prep(had_err);
             self.cursor_cols.clear();
             if let pe = memory::replace(&mut self.pending_cursor_err, null) {
                 return err(move pe);
@@ -2616,17 +2629,11 @@ fn TdsConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlError
             .col_metadata { cols } => {
                 self.set_cursor_cols(move cols);
             },
-            .returnvalue { rv } => {
-                if (self.cursor_prep_has && self.cursor_prep_handle == null) {
-                    self.cursor_prep_handle = decode_returnvalue_i32(&rv);
-                }
-            },
             .envchange { ev } => {
                 self.apply_envchange(move ev);
             },
             .diag { d } => {
                 if (d.is_error) {
-                    self.cursor_had_err = true;
                     let se = diag_to_sql(&d, &mut self.broken);
                     if (self.pending_cursor_err == null) {
                         self.pending_cursor_err = move se;
@@ -2639,8 +2646,6 @@ fn TdsConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlError
                     self.cursor_exhausted = true;
                     self.cursor_open = false;
                     self.resp_phase = RESP_NOT_SENT;
-                    let had_err = self.pending_cursor_err != null || self.cursor_had_err;
-                    self.finalize_cursor_prep(had_err);
                     self.cursor_cols.clear();
                     if let pe = memory::replace(&mut self.pending_cursor_err, null) {
                         return err(move pe);
@@ -2815,7 +2820,6 @@ pub fn TdsConn.WireDriver.close_cursor(self: &mut Self) {
         return;
     }
     self.release_pending_row();
-    var sent_attn = false;
     if (!self.cursor_exhausted && !self.broken) {
         let dl = Instant.now().checked_add(Duration.from_secs(ATTENTION_DRAIN_SECS));
         var drained: usize = 0;
@@ -2829,20 +2833,12 @@ pub fn TdsConn.WireDriver.close_cursor(self: &mut Self) {
                             .col_metadata { cols } => {
                                 self.cursor_cols = move cols;
                             },
-                            .returnvalue { rv } => {
-                                if (self.cursor_prep_has && self.cursor_prep_handle == null) {
-                                    self.cursor_prep_handle = decode_returnvalue_i32(&rv);
-                                }
-                            },
                             .envchange { ev } => {
                                 self.apply_envchange(move ev);
                             },
                             .diag { d } => {
-                                if (d.is_error) {
-                                    self.cursor_had_err = true;
-                                    if (d.class >= 20) {
-                                        self.broken = true;
-                                    }
+                                if (d.is_error && d.class >= 20) {
+                                    self.broken = true;
                                 }
                             },
                             .done { token_id: _, status, cur_cmd: _, row_count: _ } => {
@@ -2865,19 +2861,14 @@ pub fn TdsConn.WireDriver.close_cursor(self: &mut Self) {
             }
         }
         if (self.in_msg && !self.broken) {
-            sent_attn = true;
             discard self.send_attention_and_drain(dl);
         }
     }
     self.release_pending_row();
-    self.finalize_cursor_prep(
-        sent_attn || self.pending_cursor_err != null || self.cursor_had_err
-    );
     self.cursor_cols.clear();
     self.cursor_open = false;
     self.cursor_exhausted = true;
     self.pending_cursor_err = null;
-    self.cursor_had_err = false;
     self.resp_phase = RESP_NOT_SENT;
 }
 
@@ -2909,6 +2900,7 @@ fn TdsConn.run_tm_request(self: &mut Self, payload: Slice<u8>, allow_interrupt: 
     let res = self.drain_execute_tokens(
         "",
         false,
+        0,
         ArrayList<TdsParamType>.new(),
         deadline,
         allow_interrupt
@@ -3045,7 +3037,6 @@ fn TdsConn.flush_bulk_chunks(self: &mut Self, flush_all: bool, eom_final: bool) 
             },
         }
         try self.write_all_deadlined(pkt.as_slice(), dl, false);
-        self.bulk_sent_any = true;
         off += take;
     }
     if (flush_all && off == self.bulk_buf.len() && off == 0 && eom_final) {
@@ -3064,7 +3055,6 @@ fn TdsConn.flush_bulk_chunks(self: &mut Self, flush_all: bool, eom_final: bool) 
             },
         }
         try self.write_all_deadlined(pkt.as_slice(), dl, false);
-        self.bulk_sent_any = true;
     }
     if (off > 0) {
         if (off == self.bulk_buf.len()) {
@@ -3116,7 +3106,6 @@ pub fn TdsConn.WireDriver.bulk_copy_begin(
     self.bulk_cols = move meta;
     self.bulk_buf.clear();
     self.bulk_row_buf.clear();
-    self.bulk_sent_any = false;
     try bulk::append_bulk_colmetadata(&mut self.bulk_buf, self.bulk_cols.as_slice());
     self.bulk_active = true;
     self.resp_phase = RESP_AWAITING_TOKENS;
@@ -3155,12 +3144,12 @@ pub fn TdsConn.WireDriver.bulk_copy_finish(self: &mut Self): u64 fails SqlError 
     bulk::append_bulk_done(&mut self.bulk_buf);
     try self.flush_bulk_chunks(true, true);
     self.bulk_active = false;
-    self.bulk_sent_any = false;
     self.begin_response_stream();
     let dl = self.current_deadline();
     let res = try self.drain_execute_tokens(
         "",
         false,
+        0,
         ArrayList<TdsParamType>.new(),
         dl,
         false
@@ -3174,7 +3163,6 @@ pub fn TdsConn.WireDriver.bulk_copy_abort(self: &mut Self, reason: StringView) {
         return;
     }
     self.bulk_active = false;
-    self.bulk_sent_any = false;
     self.bulk_buf.clear();
     self.bulk_row_buf.clear();
     if (self.broken) {
@@ -3209,7 +3197,14 @@ pub fn TdsConn.WireDriver.bulk_copy_abort(self: &mut Self, reason: StringView) {
     }
     self.begin_response_stream();
     self.resp_phase = RESP_AWAITING_TOKENS;
-    match self.drain_execute_tokens("", false, ArrayList<TdsParamType>.new(), dl, false) {
+    match self.drain_execute_tokens(
+        "",
+        false,
+        0,
+        ArrayList<TdsParamType>.new(),
+        dl,
+        false
+    ) {
         ok(_) => {},
         err(_) => {},
     }
