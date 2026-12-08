@@ -1,0 +1,538 @@
+/// The seam between `std::sql::Connection` and the native wire drivers (PostgreSQL, MySQL,
+/// SQL Server; docs/architecture/sql-native-drivers.md). A driver implements `WireDriver`; a
+/// `WireConn` owns one driver behind that interface, so `Connection`, `Statement`, `Rows`,
+/// `RowRef` and `Pool` each need one `wire` arm whatever the driver.
+///
+/// Pay for what you use (A6): `WireConn` is a type-erased owner (heap block + `WireDriver`
+/// vtable + release thunk), not an enum of the drivers, so a driver's code is reached only from
+/// its own constructor. A program that never constructs one links none of it.
+///
+/// Layer: os.
+module std::sql::wire::driver;
+
+import std::collection::ArrayList;
+import std::memory::core as memory;
+import std::meta;
+import std::reflect;
+import std::reflect::TypeId;
+import std::sql::control::SqlCancel;
+import std::sql::dialect::Dialect;
+import std::sql::error::SqlError;
+import std::sql::value;
+import std::sql::value::COL_BLOB;
+import std::sql::value::COL_NULL;
+import std::sql::value::COL_TEXT;
+import std::sql::value::ColReader;
+import std::sql::value::ParamSink;
+import std::sql::value::Row;
+import std::sql::value::RowHeader;
+import std::sql::value::SqlCol;
+import std::sql::value::SqlDecode;
+import std::sql::value::SqlEncode;
+import std::sql::value::SqlParam;
+import std::sql::value::TxOptions;
+import std::sql::wire::boxed::box_value;
+import std::sql::wire::boxed::BoxPtr;
+import std::sql::wire::boxed::RawParts;
+import std::sql::wire::boxed::release_boxed;
+import std::sql::wire::boxed::ReleaseFn;
+import std::string::StringView;
+import std::time::Duration;
+
+/// The arguments of one call, bound by the driver into its request through `bind_all`: an owned
+/// parameter array (`exec`, `query`) or borrowed typed arguments (`exec_args`, bound in place).
+pub(std) ref enum WireArgs {
+    params { pub p: Slice<SqlParam> },
+    args { pub a: Slice<&SqlEncode> },
+}
+
+/// Number of values `bind_all` binds.
+pub(std) fn WireArgs.len(self: &Self): usize {
+    match self {
+        .params { p } => {
+            return p.len();
+        },
+        .args { a } => {
+            return a.len();
+        },
+    }
+}
+
+/// Binds every argument, in order, to `sink`.
+/// @fails SqlError when an argument has no SQL representation.
+pub(std) fn WireArgs.bind_all(self: &Self, sink: &mut ParamSink) fails SqlError {
+    match self {
+        .params { p } => {
+            var i: usize = 0;
+            while (i < p.len()) {
+                try p[i].bind_to(sink);
+                i += 1;
+            }
+        },
+        .args { a } => {
+            var i: usize = 0;
+            while (i < a.len()) {
+                try a[i].bind_to(sink);
+                i += 1;
+            }
+        },
+    }
+    return ok();
+}
+
+/// One native protocol connection. Statements are server-side prepared statements named by the
+/// driver's `u32` ids; at most one result cursor is open at a time (`open_cursor` ..
+/// `close_cursor`), matching the wire protocols. Every call that waits on the server honours
+/// the connection's query timeout and its `SqlCancel` handles (`std::sql::control`, A5).
+pub(std) interface WireDriver {
+    /// Driver identity tag (`0` = test/other, `1` = pg, `2` = mysql, `3` = tds).
+    fn driver_tag(self: &Self): u32 {
+        discard self;
+        return 0;
+    }
+    /// The server's dialect.
+    fn dialect(self: &Self): Dialect;
+    /// Last auto-generated insert id from the driver's most recent status packet, if any.
+    fn last_insert_id(self: &Self): u64? {
+        discard self;
+        return null;
+    }
+    /// Prepares `sql` (`?` placeholders) and returns its statement id.
+    /// @fails SqlError on a server, protocol or I/O error.
+    fn prepare(self: &mut Self, sql: StringView): u32 fails SqlError;
+    /// Releases statement `id` (closes any cursor on it first). Never fails: a failure to
+    /// release marks the connection broken.
+    fn close_stmt(self: &mut Self, id: u32);
+    /// Executes statement `id` with `args` (result rows are discarded); returns affected rows.
+    /// @fails SqlError on a bind, server, protocol or I/O error.
+    fn execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError;
+    /// Executes statement `id` with `args` and opens its result cursor (before the first row).
+    /// @fails SqlError on a bind, server, protocol or I/O error.
+    fn open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError;
+    /// Column names of the open cursor.
+    fn header(self: &Self): &RowHeader from self;
+    /// Moves the open cursor to its next row; `false` once it is exhausted.
+    /// @fails SqlError on a server, protocol or I/O error.
+    fn fetch(self: &mut Self): bool fails SqlError;
+    /// The cursor's current row, read in place (valid until the next `fetch` / `close_cursor`).
+    fn row(self: &Self): &ColReader from self;
+    /// Closes the open cursor (drains or cancels what is left of its result).
+    fn close_cursor(self: &mut Self);
+    /// Starts a transaction with `opts`.
+    /// @fails SqlError when the server rejects an option or a transaction is already open.
+    fn begin(self: &mut Self, opts: &TxOptions) fails SqlError;
+    /// Commits the open transaction.
+    /// @fails SqlError when the server rejects the commit.
+    fn commit(self: &mut Self) fails SqlError;
+    /// Rolls back the open transaction.
+    /// @fails SqlError when the rollback fails (the connection is then broken).
+    fn rollback(self: &mut Self) fails SqlError;
+    /// True while a transaction is open (the protocol's own transaction status).
+    fn in_transaction(self: &Self): bool;
+    /// True once the connection's state is unknown (protocol error, lost socket, failed
+    /// rollback): every later call fails and the connection must be dropped.
+    fn is_broken(self: &Self): bool;
+    /// Limits each later call to `timeout` (`null`: none).
+    /// @fails SqlError when the driver rejects the value.
+    fn set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError;
+    /// A handle that cancels the call running on this connection from another thread.
+    fn cancel_handle(self: &mut Self): SqlCancel;
+    /// Clears the timeout and detaches the handed-out `SqlCancel`s (pool return).
+    fn reset_controls(self: &mut Self);
+}
+
+/// Spellings for `transmute` type arguments (fmt-cx cannot parse reference type arguments yet).
+type DynDriver = &WireDriver;
+type DynDriverMut = &mut WireDriver;
+type DynConnect = &WireConnect;
+
+/// An owned native driver behind `WireDriver`.
+///
+/// Invariant (what every unsafe block below relies on): `data` is the heap block `box_value<D>`
+/// made for the driver `D` given to `new`, owned by this `WireConn` alone; `table` is the
+/// `&WireDriver` vtable of `D`; `release` is `release_boxed<D>`.
+///
+/// SAFETY (`Transfer`): `new` takes `D: Transfer`, and nothing else reaches the block.
+pub(std) struct WireConn {
+    data: u8*;
+    table: usize*;
+    release: ReleaseFn;
+}
+
+/// SAFETY: see `WireConn`.
+WireConn impl unsafe Transfer;
+
+/// Takes ownership of `driver`.
+pub(std) fn WireConn.new<D: WireDriver + Transfer>(driver: D): WireConn {
+    let raw = box_value<D>(move driver);
+    unsafe {
+        let typed = memory::transmute<BoxPtr<D>>(raw);
+        let erased: &mut WireDriver = &mut *typed;
+        let parts = memory::transmute<RawParts>(move erased);
+        let rel: ReleaseFn = release_boxed<D>;
+        return WireConn { data: raw, table: parts.table, release: rel };
+    }
+}
+
+/// The driver, exclusively.
+pub(std) fn WireConn.driver(self: &mut Self): &mut WireDriver from self {
+    unsafe {
+        // Type invariant: `data` + `table` are a live `&mut WireDriver` owned by `self`.
+        return memory::transmute<DynDriverMut>(
+            RawParts { data: self.data, table: self.table }
+        );
+    }
+}
+
+/// The driver, shared.
+pub(std) fn WireConn.driver_ref(self: &Self): &WireDriver from self {
+    unsafe {
+        // Type invariant, as `driver`.
+        return memory::transmute<DynDriver>(RawParts { data: self.data, table: self.table });
+    }
+}
+
+/// Raw pointer to the underlying driver when its `driver_tag()` equals `tag`.
+pub(std) fn WireConn.as_driver_ptr(self: &mut Self, tag: u32): u8*? {
+    if (self.driver_ref().driver_tag() == tag) {
+        return self.data;
+    }
+    return null;
+}
+
+drop fn WireConn(self: &mut WireConn) {
+    let f = self.release;
+    f(self.data);
+}
+
+/// Opens new connections to one server (`Pool`'s wire backend): a driver's parsed config.
+pub(std) interface WireConnect {
+    /// A new connection.
+    /// @fails SqlError when connecting or authenticating fails.
+    fn connect(self: &Self): WireConn fails SqlError;
+}
+
+/// An owned `WireConnect`, erased like `WireConn` (same invariant, over `WireConnect`).
+///
+/// SAFETY (`Share` + `Transfer`): `new` takes `C: Share + Transfer`; `connect` only reads it.
+pub(std) struct WireConnector {
+    data: u8*;
+    table: usize*;
+    release: ReleaseFn;
+}
+
+/// SAFETY: see `WireConnector`.
+WireConnector impl unsafe Share;
+/// SAFETY: see `WireConnector`.
+WireConnector impl unsafe Transfer;
+
+/// Takes ownership of `connector`.
+pub(std) fn WireConnector.new<C: WireConnect + Share + Transfer>(connector: C): WireConnector {
+    let raw = box_value<C>(move connector);
+    unsafe {
+        let typed = memory::transmute<BoxPtr<C>>(raw);
+        let erased: &WireConnect = &*typed;
+        let parts = memory::transmute<RawParts>(erased);
+        let rel: ReleaseFn = release_boxed<C>;
+        return WireConnector { data: raw, table: parts.table, release: rel };
+    }
+}
+
+/// A new connection from the held connector.
+/// @fails SqlError when connecting fails.
+pub(std) fn WireConnector.connect(self: &Self): WireConn fails SqlError {
+    unsafe {
+        // Type invariant: `data` + `table` are a live `&WireConnect` owned by `self`.
+        return memory::transmute<DynConnect>(
+            RawParts { data: self.data, table: self.table }
+        ).connect();
+    }
+}
+
+drop fn WireConnector(self: &mut WireConnector) {
+    let f = self.release;
+    f(self.data);
+}
+
+/// A prepared statement on a `WireConn`, closed on drop.
+pub(std) ref struct WireStmt {
+    conn: &mut WireConn;
+    id: u32;
+}
+
+drop fn WireStmt(self: &mut WireStmt) {
+    (*self.conn).driver().close_stmt(self.id);
+}
+
+/// Prepares `sql` on `conn`.
+/// @fails SqlError when the driver fails to prepare it.
+pub(std) fn WireStmt.prepare(conn: &mut WireConn, sql: StringView): WireStmt fails SqlError from conn {
+    let id = try conn.driver().prepare(sql);
+    return ok(WireStmt { conn: move conn, id: id });
+}
+
+/// Executes the statement; returns affected rows.
+/// @fails SqlError as `WireDriver.execute`.
+pub(std) fn WireStmt.exec(self: &mut Self, args: &WireArgs): u64 fails SqlError {
+    return (*self.conn).driver().execute(self.id, args);
+}
+
+/// Executes the statement and opens its cursor.
+/// @fails SqlError as `WireDriver.open_cursor`.
+pub(std) fn WireStmt.cursor(self: &mut Self, args: &WireArgs): WireRows fails SqlError from self {
+    try (*self.conn).driver().open_cursor(self.id, args);
+    return ok(
+        WireRows {
+            conn: &mut *self.conn,
+            open: true,
+            col_map: ArrayList<usize>.new(),
+            map_type: null
+        }
+    );
+}
+
+/// Every row, materialized.
+/// @fails SqlError on execution or fetch failure.
+pub(std) fn WireStmt.query_rows(self: &mut Self, args: &WireArgs): ArrayList<Row> fails SqlError {
+    var rows = try self.cursor(args);
+    var out = ArrayList<Row>.new();
+    while (true) {
+        if let r = try rows.next() {
+            out.push(move r);
+        } else {
+            break;
+        }
+    }
+    return ok(move out);
+}
+
+/// Every row decoded into `T`.
+/// @fails SqlError on execution, fetch or decode failure.
+pub(std) fn WireStmt.query_as<T: meta::Record>(self: &mut Self, args: &WireArgs): ArrayList<T> fails SqlError {
+    var rows = try self.cursor(args);
+    var out = ArrayList<T>.new();
+    while (true) {
+        if let v = try rows.next_as<T>() {
+            out.push(move v);
+        } else {
+            break;
+        }
+    }
+    return ok(move out);
+}
+
+/// 0 rows -> `null`, 1 row -> `T`, more -> `multiple_rows`.
+/// @fails SqlError on execution, fetch, decode failure or a second row.
+pub(std) fn WireStmt.query_one_as<T: meta::Record>(self: &mut Self, args: &WireArgs): T? fails SqlError {
+    var rows = try self.cursor(args);
+    if let v = try rows.next_as<T>() {
+        if (try rows.advance()) {
+            return err(SqlError.of(.multiple_rows));
+        }
+        return ok(move v);
+    }
+    return ok(null);
+}
+
+/// The single column of the single row (`not_found` on 0 rows, `multiple_rows` on more rows or
+/// columns); `nullable` turns 0 rows and NULL into `null`.
+fn WireStmt.scalar_cell<T: SqlDecode>(self: &mut Self, args: &WireArgs, nullable: bool): T? fails SqlError {
+    var rows = try self.cursor(args);
+    if (rows.header().len() != 1) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    if (!(try rows.advance())) {
+        if (nullable) {
+            return ok(null);
+        }
+        return err(SqlError.of(.not_found));
+    }
+    let col = SqlCol.of_reader(rows.reader(), 0);
+    var v: T? = null;
+    if (!nullable || !col.is_null()) {
+        v = try T.from_col(&col);
+    }
+    if (try rows.advance()) {
+        return err(SqlError.of(.multiple_rows));
+    }
+    return ok(move v);
+}
+
+/// One row, one column, decoded as `T`.
+/// @fails SqlError on execution, wrong row / column count, or decoding error.
+pub(std) fn WireStmt.scalar<T: SqlDecode>(self: &mut Self, args: &WireArgs): T fails SqlError {
+    if let v = try self.scalar_cell<T>(args, false) {
+        return ok(move v);
+    }
+    return err(SqlError.of(.not_found));
+}
+
+/// 0 or 1 row with one nullable column.
+/// @fails SqlError on execution, more rows / columns, or decoding error.
+pub(std) fn WireStmt.scalar_opt<T: SqlDecode>(self: &mut Self, args: &WireArgs): T? fails SqlError {
+    return self.scalar_cell<T>(args, true);
+}
+
+/// The open cursor of a `WireStmt`, closed on drop. Caches the column map of the last record
+/// type decoded (by `TypeId`), so `next_as<T>` builds it once per cursor.
+pub(std) ref struct WireRows {
+    conn: &mut WireConn;
+    open: bool;
+    col_map: ArrayList<usize>;
+    map_type: TypeId?;
+}
+
+drop fn WireRows(self: &mut WireRows) {
+    if (self.open) {
+        self.open = false;
+        (*self.conn).driver().close_cursor();
+    }
+}
+
+fn WireRows.header(self: &Self): &RowHeader from self {
+    return (*self.conn).driver_ref().header();
+}
+
+fn WireRows.reader(self: &Self): &ColReader from self {
+    return (*self.conn).driver_ref().row();
+}
+
+/// Moves to the next row; `false` (and the cursor closed) once exhausted.
+fn WireRows.advance(self: &mut Self): bool fails SqlError {
+    if (!self.open) {
+        return ok(false);
+    }
+    if (try (*self.conn).driver().fetch()) {
+        return ok(true);
+    }
+    self.open = false;
+    (*self.conn).driver().close_cursor();
+    return ok(false);
+}
+
+/// The next row, owned (`null` when exhausted).
+/// @fails SqlError on fetch failure or invalid UTF-8 text.
+pub(std) fn WireRows.next(self: &mut Self): Row? fails SqlError {
+    if (!(try self.advance())) {
+        return ok(null);
+    }
+    let r = try read_row(self.header(), self.reader());
+    return ok(move r);
+}
+
+/// The next row decoded into `T` (`null` when exhausted).
+/// @fails SqlError on fetch or decode failure.
+pub(std) fn WireRows.next_as<T: meta::Record>(self: &mut Self): T? fails SqlError {
+    if (!(try self.advance())) {
+        return ok(null);
+    }
+    let tid = reflect::type_id<T>();
+    var fresh = true;
+    if let cached = self.map_type {
+        fresh = cached != tid;
+    }
+    if (fresh) {
+        self.map_type = null;
+        try value::build_col_map<T>(
+            (*self.conn).driver_ref().header(),
+            &mut self.col_map
+        );
+        self.map_type = tid;
+    }
+    let v = try value::decode_reader_row<T>(self.reader(), self.col_map.as_slice());
+    return ok(move v);
+}
+
+/// The next row as a borrowed view (`null` when exhausted).
+/// @fails SqlError on fetch failure.
+pub(std) fn WireRows.next_ref(self: &mut Self): WireRowRef? fails SqlError from self {
+    if (!(try self.advance())) {
+        return ok(null);
+    }
+    return ok(WireRowRef { header: self.header(), rd: self.reader() });
+}
+
+/// `header` + values of the row `rd` reads.
+fn read_row(header: &RowHeader, rd: &ColReader): Row fails SqlError {
+    var row = Row.with_header(header);
+    var i: usize = 0;
+    while (i < header.len()) {
+        let col = SqlCol.of_reader(rd, i);
+        row.push_value(try col.to_value());
+        i += 1;
+    }
+    return ok(move row);
+}
+
+/// The current row of a `WireRows`, read in place.
+pub(std) ref struct WireRowRef {
+    header: &RowHeader;
+    rd: &ColReader;
+}
+
+fn WireRowRef.cell_kind(self: &Self, idx: usize, want: i32): i32 fails SqlError {
+    if (idx >= self.header.len()) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "column index out of range"));
+    }
+    let ty = self.rd.col_type(idx);
+    if (ty == COL_NULL) {
+        return err(SqlError.of(.unexpected_null));
+    }
+    if (ty != want) {
+        return err(SqlError.of(.type_mismatch));
+    }
+    return ok(ty);
+}
+
+/// Number of columns.
+pub(std) fn WireRowRef.len(self: &Self): usize {
+    return self.header.len();
+}
+
+/// Name of column `idx` (panics when out of range).
+pub(std) fn WireRowRef.name(self: &Self, idx: usize): StringView from self {
+    return self.header.name(idx);
+}
+
+/// True when column `idx` is NULL (or out of range).
+pub(std) fn WireRowRef.is_null(self: &Self, idx: usize): bool {
+    return idx >= self.header.len() || self.rd.col_type(idx) == COL_NULL;
+}
+
+/// Text of TEXT column `idx`, no copy.
+/// @fails SqlError on NULL, a non-text cell, or a bad index.
+pub(std) fn WireRowRef.text(self: &Self, idx: usize): StringView fails SqlError from self {
+    discard try self.cell_kind(idx, COL_TEXT);
+    return self.rd.col_text(idx);
+}
+
+/// Bytes of BLOB column `idx`, no copy.
+/// @fails SqlError on NULL, a non-blob cell, or a bad index.
+pub(std) fn WireRowRef.bytes(self: &Self, idx: usize): Slice<u8> fails SqlError from self {
+    discard try self.cell_kind(idx, COL_BLOB);
+    return ok(self.rd.col_blob(idx));
+}
+
+/// Column `idx` decoded as `T` in place.
+/// @fails SqlError on a bad index or a value `T` cannot hold.
+pub(std) fn WireRowRef.get<T: SqlDecode>(self: &Self, idx: usize): T fails SqlError {
+    if (idx >= self.header.len()) {
+        return err(SqlError.with_detail(.invalid_argument, 0, "column index out of range"));
+    }
+    let col = SqlCol.of_reader(self.rd, idx);
+    return T.from_col(&col);
+}
+
+/// Owned copy of the row.
+/// @fails SqlError on invalid UTF-8 text.
+pub(std) fn WireRowRef.to_row(self: &Self): Row fails SqlError {
+    return read_row(self.header, self.rd);
+}
+
+/// The row decoded into `T` by field name.
+/// @fails SqlError on a missing / mistyped / NULL column.
+pub(std) fn WireRowRef.decode<T: meta::Record>(self: &Self): T fails SqlError {
+    var map = ArrayList<usize>.new();
+    try value::build_col_map<T>(self.header, &mut map);
+    return value::decode_reader_row<T>(self.rd, map.as_slice());
+}

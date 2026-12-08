@@ -1,0 +1,537 @@
+// M1.1: std::sql::mysql::{packet, proto} protocol vector and bounds unit tests.
+// Exit code = index of the first failed check (0 = all pass).
+module t::sql_wire_mysql_proto;
+
+import std::collection::ArrayList;
+import std::io::stdio;
+import std::sql::mysql::packet;
+import std::sql::mysql::packet::PacketError;
+import std::sql::mysql::packet::PacketReader;
+import std::sql::mysql::proto;
+import std::sql::mysql::proto::AuthStepPacket;
+import std::sql::mysql::proto::ColumnDef;
+import std::sql::mysql::proto::InitialPacket;
+import std::sql::mysql::proto::ProtoError;
+import std::sql::mysql::proto::ProtoState;
+import std::sql::mysql::proto::QueryResponseStart;
+import std::sql::mysql::proto::RowOrDone;
+import std::sql::mysql::proto::StmtPrepareResponse;
+import std::sql::mysql::proto::TextCellSpan;
+import std::sql::wire::buf::Reader;
+import std::sql::wire::buf::RecvBuf;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn same(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn test_packet_framing(t: &mut T) {
+    // 1. Empty packet + seq wraparound
+    var out = WriteBuf.new(64);
+    var seq: u8 = 255;
+    let empty: u8[0] = [];
+    let w0 = packet::write_packet(&mut out, &mut seq, empty[0..0]);
+    t.ok(
+        match w0 {
+            ok() => true,
+            err(_) => false,
+        },
+        "write empty"
+    );
+    t.ok(seq == 0 && out.len() == 4, "seq wraps 255->0");
+    let expected0: u8[4] = [0, 0, 0, 255];
+    t.ok(same(out.as_slice(), expected0[0..4]), "empty header bytes");
+
+    // 2. Round-trip small packets with PacketReader
+    var out2 = WriteBuf.new(128);
+    var wseq: u8 = 0;
+    let p1: u8[3] = [0x01, 0x02, 0x03];
+    let p2: u8[2] = [0xAA, 0xBB];
+    discard packet::write_packet(&mut out2, &mut wseq, p1[0..3]);
+    discard packet::write_packet(&mut out2, &mut wseq, p2[0..2]);
+
+    var recv = RecvBuf.new(1024);
+    discard recv.feed(out2.as_slice());
+    var pr = PacketReader.new(packet::DEFAULT_MAX_PACKET);
+    match pr.next_packet(&mut recv) {
+        ok(ready) => {
+            t.ok(ready && same(pr.payload(&recv), p1[0..3]), "pkt 1");
+        },
+        err(_) => {
+            t.ok(false, "pkt 1 err");
+        },
+    }
+    match pr.next_packet(&mut recv) {
+        ok(ready) => {
+            t.ok(ready && same(pr.payload(&recv), p2[0..2]), "pkt 2");
+        },
+        err(_) => {
+            t.ok(false, "pkt 2 err");
+        },
+    }
+    match pr.next_packet(&mut recv) {
+        ok(ready) => {
+            t.ok(!ready, "no pkt 3");
+        },
+        err(_) => {
+            t.ok(false, "pkt 3 err");
+        },
+    }
+
+    // 3. Seq mismatch -> bad_seq
+    var bad_seq_buf: u8[5] = [1, 0, 0, 99, 0x42];
+    var recv_bs = RecvBuf.new(64);
+    discard recv_bs.feed(bad_seq_buf[0..5]);
+    var pr_bs = PacketReader.new(1024);
+    match pr_bs.next_packet(&mut recv_bs) {
+        ok(_) => {
+            t.ok(false, "bad_seq expected");
+        },
+        err(e) => {
+            t.ok(e == PacketError.bad_seq { expected: 0, got: 99 }, "bad_seq error");
+        },
+    }
+
+    // 4. Max packet limit + reserve clamp on lying header
+    var huge_hdr: u8[4] = [0xFF, 0xFF, 0xFF, 0];
+    var recv_lg = RecvBuf.new(64 * 1024 * 1024);
+    discard recv_lg.feed(huge_hdr[0..4]);
+    var pr_small = PacketReader.new(1024);
+    match pr_small.next_packet(&mut recv_lg) {
+        ok(_) => {
+            t.ok(false, "too_large expected");
+        },
+        err(e) => {
+            t.ok(e == PacketError.too_large, "too_large error");
+        },
+    }
+    var pr_big = PacketReader.new(packet::DEFAULT_MAX_PACKET);
+    match pr_big.next_packet(&mut recv_lg) {
+        ok(ready) => {
+            t.ok(!ready && recv_lg.allocated() <= 33554432, "lying hdr clamped & incomplete");
+        },
+        err(_) => {
+            t.ok(false, "incomplete should not fail");
+        },
+    }
+}
+
+fn test_multi_packet_split(t: &mut T) {
+    // Exactly MAX_PAYLOAD_SPLIT (16 MiB - 1) splits into 1 full chunk + 1 zero-byte terminator!
+    let split = packet::MAX_PAYLOAD_SPLIT;
+    var payload = ArrayList<u8>.with_capacity(split);
+    var i: usize = 0;
+    while (i < split) {
+        payload.push((i & 0xFF) as u8);
+        i += 1;
+    }
+    var out = WriteBuf.new(split + 64);
+    var seq: u8 = 0;
+    let wr = packet::write_packet(&mut out, &mut seq, payload.as_slice());
+    t.ok(
+        match wr {
+            ok() => true,
+            err(_) => false,
+        },
+        "write exact 0xFFFFFF"
+    );
+    t.ok(
+        seq == 2 && out.len() == split + 8,
+        "exact 0xFFFFFF emits 2 packets (hdr+data + 0-hdr)"
+    );
+
+    var recv = RecvBuf.new(split + 128);
+    discard recv.feed(out.as_slice());
+    var pr = PacketReader.new(packet::DEFAULT_MAX_PACKET);
+    match pr.next_packet(&mut recv) {
+        ok(ready) => {
+            let got = pr.payload(&recv);
+            t.ok(
+                ready && got.len() == split && got[0] == 0 && got[split - 1] == ((split - 1) & 0xFF) as u8,
+                "reassemble exact 0xFFFFFF"
+            );
+            t.ok(pr.seq() == 2, "seq advanced past terminator");
+        },
+        err(_) => {
+            t.ok(false, "reassemble exact 0xFFFFFF err");
+        },
+    }
+    pr.release_current(&mut recv);
+}
+
+fn test_handshake_and_caps(t: &mut T) {
+    // HandshakeV10 vector: proto 10, "8.4.3", conn_id=42, auth1(8)+0+cap1+charset+status+cap2+auth_len(21)+pad(10)+auth2(13)+"caching_sha2_password\0"
+    var pkt = WriteBuf.new(256);
+    discard pkt.put_u8(10);
+    discard pkt.put_cstr("8.4.3".bytes());
+    discard pkt.put_u32_le(42);
+    let a1: u8[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    discard pkt.put_bytes(a1[0..8]);
+    discard pkt.put_u8(0);
+    let srv_caps: u32 = proto::CLIENT_LONG_PASSWORD | proto::CLIENT_FOUND_ROWS | proto::CLIENT_LONG_FLAG | proto::CLIENT_CONNECT_WITH_DB | proto::CLIENT_LOCAL_FILES | proto::CLIENT_PROTOCOL_41 | proto::CLIENT_SSL | proto::CLIENT_TRANSACTIONS | proto::CLIENT_SECURE_CONNECTION | proto::CLIENT_MULTI_STATEMENTS | proto::CLIENT_MULTI_RESULTS | proto::CLIENT_PS_MULTI_RESULTS | proto::CLIENT_PLUGIN_AUTH | proto::CLIENT_CONNECT_ATTRS | proto::CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA | proto::CLIENT_DEPRECATE_EOF;
+    discard pkt.put_u16_le((srv_caps & 0xFFFF) as u16);
+    discard pkt.put_u8(proto::COLL_UTF8MB4_0900_AI_CI);
+    discard pkt.put_u16_le(
+        proto::SERVER_STATUS_AUTOCOMMIT | proto::SERVER_STATUS_NO_BACKSLASH_ESCAPES
+    );
+    discard pkt.put_u16_le(((srv_caps >> 16) & 0xFFFF) as u16);
+    discard pkt.put_u8(21);
+    var z: usize = 0;
+    while (z < 10) {
+        discard pkt.put_u8(0);
+        z += 1;
+    }
+    let a2: u8[13] = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 0];
+    discard pkt.put_bytes(a2[0..13]);
+    discard pkt.put_cstr("caching_sha2_password".bytes());
+
+    match proto::parse_initial_packet(pkt.as_slice()) {
+        ok(init) => {
+            match move init {
+                .handshake { v10 } => {
+                    t.ok(
+                        v10.protocol_version == 10 && v10.server_version == "8.4.3",
+                        "hs version"
+                    );
+                    t.ok(v10.connection_id == 42, "hs conn_id");
+                    t.ok(
+                        v10.auth_data.len() == 20 && v10.auth_data[0] == 1 && v10.auth_data[19] == 20,
+                        "hs 20-byte nonce"
+                    );
+                    t.ok(v10.auth_plugin_name == "caching_sha2_password", "hs plugin");
+                    let caps = proto::negotiate_capabilities(
+                        v10.capabilities,
+                        true,
+                        true,
+                        true
+                    );
+                    t.ok((caps & proto::CLIENT_LOCAL_FILES) == 0, "LOCAL_FILES never set");
+                    t.ok(
+                        (caps & proto::CLIENT_MULTI_STATEMENTS) == 0,
+                        "MULTI_STATEMENTS never set"
+                    );
+                    t.ok((caps & proto::CLIENT_FOUND_ROWS) != 0, "FOUND_ROWS set");
+                    t.ok((caps & proto::CLIENT_DEPRECATE_EOF) != 0, "DEPRECATE_EOF set");
+                    t.ok((caps & proto::CLIENT_SSL) != 0, "SSL set");
+                    var st = ProtoState.new();
+                    st.update_from_handshake(&v10, caps);
+                    t.ok(!st.backslash_escapes(), "NO_BACKSLASH_ESCAPES tracked");
+                },
+                .err_pkt { e: _ } => {
+                    t.ok(false, "expected handshake");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "parse_initial_packet failed");
+        },
+    }
+}
+
+fn test_packets_and_state(t: &mut T) {
+    // OK_Packet (affected=3, last_insert_id=99, status=IN_TRANS, warnings=1)
+    var okb = WriteBuf.new(64);
+    discard okb.put_u8(proto::PKT_OK);
+    discard proto::write_lenenc_int(&mut okb, 3);
+    discard proto::write_lenenc_int(&mut okb, 99);
+    discard okb.put_u16_le(proto::SERVER_STATUS_IN_TRANS);
+    discard okb.put_u16_le(1);
+    match proto::parse_ok_packet(okb.as_slice()) {
+        ok(ok_p) => {
+            t.ok(
+                ok_p.affected_rows == 3 && ok_p.last_insert_id == 99 && ok_p.warnings == 1,
+                "ok fields"
+            );
+            var st = ProtoState.new();
+            st.update_from_ok(&ok_p);
+            t.ok(st.in_transaction() && st.backslash_escapes(), "state in_tx + backslash");
+        },
+        err(_) => {
+            t.ok(false, "parse_ok_packet failed");
+        },
+    }
+
+    // ERR_Packet
+    var errb = WriteBuf.new(64);
+    discard errb.put_u8(proto::PKT_ERR);
+    discard errb.put_u16_le(1062);
+    discard errb.put_bytes("#23000Duplicate entry".bytes());
+    match proto::parse_err_packet(errb.as_slice()) {
+        ok(ep) => {
+            t.ok(ep.error_code == 1062 && ep.message == "Duplicate entry", "err code + msg");
+            if let ss = ep.sqlstate {
+                t.ok(ss[0] == b'2' && ss[1] == b'3' && ss[4] == b'0', "err sqlstate");
+            } else {
+                t.ok(false, "err missing sqlstate");
+            }
+        },
+        err(_) => {
+            t.ok(false, "parse_err_packet failed");
+        },
+    }
+
+    // AuthSwitchRequest & AuthSwitch cap (<= 3)
+    var swb = WriteBuf.new(64);
+    discard swb.put_u8(proto::PKT_EOF);
+    discard swb.put_cstr("mysql_native_password".bytes());
+    let nonce: u8[21] = [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        0
+    ];
+    discard swb.put_bytes(nonce[0..21]);
+    match proto::parse_auth_step_packet(swb.as_slice()) {
+        ok(step) => {
+            match move step {
+                .switch_req { req } => {
+                    t.ok(
+                        req.plugin_name == "mysql_native_password" && req.auth_data.len() == 20,
+                        "auth switch"
+                    );
+                },
+                _ => {
+                    t.ok(false, "expected switch_req");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "parse_auth_step_packet failed");
+        },
+    }
+
+    var st = ProtoState.new();
+    t.ok(
+        match st.record_auth_switch() {
+            ok() => true,
+            err(_) => false,
+        },
+        "switch 1"
+    );
+    t.ok(
+        match st.record_auth_switch() {
+            ok() => true,
+            err(_) => false,
+        },
+        "switch 2"
+    );
+    t.ok(
+        match st.record_auth_switch() {
+            ok() => true,
+            err(_) => false,
+        },
+        "switch 3"
+    );
+    t.ok(
+        match st.record_auth_switch() {
+            ok() => false,
+            err(e) => e == ProtoError.too_many_auth_switches,
+        },
+        "switch 4 refused"
+    );
+
+    // LOCAL INFILE packet (0xFB)
+    var inf = WriteBuf.new(32);
+    discard inf.put_u8(proto::PKT_LOCAL_INFILE);
+    discard inf.put_bytes("/etc/passwd".bytes());
+    match proto::parse_query_response_start(inf.as_slice()) {
+        ok(r) => {
+            match move r {
+                .local_infile { filename } => {
+                    t.ok(filename == "/etc/passwd", "local_infile parsed");
+                },
+                _ => {
+                    t.ok(false, "expected local_infile");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "local_infile err");
+        },
+    }
+
+    // Skipped multi-results bound (MAX_SKIPPED_RESULTS = 4096)
+    st.reset_skipped_results();
+    var k: usize = 0;
+    while (k < proto::MAX_SKIPPED_RESULTS) {
+        t.ok(
+            match st.record_skipped_result() {
+                ok() => true,
+                err(_) => false,
+            },
+            "skip within cap"
+        );
+        k += 1;
+    }
+    t.ok(
+        match st.record_skipped_result() {
+            ok() => false,
+            err(e) => e == ProtoError.too_many_results,
+        },
+        "skip > 4096 refused"
+    );
+}
+
+fn test_binary_and_prepared(t: &mut T) {
+    // COM_STMT_PREPARE_OK: 0x00, stmt_id=7, num_cols=2, num_params=1, reserved=0, warnings=0
+    var prep = WriteBuf.new(16);
+    discard prep.put_u8(0);
+    discard prep.put_u32_le(7);
+    discard prep.put_u16_le(2);
+    discard prep.put_u16_le(1);
+    discard prep.put_u8(0);
+    discard prep.put_u16_le(0);
+    match proto::parse_stmt_prepare_response(prep.as_slice()) {
+        ok(r) => {
+            match move r {
+                .ok_p { prep: p } => {
+                    t.ok(
+                        p.statement_id == 7 && p.num_columns == 2 && p.num_params == 1,
+                        "stmt prepare ok"
+                    );
+                },
+                _ => {
+                    t.ok(false, "expected ok_p");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "parse_stmt_prepare_response failed");
+        },
+    }
+
+    // Binary row: 2 columns [LONG, VARCHAR], col 0 = 42, col 1 = NULL
+    // Bitmap len = (2 + 7 + 2)/8 = 1 byte. Col 1 is bit (1 + 2) = bit 3 -> 0x08.
+    var row = WriteBuf.new(32);
+    discard row.put_u8(0x00);
+    discard row.put_u8(0x08);
+    discard row.put_i32_le(42);
+    var cols = ArrayList<ColumnDef>.new();
+    cols.push(
+        ColumnDef {
+            name: String.from("a"),
+            character_set: 63,
+            column_length: 11,
+            column_type: proto::MYSQL_TYPE_LONG,
+            flags: 0,
+            decimals: 0
+        }
+    );
+    cols.push(
+        ColumnDef {
+            name: String.from("b"),
+            character_set: 255,
+            column_length: 40,
+            column_type: proto::MYSQL_TYPE_VAR_STRING,
+            flags: 0,
+            decimals: 0
+        }
+    );
+    var spans = ArrayList<TextCellSpan>.new();
+    match proto::parse_binary_row_or_done(
+        row.as_slice(),
+        cols.as_slice(),
+        true,
+        &mut spans
+    ) {
+        ok(rd) => {
+            match move rd {
+                .row => {
+                    t.ok(
+                        spans.len() == 2 && !spans[0].is_null && spans[0].start == 2 && spans[0].end == 6 && spans[1].is_null,
+                        "binary row 2-bit bitmap"
+                    );
+                },
+                _ => {
+                    t.ok(false, "expected binary row");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "parse_binary_row_or_done failed");
+        },
+    }
+
+    // MAX_COLUMNS (4096) overflow -> ProtoError.too_many_columns
+    let too_many_q: u8[3] = [0xFC, 0x01, 0x10]; // 4097
+    match proto::parse_query_response_start(too_many_q[0..3]) {
+        ok(_) => {
+            t.ok(false, "query >4096 columns must fail");
+        },
+        err(e) => {
+            t.ok(e == ProtoError.too_many_columns, "query 4097 columns -> too_many_columns");
+        },
+    }
+    var pw = WriteBuf.new(16);
+    discard pw.put_u8(0x00);
+    discard pw.put_u32_le(1);
+    discard pw.put_u16_le(4097);
+    discard pw.put_u16_le(0);
+    discard pw.put_u8(0);
+    discard pw.put_u16_le(0);
+    match proto::parse_stmt_prepare_response(pw.as_slice()) {
+        ok(_) => {
+            t.ok(false, "prepare >4096 columns must fail");
+        },
+        err(e) => {
+            t.ok(e == ProtoError.too_many_columns, "prepare 4097 columns -> too_many_columns");
+        },
+    }
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    test_packet_framing(&mut t);
+    test_multi_packet_split(&mut t);
+    test_handshake_and_caps(&mut t);
+    test_packets_and_state(&mut t);
+    test_binary_and_prepared(&mut t);
+    if (t.first != 0) {
+        return t.first;
+    }
+    return 0;
+}

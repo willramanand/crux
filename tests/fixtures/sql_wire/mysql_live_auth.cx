@@ -1,0 +1,144 @@
+// M1.2-M1.3: Live MySQL 8.4 auth & TLS mode matrix tests against tests/sql_servers/mysql-init/01-auth.sql.
+// Env: CRUX_MYSQL_PORT (default "53306"), CRUX_MYSQL_CA (default "tests/sql_servers/certs/ca.crt").
+// Exit code = index of first failed check (0 = all pass).
+module t::sql_wire_mysql_live_auth;
+
+import std::env;
+import std::io::stdio;
+import std::sql;
+import std::sql::error::SqlErrorKind;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn env_or(name: StringView, fallback: StringView): String {
+    match env::var_os(name) {
+        ok(v) => {
+            if let s = &v {
+                let st = s.to_string_lossy();
+                if (!st.is_empty()) {
+                    return move st;
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return String.from(fallback);
+}
+
+fn can_select_one(url: StringView): bool {
+    let empty: sql::SqlParam[0] = [];
+    match sql::Connection.connect(url) {
+        ok(conn) => {
+            var c = move conn;
+            match c.scalar<i64>("SELECT 1", &empty) {
+                ok(v) => {
+                    return v == 1;
+                },
+                err(e) => {
+                    discard stdio::eprintln($"  scalar err: {e}");
+                    return false;
+                },
+            }
+        },
+        err(e) => {
+            discard stdio::eprintln($"  connect({url}) err: {e}");
+            return false;
+        },
+    }
+}
+
+fn build_url(user: StringView, port: StringView, query: StringView): String {
+    var u = String.from("mysql://");
+    u.push_str(user);
+    u.push_str(":crux_test_pw_1@127.0.0.1:");
+    u.push_str(port);
+    u.push_str("/crux");
+    if (query.byte_len() > 0) {
+        u.push_str("?");
+        u.push_str(query);
+    }
+    return move u;
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    let port = env_or("CRUX_MYSQL_PORT", "53306");
+    let ca = env_or("CRUX_MYSQL_CA", "tests/sql_servers/certs/ca.crt");
+
+    // 1. crux (mysql_native_password, plain + default preferred TLS)
+    let u_crux_plain = build_url("crux", port.view(), "ssl-mode=DISABLED");
+    t.ok(can_select_one(u_crux_plain.view()), "crux DISABLED");
+    let u_crux_pref = build_url("crux", port.view(), "");
+    t.ok(can_select_one(u_crux_pref.view()), "crux default PREFERRED");
+
+    // 2. crux_native (mysql_native_password)
+    let u_native = build_url("crux_native", port.view(), "ssl-mode=DISABLED");
+    t.ok(can_select_one(u_native.view()), "crux_native DISABLED");
+    let u_native_tls = build_url("crux_native", port.view(), "ssl-mode=REQUIRED");
+    t.ok(can_select_one(u_native_tls.view()), "crux_native REQUIRED");
+
+    // 3. crux_sha2 (caching_sha2_password: TLS cleartext & non-TLS with allowPublicKeyRetrieval)
+    let u_sha2_plain_pub = build_url(
+        "crux_sha2",
+        port.view(),
+        "ssl-mode=DISABLED&allowPublicKeyRetrieval=true"
+    );
+    t.ok(
+        can_select_one(u_sha2_plain_pub.view()),
+        "crux_sha2 DISABLED + allowPublicKeyRetrieval=true"
+    );
+    var q_sha2_vi = String.from("ssl-mode=VERIFY_IDENTITY&ssl-ca=");
+    q_sha2_vi.push_str(ca.view());
+    let u_sha2_vi = build_url("crux_sha2", port.view(), q_sha2_vi.view());
+    t.ok(can_select_one(u_sha2_vi.view()), "crux_sha2 VERIFY_IDENTITY");
+
+    // 4. crux_tls (caching_sha2_password REQUIRE SSL)
+    let u_tls_dis = build_url("crux_tls", port.view(), "ssl-mode=DISABLED");
+    match sql::Connection.connect(u_tls_dis.view()) {
+        ok(_) => {
+            t.ok(false, "crux_tls with ssl-mode=DISABLED must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.server_error, "crux_tls DISABLED rejected by server");
+        },
+    }
+    var q_tls_ca = String.from("ssl-mode=VERIFY_CA&ssl-ca=");
+    q_tls_ca.push_str(ca.view());
+    let u_tls_ca = build_url("crux_tls", port.view(), q_tls_ca.view());
+    t.ok(can_select_one(u_tls_ca.view()), "crux_tls VERIFY_CA");
+
+    var q_tls_vi = String.from("ssl-mode=VERIFY_IDENTITY&ssl-ca=");
+    q_tls_vi.push_str(ca.view());
+    let u_tls_vi = build_url("crux_tls", port.view(), q_tls_vi.view());
+    t.ok(can_select_one(u_tls_vi.view()), "crux_tls VERIFY_IDENTITY");
+
+    let u_tls_untrusted = build_url("crux_tls", port.view(), "ssl-mode=VERIFY_IDENTITY");
+    match sql::Connection.connect(u_tls_untrusted.view()) {
+        ok(_) => {
+            t.ok(false, "crux_tls VERIFY_IDENTITY without test CA must fail");
+        },
+        err(e) => {
+            t.ok(e.kind == SqlErrorKind.io_error, "untrusted CA rejected as io_error");
+        },
+    }
+
+    if (t.first == 0) {
+        discard stdio::println("mysql_live_auth PASS");
+    }
+    return t.first;
+}

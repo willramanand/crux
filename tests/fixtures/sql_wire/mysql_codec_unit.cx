@@ -1,0 +1,632 @@
+// M2.1: std::sql::mysql::codec binary byte-vector and ParamSink unit tests.
+// Exit code = index of the first failed check (0 = all pass).
+module t::sql_wire_mysql_codec;
+
+import std::collection::ArrayList;
+import std::io::stdio;
+import std::memory::core as memory;
+import std::sql::error::SqlError;
+import std::sql::error::SqlErrorKind;
+import std::sql::mysql::codec;
+import std::sql::mysql::proto;
+import std::sql::mysql::proto::ColumnDef;
+import std::sql::types::Date;
+import std::sql::types::Decimal;
+import std::sql::types::Time;
+import std::sql::value;
+import std::sql::value::SqlDecode;
+import std::sql::value::SqlEncode;
+import std::sql::value::SqlValue;
+import std::sql::wire::buf::WriteBuf;
+import std::string::String;
+import std::string::StringView;
+
+struct T {
+    n: i32;
+    first: i32;
+}
+
+fn T.ok(self: &mut Self, good: bool, what: StringView) {
+    self.n += 1;
+    if (!good) {
+        discard stdio::println($"FAIL #{self.n}: {what}");
+        if (self.first == 0) {
+            self.first = self.n;
+        }
+    }
+}
+
+fn decode_sv<T: SqlDecode>(v: &SqlValue): T fails SqlError {
+    return T.from_sql(v);
+}
+
+fn col(ct: u8, flags: u16, charset: u16, col_len: u32): ColumnDef {
+    return ColumnDef {
+        name: String.from("c"),
+        character_set: charset,
+        column_length: col_len,
+        column_type: ct,
+        flags: flags,
+        decimals: 0,
+    };
+}
+
+fn test_ints_and_floats(t: &mut T) {
+    var scratch = ArrayList<u8>.new();
+
+    // TINY signed (-5) and unsigned (250)
+    let b_tiny: u8[1] = [0xFB];
+    match codec::decode_binary_cell(
+        b_tiny[0..1],
+        0,
+        1,
+        &col(proto::MYSQL_TYPE_TINY, 0, 63, 4),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 1 && c.i64_val == -5, "TINY signed");
+        },
+        err(_) => {
+            t.ok(false, "TINY signed err");
+        },
+    }
+    let b_utiny: u8[1] = [250];
+    match codec::decode_binary_cell(
+        b_utiny[0..1],
+        0,
+        1,
+        &col(proto::MYSQL_TYPE_TINY, proto::UNSIGNED_FLAG, 63, 3),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 1 && c.i64_val == 250, "TINY unsigned");
+        },
+        err(_) => {
+            t.ok(false, "TINY unsigned err");
+        },
+    }
+
+    // SHORT signed (-30000) & YEAR (2025)
+    var w = WriteBuf.new(16);
+    discard w.put_i32_le(-30000);
+    let b_short = w.as_slice()[0..2];
+    match codec::decode_binary_cell(
+        b_short,
+        0,
+        2,
+        &col(proto::MYSQL_TYPE_SHORT, 0, 63, 6),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 1 && c.i64_val == -30000, "SHORT signed");
+        },
+        err(_) => {
+            t.ok(false, "SHORT signed err");
+        },
+    }
+    var wy = WriteBuf.new(8);
+    discard wy.put_u16_le(2025);
+    match codec::decode_binary_cell(
+        wy.as_slice(),
+        0,
+        2,
+        &col(proto::MYSQL_TYPE_YEAR, proto::UNSIGNED_FLAG, 63, 4),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 1 && c.i64_val == 2025, "YEAR");
+        },
+        err(_) => {
+            t.ok(false, "YEAR err");
+        },
+    }
+
+    // INT24 signed (-100000)
+    var w24 = WriteBuf.new(8);
+    discard w24.put_i32_le(-100000);
+    match codec::decode_binary_cell(
+        w24.as_slice(),
+        0,
+        4,
+        &col(proto::MYSQL_TYPE_INT24, 0, 63, 9),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 1 && c.i64_val == -100000, "INT24 signed");
+        },
+        err(_) => {
+            t.ok(false, "INT24 err");
+        },
+    }
+
+    // LONGLONG UNSIGNED > i64::MAX -> COL_DECIMAL (10) -> i64 narrowing_overflow, Decimal ok!
+    scratch.clear();
+    var w64 = WriteBuf.new(16);
+    discard w64.put_u64_le(18446744073709551615);
+    match codec::decode_binary_cell(
+        w64.as_slice(),
+        0,
+        8,
+        &col(proto::MYSQL_TYPE_LONGLONG, proto::UNSIGNED_FLAG, 63, 20),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 10, "u64 > i64::MAX -> COL_DECIMAL");
+            match c.to_sql_value(w64.as_slice(), scratch.as_slice()) {
+                ok(sv) => {
+                    match i64.from_sql(&sv) {
+                        ok(_) => {
+                            t.ok(false, "u64 > i64::MAX to i64 must overflow");
+                        },
+                        err(e) => {
+                            t.ok(
+                                e.kind == SqlErrorKind.narrowing_overflow,
+                                "narrowing_overflow"
+                            );
+                        },
+                    }
+                    match decode_sv<Decimal>(&sv) {
+                        ok(d) => {
+                            t.ok(d.view() == "18446744073709551615", "u64 max Decimal ok");
+                        },
+                        err(_) => {
+                            t.ok(false, "u64 max Decimal err");
+                        },
+                    }
+                },
+                err(_) => {
+                    t.ok(false, "to_sql_value err");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "u64 max decode err");
+        },
+    }
+
+    // FLOAT & DOUBLE
+    var wf = WriteBuf.new(16);
+    let f32v: f32 = 1.5;
+    discard wf.put_u32_le(memory::bitcast<u32>(f32v));
+    match codec::decode_binary_cell(
+        wf.as_slice(),
+        0,
+        4,
+        &col(proto::MYSQL_TYPE_FLOAT, 0, 63, 12),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 2 && c.f64_val == 1.5, "FLOAT");
+        },
+        err(_) => {
+            t.ok(false, "FLOAT err");
+        },
+    }
+    var wd = WriteBuf.new(16);
+    let f64v: f64 = -12.25;
+    discard wd.put_u64_le(memory::bitcast<u64>(f64v));
+    match codec::decode_binary_cell(
+        wd.as_slice(),
+        0,
+        8,
+        &col(proto::MYSQL_TYPE_DOUBLE, 0, 63, 22),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 2 && c.f64_val == -12.25, "DOUBLE");
+        },
+        err(_) => {
+            t.ok(false, "DOUBLE err");
+        },
+    }
+}
+
+fn test_temporal_and_text_types(t: &mut T) {
+    var scratch = ArrayList<u8>.new();
+
+    // DATE 4-byte
+    var wdate = WriteBuf.new(8);
+    discard wdate.put_u16_le(2024);
+    discard wdate.put_u8(2);
+    discard wdate.put_u8(29);
+    match codec::decode_binary_cell(
+        wdate.as_slice(),
+        0,
+        4,
+        &col(proto::MYSQL_TYPE_DATE, 0, 63, 10),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(
+                c.col_type == 7 && c.date_val == Date { year: 2024, month: 2, day: 29 },
+                "DATE 4B"
+            );
+        },
+        err(_) => {
+            t.ok(false, "DATE 4B err");
+        },
+    }
+
+    // DATETIME 11-byte
+    var wdt = WriteBuf.new(16);
+    discard wdt.put_u16_le(1999);
+    discard wdt.put_u8(12);
+    discard wdt.put_u8(31);
+    discard wdt.put_u8(23);
+    discard wdt.put_u8(59);
+    discard wdt.put_u8(58);
+    discard wdt.put_u32_le(123456);
+    match codec::decode_binary_cell(
+        wdt.as_slice(),
+        0,
+        11,
+        &col(proto::MYSQL_TYPE_DATETIME, 0, 63, 26),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(
+                c.col_type == 9 && c.date_val.year == 1999 && c.time_val.nanosecond == 123456000,
+                "DATETIME 11B"
+            );
+        },
+        err(_) => {
+            t.ok(false, "DATETIME 11B err");
+        },
+    }
+
+    // TIME negative -> COL_TEXT (3) -> Time.from_sql yields type_mismatch
+    scratch.clear();
+    var wtm = WriteBuf.new(16);
+    discard wtm.put_u8(1); // neg = true
+    discard wtm.put_u32_le(0);
+    discard wtm.put_u8(1);
+    discard wtm.put_u8(2);
+    discard wtm.put_u8(3);
+    match codec::decode_binary_cell(
+        wtm.as_slice(),
+        0,
+        8,
+        &col(proto::MYSQL_TYPE_TIME, 0, 63, 10),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 3, "negative TIME -> COL_TEXT");
+            match c.to_sql_value(wtm.as_slice(), scratch.as_slice()) {
+                ok(sv) => {
+                    match decode_sv<Time>(&sv) {
+                        ok(_) => {
+                            t.ok(false, "negative TIME to Time must fail");
+                        },
+                        err(e) => {
+                            t.ok(
+                                e.kind == SqlErrorKind.type_mismatch,
+                                "negative TIME -> type_mismatch"
+                            );
+                        },
+                    }
+                },
+                err(_) => {
+                    t.ok(false, "to_sql_value err");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "negative TIME err");
+        },
+    }
+
+    // TIME >= 24h (days = 1) -> COL_TEXT -> type_mismatch for Time
+    scratch.clear();
+    var wtm2 = WriteBuf.new(16);
+    discard wtm2.put_u8(0);
+    discard wtm2.put_u32_le(1); // 25 hours
+    discard wtm2.put_u8(1);
+    discard wtm2.put_u8(0);
+    discard wtm2.put_u8(0);
+    match codec::decode_binary_cell(
+        wtm2.as_slice(),
+        0,
+        8,
+        &col(proto::MYSQL_TYPE_TIME, 0, 63, 10),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 3, ">=24h TIME -> COL_TEXT");
+            match c.to_sql_value(wtm2.as_slice(), scratch.as_slice()) {
+                ok(sv) => {
+                    match decode_sv<Time>(&sv) {
+                        ok(_) => {
+                            t.ok(false, ">=24h TIME to Time must fail");
+                        },
+                        err(e) => {
+                            t.ok(
+                                e.kind == SqlErrorKind.type_mismatch,
+                                ">=24h TIME -> type_mismatch"
+                            );
+                        },
+                    }
+                },
+                err(_) => {
+                    t.ok(false, "to_sql_value err");
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, ">=24h TIME err");
+        },
+    }
+
+    // BIT(1) -> COL_BOOL (6); BIT(8) -> COL_BLOB (4)
+    let bit1: u8[1] = [1];
+    match codec::decode_binary_cell(
+        bit1[0..1],
+        0,
+        1,
+        &col(proto::MYSQL_TYPE_BIT, proto::UNSIGNED_FLAG, 63, 1),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 6 && c.bool_val, "BIT(1) -> bool");
+        },
+        err(_) => {
+            t.ok(false, "BIT(1) err");
+        },
+    }
+    match codec::decode_binary_cell(
+        bit1[0..1],
+        0,
+        1,
+        &col(proto::MYSQL_TYPE_BIT, proto::UNSIGNED_FLAG, 63, 8),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 4, "BIT(8) -> blob");
+        },
+        err(_) => {
+            t.ok(false, "BIT(8) err");
+        },
+    }
+
+    // JSON / ENUM / VARCHAR (charset 255 -> COL_TEXT 3); BLOB / BINARY (charset 63 -> COL_BLOB 4)
+    let txt = "hello".bytes();
+    match codec::decode_binary_cell(
+        txt,
+        0,
+        5,
+        &col(proto::MYSQL_TYPE_JSON, 0, 255, 100),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 3, "JSON -> text");
+        },
+        err(_) => {
+            t.ok(false, "JSON err");
+        },
+    }
+    match codec::decode_binary_cell(
+        txt,
+        0,
+        5,
+        &col(proto::MYSQL_TYPE_VAR_STRING, 0, 63, 100),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 4, "BINARY var_string -> blob");
+        },
+        err(_) => {
+            t.ok(false, "BINARY err");
+        },
+    }
+}
+
+fn test_param_sink(t: &mut T) {
+    var sink = codec::MySqlParamSink.new(5, 65536);
+    let n: i64 = 42;
+    let s: StringView = "abc";
+    let d = Date { year: 2024, month: 2, day: 29 };
+    let tm = Time { hour: 10, minute: 20, second: 30, nanosecond: 5000000 };
+    discard n.bind_to(&mut sink);
+    sink.null_value();
+    discard s.bind_to(&mut sink);
+    discard d.bind_to(&mut sink);
+    discard tm.bind_to(&mut sink);
+
+    match sink.finish() {
+        ok(bytes) => {
+            t.ok(
+                bytes.len() == 42 && bytes[0] == 0x02 && bytes[1] == 0x01,
+                "param sink payload"
+            );
+        },
+        err(_) => {
+            t.ok(false, "param sink finish err");
+        },
+    }
+
+    // Decimal scale > 32767 -> invalid_argument
+    var sink_bad = codec::MySqlParamSink.new(1, 65536);
+    match Decimal.parse("1e-40000") {
+        ok(tiny) => {
+            discard tiny.bind_to(&mut sink_bad);
+            match sink_bad.finish() {
+                ok(_) => {
+                    t.ok(false, "scale > 32767 must fail");
+                },
+                err(e) => {
+                    t.ok(
+                        e.kind == SqlErrorKind.invalid_argument,
+                        "scale > 32767 -> invalid_argument"
+                    );
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, "Decimal.parse 1e-40000 err");
+        },
+    }
+}
+
+fn check_text_cell(
+    t: &mut T,
+    cell: &codec::DecodedCell,
+    raw: Slice<u8>,
+    scratch: Slice<u8>,
+    want: StringView,
+    what: StringView
+) {
+    t.ok(cell.col_type == 3, what);
+    match cell.to_sql_value(raw, scratch) {
+        ok(sv) => {
+            match move sv {
+                .text_val { v } => {
+                    t.ok(v.view() == want, what);
+                },
+                _ => {
+                    t.ok(false, what);
+                },
+            }
+        },
+        err(_) => {
+            t.ok(false, what);
+        },
+    }
+}
+
+fn test_invalid_dates_and_unknown_binary(t: &mut T) {
+    var scratch = ArrayList<u8>.new();
+
+    // 1. Invalid calendar DATE (2024-02-30) preserves actual digits instead of "0000-00-00"
+    var bd1 = WriteBuf.new(8);
+    discard bd1.put_u16_le(2024);
+    discard bd1.put_u8(2);
+    discard bd1.put_u8(30);
+    match codec::decode_binary_cell(
+        bd1.as_slice(),
+        0,
+        4,
+        &col(proto::MYSQL_TYPE_DATE, 0, 63, 10),
+        &mut scratch
+    ) {
+        ok(c) => {
+            check_text_cell(
+                t,
+                &c,
+                bd1.as_slice(),
+                scratch.as_slice(),
+                "2024-02-30",
+                "invalid DATE 2024-02-30"
+            );
+        },
+        err(_) => {
+            t.ok(false, "invalid DATE err");
+        },
+    }
+
+    // 2. Zero-day DATE (2024-05-00) preserves actual digits
+    var bd2 = WriteBuf.new(8);
+    discard bd2.put_u16_le(2024);
+    discard bd2.put_u8(5);
+    discard bd2.put_u8(0);
+    match codec::decode_binary_cell(
+        bd2.as_slice(),
+        0,
+        4,
+        &col(proto::MYSQL_TYPE_DATE, 0, 63, 10),
+        &mut scratch
+    ) {
+        ok(c) => {
+            check_text_cell(
+                t,
+                &c,
+                bd2.as_slice(),
+                scratch.as_slice(),
+                "2024-05-00",
+                "invalid DATE 2024-05-00"
+            );
+        },
+        err(_) => {
+            t.ok(false, "zero-day DATE err");
+        },
+    }
+
+    // 3. Invalid DATETIME year 0 + fractional seconds preserves actual digits
+    var bdt = WriteBuf.new(16);
+    discard bdt.put_u16_le(0);
+    discard bdt.put_u8(1);
+    discard bdt.put_u8(1);
+    discard bdt.put_u8(12);
+    discard bdt.put_u8(34);
+    discard bdt.put_u8(56);
+    discard bdt.put_u32_le(789);
+    match codec::decode_binary_cell(
+        bdt.as_slice(),
+        0,
+        11,
+        &col(proto::MYSQL_TYPE_DATETIME, 0, 63, 26),
+        &mut scratch
+    ) {
+        ok(c) => {
+            check_text_cell(
+                t,
+                &c,
+                bdt.as_slice(),
+                scratch.as_slice(),
+                "0000-01-01 12:34:56.000789",
+                "year-0 DATETIME"
+            );
+        },
+        err(_) => {
+            t.ok(false, "year-0 DATETIME err");
+        },
+    }
+
+    // 4. Unknown column type with charset 63 (e.g. VECTOR / future binary type) -> COL_BLOB (4) even with non-UTF-8 bytes
+    let vec_bytes: u8[4] = [0xFF, 0x00, 0xFE, 0x80];
+    match codec::decode_binary_cell(
+        vec_bytes[0..4],
+        0,
+        4,
+        &col(proto::MYSQL_TYPE_VECTOR, 0, 63, 16),
+        &mut scratch
+    ) {
+        ok(c) => {
+            t.ok(c.col_type == 4, "VECTOR charset 63 binary -> blob");
+        },
+        err(_) => {
+            t.ok(false, "VECTOR binary err");
+        },
+    }
+    var vcols = ArrayList<ColumnDef>.new();
+    vcols.push(col(proto::MYSQL_TYPE_VECTOR, 0, 63, 16));
+    var vspans = ArrayList<proto::TextCellSpan>.new();
+    vspans.push(proto::TextCellSpan { start: 0, end: 4, is_null: false });
+    var vout = ArrayList<codec::DecodedCell>.new();
+    match codec::decode_text_cells(
+        vec_bytes[0..4],
+        vcols.as_slice(),
+        vspans.as_slice(),
+        &mut vout
+    ) {
+        ok() => {
+            t.ok(
+                vout.len() == 1 && vout[0].col_type == 4,
+                "VECTOR charset 63 text -> blob"
+            );
+        },
+        err(_) => {
+            t.ok(false, "VECTOR text err");
+        },
+    }
+}
+
+fn main(): i32 {
+    var t = T { n: 0, first: 0 };
+    test_ints_and_floats(&mut t);
+    test_temporal_and_text_types(&mut t);
+    test_param_sink(&mut t);
+    test_invalid_dates_and_unknown_binary(&mut t);
+    if (t.first != 0) {
+        return t.first;
+    }
+    return 0;
+}

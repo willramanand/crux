@@ -1,7 +1,7 @@
 /// Native synchronous PostgreSQL 3.0 / 3.2 driver (`PgConfig`, `PgConn`, `PgConnector`,
 /// `docs/architecture/sql-native-drivers.md` P1.3 + P2.1–P2.4).
 ///
-/// Implements `std::sql::wire::conn::{WireDriver, WireConnect}` behind `Connection` / `Pool`:
+/// Implements `std::sql::wire::driver::{WireDriver, WireConnect}` behind `Connection` / `Pool`:
 /// - `SSLRequest` and direct TLS (`sslnegotiation=direct`, ALPN `postgresql`), `sslmode`, mTLS
 ///   (`tls::Identity`), `connect_timeout` (`TcpStream.connect_host_timeout`).
 /// - SASL (`SCRAM-SHA-256` / `SCRAM-SHA-256-PLUS`), `md5`, `cleartext` (TLS-only), `trust`.
@@ -14,7 +14,6 @@
 /// Layer: os.
 module std::sql::pg::conn;
 
-import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::fs;
 import std::io;
@@ -83,11 +82,11 @@ import std::sql::value::TxOptions;
 import std::sql::wire::buf::RecvBuf;
 import std::sql::wire::buf::WriteBuf;
 import std::sql::wire::cache::StmtCache;
-import std::sql::wire::conn::WireArgs;
-import std::sql::wire::conn::WireConn;
-import std::sql::wire::conn::WireConnect;
-import std::sql::wire::conn::WireConnector;
-import std::sql::wire::conn::WireDriver;
+import std::sql::wire::driver::WireArgs;
+import std::sql::wire::driver::WireConn;
+import std::sql::wire::driver::WireConnect;
+import std::sql::wire::driver::WireConnector;
+import std::sql::wire::driver::WireDriver;
 import std::sql::wire::secret::Secret;
 import std::sql::wire::sqltext;
 import std::sql::wire::sqltext::ParamStyle;
@@ -1321,13 +1320,8 @@ struct PgPreparedHandle {
 // PgConn & WireDriver
 // ---------------------------------------------------------------------------------------------
 
-static PG_DRIVER_TAG_ANCHOR: Atomic<u8> = Atomic<u8>.new(0x50);
-
-pub(std) fn pg_driver_tag(): usize {
-    unsafe {
-        return (&raw PG_DRIVER_TAG_ANCHOR).expose_provenance();
-    }
-}
+/// Type tag returned by `WireDriver.driver_tag()` for `PgConn`.
+pub(std) const PG_DRIVER_TAG: u32 = 1;
 
 fn pg_wake(wait_addr: usize) {
     if (wait_addr == 0) {
@@ -2232,15 +2226,9 @@ fn PgConn.invalidate_cached_stmt(self: &mut Self, wire_sql: StringView) {
 // WireDriver implementation
 // ---------------------------------------------------------------------------------------------
 
-pub fn PgConn.driver_tag(self: &Self): usize {
+pub fn PgConn.driver_tag(self: &Self): u32 {
     discard self;
-    return pg_driver_tag();
-}
-
-pub fn PgConn.driver_data_ptr(self: &mut Self): usize {
-    unsafe {
-        return (&raw mut *self).expose_provenance();
-    }
+    return PG_DRIVER_TAG;
 }
 
 pub fn PgConn.dialect(self: &Self): Dialect {
@@ -2819,17 +2807,14 @@ pub(std) fn connect_wire(cfg: &PgConfig): WireConn fails SqlError {
     return ok(WireConn.new(move c));
 }
 
+type PgConnPtr = PgConn*;
+
 /// Downcasts `wc` to `&mut PgConn` when it wraps a `PgConn`.
 pub(std) fn as_pg_mut(wc: &mut WireConn): &mut PgConn? from wc {
-    let drv = wc.driver();
-    if (drv.driver_tag() != pg_driver_tag()) {
-        return null;
+    if let raw = wc.as_driver_ptr(PG_DRIVER_TAG) {
+        unsafe {
+            return &mut *memory::transmute<PgConnPtr>(raw);
+        }
     }
-    let ptr = drv.driver_data_ptr();
-    if (ptr == 0) {
-        return null;
-    }
-    unsafe {
-        return &mut *memory::with_exposed_provenance<PgConn>(ptr);
-    }
+    return null;
 }
