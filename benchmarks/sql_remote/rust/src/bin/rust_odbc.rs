@@ -302,28 +302,10 @@ fn pool_read(env: &Environment, cs: &str, n: u64, rows: u64, threads: u64) -> Re
                             guard.pop().ok_or_else(|| "empty ODBC pool".to_string())?
                         };
                         let res = (|| -> Res<u64> {
-                            let mut row_sum = 0u64;
-                            if let Some(mut cur) = conn.execute(
+                            let mut st = conn.prepare(
                                 "SELECT i, s, r, b FROM crux_remote_bench WHERE id = ?",
-                                &id,
-                                None,
-                            )? {
-                                if let Some(mut row) = cur.next_row()? {
-                                    let (mut i, mut r) = (0i64, 0f64);
-                                    row.get_data(1, &mut i)?;
-                                    row.get_text(2, &mut buf)?;
-                                    let s = String::from_utf8(std::mem::take(&mut buf))?;
-                                    row.get_data(3, &mut r)?;
-                                    let mut b = Vec::new();
-                                    row.get_binary(4, &mut b)?;
-                                    row_sum = (i as u64)
-                                        .wrapping_add(s.len() as u64)
-                                        .wrapping_add(r as u64)
-                                        .wrapping_add(b.len() as u64);
-                                    buf = s.into_bytes();
-                                }
-                            }
-                            Ok(row_sum)
+                            )?;
+                            read_point(&mut st, id, &mut buf)
                         })();
                         {
                             let mut guard = pool_ref.lock().unwrap();

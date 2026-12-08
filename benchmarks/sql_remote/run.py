@@ -500,16 +500,15 @@ def main() -> int:
     )
 
     load = sqlb.windows_cpu_load()
-    host_noisy = False
     if not a.smoke:
         deadline = time.monotonic() + 60 * a.quiet_wait_min
         while load is not None and load > a.quiet_pct and time.monotonic() < deadline:
             print(f"host CPU load {load:.0f}% > {a.quiet_pct}%: waiting for a quiet host ...", file=sys.stderr)
             time.sleep(15)
             load = sqlb.windows_cpu_load()
-        if load is not None and load > a.quiet_pct:
-            host_noisy = True
-            print(f"warning: host CPU load {load:.0f}% > {a.quiet_pct}% after wait (marking host_noisy)", file=sys.stderr)
+    host_noisy = bool(load is not None and load > a.quiet_pct)
+    if not a.smoke and host_noisy:
+        print(f"warning: host CPU load {load:.0f}% > {a.quiet_pct}% after wait (marking host_noisy)", file=sys.stderr)
     if load is not None:
         print(f"host CPU load: {load:.0f}%", file=sys.stderr)
 

@@ -1,6 +1,6 @@
 use chrono::{NaiveDate, NaiveDateTime};
 use deadpool_postgres::{Config, PoolConfig, Runtime};
-use futures::future::try_join_all;
+use futures::future::{try_join_all, Either, TryFutureExt};
 use rust_decimal::Decimal;
 use sql_remote_bench::common::*;
 use std::time::Instant;
@@ -170,12 +170,14 @@ async fn batch(url: &str, n: u64) -> Res<()> {
     reset_table(&client, 0).await?;
     let (texts, blobs) = (texts(), blobs());
     let total_pairs = n / 2;
+    let begin_st = client.prepare("BEGIN").await?;
     let ins_st = client
         .prepare("INSERT INTO crux_remote_bench (id, i, s, r, b) VALUES ($1, $2, $3, $4, $5)")
         .await?;
     let sel_st = client
         .prepare("SELECT i, s, r, b FROM crux_remote_bench WHERE id = $1")
         .await?;
+    let commit_st = client.prepare("COMMIT").await?;
     let mut check = 0u64;
     let t0 = Instant::now();
     let mut done = 0u64;
@@ -199,23 +201,35 @@ async fn batch(url: &str, n: u64) -> Res<()> {
             ins_params.push([&ids[idx], &is[idx], &texts[m], &rs[idx], &blobs[m]]);
             sel_params.push([&ids[idx]]);
         }
-        let mut ins_futs = Vec::with_capacity(chunk as usize);
-        let mut sel_futs = Vec::with_capacity(chunk as usize);
-        for idx in 0..(chunk as usize) {
-            ins_futs.push(client.execute(&ins_st, &ins_params[idx]));
-            sel_futs.push(client.query_one(&sel_st, &sel_params[idx]));
+        fn exec_none(_: u64) -> Option<tokio_postgres::Row> {
+            None
         }
-        let (_, qrows) = tokio::try_join!(try_join_all(ins_futs), try_join_all(sel_futs))?;
-        for row in qrows {
-            let i: i64 = row.get(0);
-            let s: &str = row.get(1);
-            let r: f64 = row.get(2);
-            let b: &[u8] = row.get(3);
-            check = check
-                .wrapping_add(i as u64)
-                .wrapping_add(s.len() as u64)
-                .wrapping_add(r as u64)
-                .wrapping_add(b.len() as u64);
+        let mut futs = Vec::with_capacity((chunk as usize) * 2 + 2);
+        futs.push(Either::Left(client.execute(&begin_st, &[]).map_ok(exec_none as fn(u64) -> Option<tokio_postgres::Row>)));
+        for idx in 0..(chunk as usize) {
+            futs.push(Either::Left(
+                client.execute(&ins_st, &ins_params[idx]).map_ok(exec_none as fn(u64) -> Option<tokio_postgres::Row>),
+            ));
+        }
+        for idx in 0..(chunk as usize) {
+            futs.push(Either::Right(
+                client.query_one(&sel_st, &sel_params[idx]).map_ok(Some),
+            ));
+        }
+        futs.push(Either::Left(client.execute(&commit_st, &[]).map_ok(exec_none as fn(u64) -> Option<tokio_postgres::Row>)));
+        let results = try_join_all(futs).await?;
+        for maybe_row in results {
+            if let Some(row) = maybe_row {
+                let i: i64 = row.get(0);
+                let s: &str = row.get(1);
+                let r: f64 = row.get(2);
+                let b: &[u8] = row.get(3);
+                check = check
+                    .wrapping_add(i as u64)
+                    .wrapping_add(s.len() as u64)
+                    .wrapping_add(r as u64)
+                    .wrapping_add(b.len() as u64);
+            }
         }
         done += chunk;
     }
