@@ -2,7 +2,9 @@
 // Exit code 0 on pass; non-zero identifies failed check.
 module t::pg_codec_unit;
 
+import std::collection::ArrayList;
 import std::sql::pg::codec;
+import std::sql::pg::codec::NumericKind;
 import std::sql::pg::codec::NumericValue;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
@@ -11,6 +13,7 @@ import std::sql::types::Timestamp;
 import std::sql::types::Uuid;
 import std::sql::wire::buf::WriteBuf;
 import std::string::StringView;
+import std::string::utf8;
 
 fn check_scalars(): i32 {
     // bool
@@ -18,65 +21,133 @@ fn check_scalars(): i32 {
     let b_f: u8[1] = [0];
     let b_bad: u8[1] = [2];
     match codec::decode_bool_bin(&b_t) {
-        ok(v) => { if (!v) { return 1; } },
-        err(_) => { return 2; },
+        ok(v) => {
+            if (!v) {
+                return 1;
+            }
+        },
+        err(_) => {
+            return 2;
+        },
     }
     match codec::decode_bool_bin(&b_f) {
-        ok(v) => { if (v) { return 3; } },
-        err(_) => { return 4; },
+        ok(v) => {
+            if (v) {
+                return 3;
+            }
+        },
+        err(_) => {
+            return 4;
+        },
     }
     match codec::decode_bool_bin(&b_bad) {
-        ok(_) => { return 5; },
+        ok(_) => {
+            return 5;
+        },
         err(_) => {},
     }
 
     // int2, int4, oid, int8
     let i2: u8[2] = [0x80, 0x00]; // -32768
     match codec::decode_i16_bin(&i2) {
-        ok(v) => { if (v != -32768) { return 6; } },
-        err(_) => { return 7; },
+        ok(v) => {
+            if (v != -32768) {
+                return 6;
+            }
+        },
+        err(_) => {
+            return 7;
+        },
     }
     let i4: u8[4] = [0x7f, 0xff, 0xff, 0xff]; // 2147483647
     match codec::decode_i32_bin(&i4) {
-        ok(v) => { if (v != 2147483647) { return 8; } },
-        err(_) => { return 9; },
+        ok(v) => {
+            if (v != 2147483647) {
+                return 8;
+            }
+        },
+        err(_) => {
+            return 9;
+        },
     }
     let oid: u8[4] = [0xff, 0xff, 0xff, 0xfe]; // 4294967294
     match codec::decode_oid_bin(&oid) {
-        ok(v) => { if (v != 4294967294) { return 10; } },
-        err(_) => { return 11; }
+        ok(v) => {
+            if (v != 4294967294) {
+                return 10;
+            }
+        },
+        err(_) => {
+            return 11;
+        }
     }
     let i8: u8[8] = [0x80, 0, 0, 0, 0, 0, 0, 0]; // i64::MIN
     match codec::decode_i64_bin(&i8) {
-        ok(v) => { if (v != (-9223372036854775807 - 1)) { return 12; } },
-        err(_) => { return 13; },
+        ok(v) => {
+            if (v != (-9223372036854775807 - 1)) {
+                return 12;
+            }
+        },
+        err(_) => {
+            return 13;
+        },
     }
 
     // range checks on encode
     var wb = WriteBuf.new(64);
     match codec::encode_i16_bin(&mut wb, 32768) {
-        ok() => { return 14; },
-        err(e) => { if (e.kind != .narrowing_overflow) { return 15; } },
+        ok() => {
+            return 14;
+        },
+        err(e) => {
+            if (e.kind != .narrowing_overflow) {
+                return 15;
+            }
+        },
     }
     match codec::encode_i32_bin(&mut wb, 2147483648) {
-        ok() => { return 16; },
-        err(e) => { if (e.kind != .narrowing_overflow) { return 17; } },
+        ok() => {
+            return 16;
+        },
+        err(e) => {
+            if (e.kind != .narrowing_overflow) {
+                return 17;
+            }
+        },
     }
     match codec::encode_oid_bin(&mut wb, -1) {
-        ok() => { return 18; },
-        err(e) => { if (e.kind != .narrowing_overflow) { return 19; } },
+        ok() => {
+            return 18;
+        },
+        err(e) => {
+            if (e.kind != .narrowing_overflow) {
+                return 19;
+            }
+        },
     }
 
     // float4 & float8 (1.5 -> 0x3fc00000 / 0x3ff8000000000000)
     let f4: u8[4] = [0x3f, 0xc0, 0x00, 0x00];
     match codec::decode_f32_bin(&f4) {
-        ok(v) => { if (v != 1.5) { return 20; } },
-        err(_) => { return 21; },
+        ok(v) => {
+            if (v != 1.5) {
+                return 20;
+            }
+        },
+        err(_) => {
+            return 21;
+        },
     }
     let f8: u8[8] = [0x3f, 0xf8, 0, 0, 0, 0, 0, 0];
     match codec::decode_f64_bin(&f8) {
-        ok(v) => { if (v != 1.5) { return 22; } },
-        err(_) => { return 23; },
+        ok(v) => {
+            if (v != 1.5) {
+                return 22;
+            }
+        },
+        err(_) => {
+            return 23;
+        },
     }
     return 0;
 }
@@ -85,126 +156,313 @@ fn check_dates_times_uuids_jsonb(): i32 {
     // 2000-01-01 = pg_days 0
     let d0: u8[4] = [0, 0, 0, 0];
     match codec::decode_date_bin(&d0) {
-        ok(d) => { if (d.year != 2000 || d.month != 1 || d.day != 1) { return 30; } },
-        err(_) => { return 31; },
+        ok(d) => {
+            if (d.year != 2000 || d.month != 1 || d.day != 1) {
+                return 30;
+            }
+        },
+        err(_) => {
+            return 31;
+        },
     }
     // 2024-02-29 round trip
-    let leap = match Date.new(2024, 2, 29) { ok(d) => d, err(_) => { return 32; } };
+    let leap = match Date.new(2024, 2, 29) {
+        ok(d) => d,
+        err(_) => {
+            return 32;
+        }
+    };
     var wb = WriteBuf.new(64);
     discard codec::encode_date_bin(&mut wb, &leap);
     match codec::decode_date_bin(wb.as_slice()) {
-        ok(d) => { if (!d.eq(&leap)) { return 33; } },
-        err(_) => { return 34; },
+        ok(d) => {
+            if (!d.eq(&leap)) {
+                return 33;
+            }
+        },
+        err(_) => {
+            return 34;
+        },
     }
     // Date +infinity / -infinity / BC / >9999 text formatting + type_mismatch on Date
     let d_inf: u8[4] = [0x7f, 0xff, 0xff, 0xff];
     match codec::decode_date_bin(&d_inf) {
-        ok(_) => { return 35; },
-        err(e) => { if (e.kind != .type_mismatch) { return 36; } },
+        ok(_) => {
+            return 35;
+        },
+        err(e) => {
+            if (e.kind != .type_mismatch) {
+                return 36;
+            }
+        },
     }
     match codec::decode_date_cell(&d_inf) {
-        ok(c) => { match move c { .text { s } => { if (s.view() != "infinity") { return 36; } }, _ => { return 36; } } },
-        err(_) => { return 36; },
+        ok(c) => {
+            match move c {
+                .text { s } => {
+                    if (s.view() != "infinity") {
+                        return 36;
+                    }
+                },
+                _ => {
+                    return 36;
+                }
+            }
+        },
+        err(_) => {
+            return 36;
+        },
     }
     let d_ninf: u8[4] = [0x80, 0, 0, 0];
     match codec::decode_date_cell(&d_ninf) {
-        ok(c) => { match move c { .text { s } => { if (s.view() != "-infinity") { return 36; } }, _ => { return 36; } } },
-        err(_) => { return 36; },
+        ok(c) => {
+            match move c {
+                .text { s } => {
+                    if (s.view() != "-infinity") {
+                        return 36;
+                    }
+                },
+                _ => {
+                    return 36;
+                }
+            }
+        },
+        err(_) => {
+            return 36;
+        },
     }
     // 0001-12-31 BC (pg_days for 0000-12-31 = -730119 = 0xfff4dc19? Test any negative pg_days before 0001-01-01 = -730119)
     // Exact check: 0001-01-01 is unix_day -719162, pg_epoch is unix_day 10957 => pg_days = -730119. One day earlier (-730120 = 0xFFF4DBF8) is 0001-12-31 BC!
     let d_bc: u8[4] = [0xff, 0xf4, 0xdb, 0xf8];
     match codec::decode_date_cell(&d_bc) {
-        ok(c) => { match move c { .text { s } => { if (s.view() != "0001-12-31 BC") { return 36; } }, _ => { return 36; } } },
-        err(_) => { return 36; },
+        ok(c) => {
+            match move c {
+                .text { s } => {
+                    if (s.view() != "0001-12-31 BC") {
+                        return 36;
+                    }
+                },
+                _ => {
+                    return 36;
+                }
+            }
+        },
+        err(_) => {
+            return 36;
+        },
     }
     match codec::decode_date_bin(&d_bc) {
-        ok(_) => { return 36; },
-        err(e) => { if (e.kind != .type_mismatch) { return 36; } },
+        ok(_) => {
+            return 36;
+        },
+        err(e) => {
+            if (e.kind != .type_mismatch) {
+                return 36;
+            }
+        },
     }
 
     // Time 23:59:58.123456 round trip
-    let tm = match Time.new(23, 59, 58, 123456000) { ok(t) => t, err(_) => { return 37; } };
+    let tm = match Time.new(23, 59, 58, 123456000) {
+        ok(t) => t,
+        err(_) => {
+            return 37;
+        }
+    };
     wb.clear();
     discard codec::encode_time_bin(&mut wb, &tm);
     match codec::decode_time_bin(wb.as_slice()) {
-        ok(t) => { if (!t.eq(&tm)) { return 38; } },
-        err(_) => { return 39; },
+        ok(t) => {
+            if (!t.eq(&tm)) {
+                return 38;
+            }
+        },
+        err(_) => {
+            return 39;
+        },
     }
     // Exact 24:00:00 (86_400_000_000 = 0x0000_0014_1DD7_6000) -> text "24:00:00", Time -> type_mismatch
     let t_24: u8[8] = [0, 0, 0, 0x14, 0x1d, 0xd7, 0x60, 0x00];
     match codec::decode_time_cell(&t_24) {
-        ok(c) => { match move c { .text { s } => { if (s.view() != "24:00:00") { return 39; } }, _ => { return 39; } } },
-        err(_) => { return 39; },
+        ok(c) => {
+            match move c {
+                .text { s } => {
+                    if (s.view() != "24:00:00") {
+                        return 39;
+                    }
+                },
+                _ => {
+                    return 39;
+                }
+            }
+        },
+        err(_) => {
+            return 39;
+        },
     }
     match codec::decode_time_bin(&t_24) {
-        ok(_) => { return 39; },
-        err(e) => { if (e.kind != .type_mismatch) { return 39; } },
+        ok(_) => {
+            return 39;
+        },
+        err(e) => {
+            if (e.kind != .type_mismatch) {
+                return 39;
+            }
+        },
     }
     // Invalid time (> 24:00:00 or < 0) -> protocol_error!
     let t_bad1: u8[8] = [0, 0, 0, 0x14, 0x1d, 0xd7, 0x60, 0x01];
     match codec::decode_time_cell(&t_bad1) {
-        ok(_) => { return 39; },
-        err(e) => { if (e.kind != .protocol_error) { return 39; } },
+        ok(_) => {
+            return 39;
+        },
+        err(e) => {
+            if (e.kind != .protocol_error) {
+                return 39;
+            }
+        },
     }
     let t_neg: u8[8] = [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
     match codec::decode_time_cell(&t_neg) {
-        ok(_) => { return 39; },
-        err(e) => { if (e.kind != .protocol_error) { return 39; } },
+        ok(_) => {
+            return 39;
+        },
+        err(e) => {
+            if (e.kind != .protocol_error) {
+                return 39;
+            }
+        },
     }
 
     // Timestamp 1999-12-31 23:59:59.500000 (negative pg_us!)
     let ts = Timestamp {
-        date: match Date.new(1999, 12, 31) { ok(d) => d, err(_) => { return 40; } },
-        time: match Time.new(23, 59, 59, 500000000) { ok(t) => t, err(_) => { return 41; } },
+        date: match Date.new(1999, 12, 31) {
+            ok(d) => d,
+            err(_) => {
+                return 40;
+            }
+        },
+        time: match Time.new(23, 59, 59, 500000000) {
+            ok(t) => t,
+            err(_) => {
+                return 41;
+            }
+        },
     };
     wb.clear();
     discard codec::encode_timestamp_bin(&mut wb, &ts);
     match codec::decode_timestamp_bin(wb.as_slice()) {
-        ok(got) => { if (!got.eq(&ts)) { return 42; } },
-        err(_) => { return 43; },
+        ok(got) => {
+            if (!got.eq(&ts)) {
+                return 42;
+            }
+        },
+        err(_) => {
+            return 43;
+        },
     }
     // Timestamp -infinity and +infinity
     let ts_ninf: u8[8] = [0x80, 0, 0, 0, 0, 0, 0, 0];
     match codec::decode_timestamp_bin(&ts_ninf) {
-        ok(_) => { return 44; },
-        err(e) => { if (e.kind != .type_mismatch) { return 45; } },
+        ok(_) => {
+            return 44;
+        },
+        err(e) => {
+            if (e.kind != .type_mismatch) {
+                return 45;
+            }
+        },
     }
     match codec::decode_timestamp_cell(&ts_ninf, false) {
-        ok(c) => { match move c { .text { s } => { if (s.view() != "-infinity") { return 45; } }, _ => { return 45; } } },
-        err(_) => { return 45; },
+        ok(c) => {
+            match move c {
+                .text { s } => {
+                    if (s.view() != "-infinity") {
+                        return 45;
+                    }
+                },
+                _ => {
+                    return 45;
+                }
+            }
+        },
+        err(_) => {
+            return 45;
+        },
     }
     let ts_pinf: u8[8] = [0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
     match codec::decode_timestamp_cell(&ts_pinf, true) {
-        ok(c) => { match move c { .text { s } => { if (s.view() != "infinity") { return 45; } }, _ => { return 45; } } },
-        err(_) => { return 45; },
+        ok(c) => {
+            match move c {
+                .text { s } => {
+                    if (s.view() != "infinity") {
+                        return 45;
+                    }
+                },
+                _ => {
+                    return 45;
+                }
+            }
+        },
+        err(_) => {
+            return 45;
+        },
     }
 
     // Timestamptz -> canonical +00 text
     match codec::decode_timestamptz_text(wb.as_slice()) {
-        ok(s) => { if (s.view() != "1999-12-31 23:59:59.5+00") { return 46; } },
-        err(_) => { return 47; },
+        ok(s) => {
+            if (s.view() != "1999-12-31 23:59:59.5+00") {
+                return 46;
+            }
+        },
+        err(_) => {
+            return 47;
+        },
     }
 
     // UUID
-    let u = match Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964ff") { ok(x) => x, err(_) => { return 48; } };
+    let u = match Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964ff") {
+        ok(x) => x,
+        err(_) => {
+            return 48;
+        }
+    };
     wb.clear();
     discard codec::encode_uuid_bin(&mut wb, &u);
     match codec::decode_uuid_bin(wb.as_slice()) {
-        ok(got) => { if (!got.eq(&u)) { return 49; } },
-        err(_) => { return 50; },
+        ok(got) => {
+            if (!got.eq(&u)) {
+                return 49;
+            }
+        },
+        err(_) => {
+            return 50;
+        },
     }
 
     // JSONB v1
     let jb: u8[10] = [1, b'{', b'"', b'a', b'"', b':', b'1', b'}', b' ', b' '];
     match codec::decode_jsonb_bin(&jb) {
-        ok(s) => { if (s != "{\"a\":1}  ") { return 51; } },
-        err(_) => { return 52; },
+        ok(s) => {
+            if (s != "{\"a\":1}  ") {
+                return 51;
+            }
+        },
+        err(_) => {
+            return 52;
+        },
     }
     let jb_bad: u8[3] = [2, b'{', b'}'];
     match codec::decode_jsonb_bin(&jb_bad) {
-        ok(_) => { return 53; },
-        err(e) => { if (e.kind != .protocol_error) { return 54; } },
+        ok(_) => {
+            return 53;
+        },
+        err(e) => {
+            if (e.kind != .protocol_error) {
+                return 54;
+            }
+        },
     }
     return 0;
 }
@@ -212,34 +470,58 @@ fn check_dates_times_uuids_jsonb(): i32 {
 fn roundtrip_numeric(s: StringView): i32 {
     let dec = match Decimal.parse(s) {
         ok(d) => move d,
-        err(_) => { return 1; },
+        err(_) => {
+            return 1;
+        },
     };
     var wb = WriteBuf.new(256);
     match codec::encode_decimal_bin(&mut wb, &dec) {
         ok() => {},
-        err(_) => { return 2; },
+        err(_) => {
+            return 2;
+        },
     }
     let nv = match codec::decode_numeric_bin(wb.as_slice()) {
         ok(v) => move v,
-        err(_) => { return 3; },
+        err(_) => {
+            return 3;
+        },
     };
     match move nv {
         .finite { text } => {
-            if (text.view() != dec.view()) { return 4; }
+            if (text.view() != dec.view()) {
+                return 4;
+            }
         },
-        _ => { return 5; },
+        _ => {
+            return 5;
+        },
     }
     return 0;
 }
 
 fn check_numerics(): i32 {
-    if (roundtrip_numeric("0") != 0) { return 60; }
-    if (roundtrip_numeric("0.00") != 0) { return 61; }
-    if (roundtrip_numeric("-0.0000000001") != 0) { return 62; }
-    if (roundtrip_numeric("12345678901234567890.1234567890") != 0) { return 63; }
-    if (roundtrip_numeric("-42") != 0) { return 64; }
-    if (roundtrip_numeric("100000000") != 0) { return 65; }
-    if (roundtrip_numeric("0.0001") != 0) { return 66; }
+    if (roundtrip_numeric("0") != 0) {
+        return 60;
+    }
+    if (roundtrip_numeric("0.00") != 0) {
+        return 61;
+    }
+    if (roundtrip_numeric("-0.0000000001") != 0) {
+        return 62;
+    }
+    if (roundtrip_numeric("12345678901234567890.1234567890") != 0) {
+        return 63;
+    }
+    if (roundtrip_numeric("-42") != 0) {
+        return 64;
+    }
+    if (roundtrip_numeric("100000000") != 0) {
+        return 65;
+    }
+    if (roundtrip_numeric("0.0001") != 0) {
+        return 66;
+    }
 
     // NaN / +Inf / -Inf
     let nan_bytes: u8[8] = [0, 0, 0, 0, 0xc0, 0x00, 0, 0];
@@ -247,55 +529,162 @@ fn check_numerics(): i32 {
         ok(v) => {
             match &v {
                 .nan => {},
-                _ => { return 67; },
+                _ => {
+                    return 67;
+                },
             }
         },
-        err(_) => { return 68; },
+        err(_) => {
+            return 68;
+        },
     }
     let pinf_bytes: u8[8] = [0, 0, 0, 0, 0xd0, 0x00, 0, 0];
     match codec::decode_numeric_bin(&pinf_bytes) {
         ok(v) => {
             match &v {
                 .pos_inf => {},
-                _ => { return 69; },
+                _ => {
+                    return 69;
+                },
             }
         },
-        err(_) => { return 70; },
+        err(_) => {
+            return 70;
+        },
     }
     let ninf_bytes: u8[8] = [0, 0, 0, 0, 0xf0, 0x00, 0, 0];
     match codec::decode_numeric_bin(&ninf_bytes) {
         ok(v) => {
             match &v {
                 .neg_inf => {},
-                _ => { return 71; },
+                _ => {
+                    return 71;
+                },
             }
         },
-        err(_) => { return 72; },
+        err(_) => {
+            return 72;
+        },
     }
 
     // Scale > 16383 refused with invalid_argument
-    let huge_scale = match Decimal.parse("1e-40000") { ok(d) => move d, err(_) => { return 73; } };
+    let huge_scale = match Decimal.parse("1e-40000") {
+        ok(d) => move d,
+        err(_) => {
+            return 73;
+        }
+    };
     var wb = WriteBuf.new(256);
     match codec::encode_decimal_bin(&mut wb, &huge_scale) {
-        ok() => { return 74; },
-        err(e) => { if (e.kind != .invalid_argument) { return 75; } },
+        ok() => {
+            return 74;
+        },
+        err(e) => {
+            if (e.kind != .invalid_argument) {
+                return 75;
+            }
+        },
     }
     // Small WriteBuf capacity overflow returns error instead of silent success
     var tiny_wb = WriteBuf.new(4);
-    let d12 = match Decimal.parse("123456789012.3456") { ok(d) => move d, err(_) => { return 76; } };
+    let d12 = match Decimal.parse("123456789012.3456") {
+        ok(d) => move d,
+        err(_) => {
+            return 76;
+        }
+    };
     match codec::encode_decimal_bin(&mut tiny_wb, &d12) {
-        ok() => { return 77; },
+        ok() => {
+            return 77;
+        },
         err(_) => {},
+    }
+
+    // Wave 5 regression: decode_numeric_bin_into into shared scratch (negative weight, zero, multi-digit, NaN)
+    var scratch = ArrayList<u8>.new();
+    scratch.push(b'P'); // sentinel prefix preserved across scratch_slot slices
+    let cases_src: StringView[4] = [
+        "-0.0001",
+        "0.00",
+        "12345678901234567890.1234567890",
+        "-0.0000000001"
+    ];
+    var ci: usize = 0;
+    while (ci < 4) {
+        let expect_s = cases_src[ci];
+        let d_case = match Decimal.parse(expect_s) {
+            ok(d) => move d,
+            err(_) => {
+                return 78;
+            }
+        };
+        var wb_c = WriteBuf.new(256);
+        match codec::encode_decimal_bin(&mut wb_c, &d_case) {
+            ok() => {},
+            err(_) => {
+                return 79;
+            }
+        }
+        let start = scratch.len();
+        match codec::decode_numeric_bin_into(wb_c.as_slice(), &mut scratch) {
+            ok(k) => {
+                match k {
+                    .finite => {},
+                    _ => {
+                        return 80;
+                    },
+                }
+            },
+            err(_) => {
+                return 81;
+            },
+        }
+        let sv = match utf8::view(scratch.as_slice()[start..scratch.len()]) {
+            ok(v) => v,
+            err(_) => {
+                return 82;
+            },
+        };
+        if (sv != expect_s) {
+            return 83;
+        }
+        ci += 1;
+    }
+    if (scratch[0] != b'P') {
+        return 84;
+    }
+    let nan_start = scratch.len();
+    match codec::decode_numeric_bin_into(&nan_bytes, &mut scratch) {
+        ok(k) => {
+            match k {
+                .nan => {},
+                _ => {
+                    return 85;
+                },
+            }
+        },
+        err(_) => {
+            return 86;
+        },
+    }
+    if (scratch.len() != nan_start) {
+        return 87;
     }
     return 0;
 }
 
 fn main(): i32 {
     let r1 = check_scalars();
-    if (r1 != 0) { return r1; }
+    if (r1 != 0) {
+        return r1;
+    }
     let r2 = check_dates_times_uuids_jsonb();
-    if (r2 != 0) { return r2; }
+    if (r2 != 0) {
+        return r2;
+    }
     let r3 = check_numerics();
-    if (r3 != 0) { return r3; }
+    if (r3 != 0) {
+        return r3;
+    }
     return 0;
 }

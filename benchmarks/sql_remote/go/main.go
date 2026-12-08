@@ -658,6 +658,29 @@ func sqlReset(db *sql.DB, dialect string, rows uint64, rich bool) error {
 	return nil
 }
 
+func mssqlDSNFromURL(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return rawURL, err
+	}
+	q := u.Query()
+	if dbName := strings.TrimPrefix(u.Path, "/"); dbName != "" {
+		if q.Get("database") == "" {
+			q.Set("database", dbName)
+		}
+		u.Path = ""
+	}
+	if ca := q.Get("ssl-ca"); ca != "" {
+		q.Del("ssl-ca")
+		q.Set("certificate", ca)
+	}
+	if strings.EqualFold(q.Get("encrypt"), "mandatory") {
+		q.Set("encrypt", "true")
+	}
+	u.RawQuery = q.Encode()
+	return u.String(), nil
+}
+
 func sqlCount(db *sql.DB, dialect string) (uint64, error) {
 	var c int64
 	q := "SELECT COUNT(*) FROM crux_remote_bench"
@@ -670,10 +693,12 @@ func sqlCount(db *sql.DB, dialect string) (uint64, error) {
 
 func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) error {
 	driver := "sqlserver"
-	dsn := rawURL
+	dsn, err := mssqlDSNFromURL(rawURL)
+	if err != nil {
+		return err
+	}
 	if dialect == "mysql" {
 		driver = "mysql"
-		var err error
 		dsn, err = mysqlDSNFromURL(rawURL)
 		if err != nil {
 			return err
@@ -727,7 +752,43 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 
 	case "insert_batch", "bulk":
 		if workload == "bulk" && dialect == "mssql" {
-			os.Exit(3)
+			if err := sqlReset(db, dialect, 0, false); err != nil {
+				return err
+			}
+			texts, blobs := makeData()
+			t0 := time.Now()
+			tx, err := db.Begin()
+			if err != nil {
+				return err
+			}
+			st, err := tx.Prepare(mssql.CopyIn("crux_remote_bench", mssql.BulkOptions{}, "id", "i", "s", "r", "b"))
+			if err != nil {
+				return err
+			}
+			for k := uint64(1); k <= n; k++ {
+				m := k % 16
+				if _, err := st.Exec(int64(k), int64(k*7), texts[m], float64(k)*0.5, blobs[m]); err != nil {
+					st.Close()
+					return err
+				}
+			}
+			if _, err := st.Exec(); err != nil {
+				st.Close()
+				return err
+			}
+			if err := st.Close(); err != nil {
+				return err
+			}
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			ns := time.Since(t0).Nanoseconds()
+			c, err := sqlCount(db, dialect)
+			if err != nil {
+				return err
+			}
+			report("bulk", n, ns, c)
+			return nil
 		}
 		chunkSize := insertBatchChunkPGMySQL
 		if dialect == "mssql" {
@@ -999,9 +1060,6 @@ func runDatabaseSQL(dialect, rawURL, workload string, n, rows, threads uint64) e
 			os.Exit(2)
 		}
 		if workload == "concurrent" {
-			if dialect == "mssql" {
-				os.Exit(3)
-			}
 			runtime.GOMAXPROCS(1)
 		}
 		if err := sqlReset(db, dialect, rows, false); err != nil {

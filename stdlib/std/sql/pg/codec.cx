@@ -726,74 +726,55 @@ pub enum NumericValue {
     neg_inf,
 }
 
-pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
+pub enum NumericKind {
+    finite,
+    nan,
+    pos_inf,
+    neg_inf,
+}
+
+pub fn decode_numeric_bin_into(raw: Slice<u8>, out: &mut ArrayList<u8>): NumericKind fails SqlError {
     if (raw.len() < 8) {
         return err(proto_err("PostgreSQL binary numeric shorter than 8-byte header"));
     }
-    var rd = Reader.new(raw);
-    let ndigits = match rd.read_u16_be() {
-        ok(v) => v as usize,
-        err(_) => {
-            return err(proto_err("truncated numeric ndigits"));
-        },
-    };
-    let weight = match rd.read_i16_be() {
-        ok(v) => v as i64,
-        err(_) => {
-            return err(proto_err("truncated numeric weight"));
-        },
-    };
-    let sign = match rd.read_u16_be() {
-        ok(v) => v,
-        err(_) => {
-            return err(proto_err("truncated numeric sign"));
-        },
-    };
-    let dscale = match rd.read_u16_be() {
-        ok(v) => v as usize,
-        err(_) => {
-            return err(proto_err("truncated numeric dscale"));
-        },
-    };
+    let ndigits = (((raw[0] as u16) << 8) | (raw[1] as u16)) as usize;
+    let raw_w = (((raw[2] as u16) << 8) | (raw[3] as u16)).cast_signed();
+    let weight = raw_w as i64;
+    let sign = ((raw[4] as u16) << 8) | (raw[5] as u16);
+    let dscale = (((raw[6] as u16) << 8) | (raw[7] as u16)) as usize;
     if (ndigits > MAX_PG_NUMERIC_DIGITS || dscale > MAX_PG_NUMERIC_SCALE || weight < -32768 || weight > 32768) {
         return err(proto_err("PostgreSQL numeric dimensions out of bounds"));
     }
-    if (rd.remaining() != ndigits * 2) {
+    if (raw.len() - 8 != ndigits * 2) {
         return err(proto_err("PostgreSQL numeric byte length does not match ndigits"));
     }
     if (sign == PG_NUMERIC_NAN) {
-        return ok(NumericValue.nan);
+        return ok(NumericKind.nan);
     }
     if (sign == PG_NUMERIC_PINF) {
-        return ok(NumericValue.pos_inf);
+        return ok(NumericKind.pos_inf);
     }
     if (sign == PG_NUMERIC_NINF) {
-        return ok(NumericValue.neg_inf);
+        return ok(NumericKind.neg_inf);
     }
     if (sign != PG_NUMERIC_POS && sign != PG_NUMERIC_NEG) {
         return err(proto_err("PostgreSQL numeric invalid sign word"));
     }
-    var digits = ArrayList<u16>.with_capacity(ndigits);
     var i: usize = 0;
     var any_nonzero = false;
     while (i < ndigits) {
-        let d = match rd.read_u16_be() {
-            ok(v) => v,
-            err(_) => {
-                return err(proto_err("truncated numeric digit"));
-            },
-        };
+        let off = 8 + i * 2;
+        let d = ((raw[off] as u16) << 8) | (raw[off + 1] as u16);
         if (d >= 10000) {
             return err(proto_err("PostgreSQL numeric base-10000 digit >= 10000"));
         }
         if (d != 0) {
             any_nonzero = true;
         }
-        digits.push(d);
         i += 1;
     }
 
-    var out = ArrayList<u8>.with_capacity(32 + dscale);
+    discard out.try_reserve(32 + dscale);
     if (sign == PG_NUMERIC_NEG && any_nonzero) {
         out.push(b'-');
     }
@@ -805,14 +786,20 @@ pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
         var emitted_int = false;
         var g: i64 = 0;
         while (g <= weight) {
-            let d: u64 = if ((g as usize) < ndigits) { digits[g as usize] as u64 } else { 0 };
+            let gu = g as usize;
+            let d: u64 = if (gu < ndigits) {
+                let off = 8 + gu * 2;
+                (((raw[off] as u16) << 8) | (raw[off + 1] as u16)) as u64
+            } else {
+                0
+            };
             if (!emitted_int) {
                 if (d != 0) {
-                    push_padded_u64(&mut out, d, 1);
+                    push_padded_u64(out, d, 1);
                     emitted_int = true;
                 }
             } else {
-                push_padded_u64(&mut out, d, 4);
+                push_padded_u64(out, d, 4);
             }
             g += 1;
         }
@@ -828,17 +815,20 @@ pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
         var g: i64 = weight + 1;
         while (rem > 0) {
             let d: u64 = if (g >= 0 && (g as usize) < ndigits) {
-                digits[g as usize] as u64
+                let off = 8 + (g as usize) * 2;
+                (((raw[off] as u16) << 8) | (raw[off + 1] as u16)) as u64
             } else {
                 0
             };
             if (rem >= 4) {
-                push_padded_u64(&mut out, d, 4);
+                push_padded_u64(out, d, 4);
                 rem -= 4;
             } else {
-                // Only emit the leading `rem` digits of this 4-digit group.
-                var gbuf = ArrayList<u8>.with_capacity(4);
-                push_padded_u64(&mut gbuf, d, 4);
+                var gbuf: u8[4] = [0; 4];
+                gbuf[0] = b'0' + (((d / 1000) % 10) as u8);
+                gbuf[1] = b'0' + (((d / 100) % 10) as u8);
+                gbuf[2] = b'0' + (((d / 10) % 10) as u8);
+                gbuf[3] = b'0' + ((d % 10) as u8);
                 var k: usize = 0;
                 while (k < rem) {
                     out.push(gbuf[k]);
@@ -849,7 +839,32 @@ pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
             g += 1;
         }
     }
-    return ok(NumericValue.finite { text: String.from_utf8_lossy(out.as_slice()) });
+    return ok(NumericKind.finite);
+}
+
+pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
+    var out = ArrayList<u8>.with_capacity(32);
+    let kind = try decode_numeric_bin_into(raw, &mut out);
+    match kind {
+        .finite => {
+            let text = match String.from_utf8(move out) {
+                ok(s) => move s,
+                err(_) => {
+                    return err(proto_err("PostgreSQL numeric formatted non-UTF-8 bytes"));
+                },
+            };
+            return ok(NumericValue.finite { text: move text });
+        },
+        .nan => {
+            return ok(NumericValue.nan);
+        },
+        .pos_inf => {
+            return ok(NumericValue.pos_inf);
+        },
+        .neg_inf => {
+            return ok(NumericValue.neg_inf);
+        },
+    }
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -103,7 +103,7 @@ const RESP_PARTIAL_WRITE: u8 = 1;
 const RESP_AWAITING_TOKENS: u8 = 2;
 
 const ATTENTION_DRAIN_SECS: u64 = 5;
-const STREAM_READ_CHUNK: usize = 16384;
+const STREAM_READ_CHUNK: usize = 65536;
 
 /// Adapter exposing `Transport` as `io::Read + io::Write` for `TlsStream`.
 struct TdsRawAdapter impl io::Read, io::Write, unsafe Transfer {
@@ -881,6 +881,9 @@ pub struct TdsConn impl WireDriver, ColReader, unsafe Transfer {
     bulk_buf: ArrayList<u8>;
     bulk_row_buf: ArrayList<u8>;
     bulk_params: TdsParamSink;
+    tx_pkt_buf: ArrayList<u8>;
+    tx_rpc_buf: ArrayList<u8>;
+    tx_params: TdsParamSink;
 }
 
 fn TdsConn.wake_addr(self: &Self): usize {
@@ -1171,6 +1174,9 @@ fn TdsConn.connect_internal(
         bulk_buf: ArrayList<u8>.new(),
         bulk_row_buf: ArrayList<u8>.with_capacity(256),
         bulk_params: TdsParamSink.new(0),
+        tx_pkt_buf: ArrayList<u8>.new(),
+        tx_rpc_buf: ArrayList<u8>.new(),
+        tx_params: TdsParamSink.new(0),
     };
 
     // Send `LOGIN7` (`0x10`) using nonblocking deadlined I/O.
@@ -1557,20 +1563,41 @@ fn TdsConn.write_all_deadlined(
     return ok();
 }
 
-fn TdsConn.read_more_wire(self: &mut Self, deadline: Instant?, allow_interrupt: bool) fails SqlError {
-    var tmp: u8[STREAM_READ_CHUNK] = [0; STREAM_READ_CHUNK];
+struct LazyCall {
+    armed: bool;
+    deadline: Instant?;
+}
+
+fn TdsConn.arm_wire_call(self: &mut Self, call: &mut LazyCall, phase: u8) {
+    if (!call.armed) {
+        call.armed = true;
+        call.deadline = self.current_deadline();
+        self.interrupted_kind = 0;
+        self.resp_phase = phase;
+        self.ctl.get().begin_wire_call(self.wake_addr(), tds_wire_wake);
+    }
+}
+
+fn TdsConn.read_more_wire_lazy(
+    self: &mut Self,
+    call: &mut LazyCall,
+    allow_interrupt: bool,
+    phase: u8
+) fails SqlError {
+    self.arm_wire_call(call, phase);
     while (true) {
         if (allow_interrupt && self.ctl.get().cancel_was_sent()) {
             self.interrupted_kind = 1;
             return err(make_interrupt_err(true, "query cancelled", "query timed out"));
         }
-        match self.transport.read(tmp[0..STREAM_READ_CHUNK]) {
+        let scratch = self.recv.io_scratch_mut(STREAM_READ_CHUNK);
+        match self.transport.read(scratch) {
             ok(n) => {
                 if (n == 0) {
                     self.broken = true;
                     return err(io_lost_err("SQL Server closed connection"));
                 }
-                match self.recv.feed(tmp[0..n]) {
+                match self.recv.feed_io_scratch(n) {
                     ok() => {
                         return ok();
                     },
@@ -1593,7 +1620,11 @@ fn TdsConn.read_more_wire(self: &mut Self, deadline: Instant?, allow_interrupt: 
                 };
                 if (is_wb) {
                     if let sock = self.raw_socket {
-                        let out = match self.waiter.wait(sock, Interest.readable, deadline) {
+                        let out = match self.waiter.wait(
+                            sock,
+                            Interest.readable,
+                            call.deadline
+                        ) {
                             ok(o) => o,
                             err(we) => {
                                 self.broken = true;
@@ -1642,6 +1673,11 @@ fn TdsConn.read_more_wire(self: &mut Self, deadline: Instant?, allow_interrupt: 
     return ok();
 }
 
+fn TdsConn.read_more_wire(self: &mut Self, deadline: Instant?, allow_interrupt: bool) fails SqlError {
+    var call = LazyCall { armed: true, deadline: deadline };
+    return self.read_more_wire_lazy(&mut call, allow_interrupt, self.resp_phase);
+}
+
 fn TdsConn.begin_response_stream(self: &mut Self) {
     self.release_pending_row();
     self.row_state.reset();
@@ -1657,10 +1693,11 @@ fn TdsConn.release_pending_row(self: &mut Self) {
     }
 }
 
-fn TdsConn.pump_packet_into_token_buf(
+fn TdsConn.pump_packet_into_token_buf_lazy(
     self: &mut Self,
-    deadline: Instant?,
-    allow_interrupt: bool
+    call: &mut LazyCall,
+    allow_interrupt: bool,
+    phase: u8
 ): bool fails SqlError {
     if (self.pkt_eom) {
         return ok(false);
@@ -1681,15 +1718,29 @@ fn TdsConn.pump_packet_into_token_buf(
             self.pkt_eom = info.eom;
             return ok(true);
         }
-        try self.read_more_wire(deadline, allow_interrupt);
+        try self.read_more_wire_lazy(call, allow_interrupt, phase);
     }
     return ok(false);
+}
+
+fn TdsConn.pump_packet_into_token_buf(
+    self: &mut Self,
+    deadline: Instant?,
+    allow_interrupt: bool
+): bool fails SqlError {
+    var call = LazyCall { armed: true, deadline: deadline };
+    return self.pump_packet_into_token_buf_lazy(&mut call, allow_interrupt, self.resp_phase);
 }
 
 /// Parses and returns the next TDS token (or `null` when the message reached `EOM` cleanly
 /// with 0 unread token bytes). For `TdsToken.row`, the caller MUST retain the token bytes in
 /// `token_buf` via `pending_row_consume` until the next row or cursor close!
-fn TdsConn.read_next_token_step(self: &mut Self, deadline: Instant?, allow_interrupt: bool): TdsToken? fails SqlError {
+fn TdsConn.read_next_token_step_lazy(
+    self: &mut Self,
+    call: &mut LazyCall,
+    allow_interrupt: bool,
+    phase: u8
+): TdsToken? fails SqlError {
     self.release_pending_row();
     while (true) {
         if (!self.token_buf.is_empty()) {
@@ -1756,9 +1807,14 @@ fn TdsConn.read_next_token_step(self: &mut Self, deadline: Instant?, allow_inter
             self.in_msg = false;
             return ok(null);
         }
-        discard try self.pump_packet_into_token_buf(deadline, allow_interrupt);
+        discard try self.pump_packet_into_token_buf_lazy(call, allow_interrupt, phase);
     }
     return ok(null);
+}
+
+fn TdsConn.read_next_token_step(self: &mut Self, deadline: Instant?, allow_interrupt: bool): TdsToken? fails SqlError {
+    var call = LazyCall { armed: true, deadline: deadline };
+    return self.read_next_token_step_lazy(&mut call, allow_interrupt, self.resp_phase);
 }
 
 fn TdsConn.apply_envchange(self: &mut Self, ev: EnvChange) {
@@ -1946,7 +2002,9 @@ fn TdsConn.send_tds_payload(
     allow_interrupt: bool
 ) fails SqlError {
     let cap_limit = payload.len() + (payload.len() / packet::MIN_PACKET_SIZE + 2) * packet::HEADER_LEN + 64;
-    var pkt = ArrayList<u8>.with_capacity(cap_limit);
+    var pkt = memory::replace(&mut self.tx_pkt_buf, ArrayList<u8>.new());
+    pkt.clear();
+    pkt.reserve(cap_limit);
     match packet::write_message_bytes(
         &mut pkt,
         pkt_type,
@@ -1956,6 +2014,7 @@ fn TdsConn.send_tds_payload(
     ) {
         ok() => {},
         err(e) => {
+            self.tx_pkt_buf = move pkt;
             return err(SqlError.with_detail(.protocol_error, 0, e.description()));
         },
     }
@@ -1963,13 +2022,18 @@ fn TdsConn.send_tds_payload(
     var pkt_at: usize = 0;
     while (pkt_at < pkt.len()) {
         let plen = (((pkt[pkt_at + 2] as usize) << 8) | (pkt[pkt_at + 3] as usize));
-        try self.write_all_deadlined(
+        let wres = self.write_all_deadlined(
             pkt.as_slice()[pkt_at..pkt_at + plen],
             deadline,
             allow_interrupt
         );
+        if let err(e) = move wres {
+            self.tx_pkt_buf = move pkt;
+            return err(move e);
+        }
         pkt_at += plen;
     }
+    self.tx_pkt_buf = move pkt;
     self.resp_phase = RESP_AWAITING_TOKENS;
     self.begin_response_stream();
     return ok();
@@ -2191,46 +2255,114 @@ fn TdsConn.send_statement(
         if (contains_ddl_keyword(sql)) {
             self.invalidate_stmt_cache();
         }
-        let batch = try rpc::build_sql_batch(sql, self.tx_desc);
-        try self.send_tds_payload(
+        var req = memory::replace(&mut self.tx_rpc_buf, ArrayList<u8>.new());
+        let bres = rpc::build_sql_batch_into(&mut req, sql, self.tx_desc);
+        if let err(e) = move bres {
+            self.tx_rpc_buf = move req;
+            return err(move e);
+        }
+        let sres = self.send_tds_payload(
             packet::PKT_SQL_BATCH,
-            batch.as_slice(),
+            req.as_slice(),
             deadline,
             allow_interrupt
         );
+        self.tx_rpc_buf = move req;
+        try move sres;
         return ok((null, false, 0, ArrayList<TdsParamType>.new()));
     }
 
     var cached_handle: i32? = null;
-    var cached_types = ArrayList<TdsParamType>.new();
     var cache_hit = false;
 
     if (!force_reprepare && self.stmt_cache.capacity() > 0) {
+        var evict = if (self.pending_unprepares.is_empty()) {
+            ArrayList<i32>.new()
+        } else {
+            self.take_pending_unprepares()
+        };
+        var req_built = false;
+        var built_err: SqlError? = null;
+        var built_h: i32 = 0;
+        let evict_len = evict.len();
+        var req = memory::replace(&mut self.tx_rpc_buf, ArrayList<u8>.new());
         if let entry = self.stmt_cache.get(sql) {
             if (entry.param_types.len() == params.len()) {
                 var compat = true;
                 var i: usize = 0;
                 while (i < params.len()) {
-                    if (!(try rpc::param_type_compatible(
+                    let c = rpc::param_type_compatible(
                         &entry.param_types[i],
                         &params[i]
-                    ))) {
-                        compat = false;
-                        break;
+                    );
+                    match move c {
+                        ok(b) => {
+                            if (!b) {
+                                compat = false;
+                                break;
+                            }
+                        },
+                        err(e) => {
+                            compat = false;
+                            built_err = move e;
+                            break;
+                        },
                     }
                     i += 1;
                 }
                 if (compat) {
-                    cached_handle = entry.handle;
-                    cached_types = clone_param_types(entry.param_types.as_slice());
-                    cache_hit = true;
+                    built_h = entry.handle;
+                    match rpc::build_rpc_execute_into(
+                        &mut req,
+                        built_h,
+                        entry.param_types.as_slice(),
+                        params,
+                        &self.collation,
+                        self.tx_desc,
+                        evict.as_slice()
+                    ) {
+                        ok() => {
+                            req_built = true;
+                            cache_hit = true;
+                        },
+                        err(e) => {
+                            built_err = move e;
+                        },
+                    }
                 }
             }
-            if (!cache_hit) {
-                if let old = self.stmt_cache.remove(sql) {
-                    if (old.handle > 0) {
-                        self.pending_unprepares.push(old.handle);
-                    }
+        }
+        if let be = move built_err {
+            self.tx_rpc_buf = move req;
+            if (!evict.is_empty()) {
+                self.restore_pending_unprepares(move evict);
+            }
+            return err(move be);
+        }
+        if (req_built) {
+            let sres = self.send_tds_payload(
+                packet::PKT_RPC,
+                req.as_slice(),
+                deadline,
+                allow_interrupt
+            );
+            self.tx_rpc_buf = move req;
+            if let err(e) = move sres {
+                if (!evict.is_empty()) {
+                    self.restore_pending_unprepares(move evict);
+                }
+                return err(move e);
+            }
+            return ok((built_h, true, evict_len, ArrayList<TdsParamType>.new()));
+        }
+        self.tx_rpc_buf = move req;
+        if (!evict.is_empty()) {
+            self.restore_pending_unprepares(move evict);
+        }
+        if (!cache_hit) {
+            if let old = self.stmt_cache.remove(sql) {
+                if (old.handle > 0) {
+                    self.pending_unprepares.push(old.handle);
                 }
             }
         }
@@ -2238,39 +2370,8 @@ fn TdsConn.send_statement(
         discard self.stmt_cache.remove(sql);
     }
 
-    if (cache_hit) {
-        if let h = cached_handle {
-            var evict = self.take_pending_unprepares();
-            let evict_len = evict.len();
-            let req = match rpc::build_rpc_execute(
-                h,
-                cached_types.as_slice(),
-                params,
-                &self.collation,
-                self.tx_desc,
-                evict.as_slice()
-            ) {
-                ok(r) => move r,
-                err(e) => {
-                    self.restore_pending_unprepares(move evict);
-                    return err(move e);
-                },
-            };
-            match self.send_tds_payload(
-                packet::PKT_RPC,
-                req.as_slice(),
-                deadline,
-                allow_interrupt
-            ) {
-                ok() => {},
-                err(e) => {
-                    self.restore_pending_unprepares(move evict);
-                    return err(move e);
-                },
-            }
-            return ok((h, true, evict_len, move cached_types));
-        }
-    }
+    discard cached_handle;
+    discard cache_hit;
 
     // Build concrete parameter types for this execution (resolving NULL slots via server metadata).
     var ptypes = ArrayList<TdsParamType>.with_capacity(params.len());
@@ -2606,13 +2707,19 @@ fn TdsConn.execute_stmt_inner(
     if (args.len() != num_params) {
         return err(SqlError.with_detail(.invalid_argument, 0, "parameter count mismatch"));
     }
-    var sink = TdsParamSink.new(num_params);
-    try args.bind_all(&mut sink);
+    var sink = memory::replace(&mut self.tx_params, TdsParamSink.new(0));
+    sink.params.clear();
+    sink.params.reserve(num_params);
+    if let err(e) = args.bind_all(&mut sink) {
+        sink.params.clear();
+        self.tx_params = move sink;
+        return err(move e);
+    }
 
     var attempt: usize = 0;
     while (attempt < 2) {
         let force_reprep = attempt > 0;
-        let sent = try self.send_statement(
+        let sent_res = self.send_statement(
             sql,
             sink.params.as_slice(),
             deadline,
@@ -2620,10 +2727,18 @@ fn TdsConn.execute_stmt_inner(
             force_reprep,
             false
         );
+        let sent = match move sent_res {
+            ok(s) => move s,
+            err(e) => {
+                sink.params.clear();
+                self.tx_params = move sink;
+                return err(move e);
+            },
+        };
         let cache_hit = sent.1;
         let evict_count = sent.2;
         let ptypes = move sent.3;
-        let res = try self.drain_execute_tokens(
+        let res_r = self.drain_execute_tokens(
             sql,
             cache_hit,
             evict_count,
@@ -2631,12 +2746,24 @@ fn TdsConn.execute_stmt_inner(
             deadline,
             true
         );
+        let res = match move res_r {
+            ok(r) => r,
+            err(e) => {
+                sink.params.clear();
+                self.tx_params = move sink;
+                return err(move e);
+            },
+        };
         if (res.1 && attempt == 0) {
             attempt += 1;
             continue;
         }
+        sink.params.clear();
+        self.tx_params = move sink;
         return ok(res.0);
     }
+    sink.params.clear();
+    self.tx_params = move sink;
     return ok(0);
 }
 
@@ -2650,13 +2777,19 @@ fn TdsConn.open_cursor_inner(
     if (args.len() != num_params) {
         return err(SqlError.with_detail(.invalid_argument, 0, "parameter count mismatch"));
     }
-    var sink = TdsParamSink.new(num_params);
-    try args.bind_all(&mut sink);
+    var sink = memory::replace(&mut self.tx_params, TdsParamSink.new(0));
+    sink.params.clear();
+    sink.params.reserve(num_params);
+    if let err(e) = args.bind_all(&mut sink) {
+        sink.params.clear();
+        self.tx_params = move sink;
+        return err(move e);
+    }
 
     var attempt: usize = 0;
     while (attempt < 2) {
         let force_reprep = attempt > 0;
-        let sent = try self.send_statement(
+        let sent_res = self.send_statement(
             sql,
             sink.params.as_slice(),
             deadline,
@@ -2664,6 +2797,14 @@ fn TdsConn.open_cursor_inner(
             force_reprep,
             true
         );
+        let sent = match move sent_res {
+            ok(s) => move s,
+            err(e) => {
+                sink.params.clear();
+                self.tx_params = move sink;
+                return err(move e);
+            },
+        };
         let cache_hit = sent.1;
         let evict_count = sent.2;
         let ptypes = move sent.3;
@@ -2677,7 +2818,14 @@ fn TdsConn.open_cursor_inner(
         self.pending_cursor_err = null;
 
         while (true) {
-            let tok_opt = try self.read_next_token_step(deadline, true);
+            let tok_opt = match self.read_next_token_step(deadline, true) {
+                ok(t) => move t,
+                err(e) => {
+                    sink.params.clear();
+                    self.tx_params = move sink;
+                    return err(move e);
+                },
+            };
             let tok = if let t = move tok_opt {
                 move t
             } else {
@@ -2737,7 +2885,14 @@ fn TdsConn.open_cursor_inner(
 
         if (needs_reprepare && !opened) {
             while (self.in_msg) {
-                let t = try self.read_next_token_step(deadline, true);
+                let t = match self.read_next_token_step(deadline, true) {
+                    ok(v) => move v,
+                    err(e) => {
+                        sink.params.clear();
+                        self.tx_params = move sink;
+                        return err(move e);
+                    },
+                };
                 if (t == null) {
                     break;
                 }
@@ -2754,11 +2909,15 @@ fn TdsConn.open_cursor_inner(
                 self.pending_cursor_err = move fe;
             }
             discard move ptypes;
+            sink.params.clear();
+            self.tx_params = move sink;
             return ok();
         }
 
         self.resp_phase = RESP_NOT_SENT;
         if let fe = move first_err {
+            sink.params.clear();
+            self.tx_params = move sink;
             return err(move fe);
         }
         discard move ptypes;
@@ -2766,14 +2925,18 @@ fn TdsConn.open_cursor_inner(
         self.cursor_header = RowHeader.new(ArrayList<String>.new());
         self.cursor_open = true;
         self.cursor_exhausted = true;
+        sink.params.clear();
+        self.tx_params = move sink;
         return ok();
     }
+    sink.params.clear();
+    self.tx_params = move sink;
     return ok();
 }
 
-fn TdsConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlError {
+fn TdsConn.fetch_inner_lazy(self: &mut Self, call: &mut LazyCall): bool fails SqlError {
     while (true) {
-        let tok_opt = try self.read_next_token_step(deadline, true);
+        let tok_opt = try self.read_next_token_step_lazy(call, true, RESP_AWAITING_TOKENS);
         let tok = if let t = move tok_opt {
             move t
         } else {
@@ -2968,17 +3131,16 @@ pub fn TdsConn.WireDriver.fetch(self: &mut Self): bool fails SqlError {
         return ok(false);
     }
     try self.check_live();
-    let deadline = self.current_deadline();
-    self.interrupted_kind = 0;
-    self.resp_phase = RESP_AWAITING_TOKENS;
-    self.ctl.get().begin_wire_call(self.wake_addr(), tds_wire_wake);
-    let res = self.fetch_inner(deadline);
-    if (self.interrupted_kind != 0) {
-        discard move res;
-        return err(self.handle_interrupt(self.interrupted_kind == 1));
+    var call = LazyCall { armed: false, deadline: null };
+    let res = self.fetch_inner_lazy(&mut call);
+    if (call.armed) {
+        if (self.interrupted_kind != 0) {
+            discard move res;
+            return err(self.handle_interrupt(self.interrupted_kind == 1));
+        }
+        self.ctl.get().end_wire_call();
+        discard self.waiter.take_interrupt();
     }
-    self.ctl.get().end_wire_call();
-    discard self.waiter.take_interrupt();
     return move res;
 }
 

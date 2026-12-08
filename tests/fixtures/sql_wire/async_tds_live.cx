@@ -33,6 +33,7 @@ import std::string::utf8;
 import std::task;
 import std::task::local::LocalExecutor;
 import std::task::local::Task;
+import std::time::Instant;
 import std::task::reactor::OsReactor;
 import std::time::Duration;
 
@@ -454,6 +455,56 @@ fn run_checks(t: &mut T, rx: &mut OsReactor) {
             err(_) => false,
         },
         "live recovery after timeout"
+    );
+
+    // Wave 5 regression: live SQL Server mid-fetch cursor timeout after row 1 delivered.
+    // Row 1 exceeds the 4 KiB default TDS packet size and RAISERROR ... WITH NOWAIT flushes
+    // SQL Server's TDS buffer deterministically before WAITFOR DELAY stalls row 2.
+    discard conn.set_query_timeout(Duration.from_millis(400));
+    var live_mf_row1 = false;
+    var live_mf_to = false;
+    match wait_op(
+        rx,
+        conn.cursor_sv(
+            "SELECT CAST(11 AS BIGINT) AS v, REPLICATE(CAST(N'x' AS NVARCHAR(MAX)), 4096) AS pad; RAISERROR('', 0, 1) WITH NOWAIT; WAITFOR DELAY '00:00:05'; SELECT CAST(33 AS BIGINT) AS v, CAST(N'' AS NVARCHAR(MAX)) AS pad;"
+        )
+    ) {
+        ok(cur_v) => {
+            var cur = move cur_v;
+            match wait_op(rx, cur.next()) {
+                ok(r1_opt) => {
+                    if let row1 = move r1_opt {
+                        match row1.get_at(0) {
+                            .i64_val { v } => {
+                                live_mf_row1 = *v == 11;
+                            },
+                            _ => {},
+                        }
+                    }
+                },
+                err(e) => t.ok(false, e.detail.view()),
+            }
+            let mf_t0 = Instant.now();
+            match wait_op(rx, cur.next()) {
+                ok(_) => {},
+                err(e) => {
+                    live_mf_to = e.cause == SqlCause.timeout && !conn.is_broken() && mf_t0.elapsed() < Duration.from_secs(
+                        3
+                    );
+                },
+            }
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+    t.ok(live_mf_row1, "live TDS mid-fetch row 1 == 11");
+    t.ok(live_mf_to, "live TDS mid-fetch cursor timeout returns .timeout and recovers");
+    discard conn.set_query_timeout(null);
+    t.ok(
+        match wait_op(rx, conn.scalar_sv<i64>("SELECT 778")) {
+            ok(v) => v == 778,
+            err(_) => false,
+        },
+        "live recovery after mid-fetch timeout"
     );
     discard move conn;
 

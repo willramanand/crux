@@ -257,6 +257,23 @@ fn recv_buf(t: &mut T) {
     t.ok(buf::clamp_reserve(100, 7) == 7, "clamp caps at cap");
     b.clear();
     t.ok(b.is_empty(), "clear");
+
+    // Wave 5 regression: RecvBuf.io_scratch_mut / feed_io_scratch cap boundary (no underflow)
+    var cap8 = RecvBuf.new(8);
+    let scr4 = cap8.io_scratch_mut(16);
+    t.ok(scr4.len() == 8, "io_scratch_mut clamps initial chunk to limit (8)");
+    scr4[0] = 10;
+    scr4[1] = 20;
+    t.ok(is_ok_unit(cap8.feed_io_scratch(2)), "feed_io_scratch 2 bytes");
+    t.ok(cap8.len() == 2, "len == 2 after feed_io_scratch");
+    let six_rem: u8[6] = [30, 40, 50, 60, 70, 80];
+    t.ok(is_ok_unit(cap8.feed(six_rem[0..6])), "fill RecvBuf to limit (8)");
+    t.ok(cap8.len() == 8, "len == limit (8)");
+    let scr1 = cap8.io_scratch_mut(16);
+    t.ok(scr1.len() == 1, "at limit io_scratch_mut offers 1-byte overflow probe");
+    scr1[0] = 99;
+    t.ok(is_code(cap8.feed_io_scratch(1), 2), "feed_io_scratch past limit -> too_large");
+    t.ok(cap8.len() == 8, "too_large keeps held == 8 intact");
 }
 
 fn write_buf(t: &mut T) {

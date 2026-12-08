@@ -693,6 +693,10 @@ MySqlConnector impl unsafe Share;
 /// SAFETY: as above.
 MySqlConnector impl unsafe Transfer;
 
+pub(std) fn MySqlConnector.of(cfg: MySqlConfig): MySqlConnector {
+    return MySqlConnector { cfg: move cfg };
+}
+
 pub fn MySqlConnector.connect(self: &Self): WireConn fails SqlError {
     let conn = try MySqlConn.connect(&self.cfg);
     return ok(WireConn.new(move conn));
@@ -1736,8 +1740,33 @@ fn MySqlConn.send_wire_packet(
     return self.write_all_deadlined(bytes, deadline, allow_interrupt);
 }
 
+struct LazyCall {
+    armed: bool;
+    deadline: Instant?;
+}
+
 fn MySqlConn.read_next_packet(self: &mut Self, deadline: Instant?, allow_interrupt: bool) fails SqlError {
-    var tmp: u8[16384] = [0; 16384];
+    var call = LazyCall { armed: true, deadline: deadline };
+    return self.read_next_packet_lazy(&mut call, allow_interrupt, self.resp_phase);
+}
+
+fn MySqlConn.arm_wire_call(self: &mut Self, call: &mut LazyCall, phase: u8) {
+    if (!call.armed) {
+        call.armed = true;
+        call.deadline = self.current_deadline();
+        self.interrupted_kind = 0;
+        self.resp_phase = phase;
+        self.resp_is_text = self.cursor_is_text;
+        self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
+    }
+}
+
+fn MySqlConn.read_next_packet_lazy(
+    self: &mut Self,
+    call: &mut LazyCall,
+    allow_interrupt: bool,
+    phase: u8
+) fails SqlError {
     while (true) {
         match self.reader.next_packet(&mut self.recv) {
             ok(ready) => {
@@ -1764,20 +1793,28 @@ fn MySqlConn.read_next_packet(self: &mut Self, deadline: Instant?, allow_interru
                 },
             }
         }
+        self.arm_wire_call(call, phase);
         if (allow_interrupt && self.ctl.get().cancel_was_sent()) {
             self.interrupted_kind = 1;
             return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));
         }
-        match self.transport.read(tmp[0..16384]) {
+        let read_res = if (has_compress) {
+            let scratch = self.wire_recv.io_scratch_mut(65536);
+            self.transport.read(scratch)
+        } else {
+            let scratch = self.recv.io_scratch_mut(65536);
+            self.transport.read(scratch)
+        };
+        match read_res {
             ok(n) => {
                 if (n == 0) {
                     self.broken = true;
                     return err(io_lost_err("MySQL server closed connection"));
                 }
                 let feed_res = if (has_compress) {
-                    self.wire_recv.feed(tmp[0..n])
+                    self.wire_recv.feed_io_scratch(n)
                 } else {
-                    self.recv.feed(tmp[0..n])
+                    self.recv.feed_io_scratch(n)
                 };
                 match feed_res {
                     ok() => {},
@@ -1800,7 +1837,11 @@ fn MySqlConn.read_next_packet(self: &mut Self, deadline: Instant?, allow_interru
                 };
                 if (is_wb) {
                     if let sock = self.raw_socket {
-                        let out = match self.waiter.wait(sock, Interest.readable, deadline) {
+                        let out = match self.waiter.wait(
+                            sock,
+                            Interest.readable,
+                            call.deadline
+                        ) {
                             ok(o) => o,
                             err(we) => {
                                 self.broken = true;
@@ -3248,10 +3289,10 @@ pub fn MySqlConn.WireDriver.header(self: &Self): &RowHeader from self {
     return &self.cursor_header;
 }
 
-fn MySqlConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlError {
+fn MySqlConn.fetch_inner_lazy(self: &mut Self, call: &mut LazyCall): bool fails SqlError {
     self.resp_phase = RESP_IN_ROWS;
     self.resp_is_text = self.cursor_is_text;
-    try self.read_next_packet(deadline, true);
+    try self.read_next_packet_lazy(call, true, RESP_IN_ROWS);
     let payload = self.reader.payload(&self.recv);
     let rd = if (self.cursor_is_text) {
         proto::parse_text_row_or_done(
@@ -3316,7 +3357,10 @@ fn MySqlConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlErr
             self.cursor_exhausted = true;
             self.cursor_open = false;
             self.resp_phase = RESP_UNSYNCED;
-            try self.drain_more_results(self.cursor_is_text, deadline);
+            if (self.proto_state.more_results()) {
+                self.arm_wire_call(call, RESP_UNSYNCED);
+                try self.drain_more_results(self.cursor_is_text, call.deadline);
+            }
             self.resp_phase = RESP_NOT_SENT;
             return ok(false);
         },
@@ -3326,7 +3370,10 @@ fn MySqlConn.fetch_inner(self: &mut Self, deadline: Instant?): bool fails SqlErr
             self.cursor_exhausted = true;
             self.cursor_open = false;
             self.resp_phase = RESP_UNSYNCED;
-            try self.drain_more_results(self.cursor_is_text, deadline);
+            if (self.proto_state.more_results()) {
+                self.arm_wire_call(call, RESP_UNSYNCED);
+                try self.drain_more_results(self.cursor_is_text, call.deadline);
+            }
             self.resp_phase = RESP_NOT_SENT;
             return ok(false);
         },
@@ -3345,19 +3392,17 @@ pub fn MySqlConn.WireDriver.fetch(self: &mut Self): bool fails SqlError {
         return ok(false);
     }
     try self.check_live();
-    let deadline = self.current_deadline();
-    self.interrupted_kind = 0;
-    self.resp_phase = RESP_IN_ROWS;
-    self.resp_is_text = self.cursor_is_text;
-    self.ctl.get().begin_wire_call(self.wake_addr(), mysql_wire_wake);
-    let res = self.fetch_inner(deadline);
-    if (self.interrupted_kind != 0) {
-        discard move res;
-        let is_cancel = self.interrupted_kind == 1;
-        return err(self.handle_interrupt(is_cancel));
+    var call = LazyCall { armed: false, deadline: null };
+    let res = self.fetch_inner_lazy(&mut call);
+    if (call.armed) {
+        if (self.interrupted_kind != 0) {
+            discard move res;
+            let is_cancel = self.interrupted_kind == 1;
+            return err(self.handle_interrupt(is_cancel));
+        }
+        self.ctl.get().end_wire_call();
+        discard self.waiter.take_interrupt();
     }
-    self.ctl.get().end_wire_call();
-    discard self.waiter.take_interrupt();
     return move res;
 }
 
@@ -3839,7 +3884,6 @@ fn MySqlConn.batch_recv_len(self: &Self): usize {
 fn MySqlConn.try_read_batch_bytes(self: &mut Self, allow_interrupt: bool): bool fails SqlError {
     let has_compress = self.comp_codec != null;
     let buf_cap = self.config.max_packet + 65536;
-    var tmp: u8[16384] = [0; 16384];
     var reads: usize = 0;
     var read_any = false;
     while (reads < 16) {
@@ -3852,8 +3896,15 @@ fn MySqlConn.try_read_batch_bytes(self: &mut Self, allow_interrupt: bool): bool 
             return ok(read_any);
         }
         let avail = buf_cap - cur_len;
-        let to_read = if (avail < 16384) { avail } else { 16384 };
-        match self.transport.read(tmp[0..to_read]) {
+        let to_read = if (avail < 65536) { avail } else { 65536 };
+        let read_res = if (has_compress) {
+            let scratch = self.wire_recv.io_scratch_mut(to_read);
+            self.transport.read(scratch)
+        } else {
+            let scratch = self.recv.io_scratch_mut(to_read);
+            self.transport.read(scratch)
+        };
+        match read_res {
             ok(n) => {
                 if (n == 0) {
                     if (read_any) {
@@ -3863,9 +3914,9 @@ fn MySqlConn.try_read_batch_bytes(self: &mut Self, allow_interrupt: bool): bool 
                     return err(io_lost_err("MySQL server closed connection"));
                 }
                 let feed_res = if (has_compress) {
-                    self.wire_recv.feed(tmp[0..n])
+                    self.wire_recv.feed_io_scratch(n)
                 } else {
-                    self.recv.feed(tmp[0..n])
+                    self.recv.feed_io_scratch(n)
                 };
                 match feed_res {
                     ok() => {},

@@ -69,15 +69,13 @@ fn push_padded(out: &mut ArrayList<u8>, v: u64, width: usize) {
 }
 
 /// Byte cursor over untrusted text.
-struct Cursor {
-    b: ArrayList<u8>;
+ref struct Cursor {
+    b: Slice<u8>;
     pos: usize;
 }
 
-fn Cursor.of(text: StringView): Cursor {
-    var b = ArrayList<u8>.with_capacity(text.byte_len());
-    b.extend_from_slice(text.bytes());
-    return Cursor { b: move b, pos: 0 };
+fn Cursor.of(text: StringView): Cursor from text {
+    return Cursor { b: text.bytes(), pos: 0 };
 }
 
 fn Cursor.at_end(self: &Self): bool {
@@ -129,7 +127,10 @@ pub struct Date impl Eq {
 /// A validated date.
 /// @fails SqlError `invalid_argument` for a year outside `1..=9999` or a day not in the month.
 pub fn Date.new(year: i32, month: u8, day: u8): Date fails SqlError {
-    if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days_in_month(year, month)) {
+    if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days_in_month(
+        year,
+        month
+    )) {
         return err(bad_value("invalid date"));
     }
     return ok(Date { year: year, month: month, day: day });
@@ -156,12 +157,22 @@ fn parse_date_at(c: &mut Cursor): Date fails SqlError {
     var yy: u64 = 0;
     var mm: u64 = 0;
     var dd: u64 = 0;
-    if let v = y { yy = v; }
-    if let v = m { mm = v; }
-    if let v = d { dd = v; }
+    if let v = y {
+        yy = v;
+    }
+    if let v = m {
+        mm = v;
+    }
+    if let v = d {
+        dd = v;
+    }
     match Date.new(yy as i32, mm as u8, dd as u8) { // bounded: 4 / 2 / 2 digits
-        ok(date) => { return ok(date); },
-        err(_) => { return err(bad_text("date text names no calendar day")); },
+        ok(date) => {
+            return ok(date);
+        },
+        err(_) => {
+            return err(bad_text("date text names no calendar day"));
+        },
     }
 }
 
@@ -252,12 +263,22 @@ fn parse_time_at(c: &mut Cursor): Time fails SqlError {
     var hh: u64 = 0;
     var mi: u64 = 0;
     var ss: u64 = 0;
-    if let v = h { hh = v; }
-    if let v = m { mi = v; }
-    if let v = s { ss = v; }
+    if let v = h {
+        hh = v;
+    }
+    if let v = m {
+        mi = v;
+    }
+    if let v = s {
+        ss = v;
+    }
     match Time.new(hh as u8, mi as u8, ss as u8, nanos as u32) { // bounded: 2 / 2 / 2 / 9 digits
-        ok(t) => { return ok(t); },
-        err(_) => { return err(bad_text("time text out of range")); },
+        ok(t) => {
+            return ok(t);
+        },
+        err(_) => {
+            return err(bad_text("time text out of range"));
+        },
     }
 }
 
@@ -337,10 +358,14 @@ fn parse_offset_at(c: &mut Cursor): i32? fails SqlError {
         if (m == null) {
             return err(bad_text("UTC offset is not +HH[:MM]"));
         }
-        if let v = m { mins = v; }
+        if let v = m {
+            mins = v;
+        }
     }
     var hours: u64 = 0;
-    if let v = h { hours = v; }
+    if let v = h {
+        hours = v;
+    }
     if (hours > 23 || mins > 59) {
         return err(bad_text("UTC offset out of range"));
     }
@@ -366,7 +391,11 @@ fn parse_stamp(text: StringView): ZonedStamp fails SqlError {
     if (!c.at_end()) {
         return err(bad_text("trailing text after timestamp"));
     }
-    var z = ZonedStamp { stamp: Timestamp { date: d, time: t }, has_offset: false, offset_secs: 0 };
+    var z = ZonedStamp {
+        stamp: Timestamp { date: d, time: t },
+        has_offset: false,
+        offset_secs: 0
+    };
     if let o = off {
         z.has_offset = true;
         z.offset_secs = o;
@@ -380,7 +409,9 @@ fn parse_stamp(text: StringView): ZonedStamp fails SqlError {
 pub fn Timestamp.parse(text: StringView): Timestamp fails SqlError {
     let z = try parse_stamp(text);
     if (z.has_offset) {
-        return err(bad_text("timestamp text carries a UTC offset; decode it as std::time::DateTime"));
+        return err(
+            bad_text("timestamp text carries a UTC offset; decode it as std::time::DateTime")
+        );
     }
     return ok(z.stamp);
 }
@@ -416,25 +447,51 @@ pub fn Decimal.parse(text: StringView): Decimal fails SqlError {
     let b = text.bytes();
     var i: usize = 0;
     var negative = false;
+    var has_plus = false;
     if (i < b.len() && (b[i] == b'-' || b[i] == b'+')) {
+        has_plus = b[i] == b'+';
         negative = b[i] == b'-';
         i += 1;
     }
-    var int_digits = ArrayList<u8>.new();
-    var frac_digits = ArrayList<u8>.new();
+    let int_start = i;
+    var any_nonzero = false;
     while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
-        int_digits.push(b[i]);
+        if (b[i] != b'0') {
+            any_nonzero = true;
+        }
         i += 1;
     }
+    let int_end = i;
+    var has_dot = false;
+    var frac_start = i;
+    var frac_end = i;
     if (i < b.len() && b[i] == b'.') {
+        has_dot = true;
         i += 1;
+        frac_start = i;
         while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
-            frac_digits.push(b[i]);
+            if (b[i] != b'0') {
+                any_nonzero = true;
+            }
             i += 1;
         }
+        frac_end = i;
     }
-    if (int_digits.is_empty() && frac_digits.is_empty()) {
+    if (int_end == int_start && frac_end == frac_start) {
         return err(bad_text("decimal text has no digits"));
+    }
+    let int_slice = b[int_start..int_end];
+    let frac_slice = b[frac_start..frac_end];
+    if (i == b.len()) {
+        let int_len = int_end - int_start;
+        let frac_len = frac_end - frac_start;
+        let canonical_int = int_len == 1 || (int_len > 1 && b[int_start] != b'0');
+        let canonical_frac = !has_dot || frac_len > 0;
+        let canonical_sign = !has_plus && (!negative || any_nonzero);
+        if (canonical_int && canonical_frac && canonical_sign) {
+            return ok(Decimal { text: String.from(text) });
+        }
+        return ok(Decimal.from_parts(negative, int_slice, frac_slice));
     }
     var exp: i64 = 0;
     if (i < b.len() && (b[i] == b'e' || b[i] == b'E')) {
@@ -463,13 +520,13 @@ pub fn Decimal.parse(text: StringView): Decimal fails SqlError {
         return err(bad_text("decimal text has trailing characters"));
     }
     if (exp == 0) {
-        return ok(Decimal.from_parts(negative, int_digits.as_slice(), frac_digits.as_slice()));
+        return ok(Decimal.from_parts(negative, int_slice, frac_slice));
     }
     // Move the point `exp` places over all digits (linear in the result length).
-    var all = ArrayList<u8>.with_capacity(int_digits.len() + frac_digits.len());
-    all.extend_from_slice(int_digits.as_slice());
-    all.extend_from_slice(frac_digits.as_slice());
-    let point = (int_digits.len() as i64) + exp;
+    var all = ArrayList<u8>.with_capacity(int_slice.len() + frac_slice.len());
+    all.extend_from_slice(int_slice);
+    all.extend_from_slice(frac_slice);
+    let point = (int_slice.len() as i64) + exp;
     var ip = ArrayList<u8>.new();
     var fp = ArrayList<u8>.new();
     if (point <= 0) {
@@ -514,7 +571,14 @@ fn Decimal.from_parts(negative: bool, int_digits: Slice<u8>, frac_digits: Slice<
         out.push(b'.');
         out.extend_from_slice(frac_digits);
     }
-    return Decimal { text: String.from_utf8_lossy(out.as_slice()) };
+    let text = match String.from_utf8(move out) {
+        ok(s) => move s,
+        err(_) => {
+            assert(false, "unreachable: Decimal ASCII digits are valid UTF-8");
+            return Decimal { text: String.new() };
+        },
+    };
+    return Decimal { text: move text };
 }
 
 /// The exact value of `v`.
@@ -608,9 +672,15 @@ pub struct Uuid impl Eq {
 }
 
 fn hex_val(c: u8): u8? {
-    if (c >= b'0' && c <= b'9') { return c - b'0'; }
-    if (c >= b'a' && c <= b'f') { return c - b'a' + 10; }
-    if (c >= b'A' && c <= b'F') { return c - b'A' + 10; }
+    if (c >= b'0' && c <= b'9') {
+        return c - b'0';
+    }
+    if (c >= b'a' && c <= b'f') {
+        return c - b'a' + 10;
+    }
+    if (c >= b'A' && c <= b'F') {
+        return c - b'A' + 10;
+    }
     return null;
 }
 
@@ -643,8 +713,12 @@ pub fn Uuid.parse(text: StringView): Uuid fails SqlError {
         }
         var h: u8 = 0;
         var l: u8 = 0;
-        if let v = hi { h = v; }
-        if let v = lo { l = v; }
+        if let v = hi {
+            h = v;
+        }
+        if let v = lo {
+            l = v;
+        }
         out[n] = h * 16 + l;
         n += 1;
         i += 2;

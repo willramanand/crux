@@ -104,7 +104,7 @@ import std::time::Instant;
 
 pub(std) const ASYNC_TDS_DRIVER_TAG: u32 = 3;
 
-const STREAM_READ_CHUNK: usize = 16384;
+const STREAM_READ_CHUNK: usize = 65536;
 const ATTENTION_DRAIN_SECS: u64 = 5;
 const MAX_REPREPARE_ATTEMPTS: usize = 1;
 
@@ -1524,6 +1524,8 @@ pub struct AsyncTdsConn impl AsyncDriver, ColReader, unsafe Transfer {
     cancel_dispatched: bool;
     timeout_sleep: timer::Sleep?;
     drain_sleep: timer::Sleep?;
+    controls_armed: bool;
+    tx_rpc_buf: ArrayList<u8>;
 }
 
 drop fn AsyncTdsConn(self: &mut AsyncTdsConn) {
@@ -1709,6 +1711,8 @@ fn finish_login_state(var st: TdsLoginState): AsyncTdsConn {
         cancel_dispatched: false,
         timeout_sleep: null,
         drain_sleep: null,
+        controls_armed: false,
+        tx_rpc_buf: ArrayList<u8>.new(),
     };
 }
 
@@ -2218,6 +2222,7 @@ fn AsyncTdsConn.alloc_active_slot(self: &mut Self, st: ActiveStmt): u32 {
 }
 
 fn AsyncTdsConn.begin_call_controls(self: &mut Self) {
+    self.controls_armed = true;
     self.call_timed_out = false;
     self.call_cancelled = false;
     self.cancel_dispatched = false;
@@ -2237,13 +2242,27 @@ fn AsyncTdsConn.begin_call_controls(self: &mut Self) {
     }
 }
 
+fn AsyncTdsConn.begin_fetch_controls(self: &mut Self, cx: &mut task::Context): bool {
+    let pre_cancel = self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled();
+    self.begin_call_controls();
+    if (pre_cancel) {
+        self.cursor_cancelled = true;
+    }
+    return self.poll_cancel_step(cx, true);
+}
+
 fn AsyncTdsConn.end_call_controls(self: &mut Self) {
+    self.op_kind = OP_NONE;
+    self.in_flight_unprepares.clear();
+    self.active_params.clear();
+    if (!self.controls_armed) {
+        return;
+    }
+    self.controls_armed = false;
     self.ctl.get().end_wire_call();
     self.wake_slot.get().disarm();
     self.timeout_sleep = null;
     self.drain_sleep = null;
-    self.op_kind = OP_NONE;
-    self.in_flight_unprepares.clear();
 }
 
 fn AsyncTdsConn.queue_tds_payload(
@@ -2452,8 +2471,20 @@ fn AsyncTdsConn.poll_next_token_step(
                 self.pkt_eom = info.eom;
                 break;
             }
-            var scratch: u8[STREAM_READ_CHUNK] = [0; STREAM_READ_CHUNK];
-            match self.transport.poll_read(cx, &mut scratch[..]) {
+            if (!self.controls_armed) {
+                if (self.begin_fetch_controls(cx)) {
+                    if (self.op_err == null) {
+                        let err_out = self.take_op_error(self.op_kind == OP_FETCH);
+                        self.op_err = move err_out;
+                    }
+                    return -1;
+                }
+                if (self.phase == PH_ATTENTION_WRITE || self.phase == PH_ATTENTION_DRAIN) {
+                    return 3;
+                }
+            }
+            let scratch = self.recv.io_scratch_mut(STREAM_READ_CHUNK);
+            match self.transport.poll_read(cx, scratch) {
                 .pending => {
                     return 0;
                 },
@@ -2465,7 +2496,7 @@ fn AsyncTdsConn.poll_next_token_step(
                                 self.op_err = io_lost_err("SQL Server closed connection");
                                 return -1;
                             }
-                            match self.recv.feed(scratch[0..n]) {
+                            match self.recv.feed_io_scratch(n) {
                                 ok() => {},
                                 err(_) => {
                                     self.mark_broken();
@@ -2511,87 +2542,114 @@ fn AsyncTdsConn.begin_statement_send(self: &mut Self, force_reprepare: bool): bo
         if (contains_ddl_keyword(self.active_sql.view())) {
             self.invalidate_stmt_cache();
         }
-        let batch = match rpc::build_sql_batch(self.active_sql.view(), self.tx_desc) {
-            ok(b) => move b,
-            err(e) => {
-                self.op_err = move e;
-                return false;
-            },
-        };
+        var batch = memory::replace(&mut self.tx_rpc_buf, ArrayList<u8>.new());
+        if let err(e) = rpc::build_sql_batch_into(
+            &mut batch,
+            self.active_sql.view(),
+            self.tx_desc
+        ) {
+            self.tx_rpc_buf = move batch;
+            self.op_err = move e;
+            return false;
+        }
         self.active_used_cache_hit = false;
         self.active_evict_count = 0;
         self.active_param_types.clear();
-        return self.queue_tds_payload(packet::PKT_SQL_BATCH, batch.as_slice(), target_ph);
+        let queued = self.queue_tds_payload(
+            packet::PKT_SQL_BATCH,
+            batch.as_slice(),
+            target_ph
+        );
+        self.tx_rpc_buf = move batch;
+        return queued;
     }
 
-    var cached_handle: i32? = null;
-    var cached_types = ArrayList<TdsParamType>.new();
     var cache_hit = false;
 
     if (!force_reprepare && self.stmt_cache.capacity() > 0) {
+        self.in_flight_unprepares = if (self.pending_unprepares.is_empty()) {
+            ArrayList<i32>.new()
+        } else {
+            self.take_pending_unprepares()
+        };
+        let evict_len = self.in_flight_unprepares.len();
+        var req = memory::replace(&mut self.tx_rpc_buf, ArrayList<u8>.new());
+        var req_built = false;
+        var built_err: SqlError? = null;
         if let entry = self.stmt_cache.get(self.active_sql.view()) {
             if (entry.param_types.len() == self.active_params.len()) {
                 var compat = true;
                 var i: usize = 0;
                 while (i < self.active_params.len()) {
-                    let is_c = match rpc::param_type_compatible(
+                    let is_c = rpc::param_type_compatible(
                         &entry.param_types[i],
                         &self.active_params[i]
-                    ) {
-                        ok(v) => v,
-                        err(e) => {
-                            self.op_err = move e;
-                            return false;
+                    );
+                    match move is_c {
+                        ok(v) => {
+                            if (!v) {
+                                compat = false;
+                                break;
+                            }
                         },
-                    };
-                    if (!is_c) {
-                        compat = false;
-                        break;
+                        err(e) => {
+                            compat = false;
+                            built_err = move e;
+                            break;
+                        },
                     }
                     i += 1;
                 }
                 if (compat) {
-                    cached_handle = entry.handle;
-                    cached_types = clone_param_types(entry.param_types.as_slice());
                     cache_hit = true;
+                    match rpc::build_rpc_execute_into(
+                        &mut req,
+                        entry.handle,
+                        entry.param_types.as_slice(),
+                        self.active_params.as_slice(),
+                        &self.collation,
+                        self.tx_desc,
+                        self.in_flight_unprepares.as_slice()
+                    ) {
+                        ok() => {
+                            req_built = true;
+                        },
+                        err(e) => {
+                            built_err = move e;
+                        },
+                    }
                 }
             }
-            if (!cache_hit) {
-                if let old = self.stmt_cache.remove(self.active_sql.view()) {
-                    if (old.handle > 0) {
-                        self.pending_unprepares.push(old.handle);
-                    }
+        }
+        if let be = move built_err {
+            self.tx_rpc_buf = move req;
+            if (evict_len > 0) {
+                self.restore_in_flight_unprepares();
+            }
+            self.op_err = move be;
+            return false;
+        }
+        if (req_built) {
+            self.active_used_cache_hit = true;
+            self.active_evict_count = evict_len;
+            self.active_param_types.clear();
+            let queued = self.queue_tds_payload(packet::PKT_RPC, req.as_slice(), target_ph);
+            self.tx_rpc_buf = move req;
+            return queued;
+        }
+        self.tx_rpc_buf = move req;
+        if (evict_len > 0) {
+            self.restore_in_flight_unprepares();
+        }
+        if (!cache_hit) {
+            if let old = self.stmt_cache.remove(self.active_sql.view()) {
+                if (old.handle > 0) {
+                    self.pending_unprepares.push(old.handle);
                 }
             }
         }
     } else if (force_reprepare && self.stmt_cache.capacity() > 0) {
         discard self.stmt_cache.remove(self.active_sql.view());
-    }
-
-    if (cache_hit) {
-        if let h = cached_handle {
-            self.in_flight_unprepares = self.take_pending_unprepares();
-            let evict_len = self.in_flight_unprepares.len();
-            let req = match rpc::build_rpc_execute(
-                h,
-                cached_types.as_slice(),
-                self.active_params.as_slice(),
-                &self.collation,
-                self.tx_desc,
-                self.in_flight_unprepares.as_slice()
-            ) {
-                ok(r) => move r,
-                err(e) => {
-                    self.restore_in_flight_unprepares();
-                    self.op_err = move e;
-                    return false;
-                },
-            };
-            self.active_used_cache_hit = true;
-            self.active_evict_count = evict_len;
-            self.active_param_types = move cached_types;
-            return self.queue_tds_payload(packet::PKT_RPC, req.as_slice(), target_ph);
-        }
     }
 
     // Infer parameter types and check for NULL parameters requiring sp_describe_undeclared_parameters.
@@ -2888,6 +2946,9 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
 
         var tok_opt: TdsToken? = null;
         let trc = self.poll_next_token_step(cx, &mut tok_opt);
+        if (trc == 3) {
+            continue;
+        }
         if (trc == 0) {
             return STEP_WAIT;
         }
@@ -3679,10 +3740,10 @@ fn AsyncTdsConn.start_exec_or_cursor(
     if (idx >= self.active_stmts.len()) {
         return err(SqlError.with_detail(.invalid_argument, 0, "invalid TDS statement id"));
     }
-    var sql_copy = String.new();
+    self.active_sql.clear();
     var np: usize = 0;
     if let st = &self.active_stmts[idx] {
-        sql_copy = String.from(st.sql.view());
+        self.active_sql.push_str(st.sql.view());
         np = st.num_params;
     } else {
         return err(SqlError.with_detail(.invalid_argument, 0, "closed TDS statement id"));
@@ -3690,12 +3751,18 @@ fn AsyncTdsConn.start_exec_or_cursor(
     if (args.len() != np) {
         return err(SqlError.with_detail(.invalid_argument, 0, "parameter count mismatch"));
     }
-    var sink = TdsParamSink.new(np);
-    try args.bind_all(&mut sink);
+    var sink = TdsParamSink {
+        params: memory::replace(&mut self.active_params, ArrayList<TdsParam>.new()),
+    };
+    sink.params.clear();
+    sink.params.reserve(np);
+    if let err(e) = args.bind_all(&mut sink) {
+        self.active_params = move sink.params;
+        return err(move e);
+    }
 
     self.op_err = null;
     self.op_affected = 0;
-    self.active_sql = move sql_copy;
     self.active_params = move sink.params;
     self.active_want_rows = want_rows;
     self.active_attempt = 0;
@@ -3802,8 +3869,14 @@ pub fn AsyncTdsConn.AsyncDriver.header(self: &Self): &RowHeader from self {
 }
 
 pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
+    if (self.controls_armed) {
+        self.end_call_controls();
+    }
     self.release_pending_row();
     if (!self.cursor_open || self.cursor_exhausted) {
+        if (self.broken) {
+            return err(io_lost_err("SQL Server connection is broken"));
+        }
         self.cursor_open = false;
         self.cursor_cols.clear();
         self.op_kind = OP_FETCH;
@@ -3816,7 +3889,7 @@ pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
     self.op_kind = OP_FETCH;
     self.phase = PH_READ_FETCH;
     self.resp_phase = RESP_AWAITING_TOKENS;
-    self.begin_call_controls();
+    self.controls_armed = false;
     return ok();
 }
 
@@ -3833,13 +3906,24 @@ pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Conte
         return task::Poll<Result<bool, SqlError>>.ready { value: ok(self.fetch_has_row) };
     }
     while (true) {
-        if (self.poll_cancel_step(cx, true)) {
-            let err_out = self.take_op_error(true);
-            self.cursor_open = false;
-            self.cursor_exhausted = true;
-            self.cursor_cols.clear();
-            self.end_call_controls();
-            return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+        if (self.controls_armed) {
+            if (self.poll_cancel_step(cx, true)) {
+                let err_out = self.take_op_error(true);
+                self.cursor_open = false;
+                self.cursor_exhausted = true;
+                self.cursor_cols.clear();
+                self.end_call_controls();
+                return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+            }
+        } else if (self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled()) {
+            if (self.begin_fetch_controls(cx)) {
+                let err_out = self.take_op_error(true);
+                self.cursor_open = false;
+                self.cursor_exhausted = true;
+                self.cursor_cols.clear();
+                self.end_call_controls();
+                return task::Poll<Result<bool, SqlError>>.ready { value: err(move err_out) };
+            }
         }
         let rc = self.step_io(cx);
         if (rc == STEP_WAIT) {

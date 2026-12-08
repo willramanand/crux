@@ -4,7 +4,7 @@
 Servers (--server):
   postgres : PostgreSQL 17 (crux_native, crux_async, crux_odbc, rust_pg, rust_odbc, go [pgx/v5])
   mysql    : MySQL 8.4     (crux_native, crux_async, crux_odbc, rust_sqlx, rust_mysql, rust_odbc, go [go-sql-driver/mysql])
-  mssql    : SQL Server 2022 (crux_odbc, rust_odbc, go [go-mssqldb])
+  mssql    : SQL Server 2022 (crux_native, crux_async, crux_odbc, rust_mssql [tiberius+bb8], rust_odbc, go [go-mssqldb])
 
 Needs docker servers from `python scripts/sql_servers.py up`; skips (exit 0) when unreachable.
 Writes results/<date>-<host>-<server>.json + .md. Never part of the default test suite.
@@ -42,6 +42,18 @@ sqlb = _load("sqlite_bench_run", ROOT / "benchmarks" / "sql" / "run.py")
 sys.path.insert(0, str(ROOT / "tests"))
 import sql_backends  # noqa: E402
 
+def resolve_ca_cert() -> Path | None:
+    cands = [ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"]
+    if ROOT.parent.name == "worktrees" and ROOT.parent.parent.name == ".claude":
+        cands.append(ROOT.parent.parent.parent / "tests" / "sql_servers" / "certs" / "ca.crt")
+    for cand in cands:
+        if cand.is_file():
+            return cand
+    return None
+
+
+MSSQL_CA_CERT = resolve_ca_cert()
+
 ALL_IMPLS = (
     "crux_native",
     "crux_async",
@@ -49,13 +61,14 @@ ALL_IMPLS = (
     "rust_pg",
     "rust_sqlx",
     "rust_mysql",
+    "rust_mssql",
     "rust_odbc",
     "go",
 )
 SERVER_IMPLS = {
     "postgres": ("crux_native", "crux_async", "crux_odbc", "rust_pg", "rust_odbc", "go"),
     "mysql": ("crux_native", "crux_async", "crux_odbc", "rust_sqlx", "rust_mysql", "rust_odbc", "go"),
-    "mssql": ("crux_odbc", "rust_odbc", "go"),
+    "mssql": ("crux_native", "crux_async", "crux_odbc", "rust_mssql", "rust_odbc", "go"),
 }
 WORKLOADS = {
     "insert_bulk": "N prepared INSERTs in one transaction (one round trip each)",
@@ -90,7 +103,7 @@ UNSUPPORTED = {
 SERVER_URLS = {
     "postgres": f"postgres://crux:crux_test_pw_1@127.0.0.1:{sql_backends.PORTS['postgres']}/crux?sslmode=disable",
     "mysql": f"mysql://crux:crux_test_pw_1@127.0.0.1:{sql_backends.PORTS['mysql']}/crux?ssl-mode=DISABLED",
-    "mssql": f"sqlserver://sa:Crux_test_pw_1@127.0.0.1:{sql_backends.PORTS['mssql']}?database=tempdb&encrypt=disable",
+    "mssql": f"sqlserver://sa:Crux_test_pw_1@127.0.0.1:{sql_backends.PORTS['mssql']}/tempdb?encrypt=mandatory",
 }
 
 
@@ -104,9 +117,13 @@ def impl_label(impl: str, server: str) -> str:
         "crux_native": "Crux std::sql (native)",
         "crux_async": "Crux std::sql (async)",
         "crux_odbc": "Crux std::sql (ODBC)",
+        "crux_mysql_off": "Crux MySQL (off)",
+        "crux_mysql_zlib": "Crux MySQL (zlib)",
+        "crux_mysql_zstd": "Crux MySQL (zstd)",
         "rust_pg": "Rust tokio-postgres + deadpool",
         "rust_sqlx": "Rust sqlx (MySQL)",
         "rust_mysql": "Rust mysql (sync)",
+        "rust_mssql": "Rust tiberius + bb8",
         "rust_odbc": "Rust odbc-api (ODBC)",
         "go": go_labels.get(server, "Go"),
     }
@@ -168,7 +185,17 @@ def dep_versions() -> dict[str, dict[str, str]]:
     rust_deps: dict[str, str] = {}
     lock_path = BENCH_DIR / "rust" / "Cargo.lock"
     if lock_path.is_file():
-        want = {"odbc-api", "tokio-postgres", "deadpool-postgres", "sqlx", "mysql", "tokio"}
+        want = {
+            "odbc-api",
+            "tokio-postgres",
+            "deadpool-postgres",
+            "sqlx",
+            "mysql",
+            "tiberius",
+            "bb8",
+            "bb8-tiberius",
+            "tokio",
+        }
         cur_name: str | None = None
         for line in lock_path.read_text(encoding="utf-8", errors="ignore").splitlines():
             m_name = re.match(r'^name = "([^"]+)"$', line.strip())
@@ -308,8 +335,10 @@ def ref_impl_for(impl: str, w: str, server: str, impls: list[str]) -> str | None
         return bi
     if w == "concurrent" and "crux_async" in impls:
         return "crux_async"
-    if server != "mssql" and "crux_native" in impls:
+    if "crux_native" in impls:
         return "crux_native"
+    if "crux_mysql_off" in impls:
+        return "crux_mysql_off"
     if "crux_odbc" in impls:
         return "crux_odbc"
     return None
@@ -363,13 +392,13 @@ def markdown(res: dict) -> str:
         flag = " (NOISY)" if row_noisy else ""
         out.append(f"| {w}{flag} | {ops} | " + " | ".join(cells) + " |")
 
-    default_ref = "crux_odbc" if server == "mssql" else "crux_native"
+    default_ref = "crux_native" if "crux_native" in impls else ("crux_mysql_off" if "crux_mysql_off" in impls else "crux_odbc")
     others = [i for i in impls if i != default_ref]
     if others:
         out.append("")
         out.append(
             "Paired per-round ratio impl / Crux (median [min-max]; > 1.00 = Crux faster; "
-            "`crux_async` ref for `concurrent`, `crux_native` ref for other PG/MySQL workloads, `crux_odbc` on MSSQL; "
+            "`crux_async` ref for `concurrent`, `crux_native` ref for other workloads; "
             "variants compared against their matching base impl):"
         )
         out.append("")
@@ -424,6 +453,8 @@ def parse_args():
     ap.add_argument("--cruxc", default=None)
     ap.add_argument("--crux-variant", action="append", default=[], metavar="NAME=CRUXC")
     ap.add_argument("--crux-exe", action="append", default=[], metavar="NAME=EXE")
+    ap.add_argument("--mysql-compress", default="off", choices=("off", "zlib", "zstd"))
+    ap.add_argument("--mysql-compress-ab", action="store_true", help="compare MySQL compression off vs zlib vs zstd")
     ap.add_argument("--host", default=f"{platform.system().lower()}")
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--scratch", type=Path, default=None, help="build dir (default: a temp dir, removed after)")
@@ -462,7 +493,25 @@ def main() -> int:
         prebuilt[name] = Path(path)
         variants.setdefault(name, Path(path))
 
-    if a.impls == "auto":
+    if a.mysql_compress != "off":
+        if a.server != "mysql":
+            ap.error("--mysql-compress requires --server mysql")
+        if not a.mysql_compress_ab and not a.smoke:
+            ap.error("--mysql-compress requires --mysql-compress-ab (or --smoke) so default baseline results stay uncompressed")
+    if a.mysql_compress_ab:
+        if a.server != "mysql":
+            ap.error("--mysql-compress-ab requires --server mysql")
+        ab_impls = ["crux_mysql_off", "crux_mysql_zlib", "crux_mysql_zstd"]
+        if a.impls == "auto":
+            impls = ab_impls
+        else:
+            requested = [i.strip() for i in a.impls.split(",") if i.strip()]
+            known = set(ALL_IMPLS) | set(variants) | set(ab_impls)
+            unknown = [i for i in requested if i not in known]
+            if unknown:
+                ap.error(f"unknown --impls: {', '.join(unknown)}")
+            impls = ab_impls + [i for i in requested if i not in ab_impls]
+    elif a.impls == "auto":
         impls = list(SERVER_IMPLS[a.server])
     else:
         requested = [i.strip() for i in a.impls.split(",") if i.strip()]
@@ -488,7 +537,11 @@ def main() -> int:
     driver = cs.split("Driver={", 1)[1].split("}", 1)[0] if cs and "Driver={" in cs else (odbc_why or "n/a")
     if cs is not None:
         if server == "mssql":
-            cs += "ConnectRetryCount=0;"
+            cs = re.sub(r"Encrypt=(no|disable);", "Encrypt=yes;", cs, flags=re.IGNORECASE)
+            if "TRUSTSERVERCERTIFICATE=" not in cs.upper():
+                cs += "TrustServerCertificate=yes;"
+            if "CONNECTRETRYCOUNT=" not in cs.upper():
+                cs += "ConnectRetryCount=0;"
         elif server == "mysql" and "MySQL ODBC" in driver and "SSLMODE" not in cs.upper():
             cs += "SSLMODE=DISABLED;"
 
@@ -497,6 +550,8 @@ def main() -> int:
         SQL_BENCH_CONN=cs or "",
         SQL_BENCH_URL=SERVER_URLS[server],
         SQL_BENCH_DIALECT=server,
+        SQL_BENCH_MYSQL_COMPRESS=a.mysql_compress,
+        SQL_BENCH_CA=str(MSSQL_CA_CERT) if MSSQL_CA_CERT is not None else "",
     )
 
     load = sqlb.windows_cpu_load()
@@ -515,6 +570,11 @@ def main() -> int:
     own_tmp = a.scratch is None
     scratch = Path(tempfile.mkdtemp(prefix="crux_sql_remote_")) if own_tmp else a.scratch
     scratch.mkdir(parents=True, exist_ok=True)
+    if server == "mssql" and MSSQL_CA_CERT is not None:
+        ca_pem = scratch / "ca.pem"
+        shutil.copyfile(MSSQL_CA_CERT, ca_pem)
+        env["SQL_BENCH_CA"] = str(ca_pem)
+        env["SQL_BENCH_URL"] = f"{SERVER_URLS['mssql']}&ssl-ca={ca_pem}"
     try:
         fetched = [False]
         cruxc_path = find_cruxc(a.cruxc)
@@ -525,9 +585,15 @@ def main() -> int:
             "rust_pg": lambda: build_rust_bin("rust_pg", scratch, a.build_timeout, fetched),
             "rust_sqlx": lambda: build_rust_bin("rust_sqlx", scratch, a.build_timeout, fetched),
             "rust_mysql": lambda: build_rust_bin("rust_mysql", scratch, a.build_timeout, fetched),
+            "rust_mssql": lambda: build_rust_bin("rust_mssql", scratch, a.build_timeout, fetched),
             "rust_odbc": lambda: build_rust_bin("rust_odbc", scratch, a.build_timeout, fetched),
             "go": lambda: build_go(scratch, a.build_timeout),
         }
+        shared_native: dict | None = None
+        if a.mysql_compress_ab:
+            shared_native = build_crux_target(cruxc_path, "native", scratch, a.build_timeout, "crux_native")
+            for mode in ("off", "zlib", "zstd"):
+                builders[f"crux_mysql_{mode}"] = lambda shared_native=shared_native: dict(shared_native)
         for v, path in variants.items():
             bi = base_impl(v)
             src_kind = "async" if bi == "crux_async" else ("odbc" if bi == "crux_odbc" else "native")
@@ -547,8 +613,10 @@ def main() -> int:
                 bi = base_impl(i)
                 if bi in ("crux_odbc", "rust_odbc") and cs is None:
                     m = {"skip": odbc_why or "ODBC driver unavailable"}
-                elif server == "mssql" and bi in ("crux_native", "crux_async", "rust_pg", "rust_sqlx", "rust_mysql"):
+                elif server == "mssql" and bi in ("rust_pg", "rust_sqlx", "rust_mysql"):
                     m = {"skip": f"{i} does not target SQL Server"}
+                elif server != "mssql" and bi == "rust_mssql":
+                    m = {"skip": f"{i} is SQL Server-only"}
                 elif server == "postgres" and bi in ("rust_sqlx", "rust_mysql"):
                     m = {"skip": f"{i} is MySQL-only"}
                 elif server == "mysql" and bi == "rust_pg":
@@ -568,9 +636,13 @@ def main() -> int:
             bi = base_impl(impl)
             if (bi, w) in UNSUPPORTED:
                 return UNSUPPORTED[(bi, w)]
-            if server == "mssql" and w in ("bulk", "concurrent"):
-                return f"{w} not implemented for SQL Server"
             return None
+
+        impl_envs: dict[str, dict[str, str]] = {}
+        for mode in ("off", "zlib", "zstd"):
+            e = dict(env)
+            e["SQL_BENCH_MYSQL_COMPRESS"] = mode
+            impl_envs[f"crux_mysql_{mode}"] = e
 
         samples: dict[str, dict[str, list[dict]]] = {i: {} for i in impls}
         errors: dict[str, dict[str, str]] = {i: {} for i in impls}
@@ -586,7 +658,7 @@ def main() -> int:
                         continue
                     cmd = [meta[i]["exe"], w, str(n), str(rows), str(thr)]
                     try:
-                        p = sqlb.run_cmd(cmd, a.run_timeout, cwd=scratch, env=env)
+                        p = sqlb.run_cmd(cmd, a.run_timeout, cwd=scratch, env=impl_envs.get(i, env))
                     except subprocess.TimeoutExpired:
                         errors[i][w] = f"timed out after {a.run_timeout}s"
                         continue
@@ -683,7 +755,8 @@ def main() -> int:
         print(md)
         out = a.out
         if out is None and not a.smoke:
-            out = BENCH_DIR / "results" / f"{date}-{a.host}-{server}.json"
+            suffix = "mysql-compress-ab" if a.mysql_compress_ab else server
+            out = BENCH_DIR / "results" / f"{date}-{a.host}-{suffix}.json"
         if out is not None:
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_text(json.dumps(res, indent=2) + "\n", encoding="utf-8")

@@ -1546,6 +1546,25 @@ pub(std) fn ProtoState.set_row_desc(self: &mut Self, has_desc: bool) {
 
 /// Validates and applies one decoded `BackendMsg` to the sans-IO state machine.
 /// @fails SqlError (`protocol_error`) on out-of-state messages (marking the state `broken`).
+pub fn ProtoState.on_data_row(self: &mut Self) fails SqlError {
+    match self.phase {
+        .broken => {
+            return err(proto_err("PostgreSQL protocol state is broken"));
+        },
+        _ => {},
+    }
+    let in_q = match self.phase {
+        .simple_query => true,
+        .extended_query => true,
+        _ => false,
+    };
+    if (!in_q || !self.has_row_desc) {
+        self.phase = .broken;
+        return err(proto_err("unexpected DataRow without preceding RowDescription"));
+    }
+    return ok();
+}
+
 pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
     match self.phase {
         .broken => {
@@ -1677,16 +1696,7 @@ pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
             return ok();
         },
         .data_row { col_count: _ } => {
-            let in_q = match self.phase {
-                .simple_query => true,
-                .extended_query => true,
-                _ => false,
-            };
-            if (!in_q || !self.has_row_desc) {
-                self.phase = .broken;
-                return err(proto_err("unexpected DataRow without preceding RowDescription"));
-            }
-            return ok();
+            return self.on_data_row();
         },
         .command_complete { tag: _, affected_rows: _ } => {
             let valid = match self.phase {

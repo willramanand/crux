@@ -213,11 +213,19 @@ pub fn append_all_headers(out: &mut ArrayList<u8>, tx_desc: u8[8]) {
     append_u32_le(out, 1);
 }
 
+/// Encodes a `SQLBatch` (`0x01`) TDS message payload into `out` (`ALL_HEADERS` + UTF-16LE `sql`).
+pub fn build_sql_batch_into(out: &mut ArrayList<u8>, sql: StringView, tx_desc: u8[8]) fails SqlError {
+    out.clear();
+    out.reserve(24 + sql.byte_len() * 2);
+    append_all_headers(out, tx_desc);
+    discard try append_utf16le_units(out, sql);
+    return ok();
+}
+
 /// Encodes a `SQLBatch` (`0x01`) TDS message payload (`ALL_HEADERS` + UTF-16LE `sql`).
 pub fn build_sql_batch(sql: StringView, tx_desc: u8[8]): ArrayList<u8> fails SqlError {
     var out = ArrayList<u8>.with_capacity(24 + sql.byte_len() * 2);
-    append_all_headers(&mut out, tx_desc);
-    discard try append_utf16le_units(&mut out, sql);
+    try build_sql_batch_into(&mut out, sql, tx_desc);
     return ok(move out);
 }
 
@@ -1059,6 +1067,28 @@ pub fn build_rpc_unprepare(handle: i32, tx_desc: u8[8]): ArrayList<u8> fails Sql
     return ok(move out);
 }
 
+fn param_name_small(idx: usize): StringView? {
+    return match idx {
+        0 => "@P1",
+        1 => "@P2",
+        2 => "@P3",
+        3 => "@P4",
+        4 => "@P5",
+        5 => "@P6",
+        6 => "@P7",
+        7 => "@P8",
+        8 => "@P9",
+        9 => "@P10",
+        10 => "@P11",
+        11 => "@P12",
+        12 => "@P13",
+        13 => "@P14",
+        14 => "@P15",
+        15 => "@P16",
+        _ => null,
+    };
+}
+
 fn append_param_list(
     out: &mut ArrayList<u8>,
     param_types: Slice<TdsParamType>,
@@ -1072,16 +1102,20 @@ fn append_param_list(
     }
     var i: usize = 0;
     while (i < params.len()) {
-        var pname = String.with_capacity(8);
-        pname.push_str("@P");
-        append_usize_dec(&mut pname, i + 1);
-        try encode_rpc_typed_param(
-            out,
-            pname.view(),
-            &param_types[i],
-            &params[i],
-            coll
-        );
+        if let small = param_name_small(i) {
+            try encode_rpc_typed_param(out, small, &param_types[i], &params[i], coll);
+        } else {
+            var pname = String.with_capacity(8);
+            pname.push_str("@P");
+            append_usize_dec(&mut pname, i + 1);
+            try encode_rpc_typed_param(
+                out,
+                pname.view(),
+                &param_types[i],
+                &params[i],
+                coll
+            );
+        }
         i += 1;
     }
     return ok();
@@ -1184,6 +1218,31 @@ pub fn build_rpc_prepexec(
     return ok(move out);
 }
 
+/// Builds `sp_execute(@handle, @P1, ...)` `PKT_RPC` payload into `out`.
+pub fn build_rpc_execute_into(
+    out: &mut ArrayList<u8>,
+    handle: i32,
+    param_types: Slice<TdsParamType>,
+    params: Slice<TdsParam>,
+    coll: &TdsCollation,
+    tx_desc: u8[8],
+    evict_handles: Slice<i32>
+) fails SqlError {
+    out.clear();
+    out.reserve(96 + params.len() * 24);
+    append_all_headers(out, tx_desc);
+    var ei: usize = 0;
+    while (ei < evict_handles.len()) {
+        try append_rpc_unprepare_body(out, evict_handles[ei]);
+        out.push(RPC_BATCH_SEPARATOR);
+        ei += 1;
+    }
+    append_proc_id_header(out, PROC_SP_EXECUTE, RPC_OPT_NONE);
+    try encode_rpc_int_param(out, "", 0, 4, handle as i64);
+    try append_param_list(out, param_types, params, coll);
+    return ok();
+}
+
 /// Builds `sp_execute(@handle, @P1, ...)` `PKT_RPC` payload
 /// (optionally preceded by piggybacked `sp_unprepare` batch items).
 pub fn build_rpc_execute(
@@ -1195,16 +1254,15 @@ pub fn build_rpc_execute(
     evict_handles: Slice<i32>
 ): ArrayList<u8> fails SqlError {
     var out = ArrayList<u8>.with_capacity(96 + params.len() * 24);
-    append_all_headers(&mut out, tx_desc);
-    var ei: usize = 0;
-    while (ei < evict_handles.len()) {
-        try append_rpc_unprepare_body(&mut out, evict_handles[ei]);
-        out.push(RPC_BATCH_SEPARATOR);
-        ei += 1;
-    }
-    append_proc_id_header(&mut out, PROC_SP_EXECUTE, RPC_OPT_NONE);
-    try encode_rpc_int_param(&mut out, "", 0, 4, handle as i64);
-    try append_param_list(&mut out, param_types, params, coll);
+    try build_rpc_execute_into(
+        &mut out,
+        handle,
+        param_types,
+        params,
+        coll,
+        tx_desc,
+        evict_handles
+    );
     return ok(move out);
 }
 

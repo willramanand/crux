@@ -107,7 +107,7 @@ const DEFAULT_RECV_CAP: usize = 1073741824 + 64;
 const DEFAULT_WRITE_CAP: usize = 1073741824 + 64;
 const CANCEL_DRAIN_MS: u64 = 5000;
 const CANCEL_CONNECT_MS: u64 = 5000;
-const IO_SCRATCH_BYTES: usize = 16384;
+const IO_SCRATCH_BYTES: usize = 65536;
 
 const OP_NONE: u8 = 0;
 const OP_PREPARE: u8 = 1;
@@ -468,6 +468,7 @@ fn finish_pg_connect(var st: PgConnectState): AsyncPgConn {
         cancel_ssl_buf: [0; 8],
         cancel_ssl_pos: 0,
         cancel_ssl_rep: [0; 1],
+        controls_armed: false,
     };
 }
 
@@ -694,6 +695,7 @@ async fn open_async_state(cfg: &PgConfig): PgConnectState fails SqlError {
 enum CellSlot {
     raw,
     text_slot { idx: usize },
+    scratch_slot { start: usize, end: usize },
     synthetic_bool { v: bool },
     synthetic_i64 { v: i64 },
     synthetic_f64 { v: f64 },
@@ -711,6 +713,7 @@ struct AsyncPgRowReader impl ColReader {
     cell_kinds: ArrayList<i32>;
     cell_slots: ArrayList<CellSlot>;
     text_bufs: ArrayList<String>;
+    scratch: ArrayList<u8>;
 }
 
 fn AsyncPgRowReader.with_recv(recv: RecvBuf): AsyncPgRowReader {
@@ -722,6 +725,7 @@ fn AsyncPgRowReader.with_recv(recv: RecvBuf): AsyncPgRowReader {
         cell_kinds: ArrayList<i32>.new(),
         cell_slots: ArrayList<CellSlot>.new(),
         text_bufs: ArrayList<String>.new(),
+        scratch: ArrayList<u8>.new(),
     };
 }
 
@@ -738,6 +742,7 @@ fn AsyncPgRowReader.release_current_row(self: &mut Self) {
     self.cell_kinds.clear();
     self.cell_slots.clear();
     self.text_bufs.clear();
+    self.scratch.clear();
 }
 
 fn AsyncPgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
@@ -745,6 +750,7 @@ fn AsyncPgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
     self.cell_kinds.clear();
     self.cell_slots.clear();
     self.text_bufs.clear();
+    self.scratch.clear();
     let unread = self.recv.unread();
     let body = unread[5..total_len];
     let n = try proto::decode_data_row(body, self.col_descs.len(), &mut self.cells);
@@ -857,13 +863,15 @@ fn AsyncPgRowReader.bind_row(self: &mut Self, total_len: usize) fails SqlError {
                     },
                 }
             } else if (oid == codec::OID_NUMERIC) {
-                let nv = try codec::decode_numeric_bin(raw);
-                match move nv {
-                    .finite { text } => {
-                        let sidx = self.text_bufs.len();
-                        self.text_bufs.push(move text);
+                let s_start = self.scratch.len();
+                let nk = try codec::decode_numeric_bin_into(raw, &mut self.scratch);
+                match nk {
+                    .finite => {
+                        let s_end = self.scratch.len();
                         self.cell_kinds.push(COL_DECIMAL);
-                        self.cell_slots.push(CellSlot.text_slot { idx: sidx });
+                        self.cell_slots.push(
+                            CellSlot.scratch_slot { start: s_start, end: s_end }
+                        );
                     },
                     .nan => {
                         let sidx = self.text_bufs.len();
@@ -948,6 +956,21 @@ fn AsyncPgRowReader.col_text(self: &Self, idx: usize): StringView fails SqlError
     match &self.cell_slots[idx] {
         .text_slot { idx: sidx } => {
             return ok(self.text_bufs[*sidx].view());
+        },
+        .scratch_slot { start, end } => {
+            let sv = match utf8::view(self.scratch.as_slice()[*start..*end]) {
+                ok(v) => v,
+                err(_) => {
+                    return err(
+                        SqlError.with_detail(
+                            .protocol_error,
+                            0,
+                            "invalid UTF-8 in scratch text cell"
+                        )
+                    );
+                },
+            };
+            return ok(sv);
         },
         _ => {
             let raw = self.raw_cell(idx);
@@ -1039,6 +1062,17 @@ fn AsyncPgRowReader.col_decimal(self: &Self, idx: usize): StringView from self {
     match &self.cell_slots[idx] {
         .text_slot { idx: sidx } => {
             return self.text_bufs[*sidx].view();
+        },
+        .scratch_slot { start, end } => {
+            match utf8::view(self.scratch.as_slice()[*start..*end]) {
+                ok(v) => {
+                    return v;
+                },
+                err(_) => {
+                    assert(false, "unreachable: PG numeric ASCII is valid UTF-8");
+                    return "";
+                },
+            }
         },
         _ => {
             assert(false, "AsyncPgRowReader: not a DECIMAL cell");
@@ -1648,6 +1682,7 @@ pub struct AsyncPgConn impl AsyncDriver {
     cancel_ssl_buf: u8[8];
     cancel_ssl_pos: usize;
     cancel_ssl_rep: u8[1];
+    controls_armed: bool;
 }
 
 /// SAFETY: `AsyncPgConn` owns its transport/buffers exclusively; `ctl` & `wake_slot` are `Share + Transfer`.
@@ -2106,6 +2141,7 @@ pub(std) async fn connect_wire_url_async(url: StringView): AsyncWireConn fails S
 // ---------------------------------------------------------------------------------------------
 
 fn AsyncPgConn.begin_call_controls(self: &mut Self) {
+    self.controls_armed = true;
     self.call_timed_out = false;
     self.call_cancelled = false;
     self.cancel_dispatched = false;
@@ -2129,7 +2165,24 @@ fn AsyncPgConn.begin_call_controls(self: &mut Self) {
     }
 }
 
+fn AsyncPgConn.begin_fetch_controls(self: &mut Self, cx: &mut task::Context) {
+    let pre_cancel = self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled();
+    self.begin_call_controls();
+    if (pre_cancel) {
+        self.call_cancelled = true;
+        self.start_async_cancel();
+    }
+    if (self.io_phase < IO_CANCEL_CONNECT) {
+        self.check_cancel_and_timeout(cx);
+    }
+}
+
 fn AsyncPgConn.end_call_controls(self: &mut Self) {
+    if (!self.controls_armed) {
+        self.op_kind = OP_NONE;
+        return;
+    }
+    self.controls_armed = false;
     self.ctl.get().end_wire_call();
     self.wake_slot.get().disarm();
     self.timeout_sleep = null;
@@ -2525,7 +2578,6 @@ fn AsyncPgConn.poll_write_buf(self: &mut Self, cx: &mut task::Context): task::Po
 }
 
 fn AsyncPgConn.poll_next_msg(self: &mut Self, cx: &mut task::Context, keep_data_row: bool): task::Poll<Result<(u8, usize, BackendMsg), SqlError>> {
-    var scratch: u8[IO_SCRATCH_BYTES] = [0; IO_SCRATCH_BYTES];
     while (true) {
         let st = match proto::next_frame(&mut self.row_reader.recv) {
             ok(s) => s,
@@ -2538,7 +2590,9 @@ fn AsyncPgConn.poll_next_msg(self: &mut Self, cx: &mut task::Context, keep_data_
         };
         match st {
             .incomplete { hint: _ } => {
-                if (self.io_phase < IO_CANCEL_CONNECT) {
+                if (!self.controls_armed) {
+                    self.begin_fetch_controls(cx);
+                } else if (self.io_phase < IO_CANCEL_CONNECT) {
                     self.check_cancel_and_timeout(cx);
                 }
                 if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
@@ -2583,7 +2637,8 @@ fn AsyncPgConn.poll_next_msg(self: &mut Self, cx: &mut task::Context, keep_data_
                         };
                     }
                 }
-                match self.transport.poll_read(cx, &mut scratch[..]) {
+                let scratch = self.row_reader.recv.io_scratch_mut(IO_SCRATCH_BYTES);
+                match self.transport.poll_read(cx, scratch) {
                     .pending => {
                         return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.pending;
                     },
@@ -2601,7 +2656,7 @@ fn AsyncPgConn.poll_next_msg(self: &mut Self, cx: &mut task::Context, keep_data_
                                         value: err(move se),
                                     };
                                 }
-                                match self.row_reader.recv.feed(scratch[0..n]) {
+                                match self.row_reader.recv.feed_io_scratch(n) {
                                     ok() => {},
                                     err(be) => {
                                         self.mark_broken_internal();
@@ -2630,6 +2685,20 @@ fn AsyncPgConn.poll_next_msg(self: &mut Self, cx: &mut task::Context, keep_data_
                 }
             },
             .ready { tag, total_len } => {
+                if (keep_data_row && tag == b'D') {
+                    match self.proto_state.on_data_row() {
+                        ok() => {},
+                        err(e) => {
+                            self.mark_broken_internal();
+                            return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                                value: err(move e),
+                            };
+                        },
+                    }
+                    return task::Poll<Result<(u8, usize, BackendMsg), SqlError>>.ready {
+                        value: ok((tag, total_len, BackendMsg.data_row { col_count: 0 })),
+                    };
+                }
                 let unread = self.row_reader.recv.unread();
                 let body = unread[5..total_len];
                 let msg = match proto::decode_body(tag, body, &mut self.server_params) {
@@ -3668,6 +3737,12 @@ pub fn AsyncPgConn.AsyncDriver.header(self: &Self): &RowHeader from self {
 }
 
 pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
+    if (self.controls_armed) {
+        self.end_call_controls();
+    }
+    if (self.broken) {
+        return err(io_err("PostgreSQL connection is broken", 0));
+    }
     if (!self.cursor_open) {
         self.op_kind = OP_FETCH;
         self.io_phase = IO_READY_IMMEDIATE;
@@ -3695,7 +3770,7 @@ pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
     self.op_err = null;
     self.op_kind = OP_FETCH;
     self.io_phase = IO_READ;
-    self.begin_call_controls();
+    self.controls_armed = false;
     return ok();
 }
 
@@ -3707,6 +3782,9 @@ pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Contex
         };
     }
     while (true) {
+        if (!self.controls_armed && (self.ctl.get().cancel_was_sent() || self.wake_slot.get().was_cancelled())) {
+            self.begin_fetch_controls(cx);
+        }
         if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
             match self.step_cancel_io(cx) {
                 .pending => {

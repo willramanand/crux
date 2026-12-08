@@ -1807,6 +1807,45 @@ fn check_attention_mid_row_timeout_and_unknown_token(t: &mut T, rx: &mut OsReact
             push_u64_le(&mut p_to, 0);
             discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, p_to.as_slice());
 
+            // 3b. Mid-fetch multi-packet cursor timeout: send COLMETADATA + row 1 (STATUS_NORMAL, no DONE),
+            // wait PKT_ATTENTION when client fetches row 2 -> send DONE_ATTN
+            let m3b = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 12;
+            };
+            if (m3b.0 != packet::PKT_SQL_BATCH) {
+                return 13;
+            }
+            var p3b = ArrayList<u8>.new();
+            push_colmeta_int(&mut p3b, "v");
+            p3b.push(token::TOK_ROW);
+            p3b.push(4);
+            p3b.push(0x0B); // 11
+            p3b.push(0x00);
+            p3b.push(0x00);
+            p3b.push(0x00);
+            discard send_tds_pkt(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                packet::STATUS_NORMAL,
+                p3b.as_slice()
+            );
+            let attn3b = if let x = read_tds_msg(&mut ts, &mut recv, &mut pr) {
+                move x
+            } else {
+                return 14;
+            };
+            if (attn3b.0 != packet::PKT_ATTENTION) {
+                return 15;
+            }
+            var p3b_attn = ArrayList<u8>.new();
+            p3b_attn.push(token::TOK_DONE);
+            push_u16_le(&mut p3b_attn, token::DONE_ATTN);
+            push_u16_le(&mut p3b_attn, 0);
+            push_u64_le(&mut p3b_attn, 0);
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, p3b_attn.as_slice());
+
             // 4. Unknown token 0x05 fail-closed
             discard read_tds_msg(&mut ts, &mut recv, &mut pr);
             var bad_tok = ArrayList<u8>.new();
@@ -1864,6 +1903,37 @@ fn check_attention_mid_row_timeout_and_unknown_token(t: &mut T, rx: &mut OsReact
         },
     }
     t.ok(to_ok, "async query timeout sends ATTENTION and stays healthy");
+
+    // Wave 5 regression: mid-fetch lazy timeout after row 1 buffered in Packet 1
+    var mf_row1_ok = false;
+    var mf_to_ok = false;
+    match wait_op(rx, conn.cursor_sv("SELECT 11 AS v; -- mid-fetch stall")) {
+        ok(cur_val) => {
+            var cur = move cur_val;
+            match wait_op(rx, cur.next()) {
+                ok(r1_opt) => {
+                    if let row1 = move r1_opt {
+                        match row1.get_at(0) {
+                            .i64_val { v } => {
+                                mf_row1_ok = *v == 11;
+                            },
+                            _ => {},
+                        }
+                    }
+                },
+                err(_) => {},
+            }
+            match wait_op(rx, cur.next()) {
+                ok(_) => {},
+                err(e) => {
+                    mf_to_ok = e.cause == SqlCause.timeout && !conn.is_broken();
+                },
+            }
+        },
+        err(_) => {},
+    }
+    t.ok(mf_row1_ok, "async TDS mid-fetch delivers row 1 cleanly");
+    t.ok(mf_to_ok, "async TDS mid-fetch lazy timeout fires ATTENTION and stays healthy");
     discard conn.set_query_timeout(null);
 
     // Unknown token -> fail-closed protocol_error + broken

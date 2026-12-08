@@ -1,7 +1,7 @@
-// std::sql async native bench twin (PostgreSQL, MySQL). Driven by ../run.py.
+// std::sql async native bench twin (PostgreSQL, MySQL, SQL Server). Driven by ../run.py.
 // Usage: crux_async <workload> <n> <setup_rows> <threads_or_concurrency>
-//   $SQL_BENCH_URL     = postgres://... or mysql://...
-//   $SQL_BENCH_DIALECT = postgres | mysql
+//   $SQL_BENCH_URL     = postgres://... | mysql://... | sqlserver://...
+//   $SQL_BENCH_DIALECT = postgres | mysql | mssql
 module sql_remote_async;
 
 import std::collection::ArrayList;
@@ -38,6 +38,11 @@ const MYSQL_CREATE: StringView = "CREATE TABLE crux_remote_bench (id BIGINT NOT 
 const MYSQL_SETUP_PRE: StringView = "SET SESSION cte_max_recursion_depth = 100000000";
 const MYSQL_SETUP_HEAD: StringView = "INSERT INTO crux_remote_bench (id, i, s, r, b) WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ";
 const MYSQL_SETUP_TAIL: StringView = ") SELECT n, n * 7, CONCAT('sqlbench-text-payload-', LPAD(n % 16, 2, '0')), n * 0.5, CAST(REPEAT(CHAR(65 + n % 16), 32) AS BINARY(32)) FROM seq";
+
+const MSSQL_DROP: StringView = "IF OBJECT_ID(N'crux_remote_bench', N'U') IS NOT NULL DROP TABLE crux_remote_bench";
+const MSSQL_CREATE: StringView = "CREATE TABLE crux_remote_bench (id BIGINT NOT NULL PRIMARY KEY, i BIGINT NOT NULL, s NVARCHAR(64) NOT NULL, r FLOAT NOT NULL, b VARBINARY(32) NOT NULL)";
+const MSSQL_SETUP_HEAD: StringView = "INSERT INTO crux_remote_bench (id, i, s, r, b) SELECT n, n * 7, CONCAT(N'sqlbench-text-payload-', RIGHT(CONCAT('0', n % 16), 2)), n * 0.5, CAST(REPLICATE(CHAR(65 + n % 16), 32) AS VARBINARY(32)) FROM (SELECT TOP (";
+const MSSQL_SETUP_TAIL: StringView = ") ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS n FROM sys.all_objects a CROSS JOIN sys.all_objects b) x";
 
 struct Rec {
     pub id: i64;
@@ -135,6 +140,8 @@ fn dialect(): sql::Dialect {
                 let b = s.as_bytes();
                 if (slice::eq<u8>(b, "mysql".bytes())) {
                     d = .mysql;
+                } else if (slice::eq<u8>(b, "mssql".bytes())) {
+                    d = .mssql;
                 }
             }
         },
@@ -158,6 +165,7 @@ fn reset_table_async(rx: &mut OsReactor, db: &mut AsyncConnection, rows: u64) fa
     let d = dialect();
     let (drop_sql, create_sql, head, tail) = match d {
         .mysql => (MYSQL_DROP, MYSQL_CREATE, MYSQL_SETUP_HEAD, MYSQL_SETUP_TAIL),
+        .mssql => (MSSQL_DROP, MSSQL_CREATE, MSSQL_SETUP_HEAD, MSSQL_SETUP_TAIL),
         _ => (PG_DROP, PG_CREATE, PG_SETUP_HEAD, PG_SETUP_TAIL),
     };
     discard try (try block_io(rx, db.exec_sv(drop_sql)));
