@@ -3562,24 +3562,12 @@ fn eq_word_ascii_ci(word: Slice<u8>, target: StringView): bool {
     return true;
 }
 
-fn scan_mysql_barrier_kind(sql: StringView): u8 {
-    // Returns:
-    //   0 = regular DML/DQL
-    //   1 = non-tx-ending barrier (DDL, SET, USE, SAVEPOINT, RELEASE, CALL, ROLLBACK TO ...)
-    //   2 = tx-ending/restarting barrier (`BEGIN`, `START`, `XA`, `COMMIT`, non-`TO` `ROLLBACK`)
-    let b = sql.bytes();
+fn skip_sql_ws_and_comments(b: Slice<u8>, pos: usize): usize {
     let n = b.len();
-    var i: usize = 0;
-    var at_stmt_start = true;
-    var kind: u8 = 0;
+    var i = pos;
     while (i < n) {
         let ch = b[i];
         if (ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r') {
-            i += 1;
-            continue;
-        }
-        if (ch == b';') {
-            at_stmt_start = true;
             i += 1;
             continue;
         }
@@ -3599,8 +3587,7 @@ fn scan_mysql_barrier_kind(sql: StringView): u8 {
         }
         if (ch == b'/' && i + 1 < n && b[i + 1] == b'*') {
             if (i + 2 < n && b[i + 2] == b'!') {
-                // MySQL conditional comment `/*!50000 ... */`: step past `/*!` + version digits
-                // and continue scanning the tokens inside.
+                // Step past `/*!` + optional version digits into the conditional body.
                 i += 3;
                 while (i < n && b[i] >= b'0' && b[i] <= b'9') {
                     i += 1;
@@ -3620,6 +3607,32 @@ fn scan_mysql_barrier_kind(sql: StringView): u8 {
         }
         if (ch == b'*' && i + 1 < n && b[i + 1] == b'/') {
             i += 2;
+            continue;
+        }
+        break;
+    }
+    return i;
+}
+
+fn scan_mysql_barrier_kind(sql: StringView): u8 {
+    // Returns:
+    //   0 = regular DML/DQL
+    //   1 = non-tx-ending barrier (DDL, SET, USE, SAVEPOINT, RELEASE, CALL, ROLLBACK [WORK] TO ...)
+    //   2 = tx-ending/restarting barrier (`BEGIN`, `START`, `XA`, `COMMIT`, non-`TO` `ROLLBACK`)
+    let b = sql.bytes();
+    let n = b.len();
+    var i: usize = 0;
+    var at_stmt_start = true;
+    var kind: u8 = 0;
+    while (i < n) {
+        i = skip_sql_ws_and_comments(b, i);
+        if (i >= n) {
+            break;
+        }
+        let ch = b[i];
+        if (ch == b';') {
+            at_stmt_start = true;
+            i += 1;
             continue;
         }
         if (ch == b'\'' || ch == b'"' || ch == b'`') {
@@ -3657,15 +3670,21 @@ fn scan_mysql_barrier_kind(sql: StringView): u8 {
                 return 2;
             }
             if (eq_word_ascii_ci(w, "rollback")) {
-                var j = i;
-                while (j < n && (b[j] == b' ' || b[j] == b'\t' || b[j] == b'\n' || b[j] == b'\r')) {
-                    j += 1;
-                }
-                let next_start = j;
+                var j = skip_sql_ws_and_comments(b, i);
+                let w1_start = j;
                 while (j < n && is_sql_ident_byte(b[j])) {
                     j += 1;
                 }
-                if (!eq_word_ascii_ci(b[next_start..j], "to")) {
+                var is_to = eq_word_ascii_ci(b[w1_start..j], "to");
+                if (!is_to && eq_word_ascii_ci(b[w1_start..j], "work")) {
+                    j = skip_sql_ws_and_comments(b, j);
+                    let w2_start = j;
+                    while (j < n && is_sql_ident_byte(b[j])) {
+                        j += 1;
+                    }
+                    is_to = eq_word_ascii_ci(b[w2_start..j], "to");
+                }
+                if (!is_to) {
                     return 2;
                 }
                 kind = 1;
@@ -4812,11 +4831,13 @@ pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<
             if (!now_in_tx || tx_restarted) {
                 committed_upto_idx = seg_end;
                 has_batch_savepoint = false;
-                if (seg_end < ops.len() && !now_in_tx) {
-                    try self.begin(&TxOptions.default());
+                if (seg_end < ops.len()) {
+                    if (!now_in_tx) {
+                        try self.begin(&TxOptions.default());
+                    }
                     tx_started_by_batch = true;
-                } else if (seg_end < ops.len() && tx_restarted && now_in_tx) {
-                    tx_started_by_batch = true;
+                } else {
+                    tx_started_by_batch = false;
                 }
             }
         }

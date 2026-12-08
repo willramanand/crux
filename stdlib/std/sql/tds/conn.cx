@@ -1261,7 +1261,7 @@ fn TdsConn.connect_internal(
                 .featureextack { utf8_supported, fedauth_acked: fa_ack, fedauth_nonce: fa_nonce } => {
                     conn.utf8_ext_ack = utf8_supported;
                     if (fa_ack) {
-                        if (fa_nonce.len() > 0) {
+                        if (prelogin_nonce.len() == 32 || fa_nonce.len() > 0) {
                             var nonce_ok = prelogin_nonce.len() == 32 && fa_nonce.len() == 32;
                             if (nonce_ok) {
                                 var ni: usize = 0;

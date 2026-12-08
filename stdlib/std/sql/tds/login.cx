@@ -821,6 +821,15 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
     }
     if let int_sec = saw_int_sec {
         if (int_sec) {
+            if (auth_mode == 1) {
+                return err(
+                    SqlError.with_detail(
+                        .invalid_argument,
+                        0,
+                        "SQL Server IntegratedSecurity=true conflicts with SqlPassword authentication"
+                    )
+                );
+            }
             if (auth_mode == 3) {
                 return err(
                     SqlError.with_detail(

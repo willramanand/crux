@@ -702,6 +702,94 @@ fn run_t3_mysql(my_url: StringView): i32 fails sql::SqlError {
         }
     }
 
+    // Verify `ROLLBACK WORK TO` and `ROLLBACK /*c*/ TO` stay non-tx-ending inside caller's tx,
+    // while plain `ROLLBACK` rolls back preceding batch ops and opens a fresh batch tx.
+    {
+        var tx = try conn.begin();
+        let p8401: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8401),
+            sql::SqlParam.of_text("keep")
+        ];
+        discard try tx.exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8401);
+        var rb_batch = try tx.batch();
+        rb_batch.push_exec("SAVEPOINT t3_sp_w", &empty);
+        let p8402: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8402),
+            sql::SqlParam.of_text("sp1")
+        ];
+        rb_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8402);
+        rb_batch.push_exec("ROLLBACK WORK TO SAVEPOINT t3_sp_w", &empty);
+        let p8403: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8403),
+            sql::SqlParam.of_text("sp2")
+        ];
+        rb_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8403);
+        rb_batch.push_exec("ROLLBACK /*c*/ TO SAVEPOINT t3_sp_w", &empty);
+        let p_dup5: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(1),
+            sql::SqlParam.of_text("dup")
+        ];
+        rb_batch.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p_dup5);
+        var rbr = try rb_batch.execute();
+        if (rbr.len() != 6) {
+            return ok(91);
+        }
+        var rbi: usize = 0;
+        while (rbi < 5) {
+            match rbr.next_exec() {
+                ok(_) => {
+                    return ok(92);
+                },
+                err(e) => {
+                    if (e.kind != SqlErrorKind.batch_aborted || e.detail.view() != "rolled back with batch") {
+                        return ok(93);
+                    }
+                },
+            }
+            rbi += 1;
+        }
+        if ((try tx.scalar<i64>(
+            "SELECT COUNT(*) FROM t3_mysql_batch_big WHERE id = 8401",
+            &empty
+        )) != 1) {
+            return ok(94);
+        }
+        try tx.rollback();
+    }
+    if ((try conn.scalar<i64>("SELECT COUNT(*) FROM t3_mysql_batch_big WHERE id = 8401", &empty)) != 0) {
+        return ok(95);
+    }
+    {
+        var full_rb = conn.batch();
+        let p8501: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8501),
+            sql::SqlParam.of_text("rolled")
+        ];
+        full_rb.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8501);
+        full_rb.push_exec("ROLLBACK", &empty);
+        let p8502: sql::SqlParam[2] = [
+            sql::SqlParam.of_i64(8502),
+            sql::SqlParam.of_text("kept")
+        ];
+        full_rb.push_exec("INSERT INTO t3_mysql_batch_big (id, payload) VALUES (?, ?)", &p8502);
+        var fr = try full_rb.execute();
+        if (fr.len() != 3 || (try fr.next_exec()) != 1 || (try fr.next_exec()) != 0 || (try fr.next_exec()) != 1) {
+            return ok(96);
+        }
+        if ((try conn.scalar<i64>(
+            "SELECT COUNT(*) FROM t3_mysql_batch_big WHERE id = 8501",
+            &empty
+        )) != 0) {
+            return ok(97);
+        }
+        if ((try conn.scalar<i64>(
+            "SELECT COUNT(*) FROM t3_mysql_batch_big WHERE id = 8502",
+            &empty
+        )) != 1) {
+            return ok(98);
+        }
+    }
+
     discard conn.exec("DROP TABLE IF EXISTS t3_mysql_batch_big", &empty);
     discard conn.exec("DROP TABLE IF EXISTS t3_mysql_many", &empty);
     return ok(0);
