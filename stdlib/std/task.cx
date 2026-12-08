@@ -131,6 +131,11 @@ pub fn Context.waker(self: &Context): &Waker from self {
     return self.current;
 }
 
+/// Socket readiness interest bit: readable (incoming data, connection, or peer close).
+pub const SOCKET_READABLE: u32 = 1;
+/// Socket readiness interest bit: writable (send buffer space or finished non-blocking connect).
+pub const SOCKET_WRITABLE: u32 = 2;
+
 /// Registers `source` with the polling executor's reactor, to wake `cx.waker()` once it is
 /// signalled: the registration (dropping it deregisters), or null when the executor has no
 /// reactor (the leaf then waits in place or reports that it cannot).
@@ -142,12 +147,30 @@ pub fn Context.register(self: &mut Context, source: &wait::WaitHandle): Registra
     return ok(null);
 }
 
+/// Registers raw OS socket `socket` (Windows `SOCKET` / POSIX fd) with the polling executor's
+/// reactor for `interest` (`SOCKET_READABLE` / `SOCKET_WRITABLE`), to wake `cx.waker()` once
+/// ready: the registration (dropping it deregisters), or null when the executor has no reactor.
+pub fn Context.register_socket(
+    self: &mut Context,
+    socket: usize,
+    interest: u32
+): Registration? fails io::Error {
+    if let reactor = &mut self.hook {
+        let registration = try reactor.register_socket(socket, interest, self.current.clone());
+        return ok(move registration);
+    }
+    return ok(null);
+}
+
 /// Native wake sources for leaves (docs/architecture/async.md 2.3): a backend watches each
 /// registered handle / descriptor and wakes its waker once when it is signalled.
 pub interface Reactor {
     /// Watches `source` until it is signalled, then wakes `waker` (once; a leaf still pending
     /// registers again). The registration deregisters when dropped.
     fn register(self: &mut Self, source: &wait::WaitHandle, waker: Waker): Registration fails io::Error;
+    /// Watches raw socket `socket` for `interest` (`SOCKET_READABLE` / `SOCKET_WRITABLE`) until
+    /// ready, then wakes `waker` (once). The registration deregisters when dropped.
+    fn register_socket(self: &mut Self, socket: usize, interest: u32, waker: Waker): Registration fails io::Error;
 }
 
 /// One reactor watch; dropping it deregisters (a no-op once it fired). Cancelling a leaf =

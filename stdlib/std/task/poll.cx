@@ -361,6 +361,16 @@ pub fn Poller.len(self: &Self): usize {
     return self.live;
 }
 
+/// The underlying OS poller handle (Windows `\Device\Afd` / Linux epoll fd).
+pub(std) fn Poller.os_handle(self: &Self): usize {
+    return self.afd;
+}
+
+/// The underlying wake handle (Windows IOCP handle / Linux eventfd).
+pub(std) fn Poller.wake_handle(self: &Self): usize {
+    return self.wake.get().handle;
+}
+
 /// Watches socket `sock` (raw SOCKET / fd, nonblocking) for `interest` (`READABLE` |
 /// `WRITABLE`); events carry `token`. Returns the registration id for `modify` / `deregister`.
 /// The socket must stay open until `deregister`.
