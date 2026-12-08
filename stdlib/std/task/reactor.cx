@@ -239,7 +239,13 @@ pub fn OsReactor.register(
 ): task::Registration fails io::Error {
     let id = self.next;
     self.next += 1;
-    try watch_handle(self, source.as_raw(), id);
+    @target::os("windows") {
+        try watch_handle(self, source.as_raw(), id);
+    }
+    @target::family("posix") {
+        // ffi: non-negative POSIX fd fits in usize
+        try watch_handle(self, source.as_raw() as usize, id);
+    }
     self.ids.push(id);
     self.wakers.push(move waker);
     // SAFETY: `release_handle` ignores ids no longer registered; the reactor outlives (and does
@@ -608,7 +614,10 @@ fn position(reactor: &OsReactor, id: u64): usize? {
 
 // Drops WaitHandle registration `at` from the watch lists, handing back its waker.
 fn unwatch(reactor: &mut OsReactor, at: usize): task::Waker {
-    let _raw = reactor.handles.remove(at + 1);
+    let raw = reactor.handles.remove(at + 1);
+    @target::os("windows") {
+        discard raw;
+    }
     @target::family("posix") {
         sys::epoll_remove(reactor.poller, raw);
     }

@@ -435,6 +435,7 @@ pub fn Poller.register(self: &mut Self, sock: usize, token: u64, interest: u32):
 pub fn Poller.modify(self: &mut Self, id: usize, interest: u32) {
     @target::os("windows") {
         var cancel = false;
+        var queue = false;
         if let reg = &mut self.regs[id] {
             if (reg.interest == interest) {
                 return;
@@ -446,11 +447,13 @@ pub fn Poller.modify(self: &mut Self, id: usize, interest: u32) {
                     reg.stale = true;
                     cancel = true;
                 }
+            } else {
+                queue = true;
             }
         }
         if (cancel) {
             self.cancel_poll(id);
-        } else {
+        } else if (queue) {
             self.queue_rearm(id);
         }
         return;

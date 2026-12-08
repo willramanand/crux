@@ -2277,3 +2277,416 @@ pub fn TcpReadable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io:
         return task::Poll<io::Error?>.pending;
     }
 }
+
+
+// ---------- Non-blocking async helpers (for std::net::async_tcp) ----------
+
+/// Blocks up to `timeout` until the stream becomes readable (data, EOF, or socket error).
+pub(std) fn TcpStream.wait_readable(self: &Self, timeout: Duration): bool fails io::Error {
+    var ms = clamp_timeout_ms(timeout);
+    @target::os("windows") {
+        var pfd = WsaPollFd { fd: self.sock, events: WIN_POLLRDNORM, revents: 0 };
+        var rc: c_int = 0;
+        var err_code: i32 = 0;
+        unsafe {
+            rc = wsa_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
+            if (rc < 0) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (rc < 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
+    }
+    @target::family("posix") {
+        match posix::fd_wait(self.fd_handle.as_raw() as usize, ms) { // ffi: range checked for C ABI / wire boundary
+            ok(ready) => {
+                return ok(ready);
+            },
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
+    }
+}
+
+/// Blocks up to `timeout` until the stream becomes writable (send buffer space or socket error).
+pub(std) fn TcpStream.wait_writable(self: &Self, timeout: Duration): bool fails io::Error {
+    var ms = clamp_timeout_ms(timeout);
+    @target::os("windows") {
+        var pfd = WsaPollFd { fd: self.sock, events: WIN_POLLWRNORM, revents: 0 };
+        var rc: c_int = 0;
+        var err_code: i32 = 0;
+        unsafe {
+            rc = wsa_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
+            if (rc < 0) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (rc < 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        return ok(rc > 0 && (pfd.revents & (WIN_POLLWRNORM | 3)) != 0);
+    }
+    @target::family("posix") {
+        var pfd = PosixPollFd { fd: self.fd_handle.as_raw(), events: POSIX_POLLOUT, revents: 0 };
+        var rc: c_int = 0;
+        unsafe {
+            rc = sys_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
+        }
+        if (rc < 0) {
+            let code = posix_errno();
+            if (code == POSIX_EINTR) {
+                return ok(false);
+            }
+            return err(io::Error.from_os(code));
+        }
+        return ok(rc > 0 && pfd.revents != 0);
+    }
+}
+
+/// Accepts an incoming TCP connection in non-blocking mode (`FIONBIO` / `O_NONBLOCK`),
+/// without arming `WSAEventSelect` on the accepted socket.
+pub(std) fn TcpListener.accept_nonblocking(self: &Self): (TcpStream, SocketAddr) fails io::Error {
+    var sa = memory::c_zeroed<SockAddrRaw>();
+    @target::os("windows") {
+        var addr_len: c_int = 28;
+        var client: usize = WIN_INVALID_SOCKET;
+        var err_code: i32 = 0;
+        unsafe {
+            client = wsa_accept(self.sock, &raw mut sa.data[0], &raw mut addr_len);
+            if (client == WIN_INVALID_SOCKET) {
+                err_code = wsa_get_last_error();
+            }
+        }
+        if (err_code != 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        var event: usize = 0;
+        unsafe {
+            event = wsa_create_event();
+            if (event == 0) {
+                let code = wsa_get_last_error();
+                discard wsa_closesocket(client);
+                return err(io::Error.from_os(code));
+            }
+        }
+        var wh = win_adopt(event);
+        if (self.nodelay) {
+            discard win_set_sockopt_i32(client, WIN_IPPROTO_TCP, WIN_TCP_NODELAY, 1);
+        }
+        let peer = read_sockaddr(&sa, addr_len, self.dual_stack);
+        let client_v6 = peer.ip.is_v6();
+        var nb: u32 = 1;
+        unsafe {
+            discard wsa_event_select(client, 0, 0);
+            if (wsa_ioctlsocket(client, WIN_FIONBIO, &raw mut nb) != 0) {
+                let code = wsa_get_last_error();
+                discard wsa_closesocket(client);
+                return err(io::Error.from_os(code));
+            }
+        }
+        let stream = TcpStream {
+            sock: client,
+            wait_event: move wh,
+            event_armed: Atomic.new(0 as u32),
+            is_v6: client_v6,
+            dual_stack: false,
+        };
+        return ok((move stream, peer));
+    }
+    @target::family("posix") {
+        var addr_len: u32 = 28;
+        var client: c_int = -1;
+        while (true) {
+            unsafe {
+                client = sys_accept(
+                    self.fd_handle.as_raw(),
+                    &raw mut sa.data[0],
+                    &raw mut addr_len
+                );
+            }
+            if (client >= 0) {
+                break;
+            }
+            let code = posix_errno();
+            if (code != POSIX_EINTR) {
+                return err(io::Error.from_os(code));
+            }
+        }
+        var handle = posix_adopt(client);
+        posix_configure_fd_flags(client, self.nodelay);
+        try posix_set_nonblocking_fd(client, true);
+        let peer = read_sockaddr(&sa, addr_len as c_int, self.dual_stack); // ffi: range checked for C ABI / wire boundary
+        let stream = TcpStream {
+            fd_handle: move handle,
+            is_v6: peer.ip.is_v6(),
+            dual_stack: false,
+        };
+        return ok((move stream, peer));
+    }
+}
+
+/// In-progress non-blocking TCP connection, owned until converted to `TcpStream` or dropped.
+@target::os("windows")
+pub(std) struct PendingConnect impl unsafe Transfer {
+    sock: usize;
+    wait_event: wait::WaitHandle?;
+    is_v6: bool;
+    connected: bool;
+}
+
+/// In-progress non-blocking TCP connection, owned until converted to `TcpStream` or dropped.
+@target::family("posix")
+pub(std) struct PendingConnect impl unsafe Transfer {
+    fd_handle: wait::WaitHandle?;
+    is_v6: bool;
+    connected: bool;
+}
+
+@target::os("windows")
+drop fn PendingConnect(self: &mut PendingConnect) {
+    if (self.sock != WIN_INVALID_SOCKET) {
+        unsafe {
+            discard wsa_closesocket(self.sock);
+        }
+        self.sock = WIN_INVALID_SOCKET;
+    }
+}
+
+/// Starts a non-blocking TCP connection attempt to `addr`.
+pub(std) fn PendingConnect.start(addr: SocketAddr): PendingConnect fails io::Error {
+    let is_v6 = addr.ip.is_v6();
+    var sa = memory::c_zeroed<SockAddrRaw>();
+    let salen = fill_sockaddr(addr, is_v6, &mut sa);
+    @target::os("windows") {
+        try ensure_wsa();
+        var af = WIN_AF_INET;
+        if (is_v6) {
+            af = WIN_AF_INET6;
+        }
+        var sock: usize = WIN_INVALID_SOCKET;
+        var event: usize = 0;
+        var err_code: i32 = 0;
+        unsafe {
+            sock = wsa_socket_w(af, WIN_SOCK_STREAM, WIN_IPPROTO_TCP, null, 0, 1);
+            if (sock == WIN_INVALID_SOCKET) {
+                err_code = wsa_get_last_error();
+            } else {
+                event = wsa_create_event();
+                if (event == 0) {
+                    err_code = wsa_get_last_error();
+                    discard wsa_closesocket(sock);
+                }
+            }
+        }
+        if (err_code != 0) {
+            return err(io::Error.from_os(err_code));
+        }
+        var wh = win_adopt(event);
+        if (is_v6) {
+            discard win_set_sockopt_i32(sock, WIN_IPPROTO_IPV6, WIN_IPV6_V6ONLY, 0);
+        }
+        var nb: u32 = 1;
+        var imm = false;
+        unsafe {
+            if (wsa_ioctlsocket(sock, WIN_FIONBIO, &raw mut nb) != 0) {
+                let code = wsa_get_last_error();
+                discard wsa_closesocket(sock);
+                return err(io::Error.from_os(code));
+            }
+            if (wsa_connect(sock, &raw sa.data[0], salen) == 0) {
+                imm = true;
+            } else {
+                let code = wsa_get_last_error();
+                if (code != WIN_WSAEWOULDBLOCK) {
+                    discard wsa_closesocket(sock);
+                    return err(io::Error.from_os(code));
+                }
+            }
+        }
+        return ok(
+            PendingConnect {
+                sock: sock,
+                wait_event: move wh,
+                is_v6: is_v6,
+                connected: imm,
+            }
+        );
+    }
+    @target::family("posix") {
+        var af = POSIX_AF_INET;
+        if (is_v6) {
+            af = POSIX_AF_INET6;
+        }
+        var fd: c_int = -1;
+        unsafe {
+            fd = sys_socket(af, POSIX_SOCK_STREAM, POSIX_IPPROTO_TCP);
+        }
+        if (fd < 0) {
+            return err(io::Error.from_os(posix_errno()));
+        }
+        var handle = posix_adopt(fd);
+        posix_configure_fd_flags(fd, false);
+        if (is_v6) {
+            discard posix_set_sockopt_i32(fd, POSIX_IPPROTO_IPV6, POSIX_IPV6_V6ONLY, 0);
+        }
+        try posix_set_nonblocking_fd(fd, true);
+        var imm = false;
+        unsafe {
+            if (sys_connect(fd, &raw sa.data[0], salen as u32) == 0) { // ffi: range checked for C ABI / wire boundary
+                imm = true;
+            } else {
+                let code = posix_errno();
+                if (code != POSIX_EINPROGRESS && code != POSIX_EINTR) {
+                    return err(io::Error.from_os(code));
+                }
+            }
+        }
+        return ok(
+            PendingConnect {
+                fd_handle: move handle,
+                is_v6: is_v6,
+                connected: imm,
+            }
+        );
+    }
+}
+
+/// Raw socket handle of an in-progress `PendingConnect`.
+pub(std) fn PendingConnect.raw_socket(self: &Self): usize {
+    @target::os("windows") {
+        return self.sock;
+    }
+    @target::family("posix") {
+        if let h = &self.fd_handle {
+            return h.as_raw() as usize; // ffi: range checked for C ABI / wire boundary
+        }
+        return 0;
+    }
+}
+
+/// True when the connect completed synchronously on `start`.
+pub(std) fn PendingConnect.is_connected(self: &Self): bool {
+    return self.connected;
+}
+
+/// Non-blockingly checks whether the in-progress connect has finished (either succeeded or failed).
+pub(std) fn PendingConnect.poll_ready(self: &mut Self): bool fails io::Error {
+    if (self.connected) {
+        return ok(true);
+    }
+    return self.poll_connect_ms(0);
+}
+
+/// Blocks up to `timeout_ms` (`-1` = infinite) until the connect finishes.
+pub(std) fn PendingConnect.wait_blocking(self: &mut Self, timeout_ms: i32): bool fails io::Error {
+    if (self.connected) {
+        return ok(true);
+    }
+    return self.poll_connect_ms(timeout_ms);
+}
+
+fn PendingConnect.poll_connect_ms(self: &mut Self, timeout_ms: i32): bool fails io::Error {
+    @target::os("windows") {
+        var pfd = WsaPollFd { fd: self.sock, events: WIN_POLLWRNORM, revents: 0 };
+        var rc: c_int = 0;
+        var poll_err: i32 = 0;
+        unsafe {
+            rc = wsa_poll(&raw mut pfd, 1, timeout_ms as c_int);
+            if (rc < 0) {
+                poll_err = wsa_get_last_error();
+            }
+        }
+        if (rc < 0) {
+            return err(io::Error.from_os(poll_err));
+        }
+        if (rc == 0) {
+            return ok(false);
+        }
+        let so_err = win_get_so_error(self.sock);
+        if (so_err != 0) {
+            return err(io::Error.from_os(so_err));
+        }
+        self.connected = true;
+        return ok(true);
+    }
+    @target::family("posix") {
+        var fd: c_int = -1;
+        if let h = &self.fd_handle {
+            fd = h.as_raw();
+        } else {
+            return err(io::Error { kind: .invalid_input, code: 0 });
+        }
+        var pfd = PosixPollFd { fd: fd, events: POSIX_POLLOUT, revents: 0 };
+        var rc: c_int = 0;
+        unsafe {
+            rc = sys_poll(&raw mut pfd, 1, timeout_ms as c_int);
+        }
+        if (rc < 0) {
+            let code = posix_errno();
+            if (code == POSIX_EINTR) {
+                return ok(false);
+            }
+            return err(io::Error.from_os(code));
+        }
+        if (rc == 0) {
+            return ok(false);
+        }
+        let so_err = posix_get_so_error(fd);
+        if (so_err != 0) {
+            return err(io::Error.from_os(so_err));
+        }
+        self.connected = true;
+        return ok(true);
+    }
+}
+
+/// Converts a completed `PendingConnect` into a non-blocking `TcpStream`.
+pub(std) fn PendingConnect.into_stream(self: &mut Self): TcpStream fails io::Error {
+    @target::os("windows") {
+        if (self.sock == WIN_INVALID_SOCKET) {
+            return err(io::Error { kind: .invalid_input, code: 0 });
+        }
+        if (!self.connected) {
+            let so_err = win_get_so_error(self.sock);
+            if (so_err != 0) {
+                return err(io::Error.from_os(so_err));
+            }
+        }
+        let sock = memory::replace(&mut self.sock, WIN_INVALID_SOCKET);
+        let wh_opt = memory::replace(&mut self.wait_event, null);
+        discard win_set_sockopt_i32(sock, WIN_IPPROTO_TCP, WIN_TCP_NODELAY, 1);
+        if let wh = move wh_opt {
+            return ok(
+                TcpStream {
+                    sock: sock,
+                    wait_event: move wh,
+                    event_armed: Atomic.new(0 as u32),
+                    is_v6: self.is_v6,
+                    dual_stack: false,
+                }
+            );
+        }
+        unsafe {
+            discard wsa_closesocket(sock);
+        }
+        return err(io::Error { kind: .other, code: 0 });
+    }
+    @target::family("posix") {
+        let h_opt = memory::replace(&mut self.fd_handle, null);
+        if let handle = move h_opt {
+            let fd = handle.as_raw();
+            if (!self.connected) {
+                let so_err = posix_get_so_error(fd);
+                if (so_err != 0) {
+                    return err(io::Error.from_os(so_err));
+                }
+            }
+            discard posix_set_sockopt_i32(fd, POSIX_IPPROTO_TCP, POSIX_TCP_NODELAY, 1);
+            return ok(TcpStream { fd_handle: move handle, is_v6: self.is_v6, dual_stack: false });
+        }
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+}
