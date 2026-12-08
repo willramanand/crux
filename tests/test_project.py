@@ -4271,6 +4271,80 @@ fn main(): i32 {
             subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
                            capture_output=True, text=True, timeout=15, env=env)
 
+    def test_daemon_check_then_test_user_annotations_and_default_interface(self):
+        # V-019: `crux check --offline --daemon` followed by `crux test --offline --daemon`
+        # must preserve `@meta::annotation("field")` + default interface `const for` validation
+        # and match `CLYNX_DAEMON=0`.
+        app = self.new('daemon-ua-default')
+        manifest = app / 'crux.toml'
+        (app / 'src/ann.cx').write_text(
+            'module ann;\n'
+            '@meta::annotation("field")\n'
+            'pub struct Range { pub min: i32; pub max: i32; }\n',
+            encoding='utf-8',
+        )
+        (app / 'src/iface.cx').write_text(
+            'module iface;\n'
+            'import std::meta;\n'
+            'import ann;\n'
+            'pub interface Validate {\n'
+            '    fn is_valid(self: &Self): bool {\n'
+            '        const for (f in meta::fields<Self>()) {\n'
+            '            if let r = f.annotation<ann::Range>() {\n'
+            '                if let val = f.get_if<i32>(self) {\n'
+            '                    if (*val < r.min || *val > r.max) { return false; }\n'
+            '                }\n'
+            '            }\n'
+            '        }\n'
+            '        return true;\n'
+            '    }\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        (app / 'src/main.cx').write_text(
+            'module main;\n'
+            'import ann;\n'
+            'import iface;\n'
+            'struct Config impl iface::Validate {\n'
+            '    @ann::Range { min: 1, max: 10 }\n'
+            '    pub port: i32;\n'
+            '}\n'
+            'fn main(): i32 { return 0; }\n'
+            'test "daemon_default_validate" {\n'
+            '    let ok_cfg = Config { port: 5 };\n'
+            '    let bad_cfg = Config { port: 99 };\n'
+            '    assert(ok_cfg.is_valid());\n'
+            '    assert(!bad_cfg.is_valid());\n'
+            '}\n',
+            encoding='utf-8',
+        )
+
+        env_nodaemon = {**os.environ, 'CLYNX_DAEMON': '0'}
+        env_nodaemon.pop('CRUX_DAEMON', None)
+        nd_check = self.invoke('check', '--manifest-path', manifest, '--offline', env=env_nodaemon)
+        self.assertEqual(nd_check['status'], 'success', nd_check)
+        nd_test = self.invoke('test', '--manifest-path', manifest, '--offline', env=env_nodaemon)
+        self.assertEqual(nd_test['status'], 'success', nd_test)
+        self.assertEqual(nd_test['test_summary'], {'passed': 1, 'failed': 0, 'skipped': 0, 'filtered': 0})
+
+        daemon_id = f'proj-v019-{os.getpid()}-{time.monotonic_ns()}'
+        env_dm = {**os.environ, 'CLYNX_DAEMON_ID': daemon_id, 'CLYNX_DAEMON': '1',
+                  'CLYNX_DAEMON_IDLE_SECS': '60'}
+        env_dm.pop('CRUX_DAEMON', None)
+        try:
+            dm_check = self.invoke('check', '--manifest-path', manifest, '--offline', '--daemon', env=env_dm)
+            self.assertEqual(dm_check['status'], 'success', dm_check)
+            dm_test = self.invoke('test', '--manifest-path', manifest, '--offline', '--daemon', env=env_dm)
+            self.assertEqual(dm_test['status'], 'success', dm_test)
+            self.assertEqual(dm_test['test_summary'], nd_test['test_summary'], dm_test)
+            self.assertEqual(
+                [(c['module'], c['name'], c['status']) for c in dm_test['test_cases']],
+                [(c['module'], c['name'], c['status']) for c in nd_test['test_cases']],
+            )
+        finally:
+            subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
+                           capture_output=True, text=True, timeout=15, env=env_dm)
+
     def test_dev_shared_deps_copy_to_integrity(self):
         # Phase 8B Minor #5: `crux build --dev-shared-deps --copy-to <dir>` verifies MAC-authenticated
         # `dev-deps-sidecar` AND adjacent DLL `(size, product_digest)` before copying; fails closed

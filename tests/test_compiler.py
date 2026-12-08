@@ -72234,6 +72234,154 @@ fn main(): i32 {
                 capture_output=True, text=True, timeout=15, env=env_dm,
             )
 
+    def test_daemon_parsed_ast_cache_preserves_unencoded_fields(self):
+        """V-019: CLYNX_DAEMON=1 `cruxc check` -> `cruxc build --test/--bench` must not silently
+        drop unencoded AST fields (`user_annotations`, `Function::has_default_body`, `Function::bench`)."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="v019_ast_cache_"))
+        exe_ext = ".exe" if os.name == "nt" else ""
+        daemon_id = f"v019-ast-cache-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+
+        def run_cruxc(*args):
+            return subprocess.run(
+                [str(COMPILER), *map(str, args)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+
+        try:
+            # (a1) Single-module: @meta::annotation("field") + interface default method using const for + f.annotation<T>().
+            single_dir = root / "single"
+            single_dir.mkdir()
+            single_cx = single_dir / "main.cx"
+            single_cx.write_text(
+                "module ua_single;\n"
+                "import std::meta;\n"
+                "@meta::annotation(\"field\")\n"
+                "pub struct Range { pub min: i32; pub max: i32; }\n"
+                "pub interface Validate {\n"
+                "    fn is_valid(self: &Self): bool {\n"
+                "        const for (f in meta::fields<Self>()) {\n"
+                "            if let r = f.annotation<Range>() {\n"
+                "                if let val = f.get_if<i32>(self) {\n"
+                "                    if (*val < r.min || *val > r.max) { return false; }\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "        return true;\n"
+                "    }\n"
+                "}\n"
+                "struct Config impl Validate {\n"
+                "    @ua_single::Range { min: 1, max: 10 }\n"
+                "    pub port: i32;\n"
+                "}\n"
+                "fn main(): i32 { return 0; }\n"
+                "test \"single_default_validate\" {\n"
+                "    let ok_cfg = Config { port: 5 };\n"
+                "    let bad_cfg = Config { port: 99 };\n"
+                "    assert(ok_cfg.is_valid());\n"
+                "    assert(!bad_cfg.is_valid());\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_chk = run_cruxc("check", str(single_cx), "--format", "json")
+            self.assertEqual(r_chk.returncode, 0, r_chk.stdout + r_chk.stderr)
+            single_exe = single_dir / f"single_test{exe_ext}"
+            r_bld = run_cruxc("build", str(single_cx), "--test", "-o", str(single_exe),
+                              "--cache-root", str(single_dir / "cache"), "--format", "json")
+            self.assertEqual(r_bld.returncode, 0, r_bld.stdout + r_bld.stderr)
+            r_run = subprocess.run([str(single_exe), "--crux-test-run", "0"],
+                                   capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual(r_run.returncode, 0, r_run.stdout + r_run.stderr)
+
+            # (a2) Two-module split: `iface` module has NO applied user annotations and NO @meta::annotation,
+            # exercising `Function::has_default_body` across ParsedModuleCache.
+            split_dir = root / "split"
+            split_dir.mkdir()
+            (split_dir / "ann.cx").write_text(
+                "module ann;\n"
+                "@meta::annotation(\"field\")\n"
+                "pub struct Range { pub min: i32; pub max: i32; }\n",
+                encoding="utf-8",
+            )
+            (split_dir / "iface.cx").write_text(
+                "module iface;\n"
+                "import std::meta;\n"
+                "import ann;\n"
+                "pub interface Validate {\n"
+                "    fn is_valid(self: &Self): bool {\n"
+                "        const for (f in meta::fields<Self>()) {\n"
+                "            if let r = f.annotation<ann::Range>() {\n"
+                "                if let val = f.get_if<i32>(self) {\n"
+                "                    if (*val < r.min || *val > r.max) { return false; }\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "        return true;\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            split_main = split_dir / "main.cx"
+            split_main.write_text(
+                "module split_main;\n"
+                "import ann;\n"
+                "import iface;\n"
+                "struct Config impl iface::Validate {\n"
+                "    @ann::Range { min: 10, max: 20 }\n"
+                "    pub port: i32;\n"
+                "}\n"
+                "fn main(): i32 { return 0; }\n"
+                "test \"split_default_validate\" {\n"
+                "    let ok_cfg = Config { port: 15 };\n"
+                "    let bad_cfg = Config { port: 3 };\n"
+                "    assert(ok_cfg.is_valid());\n"
+                "    assert(!bad_cfg.is_valid());\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_schk = run_cruxc("check", str(split_main), "--format", "json")
+            self.assertEqual(r_schk.returncode, 0, r_schk.stdout + r_schk.stderr)
+            split_exe = split_dir / f"split_test{exe_ext}"
+            r_sbld = run_cruxc("build", str(split_main), "--test", "-o", str(split_exe),
+                               "--cache-root", str(split_dir / "cache"), "--format", "json")
+            self.assertEqual(r_sbld.returncode, 0, r_sbld.stdout + r_sbld.stderr)
+            r_srun = subprocess.run([str(split_exe), "--crux-test-run", "0"],
+                                    capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual(r_srun.returncode, 0, r_srun.stdout + r_srun.stderr)
+
+            # (b) `bench "..."` in a module without user annotations across `cruxc check` -> `cruxc build --bench`.
+            bench_dir = root / "bench"
+            bench_dir.mkdir()
+            bench_cx = bench_dir / "main.cx"
+            bench_cx.write_text(
+                "module bench_mod;\n"
+                "import std::test;\n"
+                "bench \"v019_cached_bench\" (b: &mut test::Bencher) { while (b.next()) {} }\n"
+                "fn main(): i32 { return 0; }\n",
+                encoding="utf-8",
+            )
+            r_bchk = run_cruxc("check", str(bench_cx), "--format", "json")
+            self.assertEqual(r_bchk.returncode, 0, r_bchk.stdout + r_bchk.stderr)
+            bench_exe = bench_dir / f"bench_run{exe_ext}"
+            r_bbld = run_cruxc("build", str(bench_cx), "--bench", "-o", str(bench_exe),
+                               "--cache-root", str(bench_dir / "cache"), "--format", "json")
+            self.assertEqual(r_bbld.returncode, 0, r_bbld.stdout + r_bbld.stderr)
+            r_blist = subprocess.run([str(bench_exe), "--crux-bench-list"],
+                                     capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual(r_blist.returncode, 0, r_blist.stdout + r_blist.stderr)
+            self.assertIn("v019_cached_bench", r_blist.stdout)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

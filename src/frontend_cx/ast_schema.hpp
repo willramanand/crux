@@ -167,7 +167,8 @@ template <class V> void schema(V& v, GenericParam& g) {
     v.flag(CxfTag_ref, g.ref);
     v.opt_type(CxfTag_default_type, g.default_type);
     v.type(CxfTag_type_, g.type);
-    v.unencoded(g.interfaces.empty(), "GenericParam.interfaces");
+    v.unencoded(g.interfaces.empty() && !g.reload_safe_bound && !g.record_bound && !g.enum_bound,
+                "GenericParam unencoded state");
     v.flag(CxfTag_copy_bound, g.copy_bound);
     v.flag(CxfTag_linear_bound, g.linear_bound);
     v.flag(CxfTag_plain_bound, g.plain_bound);
@@ -206,7 +207,7 @@ template <class V> void schema(V& v, Expr& e) {
     v.wide(CxfTag_module_segments, CxfTag_module_segments_hi, e.module_segments, size_t{0});
     v.type_args(CxfTag_type_args, e.type_args);
     v.unencoded(!e.instance_call && !e.bound_interface && !e.dyn_interface && !e.dyn_slot_calls &&
-                    !e.bound_arguments && !e.borrow_sources_more,
+                    !e.bound_arguments && !e.borrow_sources_more && !e.store_into,
                 "Expr checker pointers");
     v.str(CxfTag_link_name, e.link_name);
     v.opt_wide(CxfTag_borrow_source, CxfTag_borrow_source_hi, e.borrow_source);
@@ -361,10 +362,14 @@ template <class V> void schema(V& v, Function& f) {
     v.span_field(CxfTag_receiver_view_span, CxfTag_receiver_view_span_end, f.receiver_view_span);
     v.strs(CxfTag_receiver_view_entries, f.receiver_view_entries);
     v.unencoded(!f.borrow_sources_more && !f.bound_interface && !f.dyn_interface && !f.async_op &&
-                    !f.async_poll && !f.async_body && !f.bound_arguments &&
+                    !f.async_poll && !f.async_body && !f.bound_arguments && !f.store_into &&
+                    !f.exported_receiver_view.active && f.exported_receiver_view.entries.empty() &&
+                    !f.inferred_receiver_view.active && f.inferred_receiver_view.entries.empty() &&
                     f.replacement_calls.empty() && f.closure_captures.empty() &&
-                    f.partial_moves.empty(),
-                "Function checker state");
+                    f.partial_moves.empty() && f.user_annotations.empty() && !f.has_default_body &&
+                    !f.default_body_template && !f.default_needs_record && !f.default_needs_enum &&
+                    !f.default_template && !f.bench && !f.panic_hook,
+                "Function unencoded state");
     v.flag(CxfTag_public_symbol, f.public_symbol);
     v.flag(CxfTag_package_only, f.package_only);
     v.flag(CxfTag_receiver, f.receiver);
@@ -454,6 +459,7 @@ template <class V> void schema(V& v, Field& f) {
     v.flag(CxfTag_package_only, f.package_only);
     v.span_field(CxfTag_doc, CxfTag_doc_end, f.doc);
     v.nodes(CxfTag_annotations, f.annotations);
+    v.unencoded(f.user_annotations.empty(), "Field.user_annotations");
     v.flag(CxfTag_has_default, f.has_default);
 }
 template <class V> void schema(V& v, Structure::CEnumMember& m) {
@@ -465,8 +471,10 @@ template <class V> void schema(V& v, Structure& s) {
     v.span(s.span);
     v.text(s.name);
     v.unencoded(!s.destructor && !s.interface_methods && !s.generic_unit && !s.instance_of &&
-                    !s.closure && !s.async_fn && s.async_slots.empty(),
-                "Structure checker state");
+                    !s.closure && !s.async_fn && s.async_slots.empty() && !s.non_root_used &&
+                    s.user_annotations.empty() && s.meta_annotation_targets == 0 &&
+                    !s.unsafe_reload_safe && s.reload_safe_needs.empty() && !s.tuple,
+                "Structure unencoded state");
     v.str(CxfTag_module_name, s.module_name);
     v.wide(CxfTag_instance_depth, CxfTag_instance_depth_hi, s.instance_depth, size_t{0});
     v.wide(CxfTag_async_states, CxfTag_async_states_hi, s.async_states, size_t{0});
@@ -508,11 +516,16 @@ template <class V> void schema(V& v, Variant& x) {
     v.shared_expr(CxfTag_discriminant, x.discriminant);
     v.nodes(CxfTag_target_conditions, x.target_conditions);
     v.flag(CxfTag_inactive, x.inactive);
+    v.unencoded(x.user_annotations.empty() && !x.has_discriminant && x.discriminant_value == 0,
+                "Variant unencoded state");
 }
 template <class V> void schema(V& v, Enumeration& e) {
     v.span(e.span);
     v.text(e.name);
-    v.unencoded(!e.generic_unit && !e.instance_of && !e.destructor, "Enumeration checker state");
+    v.unencoded(!e.generic_unit && !e.instance_of && !e.destructor && !e.non_root_used &&
+                    !e.post_check_only && e.user_annotations.empty() && !e.unsafe_reload_safe &&
+                    e.reload_safe_needs.empty(),
+                "Enumeration unencoded state");
     v.str(CxfTag_module_name, e.module_name);
     v.type(CxfTag_type_, e.type);
     v.flag(CxfTag_public_symbol, e.public_symbol);
@@ -560,6 +573,8 @@ template <class V> void schema(V& v, GlobalDeclaration& g) {
     v.wide(CxfTag_align, CxfTag_align_hi, g.align, std::uint64_t{1});
     v.str(CxfTag_image, g.image);
     v.wide(CxfTag_unit, CxfTag_unit_hi, g.unit, size_t{0});
+    v.unencoded(g.user_annotations.empty() && g.meta_annotation_targets == 0,
+                "GlobalDeclaration unencoded state");
 }
 template <class V> void schema(V& v, AssociatedType& a) {
     v.span(a.span);
@@ -619,6 +634,7 @@ template <class V> void schema(V& v, StatementRecord& r) {
     v.span_field(CxfTag_target_span, CxfTag_target_span_end, r.target_span);
     v.nodes(CxfTag_types, r.types);
     v.nodes(CxfTag_target_conditions, r.target_conditions);
+    v.unencoded(r.statement_generics.empty(), "StatementRecord.statement_generics");
     v.opt_type(CxfTag_resolved_target, r.resolved_target);
     v.flag(CxfTag_poisoned, r.poisoned);
     v.flag(CxfTag_unsafe_marker, r.unsafe_marker);
@@ -701,7 +717,8 @@ template <class V> void schema(V& v, Module& m) {
     v.nodes(CxfTag_explicit_owner_args, m.explicit_owner_args);
     v.nodes(CxfTag_static_asserts, m.static_asserts);
     v.strs(CxfTag_condition_inputs, m.condition_inputs);
-    v.unencoded(!m.constant_index && !m.alias_index, "Module indexes");
+    v.unencoded(!m.constant_index && !m.alias_index && m.synthesized_methods.empty(),
+                "Module checker state");
     v.nodes(CxfTag_embeds, m.embeds);
     v.nodes(CxfTag_condition_blocks, m.condition_blocks);
 }
