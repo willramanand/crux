@@ -467,9 +467,16 @@ std::map<std::string, CImport> c_imports(const toml::node& node, const fs::path&
                     fail("PKG0001", where + " module must not start with the reserved root " +
                                         segments.front());
                 }
+            } else if (field.str() == "dylib_table") {
+                // CI.3 (D-CI3-1): bind-c `--dylib-table` (it rejects Crux reserved names).
+                import.dylib_table = text_of(entry, where + " dylib_table");
+                if (import.dylib_table.size() > 255 || !c_import_identifier(import.dylib_table)) {
+                    fail("PKG0001", where + " dylib_table must be an ASCII identifier of at "
+                                            "most 255 bytes");
+                }
             } else {
                 fail("PKG0001", where + " supports only the header, include, system_include, "
-                                        "clang_builtins, define and module keys");
+                                        "clang_builtins, define, module and dylib_table keys");
             }
         }
         if (!has_header) {

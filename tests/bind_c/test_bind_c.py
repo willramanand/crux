@@ -2,7 +2,8 @@
 fixture header -> golden module (both x86_64 triples), the golden compiles and runs against a
 clang-compiled C TU (host, O0), and the refusals: a file outside the include roots, a Crux
 name collision (E0611), libclang absent (named error, other subcommands unaffected, crux
-does not import libclang), bad usage.
+does not import libclang), bad usage. CI.3: `--dylib-table` emits a std::dylib table that loads
+from a clang-built library (a missing symbol is named) and refuses bad / colliding names.
 
 Usage: python -I tests/bind_c/test_bind_c.py <crux> <cruxc> <work_dir>
 """
@@ -487,6 +488,141 @@ def refusal_cases(crux, work):
            and "usage: crux bind-c" in result.stderr, result.stderr)
 
 
+DT_HEADER = """int dt_add(int a, int b);
+double dt_scale(double x, int n);
+int type(int match);
+void dt_absent(void);
+"""
+
+DT_LIBRARY = r"""
+#ifdef _WIN32
+#define EXPORT __declspec(dllexport)
+int _fltused = 0; /* no CRT: the marker MSVC float code references */
+#else
+#define EXPORT __attribute__((visibility("default")))
+#endif
+EXPORT int dt_add(int a, int b) { return a + b; }
+EXPORT double dt_scale(double x, int n) { return x * n; }
+EXPORT int type(int match) { return match + 100; }
+#ifndef PARTIAL
+EXPORT void dt_absent(void) {}
+#endif
+"""
+
+DT_MAIN = """module app;
+import dt;
+import std::dylib::Library;
+import std::env;
+import std::io;
+import std::path::PathView;
+
+fn main() {
+    let argv = env::args();
+    // SAFETY: the test libraries export the header's functions with its C types and have no
+    // initializers.
+    unsafe {
+        match Library.open(PathView.from_bytes(argv[1].as_bytes())) {
+            ok(lib) => {
+                match (move lib).load_table<dt::DtApi>() {
+                    ok(loaded) => {
+                        let t = loaded.fns();
+                        t.dt_absent();
+                        let v = t.dt_add(40, 2) + t.type_(1) + t.dt_scale(1.5, 2) as i32;
+                        discard io::println($"table {v}");
+                    },
+                    err(e) => {
+                        discard io::println($"missing {e.name}");
+                    },
+                }
+            },
+            err(_e) => {
+                discard io::println("open failed");
+            },
+        }
+    }
+}
+"""
+
+
+def dylib_table_cases(crux, cruxc, work):
+    # CI.3 (D-CI3-1): --dylib-table adds a std::dylib table of the bound functions.
+    root = work / "dylib-table"
+    root.mkdir()
+    header = root / "dt.h"
+    header.write_text(DT_HEADER, encoding="utf-8")
+    app = root / "app"
+    app.mkdir()
+    out = app / "dt.cx"
+    result = subprocess.run([str(crux), "bind-c", "--header", str(header), "--module", "dt",
+                             "--target", HOST, "--out", str(out), "--dylib-table", "DtApi"],
+                            capture_output=True, text=True, timeout=120)
+    text = out.read_text(encoding="utf-8") if out.exists() else ""
+    table = text[text.find("pub reflect c struct DtApi {"):]
+    want = ("pub reflect c struct DtApi {\n"
+            "    pub dt_add: extern C fn(c_int, c_int): c_int;\n"
+            "    pub dt_scale: extern C fn(f64, c_int): f64;\n"
+            "    @link::name(\"type\")\n"
+            "    pub type_: extern C fn(c_int): c_int;\n"
+            "    pub dt_absent: extern C fn();\n"
+            "}\n")
+    expect("--dylib-table emits one extern fn-pointer field per function, @link::name kept",
+           result.returncode == 0 and table.startswith(want)
+           and "pub extern C fn dt_add(a: c_int, b: c_int): c_int;" in text,
+           result.stderr + text)
+    plain = root / "plain.cx"
+    result = bind(crux, header, plain)
+    expect("no --dylib-table -> no table (output as before)",
+           result.returncode == 0 and "reflect" not in plain.read_text(encoding="utf-8"),
+           result.stderr)
+
+    # The table loads from a clang-built library; a symbol it lacks is named.
+    clang = vendor_c.find_tool(None, ["clang"])
+    (root / "dt.c").write_text(DT_LIBRARY, encoding="utf-8")
+    libs = {}
+    for variant, extra in (("full", []), ("partial", ["-DPARTIAL"])):
+        name = f"dt_{variant}" + (".dll" if os.name == "nt" else ".so")
+        lib = root / name
+        if os.name == "nt":
+            command = [clang, "--target=x86_64-pc-windows-msvc", "-shared", "-nostdlib",
+                       "-fuse-ld=lld", "-Wl,-noentry", "-O1", *extra, "-o", str(lib),
+                       str(root / "dt.c")]
+        else:
+            command = [clang, "-shared", "-fPIC", "-nostdlib", "-O1", *extra, "-o", str(lib),
+                       str(root / "dt.c")]
+        built = subprocess.run(command, capture_output=True, text=True, timeout=120)
+        expect(f"dylib table: {variant} library builds", built.returncode == 0,
+               built.stdout + built.stderr)
+        libs[variant] = lib
+    (app / "main.cx").write_text(DT_MAIN, encoding="utf-8")
+    exe = root / f"dt-app{EXE}"
+    built = subprocess.run([str(cruxc), "build", str(app / "main.cx"), "-o", str(exe),
+                            "--cache-root", str(root / "cache")],
+                           capture_output=True, text=True, timeout=300, cwd=app)
+    if expect("dylib table: app using the generated table builds", built.returncode == 0,
+              built.stdout + built.stderr):
+        for variant, want_line in (("full", "table 146"), ("partial", "missing dt_absent")):
+            ran = subprocess.run([str(exe), str(libs[variant])], capture_output=True, text=True,
+                                 timeout=60)
+            expect(f"dylib table: {variant} library -> {want_line}",
+                   ran.returncode == 0 and ran.stdout.strip() == want_line,
+                   f"exit {ran.returncode}\n{ran.stdout}{ran.stderr}")
+
+    # Refusals: a reserved / non-identifier name, twice, a name the header also declares.
+    for name in ("u8", "match", "9lives", "a-b", "x" * 256):
+        result = bind(crux, header, root / "bad.cx", extra=("--dylib-table", name))
+        expect(f"--dylib-table {name[:12]} refused, nothing written",
+               result.returncode != 0 and "--dylib-table" in result.stderr
+               and not (root / "bad.cx").exists(), result.stderr)
+    result = bind(crux, header, root / "bad.cx",
+                  extra=("--dylib-table", "A", "--dylib-table", "B"))
+    expect("--dylib-table twice refused", result.returncode != 0
+           and "at most once" in result.stderr, result.stderr)
+    result = bind(crux, header, root / "bad.cx", extra=("--dylib-table", "dt_add"))
+    expect("--dylib-table naming a bound function -> E0611, nothing written",
+           result.returncode == 1 and "E0611" in result.stderr
+           and not (root / "bad.cx").exists(), result.stderr)
+
+
 def idiom_cases(crux, work):
     idiom = work / "idiom"
     idiom.mkdir()
@@ -735,6 +871,7 @@ def main():
     malformed_manifest_cases(crux, work)
     run_case(crux, cruxc, work)
     refusal_cases(crux, work)
+    dylib_table_cases(crux, cruxc, work)
     hostile_seed_cases(crux, work)
     idiom_cases(crux, work)
     sdk_idiom_cases(crux, cruxc, work)

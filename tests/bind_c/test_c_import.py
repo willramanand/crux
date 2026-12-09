@@ -13,7 +13,8 @@ written), a linked cache directory.
 
 Slice 3: crux.lock `[[c_import]]` rows + `--locked` drift (headers / output) + 8 hostile rows
 (D791), `crux bind-c --vendor` builds and checks without libclang (D792), `${NAME}/sub` include
-roots + 5 env rejects (D793), `clang_builtins = true` (D795).
+roots + 5 env rejects (D793), `clang_builtins = true` (D795). CI.3: `dylib_table` adds the
+table type, 2 rejects, and adding it after vendoring is options drift.
 
 CI.1: a header edited after `bind-c --vendor` (field, signature, comment, included header) is
 PKG0007 (headers) under `build --locked`, `build --locked --no-incremental` and `check --locked`;
@@ -289,6 +290,11 @@ REJECTS = [
      "absolute path"),
     ("clang_builtins type", '[c-import.demo]\nheader = "c/demo.h"\nclang_builtins = "yes"\n',
      "true or false"),
+    # CI.3 (D-CI3-1)
+    ("dylib_table name", '[c-import.demo]\nheader = "c/demo.h"\ndylib_table = "a-b"\n',
+     "dylib_table must be an ASCII identifier"),
+    ("dylib_table length", '[c-import.demo]\nheader = "c/demo.h"\ndylib_table = "' + "x" * 256
+     + '"\n', "dylib_table must be an ASCII identifier"),
 ]
 
 
@@ -551,6 +557,7 @@ VENDOR_OPTION_EDITS = [
     ("define added", lambda m: m.replace('"DEMO_EXTRA=7"', '"DEMO_EXTRA=7", "DEMO_NEW=1"')),
     ("header renamed (same bytes)", lambda m: m.replace('"c/demo.h"', '"c/same.h"')),
     ("clang_builtins added", lambda m: m + "clang_builtins = true\n"),
+    ("dylib_table added", lambda m: m + 'dylib_table = "DemoApi"\n'),
 ]
 
 
@@ -784,6 +791,22 @@ def env_root_cases(crux, work):
            ran.returncode == 0, ran.stdout + ran.stderr)
 
 
+def dylib_table_case(crux, work):
+    # CI.3 (D-CI3-1): `dylib_table` passes --dylib-table: the module gains the table type.
+    manifest = MANIFEST + 'dylib_table = "DemoApi"\n'
+    header = HEADER + "int demo_twice(int x);\n"
+    main = MAIN.replace("    return 0;\n}", "    let t: demo::DemoApi*? = null;\n"
+                        "    if (t != null) {\n        return 5;\n    }\n    return 0;\n}")
+    root = project(work, "dylibtable", manifest=manifest, header=header, main=main)
+    ran = crux_run(crux, "run", root)
+    output = root / ".crux" / "c-import" / "c" / "demo.cx"
+    text = output.read_text(encoding="utf-8") if output.is_file() else ""
+    expect("dylib_table = \"DemoApi\" -> the module declares the table, exit 0",
+           ran.returncode == 0 and "pub reflect c struct DemoApi {\n"
+           "    pub demo_twice: extern C fn(c_int): c_int;\n}" in text,
+           ran.stdout + ran.stderr + text[-1500:])
+
+
 def main():
     crux, work = (Path(arg).resolve() for arg in sys.argv[1:3])
     shutil.rmtree(work, ignore_errors=True)
@@ -800,6 +823,7 @@ def main():
     vendor_env_options_case(crux, work)
     vendor_no_options_case(crux, work)
     env_root_cases(crux, work)
+    dylib_table_case(crux, work)
     lsp_case(crux, root)
     lsp_cold_case(crux, work)
     module_case(crux, work)

@@ -39,6 +39,8 @@ struct CImport {
     std::vector<fs::path> env_bases;
     bool clang_builtins = false;
     std::vector<std::string> defines;
+    // CI.3 (D-CI3-1): bind-c `--dylib-table` name (empty = no table).
+    std::string dylib_table;
 };
 // Slice 3 (D791): one `[[c_import]]` row of crux.lock: a table's generated output for one
 // target. `headers` = BLAKE3 over the package-local inputs bind-c opened (root-relative path +

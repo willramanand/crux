@@ -68,7 +68,15 @@ struct Options {
     // NC.1 (vortex-net-crypto.md): strip a vendored-C symbol prefix (`crux_<lib>_<maj>_<min>_`)
     // from bound Crux function names while keeping `@link::name("<prefixed>")`.
     std::string strip_prefix;
+    // CI.3 (D-CI3-1): also emit `pub reflect c struct <name>`, one extern fn-pointer field per
+    // bound function, for std::dylib `load_table` / `resolve_table` (empty = off).
+    std::string dylib_table;
 };
+
+// CI.3 (D-CI3-1): bounds on the dylib table built from an (untrusted-ish) header.
+constexpr size_t dylib_table_max_fields = 65536;
+constexpr size_t dylib_table_max_symbol = 1024;
+constexpr size_t dylib_table_max_name = 255;
 
 struct Failure : std::runtime_error {
     using std::runtime_error::runtime_error;
@@ -226,6 +234,17 @@ Options parse_options(int argc, char** argv) {
                 throw Failure("--strip-prefix takes a non-empty ASCII C identifier prefix");
             }
             options.strip_prefix = prefix;
+        } else if (arg == "--dylib-table") {
+            if (!options.dylib_table.empty()) {
+                throw Failure("--dylib-table is given at most once");
+            }
+            const std::string name = take();
+            if (!ascii_c_identifier(name) || name.size() > dylib_table_max_name ||
+                crux_name(name) != name) {
+                throw Failure("--dylib-table takes an ASCII identifier of at most 255 bytes that "
+                              "is not a Crux reserved word or built-in type name");
+            }
+            options.dylib_table = name;
         } else if (arg == "--out") {
             options.out = take();
         } else if (arg == "--timeout") {
@@ -295,11 +314,16 @@ class Generator {
     Generator(const LibClang& clang, const TargetDescription& target, std::vector<fs::path> bound,
               const Overlay* overlay, bool com,
               std::map<std::string, std::vector<std::string>> implement = {},
-              std::string strip_prefix = {})
+              std::string strip_prefix = {}, std::string dylib_table = {})
         : clang_(clang), windows_(std::string_view(target.os) == "windows"),
           long64_(!windows_ && target.pointer_bits == 64), bound_(std::move(bound)),
           overlay_(overlay), com_(com), com_implement_(std::move(implement)),
-          strip_prefix_(std::move(strip_prefix)) {}
+          strip_prefix_(std::move(strip_prefix)), dylib_table_(std::move(dylib_table)) {
+        if (!dylib_table_.empty()) {
+            // Claimed first: a C declaration with the same Crux name is E0611.
+            claim(dylib_table_, "dylib table", dylib_table_);
+        }
+    }
 
     // H9.3a (D-C74): a SAL annotation and the overlay disagree (E0803).
     const std::vector<std::string>& conflicts() const {
@@ -491,6 +515,16 @@ class Generator {
         }
         for (const std::string& item : items_) {
             out << "\n" << item;
+        }
+        if (!dylib_table_.empty()) {
+            out << "\n/// The bound functions as a dynamic-load table: fill it with\n"
+                << "/// `(move lib).load_table<" << dylib_table_ << ">()` (std::dylib); a symbol "
+                << "the library lacks\n/// is DylibError `missing` naming it.\n"
+                << "pub reflect c struct " << dylib_table_ << " {\n";
+            for (const std::string& field : table_fields_) {
+                out << field;
+            }
+            out << "}\n";
         }
         if (!constants_.empty()) {
             out << "\n";
@@ -689,6 +723,26 @@ class Generator {
 
     // D985: one Crux namespace for every emitted item; a second C entity mapping to a taken
     // name (C tag vs ordinary name, keyword escape `type` vs `type_`) is E0611.
+    // CI.3 (D-CI3-1): one `--dylib-table` field, the bound function's type as an extern fn
+    // pointer; `@link::name` keeps the C symbol when the Crux name differs. Bounded: a symbol
+    // over dylib_table_max_symbol bytes stays out (noted), past dylib_table_max_fields fails.
+    void table_field(const std::string& crux, const std::string& symbol, const char* abi,
+                     const std::string& types, const std::string& result) {
+        if (symbol.size() > dylib_table_max_symbol) {
+            skip("dylib table", symbol, "symbol name over 1024 bytes (not in the table)");
+            return;
+        }
+        if (table_fields_.size() >= dylib_table_max_fields) {
+            throw Failure("--dylib-table: the header binds more than 65536 functions");
+        }
+        std::string field;
+        if (crux != symbol) {
+            field = cat("    @link::name(\"", symbol, "\")\n");
+        }
+        field += cat("    pub ", crux, ": extern ", abi, " fn(", types, ")", result, ";\n");
+        table_fields_.push_back(std::move(field));
+    }
+
     bool claim(const std::string& crux, std::string_view kind, const std::string& c_name) {
         auto [it, fresh] = names_.emplace(crux, std::string(kind) + " " + c_name);
         if (fresh) {
@@ -1595,6 +1649,7 @@ class Generator {
         }
         std::string reason;
         std::ostringstream params;
+        std::ostringstream types; // the parameter types alone (dylib table field)
         std::string layout; // manifest `params`
         std::set<std::string> param_names;
         const int count = clang_.clang_getNumArgTypes(type);
@@ -1688,6 +1743,7 @@ class Generator {
                 param_names.insert(param);
             }
             params << (i ? ", " : "") << param << ": " << *mapped;
+            types << (i ? ", " : "") << *mapped;
             layout +=
                 (i ? ", " : "") +
                 part(param, clang_.clang_getArgType(type, static_cast<unsigned>(i)), contract);
@@ -1713,6 +1769,9 @@ class Generator {
         item << "pub extern " << abi << " fn " << crux << "(" << params.str() << ")" << result
              << ";\n";
         items_.push_back(item.str());
+        if (!dylib_table_.empty()) {
+            table_field(crux, name, abi, types.str(), result);
+        }
         // Ownership of pointers is not in a C header: always "unknown" (a 9e overlay may say).
         std::string conv = abi;
         std::ranges::transform(conv, conv.begin(), [](unsigned char ch) {
@@ -3317,6 +3376,9 @@ class Generator {
     // H9.3d --com-implement: interface -> the bases QueryInterface also answers (D-C399)
     std::map<std::string, std::vector<std::string>> com_implement_;
     std::string strip_prefix_;
+    // CI.3 (D-CI3-1): `--dylib-table` name (empty = off) and its fields in declaration order.
+    std::string dylib_table_;
+    std::vector<std::string> table_fields_;
     bool com_memory_ = false; // a wrapper uses memory::Uninit (member-form return)
     bool com_guid_ = false;   // the output names com::Guid (needs `import std::os::windows::com`)
     bool com_bstr_ = false;   // a wrapper uses bstr::Bstr (needs `import std::os::windows::bstr`)
@@ -3453,7 +3515,9 @@ void usage(std::ostream& out) {
            "  Crux object COM callers reach through X's vtable (opt-in: each one costs compile\n"
            "  time); QueryInterface also answers each listed base (a vtable prefix of X).\n"
            "  --strip-prefix PREFIX: strip a vendored-C symbol prefix from bound function\n"
-           "  names while emitting `@link::name` to keep linking against the prefixed symbols.\n";
+           "  names while emitting `@link::name` to keep linking against the prefixed symbols.\n"
+           "  --dylib-table NAME: also emit `pub reflect c struct NAME`, one extern fn-pointer\n"
+           "  field per bound function, for std::dylib `load_table` / `resolve_table`.\n";
 }
 
 // D795: `<dir>/../lib/clang/<v>/include` (Windows bin/libclang.dll) or `<dir>/clang/<v>/include`
@@ -3616,6 +3680,10 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
         field("strip-prefix");
         field(options.strip_prefix);
     }
+    if (!options.dylib_table.empty()) {
+        field("dylib-table"); // absent otherwise: existing cache keys stay as before
+        field(options.dylib_table);
+    }
     field(libclang_digest());
     field(std::to_string(inputs.size()));
     for (const ManifestInput& input : inputs) {
@@ -3681,6 +3749,10 @@ std::string options_digest(const Options& options) {
         field(name);
     }
     field(options.strip_prefix);
+    if (!options.dylib_table.empty()) {
+        field("dylib-table"); // absent otherwise: vendored digests stay as before
+        field(options.dylib_table);
+    }
     return hasher.hex_digest();
 }
 
@@ -3965,7 +4037,7 @@ int generate(const Options& options, const Overlay* overlay) {
         }
     }
     Generator generator(*clang, *target, bound, overlay, options.com, std::move(implement),
-                        options.strip_prefix);
+                        options.strip_prefix, options.dylib_table);
     if (options.com) {
         for (const auto& [root, relative] : inclusions.inside) {
             const BoundedRead bytes = read_bounded(roots[root] / relative, header_max_bytes);

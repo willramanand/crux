@@ -120,6 +120,9 @@ std::vector<std::string> c_import_arguments(const cp::Package& package, const cp
     for (const auto& define : import.defines) {
         arguments.insert(arguments.end(), {"--define", define});
     }
+    if (!import.dylib_table.empty()) {
+        arguments.insert(arguments.end(), {"--dylib-table", import.dylib_table});
+    }
     // HX1.7 (L1604): the paths were checked at manifest parse; bind-c re-resolves them and
     // refuses one that a link swapped in since then takes outside the package root or, for
     // an env-rooted entry (D793), outside the canonical ${NAME} value the manifest check
