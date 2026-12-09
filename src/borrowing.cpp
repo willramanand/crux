@@ -6442,11 +6442,16 @@ class BorrowChecker {
                                 add_parent(place, reference.loan);
                                 place.ignore_local = reborrow_root->symbol;
                                 place.held_limit = argument_start;
-                                reborrow.references.add(borrow(*arg, place, exclusive, state));
+                                const auto taken = borrow(*arg, place, exclusive, state);
+                                reborrow.references.add(taken);
                                 if (two_phase && exclusive) {
                                     reservation.references.add(
                                         borrow(*arg, place, false, state, false));
                                     places.push_back(std::move(place));
+                                } else if (two_phase) {
+                                    // F4 verifier: a field the callee only reads stays shared
+                                    // borrowed while the later arguments run (no `&mut` / move).
+                                    reservation.references.add(taken);
                                 }
                             }
                             continue;
@@ -6498,11 +6503,16 @@ class BorrowChecker {
                             fp.path.fields.insert(fp.path.fields.end(), entry.field_indices.begin(),
                                                   entry.field_indices.end());
                             fp.mut = entry.exclusive || view_all_exclusive || !arg0_view;
-                            argument.references.add(borrow(*arg, fp, fp.mut, state));
+                            const auto taken = borrow(*arg, fp, fp.mut, state);
+                            argument.references.add(taken);
                             if (two_phase && fp.mut) {
                                 reservation.references.add(borrow(*arg, fp, false, state, false));
                                 fp.held_limit = argument_start;
                                 reserve_places.push_back(std::move(fp));
+                            } else if (two_phase) {
+                                // F4 verifier: a field the callee only reads stays shared
+                                // borrowed while the later arguments run (no `&mut` / move).
+                                reservation.references.add(taken);
                             }
                         }
                     }

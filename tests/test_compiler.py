@@ -5405,6 +5405,38 @@ fn main():i32{
             for env in (None, dense, crosscheck):
                 with self.subTest(reject=name, dense=env is dense):
                     self.reject(decls + body + "\nfn main() {}", "E0202", env=env)
+        # F4 verifier: a field the callee only reads (a shared view entry) stays borrowed while
+        # the later arguments run, through the autoref receiver and through a `&mut` local
+        # reborrow (D1123) alike: a later `&mut` of it, or a move out of it, is E0202 (old code
+        # accepted all five). Reads of it still pass.
+        view_decls = (
+            "module main; import std::string::String;\n"
+            "struct In { a: usize; b: usize; }\n"
+            "fn In.w2(self: &mut Self, r: &mut usize) { self.a = self.b + *r; }\n"
+            "fn In.rd(self: &mut Self, n: usize) { self.a = self.b + n; }\n"
+            "struct Out { inner: In; c: usize; }\n"
+            "struct T { name: String; n: usize; }\n"
+            "fn T.m(self: &mut Self, x: String) { self.n = self.name.len() + x.len(); }\n")
+        shared_rejects = {
+            "autoref &mut of a read field": "fn g(q: In) { var s = q; s.w2(&mut s.b); }",
+            "autoref nested field": "fn g(s: &mut Out) { s.inner.w2(&mut s.inner.b); }",
+            "autoref move of a read field":
+                "fn f(q: T): usize { var t = move q; t.m(move t.name); return t.n; }",
+            "reborrow &mut of a read field": "fn g(s: &mut In) { s.w2(&mut s.b); }",
+            "local reborrow &mut of a read field":
+                "fn g(q: In) { var s = q; let t = &mut s; t.w2(&mut t.b); }",
+        }
+        for name, body in shared_rejects.items():
+            for env in (None, dense, crosscheck):
+                with self.subTest(reject=name, dense=env is dense):
+                    self.reject(view_decls + body + "\nfn main() {}", "E0202", env=env)
+        reads = view_decls + (
+            "fn g(q: In) { var s = q; s.rd(s.b); s.rd(s.a); }\n"
+            "fn h(s: &mut In) { s.rd(s.b); s.rd(s.a); }\n"
+            "fn main() {}")
+        for env in (None, dense, crosscheck):
+            with self.subTest(accept="reads", dense=env is dense):
+                self.accept(reads, env=env)
 
     def test_borrow_lost_loan_guard_fault(self):
         # F4 review: CRUX_INTERNAL_BORROW_SPARSE_FAULT=lost drops every borrowed call result's
