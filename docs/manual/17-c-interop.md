@@ -898,10 +898,15 @@ The headers are still compared with the digests the vendored manifest recorded: 
 `PKG0007 [c-import.vk] drifted from clynx.lock (headers): a header changed since it was vendored`,
 and a build without `--locked` warns and keeps using the vendored output as it is. The table's
 options are compared too: the vendored manifest records a digest of the `bind-c` options (target,
-module, header and include paths relative to the package, `define`s, `clang_builtins`), so a
+module, header and include paths relative to the package or to their `${NAME}` root, `define`s,
+`clang_builtins`), so a
 `define` added or a `header` switched in `clynx.toml` after vendoring fails the same way with
 `(options)` (a define can change a struct's layout without touching a header byte). A vendored
-manifest written before this check existed has no options digest and is held to its headers only.
+manifest written before this check existed has no options digest and is held to its headers only
+(a build without `--locked` warns; re-run `clynx bind-c --vendor`). Header bytes outside the
+package (an SDK or other `${NAME}` root) are not checked for vendored tables: they differ per
+machine. For a table built into the cache, `clynx check --locked` compares the options too and
+fails with `(options)` and the hint `run clynx build` after a `clynx.toml` edit not yet built.
 `--locked` reports an edited vendored `.cx` as drifted output.
 
 Names: a project whose manifest is `clynx.toml` uses `clynx.lock` and the `.clynx/` state

@@ -50,8 +50,12 @@ struct CImportLock {
     // headers no longer match the digests its vendored manifest recorded) or "options" (its
     // `[c-import]` config no longer matches the manifest's options digest); "" = current. Not
     // written to the lock: the row keeps the vendored digest, `--locked` fails PKG0007 naming
-    // the kind, a plain build warns.
+    // the kind, a plain build warns. A cache table (`check --locked` only) can be "options"
+    // too: its config changed since the last build (`vendored` false: the hint is `build`).
     std::string stale;
+    bool vendored = false;
+    // A vendored manifest from before CI.1 (no options digest): its options are not checked.
+    bool options_unchecked = false;
 };
 inline constexpr size_t max_c_import_lock_entries = 1024;
 inline constexpr size_t max_c_import_target_bytes = 64;

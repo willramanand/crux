@@ -2485,6 +2485,13 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
             if (found == old.end()) {
                 message += "] has no " + lock.filename().string() + " row for target ";
                 message += target;
+            } else if (!row.stale.empty() && !row.vendored) {
+                // CI.1: a cache table whose `[c-import]` config changed since the last build
+                // (`check --locked` reads the cached output and never runs bind-c).
+                message += "] drifted from " + lock.filename().string() + " (" + row.stale +
+                           "): its [c-import] options changed since the last build; run " +
+                           std::string(invoked_brand_cli()) + " build";
+                fail("PKG0007", message);
             } else if (!row.stale.empty()) {
                 // CI.1: the vendored output was bound from other header bytes or other
                 // options; only re-vendoring makes the output, its manifest and the lock agree.

@@ -90,8 +90,10 @@ const char* const host = crux::host_target().name;
 // CI.1: each package-local input is also re-read now (bounded, CRLF folded like bind-c): a
 // vendored output is never regenerated, so its manifest digests alone would hide a header edited
 // since `bind-c --vendor`. `vendored`: the row keeps the manifest digests (what the output was
-// bound from) and `stale` marks a mismatch; otherwise `headers` is the digest of the bytes now
-// on disk (equal to the manifest's right after bind-c; what `check --locked` compares).
+// bound from) and `stale` marks a mismatch. A table bind-c just generated records the manifest
+// digests too (the bytes bind-c bound, not a later re-read); a cache table under
+// `check --locked` records the bytes now on disk, so an edit since the last build shows as
+// drift (headers).
 // The `bind-c` arguments for one table (argv[0] = "bind-c"): what generate_c_imports runs, and
 // what a vendored table's options digest is recomputed from (CI.1).
 std::vector<std::string> c_import_arguments(const cp::Package& package, const cp::CImport& import,
@@ -133,9 +135,13 @@ std::vector<std::string> c_import_arguments(const cp::Package& package, const cp
 // and at most this many bytes in all, so a hostile one cannot make a check re-read the same
 // large header a million times.
 constexpr uint64_t c_import_lock_read_budget = uint64_t{1} << 30;
+// Where a lock row's output comes from: bind-c just wrote it (`Generated`), vendor/c-import
+// (`Vendored`), or the build cache as `check --locked` finds it (`Cached`, never regenerated).
+enum class LockRowSource { Generated, Vendored, Cached };
 cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string& name,
                                   const cp::CImport& import, const crux::TargetDescription& target,
-                                  const fs::path& output, bool vendored) {
+                                  const fs::path& output, LockRowSource source) {
+    const bool vendored = source == LockRowSource::Vendored;
     std::string why;
     const auto manifest = crux::bind_c::read_manifest(crux::bind_c::manifest_path(output), why);
     if (!manifest) {
@@ -177,6 +183,9 @@ cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string&
             continue; // listed twice (bind-c never does): read and counted once
         }
         append(recorded, spelled, input.digest);
+        if (source == LockRowSource::Generated) {
+            continue; // bind-c read these bytes just now: nothing to re-read
+        }
         const auto bytes = crux::read_bounded(
             file, static_cast<size_t>(std::min<uint64_t>(crux::bind_c::header_max_bytes, budget)));
         if (bytes.status == crux::BoundedRead::Ok) {
@@ -197,16 +206,19 @@ cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string&
     }
     cp::CImportLock row{name,
                         target.name,
-                        crux::hash_hex(vendored ? recorded : live),
+                        crux::hash_hex(source == LockRowSource::Cached ? live : recorded),
                         crux::bind_c::text_digest(bytes.text),
                         manifest->generator,
                         ""};
+    row.vendored = vendored;
     if (vendored && live != recorded) {
         row.stale = "headers";
-    } else if (vendored && !manifest->options.empty()) {
+    } else if (vendored && manifest->options.empty()) {
+        row.options_unchecked = true; // vendored before CI.1: a plain build says so
+    } else if (source != LockRowSource::Generated && !manifest->options.empty()) {
         // CI.1 (D-CI1-2): a `define`, header or include edit in the toml changes what bind-c
         // would bind (a define can change a struct's layout) without touching a header byte.
-        // A manifest from before CI.1 has no options digest and is not checked this way.
+        // A cache manifest from before CI.1 has no options digest; the next build regenerates.
         const auto current =
             crux::bind_c::options_digest(c_import_arguments(package, import, target, output), why);
         if (!current) {
@@ -247,7 +259,14 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
                                                std::string(crux::invoked_brand_cli()) +
                                                " bind-c --vendor");
             }
-            rows.push_back(c_import_lock_row(package, name, import, target, vendored, true));
+            rows.push_back(c_import_lock_row(package, name, import, target, vendored,
+                                             LockRowSource::Vendored));
+            if (rows.back().options_unchecked && !locked) {
+                std::cerr << "warning: [c-import." << name
+                          << "] was vendored before the options check; its [c-import] options "
+                             "are not checked (re-run "
+                          << crux::invoked_brand_cli() << " bind-c --vendor)\n";
+            }
             if (const auto& stale = rows.back().stale; !stale.empty() && !locked) {
                 // D-CI1-1: no libclang on this path (D792), so nothing is regenerated; the build
                 // keeps the vendored output and the lock its vendored digest, and says so.
@@ -287,7 +306,8 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
             throw cp::Error("PKG0001", "[c-import." + name + "] bind-c failed (see above)");
         }
         if (declared) {
-            rows.push_back(c_import_lock_row(package, name, import, target, output, false));
+            rows.push_back(
+                c_import_lock_row(package, name, import, target, output, LockRowSource::Generated));
         }
         if (declared && vendor) {
             // D792: the output and its manifest (lock row inputs) are committed under
@@ -325,7 +345,9 @@ void check_c_import_lock(const cp::Package& package, const crux::TargetDescripti
         if (!fs::is_regular_file(output, error)) {
             continue;
         }
-        rows.push_back(c_import_lock_row(package, name, import, target, output, vendored));
+        rows.push_back(
+            c_import_lock_row(package, name, import, target, output,
+                              vendored ? LockRowSource::Vendored : LockRowSource::Cached));
     }
     cp::record_c_import_lock(package.root, package, target.name, rows, true);
 }

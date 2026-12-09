@@ -19,7 +19,10 @@ CI.1: a header edited after `bind-c --vendor` (field, signature, comment, includ
 PKG0007 (headers) under `build --locked`, `build --locked --no-incremental` and `check --locked`;
 a plain build warns (D-CI1-1); re-vendoring clears it. `check --locked` checks cache rows too.
 A `[c-import]` config edit after vendoring (define, header file, clang_builtins) is PKG0007
-(options) the same way (D-CI1-2); a copied vendored package still passes.
+(options) the same way (D-CI1-2); a copied vendored package still passes. Review fixes: a
+cache table's define edit not yet built is `check --locked` PKG0007 (options, "run crux build");
+a vendored `${NAME}/sub` include switched to another sub is (options); a vendored manifest
+without an options digest warns on a plain build and still passes `--locked`.
 
 Usage: python -I tests/bind_c/test_c_import.py <crux> <work_dir>
 """
@@ -652,6 +655,76 @@ def check_locked_case(crux, work):
     expect("check --locked after a header edit -> PKG0007 drifted (headers), libclang unused",
            drift.returncode != 0 and "drifted from crux.lock (headers)" in output
            and "libclang" not in output, output)
+    (root / "c" / "demo.h").write_text(HEADER, encoding="utf-8", newline="\n")
+    manifest = root / "crux.toml"
+    manifest.write_text(VENDOR_OPTION_EDITS[0][1](MANIFEST), encoding="utf-8")
+    text = lock_text(root)
+    stale = subprocess.run([str(crux), "check", "--locked", "--manifest-path", str(manifest)],
+                           capture_output=True, text=True, timeout=300, env=no_libclang(work))
+    output = stale.stdout + stale.stderr
+    expect("check --locked after a define edit not yet built -> PKG0007 drifted (options), "
+           "'run crux build', lock unchanged",
+           stale.returncode != 0 and "[c-import.demo] drifted from crux.lock (options)" in output
+           and "since the last build; run crux build" in output and lock_text(root) == text,
+           output)
+    rebuilt = crux_run(crux, "build", root)
+    after = subprocess.run([str(crux), "check", "--locked", "--manifest-path", str(manifest)],
+                           capture_output=True, text=True, timeout=300, env=no_libclang(work))
+    expect("define edit built: check --locked passes", rebuilt.returncode == 0
+           and after.returncode == 0, rebuilt.stdout + rebuilt.stderr + after.stdout + after.stderr)
+
+
+def vendor_env_options_case(crux, work):
+    """Review fix: an env-rooted include is digested by its sub path under the `${NAME}` root,
+    so switching `${CIMP_VSDK}/inc` to `${CIMP_VSDK}/inc2` after vendoring is drift (options)."""
+    sdk = work / "vendor-sdk"
+    for sub in ("inc", "inc2"):
+        (sdk / sub).mkdir(parents=True, exist_ok=True)
+        (sdk / sub / "extra.h").write_text(EXTRA, encoding="utf-8", newline="\n")
+    manifest_text = MANIFEST.replace('include = ["c/inc"]', 'include = ["${CIMP_VSDK}/inc"]')
+    root = project(work, "venvopts", manifest=manifest_text)
+    (root / "c" / "inc" / "extra.h").unlink()
+    env = dict(no_libclang(work), CIMP_VSDK=str(sdk))
+    vendored = subprocess.run([str(crux), "bind-c", "--vendor", "--manifest-path",
+                               str(root / "crux.toml")], capture_output=True, text=True,
+                              timeout=300, env=dict(os.environ, CIMP_VSDK=str(sdk)))
+    passed = locked_build(crux, root, env)
+    expect("vendored ${NAME}/sub include: bind-c --vendor, --locked build passes",
+           vendored.returncode == 0 and passed.returncode == 0,
+           vendored.stdout + vendored.stderr + passed.stdout + passed.stderr)
+    text = lock_text(root)
+    (root / "crux.toml").write_text(manifest_text.replace("/inc\"", "/inc2\""), encoding="utf-8")
+    for command in (["build", "--locked"], ["check", "--locked"]):
+        result = subprocess.run([str(crux), *command, "--manifest-path", str(root / "crux.toml")],
+                                capture_output=True, text=True, timeout=300, env=env)
+        output = result.stdout + result.stderr
+        expect(f"vendored ${{NAME}}/sub switched to another sub: {' '.join(command)} -> PKG0007 "
+               "drifted (options), lock unchanged",
+               result.returncode != 0 and "[c-import.demo] drifted from crux.lock (options)"
+               in output and lock_text(root) == text, output)
+
+
+def vendor_no_options_case(crux, work):
+    """Review fix: a vendored manifest without an options digest (vendored before CI.1) warns
+    on a plain build that its options are unchecked; `--locked` still passes on its headers."""
+    root = project(work, "vnoopts")
+    vendored = subprocess.run([str(crux), "bind-c", "--vendor", "--manifest-path",
+                               str(root / "crux.toml")], capture_output=True, text=True,
+                              timeout=300)
+    manifest = root / "vendor" / "c-import" / "c" / "demo.bind-c.toml"
+    text = manifest.read_text(encoding="utf-8") if manifest.is_file() else ""
+    stripped = re.sub(r'^options = "[0-9a-f]{64}"\n', "", text, flags=re.M)
+    expect("no options: vendored manifest had an options line", vendored.returncode == 0
+           and stripped != text, vendored.stdout + vendored.stderr + text)
+    manifest.write_text(stripped, encoding="utf-8", newline="\n")
+    plain = crux_run(crux, "build", root, no_libclang(work))
+    expect("no options: plain build warns once, re-vendor hint",
+           plain.returncode == 0
+           and plain.stderr.count("was vendored before the options check") == 1
+           and "bind-c --vendor" in plain.stderr, plain.stdout + plain.stderr)
+    locked = locked_build(crux, root, no_libclang(work))
+    expect("no options: --locked build passes (headers only)", locked.returncode == 0,
+           locked.stdout + locked.stderr)
 
 
 def env_root_cases(crux, work):
@@ -724,6 +797,8 @@ def main():
     vendor_options_cases(crux, work)
     vendor_duplicate_inputs_case(crux, work)
     check_locked_case(crux, work)
+    vendor_env_options_case(crux, work)
+    vendor_no_options_case(crux, work)
     env_root_cases(crux, work)
     lsp_case(crux, root)
     lsp_cold_case(crux, work)

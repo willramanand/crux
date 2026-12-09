@@ -3628,8 +3628,10 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
 
 // CI.1 (D-CI1-2): the options alone (no libclang, no header bytes), so a vendored table can be
 // checked against its current `[c-import]` config without libclang. Paths are spelled relative
-// to the first --confine directory (the package root under `build`), so the digest is the same
-// on every checkout; a path outside it counts by its filename (header) or as `outside` (roots).
+// to the first --confine directory holding them (the package root under `build`, then each
+// env root), so the digest is the same on every checkout; a path outside all of them counts by
+// its filename (header) or as `outside` (roots). Header bytes outside the package are not
+// part of any check (SDK / system headers differ per machine).
 // Written to the manifest as `options`; generator version excluded (a vendored output is frozen
 // across crux upgrades on purpose).
 std::string options_digest(const Options& options) {
@@ -3639,13 +3641,17 @@ std::string options_digest(const Options& options) {
         hasher.update(":");
         hasher.update(value);
     };
-    const fs::path base =
-        options.confine.empty() ? fs::path() : options.confine.front().lexically_normal();
+    // A path under a later --confine root (an env-rooted `${NAME}/sub` entry: the canonical
+    // ${NAME} value, D793) is spelled `confine<i>/sub`: the same on every machine, and a `sub`
+    // edit in the toml changes the digest.
     const auto spell = [&](const fs::path& path, bool header) {
-        if (!base.empty()) {
-            const fs::path relative = path.lexically_normal().lexically_relative(base);
+        const fs::path normal = path.lexically_normal();
+        for (size_t i = 0; i < options.confine.size(); ++i) {
+            const fs::path relative =
+                normal.lexically_relative(options.confine[i].lexically_normal());
             if (!relative.empty() && *relative.begin() != "..") {
-                return relative.generic_string();
+                return i == 0 ? relative.generic_string()
+                              : "confine" + std::to_string(i) + "/" + relative.generic_string();
             }
         }
         return header ? "outside/" + path.filename().generic_string() : std::string("outside");
