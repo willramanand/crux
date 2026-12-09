@@ -225,10 +225,9 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
         result.unit_origins.resize(program.units.size(), CopyOrigin::root);
         for (size_t index = 0; index < program.units.size(); ++index) {
             const auto& unit = *program.units[index];
-            result.unit_origins[index] = unit.shipped_std ? CopyOrigin::std
-                                         : same_package(unit, *program.units[0])
-                                             ? CopyOrigin::root
-                                             : CopyOrigin::dep;
+            result.unit_origins[index] = unit.shipped_std                        ? CopyOrigin::std
+                                         : same_package(unit, *program.units[0]) ? CopyOrigin::root
+                                                                                 : CopyOrigin::dep;
         }
     }
     for (size_t index : program.order) {

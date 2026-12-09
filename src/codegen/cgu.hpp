@@ -37,7 +37,7 @@ struct SummaryReachMap;
 enum class CopyOrigin : uint8_t { std, dep, root };
 struct CrossUnitInlineBudget {
     size_t std_callee_max_bytes = 700;       // stdlib small helper threshold (Map.find, SipHash13)
-    size_t dep_callee_max_bytes = 192;     // dependency threshold (parked = root, see above)
+    size_t dep_callee_max_bytes = 192;       // dependency threshold (parked = root, see above)
     size_t root_callee_max_bytes = 192;      // root-package small leaf helper threshold
     size_t explicit_inline_max_bytes = 4096; // cap on huge explicit `inline fn` cross-unit copies
     size_t tiny_callee_max_bytes = 96;       // exempt from every per-CGU cap below (C3: 128 cost

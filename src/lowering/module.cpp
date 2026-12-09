@@ -470,7 +470,7 @@ Value Backend::function_pointer(const std::string& name) {
     }
     // The original definition, under a registry key no link name spells.
     Callee original = target;
-    original.name = "\x01" "addr " + name;
+    original.name = std::string(1, '\x01') + "addr " + name;
     original.symbol = target.symbol.substr(0, target.symbol.size() - (sizeof copy_suffix - 1));
     return module.function_address(module.external(original));
 }
@@ -586,8 +586,8 @@ void Backend::run() {
                         const size_t byte_cap = explicit_inline ? budget.hot_max_bytes_per_cgu
                                                                 : budget.max_bytes_per_cgu;
                         const bool over_depth = !explicit_inline && current_depth >= max_depth;
-                        const bool over_budget =
-                            pool && (pool->clones >= clone_cap || pool->bytes + fn_bytes > byte_cap);
+                        const bool over_budget = pool && (pool->clones >= clone_cap ||
+                                                          pool->bytes + fn_bytes > byte_cap);
                         if (over_depth || over_budget) {
                             if (cgu.instances || unit->second != cgu.unit) {
                                 cross_unit_callees.push_back(f.link_name);
