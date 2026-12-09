@@ -188,16 +188,17 @@ void TextSink::entry_point(const Callee& main, const Attributes& attributes,
         code << "  call void @crux_rt_set_panic_hook(ptr " << hook_sym << ")\n";
     }
     if (returns_status) {
-        code << "  %status = call i32 " << function_name(main.name) << "()\n  ret i32 %status\n";
+        code << "  %status = call i32 " << function_name(symbol_of(main))
+             << "()\n  ret i32 %status\n";
     } else if (main.result->kind == IrTypeNode::Int) {
         // SO.2 (D-B4): any integer status, converted to the C `int` exit code.
         const auto bits = main.result->bits;
         const char* convert = bits > 32 ? "trunc" : hooks.signed_status ? "sext" : "zext";
-        code << "  %result = call " << main.result.text() << ' ' << function_name(main.name)
+        code << "  %result = call " << main.result.text() << ' ' << function_name(symbol_of(main))
              << "()\n  %status = " << convert << ' ' << main.result.text()
              << " %result to i32\n  ret i32 %status\n";
     } else {
-        code << "  call void " << function_name(main.name) << "()\n  ret i32 0\n";
+        code << "  call void " << function_name(symbol_of(main)) << "()\n  ret i32 0\n";
     }
     code << "}\n";
 }
@@ -209,7 +210,7 @@ void TextSink::test_entry_point(const std::vector<Callee>& tests, const std::str
         globals << "zeroinitializer";
     }
     for (size_t i = 0; i < tests.size(); ++i) {
-        globals << (i ? ", " : "[") << "ptr " << function_name(tests[i].name);
+        globals << (i ? ", " : "[") << "ptr " << function_name(symbol_of(tests[i]));
     }
     globals << (tests.empty() ? "\n" : "]\n");
     global("@.test.list", "private unnamed_addr constant", types.array(list.size() + 1, types.i8()),
@@ -227,7 +228,7 @@ void TextSink::bench_entry_point(const std::vector<Callee>& benches, const std::
         globals << "zeroinitializer";
     }
     for (size_t i = 0; i < benches.size(); ++i) {
-        globals << (i ? ", " : "[") << "ptr " << function_name(benches[i].name);
+        globals << (i ? ", " : "[") << "ptr " << function_name(symbol_of(benches[i]));
     }
     globals << (benches.empty() ? "\n" : "]\n");
     global("@.bench.list", "private unnamed_addr constant",
@@ -239,8 +240,8 @@ void TextSink::bench_entry_point(const std::vector<Callee>& benches, const std::
 }
 void TextSink::fuzz_entry_point(const Callee& target, const Attributes& attributes) {
     code << "define i32 @LLVMFuzzerTestOneInput(ptr %data, i64 %size)" << spaced(attributes)
-         << " {\nentry:\n  call void " << function_name(target.name) << "(" << param_text(target, 0)
-         << " %data, " << param_text(target, 1) << " %size)\n"
+         << " {\nentry:\n  call void " << function_name(symbol_of(target)) << "("
+         << param_text(target, 0) << " %data, " << param_text(target, 1) << " %size)\n"
          << "  ret i32 0\n}\n";
 }
 
@@ -481,7 +482,8 @@ Ref TextSink::vtable(const std::string& name, bool comdat, const std::vector<Cal
     }
     for (size_t i = 0; i < slots.size(); ++i) {
         globals << (i ? ", " : "[") << "ptr "
-                << (slots[i].name.empty() ? std::string("null") : function_name(slots[i].name));
+                << (slots[i].name.empty() ? std::string("null")
+                                          : function_name(symbol_of(slots[i])));
     }
     for (size_t i = 0; i < words.size(); ++i) {
         globals << (i || !slots.empty() ? ", " : "[") << "ptr inttoptr (i64 " << words[i]

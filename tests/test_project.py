@@ -451,6 +451,25 @@ class ProjectTests(unittest.TestCase):
         exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'xthunk'))
         self.assertEqual(subprocess.run([str(exe)],timeout=30*SLOW).returncode,0)
 
+    def test_release_copied_vtable_slot_agrees_across_sinks(self):
+        # G0.3 A3 (C5): main copies shapes' small Sq.area (`.copy` symbol) and fills Area's
+        # vtable slot with it. The text sink named the slot by registry name (undeclared `@X`)
+        # while the LLVM sink used the symbol: CRUX_INTERNAL_SINK_CHECK=1 failed E9000 "IR
+        # sinks disagree".
+        app=self.new('xvt')
+        (app/'src/shapes.cx').write_text('module shapes;\n'
+            'pub interface Area {\n    fn area(self: &Self): i32;\n}\n'
+            'pub struct Sq impl Area {\n    pub side: i32;\n}\n'
+            'pub fn Sq.area(self: &Sq): i32 {\n    return self.side * self.side;\n}\n')
+        (app/'src/main.cx').write_text('module main;\nimport shapes::{Sq, Area};\n'
+            'noinline fn total(a: &Area): i32 {\n    return a.area();\n}\n'
+            'fn main(): i32 {\n    let s = Sq { side: 3 };\n'
+            '    return s.area() + total(&s) - 18;\n}\n')
+        env=dict(os.environ,CRUX_INTERNAL_SINK_CHECK='1')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release',env=env)
+        exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'xvt'))
+        self.assertEqual(subprocess.run([str(exe)],timeout=30*SLOW).returncode,0)
+
     def test_release_copy_keys_rebuild_exactly_the_copying_cgus(self):
         # P2 a4 (D-P2.31): copier's CGU copies the small engine::small, caller's only calls the
         # noinline heavy::big. A body edit rebuilds its unit + exactly the CGUs that copied from
