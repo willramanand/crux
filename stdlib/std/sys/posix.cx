@@ -2141,7 +2141,7 @@ pub(std) fn epoll_add(epoll: usize, fd: usize, token: u64, level: bool) fails i3
     if (level) {
         events = EPOLLIN;
     }
-    var event: u32[3] = [events, token as u32, (token >> 32) as u32]; // ffi: range checked for C ABI / wire boundary
+    var event: u32[3] = [events, (token & 4294967295) as u32, (token >> 32) as u32];
     var status: c_int = -1;
     @target::os("linux") {
         // SAFETY: `event` is a live epoll_event (x86_64 layout) for the call.
@@ -2224,7 +2224,8 @@ pub(std) fn epoll_ctl_events(
     if ((interest & 2) != 0) {
         events = events | 4;
     }
-    var event: u32[3] = [events, token as u32, (token >> 32) as u32]; // ffi: range checked for C ABI / wire boundary
+    // Low / high word of `token` (the wake token is all ones, so a bare `as u32` would panic).
+    var event: u32[3] = [events, (token & 4294967295) as u32, (token >> 32) as u32];
     var status: c_int = -1;
     @target::os("linux") {
         // SAFETY: `event` is a live epoll_event (x86_64 layout) for the call.
