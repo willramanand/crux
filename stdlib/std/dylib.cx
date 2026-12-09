@@ -23,7 +23,8 @@
 /// Windows dependencies: a library's own dependencies load only from its directory and
 /// System32, so a DLL built against the dynamic MSVC runtime fails on machines without the
 /// VC++ redistributable, and the `missing` error names the DLL opened, not the runtime it
-/// lacked. Build it with the static CRT (Rust `-C target-feature=+crt-static`, MSVC `/MT`).
+/// lacked. Build it with the static CRT (Rust `-C target-feature=+crt-static`, MSVC `/MT`) or
+/// ship its dependencies beside it.
 ///
 /// Nothing checks a symbol's type or a record's size: allocate and free on the same side,
 /// bound lengths before reading, and catch panics / exceptions inside the library's exports
@@ -236,7 +237,8 @@ fn open_view(path: PathView): Library fails DylibError {
 /// libraries shipped with the program and plugins. Unsafe like `open` (initializers run).
 /// On Windows its dependencies load from that directory and System32 only: a DLL linked to the
 /// dynamic MSVC runtime fails without the VC++ redistributable (`missing` names this DLL);
-/// prefer the static CRT (`-C target-feature=+crt-static`, `/MT`).
+/// prefer the static CRT (`-C target-feature=+crt-static`, `/MT`) or ship its dependencies
+/// in the same directory.
 pub unsafe fn Library.open_beside_exe<ref T: Text>(name: T): Library fails DylibError {
     unsafe {
         return open_beside_exe_view(name.view());

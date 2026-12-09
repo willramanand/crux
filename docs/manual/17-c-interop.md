@@ -1,11 +1,12 @@
 # C interop
 
 Crux calls C and C calls Crux through plain C functions. This chapter covers what the compiler
-accepts today (R6a.1 + R6a.6 slice 1, capability M3a "partial"): C function declarations and
-definitions with C scalars, raw pointers, 128-bit integers and, on x86_64 Windows, `c struct` /
-`c union` by value, C callbacks, `c enum` / `c opaque` and imported C globals. Link inputs,
-exported C storage and the `clynx bind-c` header importer follow (spec section 14 is the full
-surface).
+accepts today: C function declarations and definitions with C scalars, raw pointers, 128-bit
+integers, `c struct` / `c union` (by value too), C callbacks, `c enum` / `c opaque`
+and imported C globals; system libraries on the link line; libraries built from Crux for a C
+host; libraries loaded at run time (`std::dylib`); and the `clynx bind-c` header importer with
+its `[c-import]` manifest tables. Exported C storage follows (spec section 14 is the full
+surface). Libraries of your own are loaded at run time, not linked in.
 
 ## Calling C: `extern C fn`
 
@@ -104,8 +105,9 @@ fn main(): i32 {
 Both programs link against the C runtime, so `abs` and `strlen` resolve there. A system library
 joins the link line through `[target.<name>] libraries` in `clynx.toml` (bare names, see
 [Symbol names and system libraries](#symbol-names-and-system-libraries)). A library of your own
-built inside the project (a path, a `.lib` / `.a` you ship) cannot be linked that way yet: load it
-at run time with [`std::dylib`](#loading-libraries-at-run-time-stddylib) for now.
+(a path, a `.lib` / `.a` / `.dll` / `.so` you ship) is not linked into the program: ship it as a
+shared library and load it at run time with
+[`std::dylib`](#loading-libraries-at-run-time-stddylib).
 
 ```crux expect-error=E0830
 module interop::needs_unsafe;
@@ -891,8 +893,13 @@ editor never run bind-c and need no libclang. Re-run `clynx bind-c --vendor` aft
 The headers are still compared with the digests the vendored manifest recorded: after an edit,
 `clynx build --locked` and `clynx check --locked` fail with
 `PKG0007 [c-import.vk] drifted from clynx.lock (headers): a header changed since it was vendored`,
-and a build without `--locked` warns and keeps using the vendored output as it is. `--locked`
-reports an edited vendored `.cx` as drifted output.
+and a build without `--locked` warns and keeps using the vendored output as it is. The table's
+options are compared too: the vendored manifest records a digest of the `bind-c` options (target,
+module, header and include paths relative to the package, `define`s, `clang_builtins`), so a
+`define` added or a `header` switched in `clynx.toml` after vendoring fails the same way with
+`(options)` (a define can change a struct's layout without touching a header byte). A vendored
+manifest written before this check existed has no options digest and is held to its headers only.
+`--locked` reports an edited vendored `.cx` as drifted output.
 
 Names: a project whose manifest is `clynx.toml` uses `clynx.lock` and the `.clynx/` state
 directory (`.clynx/c-import/`, `.clynx/build/`). A project still on `crux.toml` keeps `crux.lock`
