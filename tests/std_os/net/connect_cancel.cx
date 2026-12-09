@@ -1,0 +1,507 @@
+// std-context step 2.1: TcpStream / UnixStream connect bounded by a `context::Context`.
+//
+// Black hole (harness-made, loopback only: no firewall rule, routing or admin rights): a
+// listener with backlog 1 whose queue is filled with connects nobody accepts. Linux then drops
+// further SYNs (accept queue full) and Windows does not complete them either, so the next
+// connect stays in progress until its context ends it. `make_blackhole` proves it holds (one
+// probe must time out) before any case relies on it.
+//
+// Exit = bitmask of failed cases; stdout notes latencies and skipped environment checks.
+module test_connect_cancel;
+
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::env;
+import std::fs;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::unix;
+import std::net::wait;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+// Host load scale x 100 (tests/host_timing.py SCALE, passed in by test_compiler.py), 100 when
+// unset or unreadable.
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn scaled_ms(n: u64): u64 {
+    return n * scale_pct() / 100;
+}
+
+// Connect outcome: 0 connected, 1 cancelled, 2 timed_out, 3 another error.
+fn kind_id(e: &io::Error): u8 {
+    return match e.kind {
+        .cancelled => 1,
+        .timed_out => 2,
+        _ => 3,
+    };
+}
+
+fn tcp_connect(ctx: &Context, at: addr::SocketAddr): u8 {
+    match tcp::TcpStream.connect(ctx, at) {
+        ok(_) => {
+            return 0;
+        },
+        err(e) => {
+            return kind_id(&e);
+        },
+    }
+}
+
+fn tcp_addrs(ctx: &Context, list: Slice<addr::SocketAddr>): u8 {
+    match tcp::TcpStream.connect_addrs(ctx, list) {
+        ok(_) => {
+            return 0;
+        },
+        err(e) => {
+            return kind_id(&e);
+        },
+    }
+}
+
+fn tcp_host(ctx: &Context, host: StringView, port: u16): u8 {
+    match tcp::TcpStream.connect_host(ctx, host, port) {
+        ok(_) => {
+            return 0;
+        },
+        err(e) => {
+            return kind_id(&e);
+        },
+    }
+}
+
+fn unix_path(ctx: &Context, path: StringView): u8 {
+    match unix::UnixStream.connect(ctx, path) {
+        ok(_) => {
+            return 0;
+        },
+        err(e) => {
+            return kind_id(&e);
+        },
+    }
+}
+
+fn unix_addr(ctx: &Context, ua: &unix::UnixAddr): u8 {
+    match unix::UnixStream.connect_addr(ctx, ua) {
+        ok(_) => {
+            return 0;
+        },
+        err(e) => {
+            return kind_id(&e);
+        },
+    }
+}
+
+// True when no connection is queued on the listening socket `sock` within 100 ms: nothing
+// reached it.
+fn nothing_queued(sock: usize): bool {
+    match wait::wait(sock, .readable, &Context.timeout(ms(100))) {
+        ok(o) => {
+            return o == wait::WaitOutcome.timed_out;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+struct Blackhole {
+    listener: tcp::TcpListener;
+    held: ArrayList<tcp::TcpStream>;
+    at: addr::SocketAddr;
+}
+
+// A loopback address whose connects stay in progress (see the file comment), or null when the
+// OS completed / refused every probe. A probe counts as stuck by its time (it ran to its 300 ms
+// deadline), not by its error kind, so the setup does not lean on the mapping the checks test.
+fn make_blackhole(): Blackhole? {
+    var opts = tcp::TcpOptions.default();
+    opts.backlog = 1;
+    let l = match tcp::TcpListener.bind_with(addr::SocketAddr.v4(127, 0, 0, 1, 0), opts) {
+        ok(x) => move x,
+        err(_) => {
+            return null;
+        },
+    };
+    let at = match l.local_addr() {
+        ok(a) => a,
+        err(_) => {
+            return null;
+        },
+    };
+    var held = ArrayList<tcp::TcpStream>.new();
+    for (var i: u32 = 0; i < 16; i += 1) {
+        let t0 = Instant.now();
+        match tcp::TcpStream.connect(&Context.timeout(ms(300)), at) {
+            ok(s) => {
+                held.push(move s);
+            },
+            err(e) => {
+                if (t0.elapsed().as_millis() < 250) {
+                    discard io::println($"blackhole probe {i}: error code {e.code}");
+                    return null;
+                }
+                discard io::println($"blackhole after {held.len()} queued connects");
+                return Blackhole { listener: move l, held: move held, at: at };
+            },
+        }
+    }
+    return null;
+}
+
+fn live_listener(): (tcp::TcpListener, addr::SocketAddr) fails io::Error {
+    let l = try tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0));
+    let a = try l.local_addr();
+    return ok((move l, a));
+}
+
+// Cancels `src` from another thread after `delay_ms`; join returns when it fired.
+fn cancel_later(src: &CancelSource, delay_ms: u64): thread::JoinHandle<Instant> {
+    let c = src.canceller();
+    return thread::start(
+        fn [move c, move delay_ms](): Instant {
+            thread::sleep(ms(delay_ms));
+            let fired = Instant.now();
+            c.cancel();
+            return fired;
+        }
+    );
+}
+
+// Bit 1: a cancel from another thread ends a connect stuck on the black hole: `cancelled`
+// within 50 ms of the cancel (scaled), 20 runs.
+fn check_cancel_during_connect(bh: &Blackhole): bool {
+    let bound_us = scaled_ms(50) * 1000;
+    var worst: u64 = 0;
+    var total: u64 = 0;
+    var bad: u32 = 0;
+    var runs: u64 = 0;
+    for (var run: u32 = 0; run < 20; run += 1) {
+        let src = CancelSource.new();
+        // The deadline only bounds a broken cancel (fails as timed_out instead of hanging).
+        let ctx = src.context().with_timeout(ms(5000));
+        let h = cancel_later(&src, 30);
+        let got = tcp_connect(&ctx, bh.at);
+        let back = Instant.now();
+        let fired = (move h).join();
+        let us = back.duration_since(fired).as_micros();
+        runs += 1;
+        total += us;
+        if (us > worst) {
+            worst = us;
+        }
+        if (got != 1 || us >= bound_us) {
+            discard io::println($"FAIL cancel run {run}: outcome {got}, {us} us");
+            bad += 1;
+            if (bad >= 3) {
+                break;
+            }
+        }
+    }
+    discard io::println(
+        $"cancel during connect -> return: mean {total / runs} us, worst {worst} us, {bad} bad of {runs} (bound {bound_us} us)"
+    );
+    return bad == 0;
+}
+
+// Bit 2: the ctx deadline ends a connect stuck on the black hole with `timed_out`, not early.
+fn check_deadline(bh: &Blackhole): bool {
+    let t0 = Instant.now();
+    let got = tcp_connect(&Context.timeout(ms(200)), bh.at);
+    let took = t0.elapsed().as_millis();
+    discard io::println($"deadline 200 ms -> outcome {got} after {took} ms");
+    return got == 2 && took >= 199 && took < 200 + scaled_ms(500);
+}
+
+// Bit 4: a context already done fails at once with its reason and no connect reaches the
+// listener (no socket / no syscall connect): cancelled scope, passed deadline, connect_addrs.
+fn check_done_before(): bool {
+    let pair = match live_listener() {
+        ok(p) => move p,
+        err(_) => {
+            return false;
+        },
+    };
+    let src = CancelSource.new();
+    src.cancel();
+    let t0 = Instant.now();
+    let a = tcp_connect(&src.context(), pair.1);
+    let b = tcp_connect(&Context.timeout(ms(0)), pair.1);
+    let list: addr::SocketAddr[1] = [pair.1];
+    let c = tcp_addrs(&src.context(), list[..]);
+    let took = t0.elapsed().as_millis();
+    let quiet = nothing_queued(pair.0.raw_socket());
+    if (a != 1 || b != 2 || c != 1 || !quiet || took >= scaled_ms(50)) {
+        discard io::println($"FAIL done before: {a} {b} {c}, queued {!quiet}, {took} ms");
+        return false;
+    }
+    return true;
+}
+
+// Bit 8: connect_host checks ctx before DNS: a cancelled scope gets `cancelled` (not the DNS
+// failure of an unresolvable name), a passed deadline `timed_out`.
+fn check_host_before_dns(): bool {
+    let src = CancelSource.new();
+    src.cancel();
+    let t0 = Instant.now();
+    let a = tcp_host(&src.context(), "no-such-host.invalid", 80);
+    let b = tcp_host(&Context.timeout(ms(0)), "no-such-host.invalid", 80);
+    let took = t0.elapsed().as_millis();
+    if (a != 1 || b != 2 || took >= scaled_ms(50)) {
+        discard io::println($"FAIL host before dns: {a} {b}, {took} ms");
+        return false;
+    }
+    return true;
+}
+
+// Bit 16: connect_addrs under one ctx: a cancel during the first (black hole) attempt ends the
+// whole call; the listening second address is never tried.
+fn check_addrs_cancel(bh: &Blackhole): bool {
+    let pair = match live_listener() {
+        ok(p) => move p,
+        err(_) => {
+            return false;
+        },
+    };
+    let list: addr::SocketAddr[2] = [bh.at, pair.1];
+    let src = CancelSource.new();
+    let h = cancel_later(&src, 100);
+    let got = tcp_addrs(&src.context().with_timeout(ms(10000)), list[..]);
+    let back = Instant.now();
+    let fired = (move h).join();
+    let us = back.duration_since(fired).as_micros();
+    let quiet = nothing_queued(pair.0.raw_socket());
+    discard io::println($"connect_addrs cancel -> return: {us} us");
+    return got == 1 && quiet && us < scaled_ms(50) * 1000;
+}
+
+// Bit 32: connect_host ("localhost" -> the black hole port) ends on a cancel mid-connect.
+fn check_host_cancel(bh: &Blackhole): bool {
+    let src = CancelSource.new();
+    let h = cancel_later(&src, 100);
+    let got = tcp_host(&src.context().with_timeout(ms(10000)), "localhost", bh.at.port);
+    let back = Instant.now();
+    let fired = (move h).join();
+    let us = back.duration_since(fired).as_micros();
+    discard io::println($"connect_host cancel -> return: {us} us");
+    return got == 1 && us < scaled_ms(50) * 1000;
+}
+
+// One byte each way over a fresh connection: the stream is connected and blocking again.
+fn echo_ok(l: &tcp::TcpListener, c: tcp::TcpStream): bool {
+    var client = move c;
+    var server = match l.accept() {
+        ok(p) => move p.0,
+        err(_) => {
+            return false;
+        },
+    };
+    let one: u8[1] = [42];
+    var buf: u8[1] = [0];
+    match client.write(one[..]) {
+        ok(_) => {},
+        err(_) => {
+            return false;
+        },
+    }
+    match server.read(buf[..]) {
+        ok(n) => {
+            return n == 1 && buf[0] == 42;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+// Bit 64: a live listener is reached through both paths: `Context.none()` (plain blocking
+// connect) and a cancellable scope with a deadline (non-blocking connect + wait).
+fn check_live(): bool {
+    let pair = match live_listener() {
+        ok(p) => move p,
+        err(_) => {
+            return false;
+        },
+    };
+    let c1 = match tcp::TcpStream.connect(&Context.none(), pair.1) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        },
+    };
+    if (!echo_ok(&pair.0, move c1)) {
+        return false;
+    }
+    let src = CancelSource.new();
+    let c2 = match tcp::TcpStream.connect(&src.context().with_timeout(ms(5000)), pair.1) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        },
+    };
+    return echo_ok(&pair.0, move c2);
+}
+
+fn sock_path(name: StringView): String {
+    var dir = match env::temp_dir() {
+        ok(d) => d.to_string_lossy(),
+        err(_) => String.from("/tmp"),
+    };
+    @target::os("windows") {
+        dir.push_str("\\");
+    }
+    @target::family("posix") {
+        dir.push_str("/");
+    }
+    dir.push_str(name);
+    discard fs::remove_file(dir.view());
+    return move dir;
+}
+
+// Bit 128: UnixStream.connect / connect_addr: a done ctx fails at once with its reason and
+// nothing reaches the listener; a live listener is reached with `Context.none()` and with a
+// cancellable scope.
+fn check_unix_basic(): bool {
+    let path = sock_path("crux_connect_cancel_basic.sock");
+    let l = match unix::UnixListener.bind(path.view()) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let ua = match unix::UnixAddr.from_path(path.view()) {
+        ok(a) => move a,
+        err(_) => {
+            return false;
+        },
+    };
+    let src = CancelSource.new();
+    src.cancel();
+    let a = unix_path(&src.context(), path.view());
+    let b = unix_addr(&Context.timeout(ms(0)), &ua);
+    let quiet = nothing_queued(l.raw_socket());
+    let live = CancelSource.new();
+    let c = unix_path(&live.context().with_timeout(ms(5000)), path.view());
+    let d = unix_addr(&Context.none(), &ua);
+    discard fs::remove_file(path.view());
+    if (a != 1 || b != 2 || !quiet || c != 0 || d != 0) {
+        discard io::println($"FAIL unix basic: {a} {b} {c} {d}, queued {!quiet}");
+        return false;
+    }
+    return true;
+}
+
+// Bit 256: a cancel ends a Unix connect waiting on a full backlog (retried / in progress)
+// within 50 ms (scaled). Skipped when the OS fails such a connect at once instead of holding it.
+fn check_unix_backlog_cancel(): bool {
+    let path = sock_path("crux_connect_cancel_backlog.sock");
+    var opts = unix::UnixOptions.default();
+    opts.backlog = 1;
+    let ua = match unix::UnixAddr.from_path(path.view()) {
+        ok(a) => move a,
+        err(_) => {
+            return false;
+        },
+    };
+    let l = match unix::UnixListener.bind_with(&ua, opts) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    var held = ArrayList<unix::UnixStream>.new();
+    var holds = false;
+    for (var i: u32 = 0; i < 64; i += 1) {
+        match unix::UnixStream.connect_addr(&Context.timeout(ms(300)), &ua) {
+            ok(s) => {
+                held.push(move s);
+            },
+            err(e) => {
+                if (kind_id(&e) == 2) {
+                    holds = true;
+                } else {
+                    discard io::println($"skip unix backlog cancel: full backlog fails at once (code {e.code})");
+                }
+                break;
+            },
+        }
+    }
+    if (!holds) {
+        discard fs::remove_file(path.view());
+        return held.len() < 64;
+    }
+    let src = CancelSource.new();
+    let h = cancel_later(&src, 50);
+    let got = unix_addr(&src.context().with_timeout(ms(5000)), &ua);
+    let back = Instant.now();
+    let fired = (move h).join();
+    let us = back.duration_since(fired).as_micros();
+    discard io::println($"unix backlog after {held.len()} queued: cancel -> return {us} us");
+    discard move l;
+    discard fs::remove_file(path.view());
+    return got == 1 && us < scaled_ms(50) * 1000;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if let bh = make_blackhole() {
+        if (!check_cancel_during_connect(&bh)) {
+            bad = bad | 1;
+        }
+        if (!check_deadline(&bh)) {
+            bad = bad | 2;
+        }
+        if (!check_addrs_cancel(&bh)) {
+            bad = bad | 16;
+        }
+        if (!check_host_cancel(&bh)) {
+            bad = bad | 32;
+        }
+    } else {
+        discard io::println("FAIL no black hole: every probe connect completed or failed");
+        bad = bad | 1 | 2 | 16 | 32;
+    }
+    if (!check_done_before()) {
+        bad = bad | 4;
+    }
+    if (!check_host_before_dns()) {
+        bad = bad | 8;
+    }
+    if (!check_live()) {
+        bad = bad | 64;
+    }
+    if (!check_unix_basic()) {
+        bad = bad | 128;
+    }
+    if (!check_unix_backlog_cancel()) {
+        bad = bad | 256;
+    }
+    discard io::println($"connect_cancel exit {bad}");
+    return bad;
+}

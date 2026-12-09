@@ -65227,6 +65227,10 @@ fn main(): i32 {
         """std::net::wait over &Context: cross-thread cancel < 50 ms, deadline, readable / writable, cancel before the wait kept, child scope, foreign wake datagrams ignored; connect_addrs / connect_host under a ctx deadline fall through + overall timeout (sql-native-drivers N0.5, std-context 1.2 / 2.1)."""
         self.run_std_os_program("net", "wait.cx", "net_wait")
 
+    def test_net_connect_cancel(self):
+        """TcpStream / UnixStream connect over &Context: a cancel from another thread ends a connect stuck on a full-backlog loopback black hole < 50 ms x 20, ctx deadline -> timed_out, a done ctx fails before any connect reaches the listener, connect_host checks ctx before DNS, connect_addrs stops on cancel (no fall-through), live connects via Context.none() and a cancellable scope (std-context 2.1)."""
+        self.run_std_os_program("net", "connect_cancel.cx", "net_connect_cancel")
+
     def test_net_wait_only_links_alone(self):
         """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs (one real poll on a live scope makes the wake object)."""
         self.run_std_os_program("net", "wait_only.cx", "net_wait_only")
