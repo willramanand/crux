@@ -2816,7 +2816,7 @@ class ProjectTests(unittest.TestCase):
                                                              'libraries = ["nat_'+member+'", "'+system+'"]'))
         for member in ('wb','wa'):
             self.invoke('build','--manifest-path',apps[member][0],'--offline')
-        self.assertEqual(rows(),[('wa','nat_wa'),('wb','nat_wb'),('wb',system)])
+        self.assertEqual(rows(),sorted([('wa','nat_wa'),('wb','nat_wb'),('wb',system)]))
         locked_all()
         # wb switches its own file for the system library: its unlocked build drops its row and
         # --locked passes again (before D-CI2-7 the row stuck: PKG0007 forever).
