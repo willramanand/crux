@@ -101,6 +101,7 @@ Bench µs, min of 15, contended host → ratios only:
 1. **Stable-origin class.** Callee unit `package_id != root` (std + every dep) → std budget 700 B / depth 6.
    Root pkg keeps 192 B / 3 (edit-hot, copy invalidation expensive). Moved drivers get the same copy policy
    they had inside std → zero regression vs pre-split, zero extra build cost vs pre-split.
+   **A3: dep budget parked at root (C1)**; class machinery shipped, std / dep / root thresholds apart.
    Seam: `small()` `module.cpp:751-759`, depth check `:532-585`, Unit fields `crux.hpp:2700-2703`.
 2. **Loop-hot copies.** Callee called inside a loop body anywhere in the CGU → may copy up to 2048 B,
    depth 1 only (its own callees use normal rules) → no 4 KB transitive blowup. Pre-pass collects
@@ -119,8 +120,10 @@ no split regression. Faster path = option i, owned by sql-split.
 
 ### Open calls (default taken)
 
-- C1 stable class covers path deps too (default yes). Alt: only locked/registry deps. Cost: editing a path
-  dep invalidates more copying CGUs → step 4 limits it.
+- C1 **parked**: blanket dep budget measured +8.7% IR / +16% obj CPU on veyl vs base; drivers leaving std get
+  `inline` on measured-hot fns (explicit pool, A2) instead; revisit with A5 per-fn keys + quiet-host measure.
+  A3 keeps the class machinery (`CopyOrigin` std / dep / root, `cgu.hpp`): `dep_callee_max_bytes` = 192,
+  depth 3 = root. Was: stable class covers path deps too (700 B / 6).
 - C2 loop-hot cap 2048 B depth 1 (default). Alt 1024. Gate decides: must hold build budget.
 - C3 tiny exempt ≤128 B (default). Covers rotl-class helpers. **A2 took 96 B**: veyl hello_crux clean
   (410 CGUs) at 128 → fns lowered +17 %, IR instrs +9.5 %, obj-gen CPU +12 % (fails +5 % build gate);
@@ -208,7 +211,8 @@ Thin=full proof (for A6 notes):
 
 - Build cache: `crux-cgu-copy-2`→`3` (`build_cache.cpp:872`), `crux-cgu-copies 1`→`2` (`:1068`, MAC domain
   `-mac-2`), CGU base `crux-cgu-18`→`19` (`:654`, policy change → old objs never reused; A2 = 19,
-  A3 C5 `.copy` symbols = 20). Old caches → miss →
+  A3 C5 `.copy` symbols = 20, A3 origin class = 21: unit CGU keys fold `origin=std|dep|root`, non-std
+  instance shards fold the root id). Old caches → miss →
   rebuild, no migration. The std cache is keyed by compiler hash → self-invalidates (A7 checks).
 - Manifest: `lto = "full"` added, `"thin"` kept as alias → no manifest/lock format change.
 - No language/spec change. Spec 964-976 already allows cross-module body availability with a body-hash dependency.
@@ -223,3 +227,19 @@ untrusted input.
 ## 10. Implementation notes
 
 (fill at A7)
+
+A3 (veyl hello_crux clean `--release`, CLYNX_STD_CACHE=off; counters deterministic, CPU / wall min of 3-5
+interleaved, shared host ±20%):
+
+| build | fns lowered | IR instrs | obj-gen CPU | wall | obj bytes | exe |
+|---|---|---|---|---|---|---|
+| base (pre-A1) | 33229 | 1356628 | 22491 ms | 4294 ms | 6866139 | 1918976 |
+| main (A2) | 35560 | 1420348 | 24248 ms | 4592 ms | 6854751 | 1926656 |
+| dep = std 700 B / 6 (dropped) | 35976 | 1475183 | 26127 ms | 4725 ms | 7273788 | 2049536 |
+| A3 C5 only | 35560 | 1420348 | ≈ main (noise) | ≈ main | 6856016 | 1926656 |
+| A3 C5 + class (dep = root) | 35560 | 1420348 | ≈ main (noise) | ≈ main | 6856016 | 1926656 |
+
+- Dep 700 B vs base: +8.3% fns, +8.7% IR, +16% obj CPU, +10% wall → gate miss → parked (C1).
+- C5 (`.copy` + fn pointer → original): same counters as main, obj +1265 B (+0.02%), exe size unchanged.
+- C5 bug found on the way: a once-thunk cloned from a copied closure's callee kept its `.copy` symbol →
+  defined twice (veyl ICE); thunks now clear `symbol`.

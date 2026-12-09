@@ -7,6 +7,7 @@
 #include "arena.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -29,9 +30,15 @@ struct SummaryReachMap;
 // G0.3 A2 (xpkg-inline.md §4.3, fair budget): a callee of at most tiny_callee_max_bytes is never
 // counted nor refused by the per-CGU caps (a 72 B SipHash `rotl` behind them ran 8.9x slower), and
 // explicit-`inline` copies draw from their own pool, so they cannot starve the plain ones.
+// G0.3 A3 (§4.1 origin class): a callee's unit is std, a dependency (any package but the root,
+// path deps included: C1) or the root package (units[0]'s). Each class has its own thresholds.
+// The dependency budget is parked at the root one: the std 700 B / depth 6 for dependencies cost
+// veyl hello_crux +8.7% IR / +16% obj CPU vs base (§10); a hot dep fn takes `inline` instead.
+enum class CopyOrigin : uint8_t { std, dep, root };
 struct CrossUnitInlineBudget {
     size_t std_callee_max_bytes = 700;       // stdlib small helper threshold (Map.find, SipHash13)
-    size_t user_callee_max_bytes = 192;      // user module small leaf helper threshold
+    size_t dep_callee_max_bytes = 192;     // dependency threshold (parked = root, see above)
+    size_t root_callee_max_bytes = 192;      // root-package small leaf helper threshold
     size_t explicit_inline_max_bytes = 4096; // cap on huge explicit `inline fn` cross-unit copies
     size_t tiny_callee_max_bytes = 96;       // exempt from every per-CGU cap below (C3: 128 cost
                                              // veyl +9.5% IR, 96 +4.7%)
@@ -40,7 +47,18 @@ struct CrossUnitInlineBudget {
     size_t hot_max_clones_per_cgu = 128;     // own pool: explicit-`inline` copies per CGU
     size_t hot_max_bytes_per_cgu = 32768;    // own pool: explicit-`inline` source bytes per CGU
     size_t std_max_depth = 6;                // transitive copy depth into stdlib
-    size_t user_max_depth = 3;               // transitive copy depth into user modules
+    size_t dep_max_depth = 3;                // transitive copy depth into dependencies
+    size_t root_max_depth = 3;               // transitive copy depth into root-package modules
+    constexpr size_t callee_max_bytes(CopyOrigin origin) const noexcept {
+        return origin == CopyOrigin::std   ? std_callee_max_bytes
+               : origin == CopyOrigin::dep ? dep_callee_max_bytes
+                                           : root_callee_max_bytes;
+    }
+    constexpr size_t max_depth(CopyOrigin origin) const noexcept {
+        return origin == CopyOrigin::std   ? std_max_depth
+               : origin == CopyOrigin::dep ? dep_max_depth
+                                           : root_max_depth;
+    }
 };
 inline constexpr CrossUnitInlineBudget cross_unit_inline_budget() noexcept {
     return CrossUnitInlineBudget{};
@@ -133,7 +151,8 @@ struct Partition {
     // and instance, and each unit's bucket count (D36).
     std::unordered_map<const Function*, size_t> function_units;
     std::vector<size_t> unit_buckets;
-    std::vector<bool> std_units;
+    // G0.3 A3: per unit, the copy class of its functions (CopyOrigin).
+    std::vector<CopyOrigin> unit_origins;
     // P2 a4: per instance (index of `instances`) the nominal types its type arguments name
     // (PF1.a layout roots; build_cache.cpp copy_key keys an imported instance on their layout),
     // and with cross_unit_inline each instance's index.

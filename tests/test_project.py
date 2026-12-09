@@ -252,25 +252,22 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(build(3),0)
         self.assertEqual(build(4),1)
 
-    def xpkg_inline_undefined(self,pa_source,probe_body,probe_params='seed: u64',probe_args='7',
-                              app_modules={}):
+    def xpkg_inline_undefined(self,pa_source,probe_body,probe_params='seed: u64',probe_args='7'):
         # G0.3 A1 (xpkg-inline.md §6): obj guard. Release-builds `app` with the path dep `pa`
-        # (`module lib;` = pa_source) and app's own modules (name -> body after `module name;`),
-        # finds the CGU object defining main's `probe` and returns the symbols it leaves
-        # undefined (llvm-nm `U`): a cross-unit callee copied into the CGU is `internal` there,
-        # one called out of line stays `U`.
+        # (`module lib;` = pa_source), finds the CGU object defining main's `probe` and returns
+        # the symbols it leaves undefined (llvm-nm `U`): a cross-unit callee copied into the CGU
+        # is `internal` there, one called out of line stays `U`. The argument goes through
+        # black_box: with every callee copied, a constant one let LLVM fold `probe` away.
         app=self.new('xapp')
         pa=self.new('pa',True)
         (pa/'src/lib.cx').write_text('module lib;\n'+pa_source)
         self.invoke('add','pa','--path',pa,'--manifest-path',app/'crux.toml','--offline')
-        for name,body in app_modules.items():
-            (app/f'src/{name}.cx').write_text(f'module {name};\n'+body)
         (app/'src/main.cx').write_text('module main;\nimport pa;\nimport std::hash::SipHash13;\n'
-            'import std::collection::ArrayList;\n'+''.join(f'import {name};\n' for name in app_modules)+
+            'import std::collection::ArrayList;\nimport std::hint;\n'+
             f'noinline fn probe({probe_params}): u64 {{\n{probe_body}}}\n'
             'fn main(): i32 {\n    var buf = ArrayList<u8>.new();\n    var k: u8 = 0;\n'
             '    while (k < 64) {\n        buf.push(k);\n        k += 1;\n    }\n'
-            f'    if (probe({probe_args}) == 0) {{\n        return 1;\n    }}\n    return 0;\n}}\n')
+            f'    if (probe(hint::black_box({probe_args})) == 0) {{\n        return 1;\n    }}\n    return 0;\n}}\n')
         self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release')
         return self.undefined_beside(app,'main$probe')
 
@@ -353,10 +350,11 @@ class ProjectTests(unittest.TestCase):
             '    return pa::tiny(h);\n')
         self.assertEqual([s for s in undefined if s.endswith('$tiny')],[],undefined)
 
-    @unittest.expectedFailure # G0.3 A3 (stable-origin class) makes it pass
+    @unittest.expectedFailure # dep budget parked: build-time gate (xpkg-inline.md §4 C1)
     def test_xpkg_inline_dep_mid_size_fn_is_copied(self):
-        # xpkg-inline.md §1: a driver-shaped dep fn (193-700 B, no loop) gets the user 192 B
-        # threshold, so it stays an external call; inside std it was copied (700 B).
+        # xpkg-inline.md §1: a driver-shaped dep fn (193-700 B, no loop) gets the dependency
+        # threshold (CopyOrigin::dep, parked at the root's 192 B), so it stays an external call;
+        # inside std it was copied (700 B).
         mid=('pub fn mid_mix(a: u64, b: u64): u64 {\n    var h: u64 = a ^ 0xcbf29ce484222325;\n'+
             ''.join(f'    h = (h ^ (b >> {s})) *% 0x100000001b3;\n' for s in (3,7,11,17,23,29,31,37,41))+
             '    return h ^ (h >> 33);\n}\n')

@@ -577,9 +577,8 @@ void Backend::run() {
                     if (!must_copy_internal && !must_copy_instance) {
                         const auto& budget = partition.cross_unit_budget;
                         const bool explicit_inline = f.inline_hint == "inline";
-                        const bool is_std = program.units[unit->second]->shipped_std;
                         const size_t max_depth =
-                            is_std ? budget.std_max_depth : budget.user_max_depth;
+                            budget.max_depth(partition.unit_origins[unit->second]);
                         const size_t fn_bytes = function_source_bytes(f);
                         const CopyPool* pool = pool_of(f);
                         const size_t clone_cap = explicit_inline ? budget.hot_max_clones_per_cgu
@@ -783,15 +782,14 @@ bool copyable(const Function& f) {
            !f.async_op && !f.async_body && !f.async_poll;
 }
 // Worth copying for inlining: `inline` (up to explicit_inline_max_bytes), or (not `noinline`) at
-// most the per-kind source byte threshold (CrossUnitInlineBudget).
-bool small(const Partition& partition, const Function& f, bool is_std) {
+// most the source byte threshold of its origin class (CrossUnitInlineBudget, G0.3 A3).
+bool small(const Partition& partition, const Function& f, CopyOrigin origin) {
     const auto& budget = partition.cross_unit_budget;
     const size_t bytes = function_source_bytes(f);
     if (f.inline_hint == "inline") {
         return bytes <= budget.explicit_inline_max_bytes;
     }
-    const size_t limit = is_std ? budget.std_callee_max_bytes : budget.user_callee_max_bytes;
-    return f.inline_hint != "noinline" && bytes <= limit;
+    return f.inline_hint != "noinline" && bytes <= budget.callee_max_bytes(origin);
 }
 } // namespace
 size_t function_source_bytes(const Function& f) {
@@ -827,10 +825,11 @@ std::optional<size_t> copied_from(const Partition& partition, const Function& f)
     const bool must_copy_instance = f.instance && !partition.instances_owned;
     const bool must_copy_internal =
         !f.instance && !cgu_visible(partition, f, partition.unit_buckets[unit->second]);
-    const bool is_std =
-        unit->second < partition.std_units.size() && partition.std_units[unit->second];
+    const CopyOrigin origin = unit->second < partition.unit_origins.size()
+                                  ? partition.unit_origins[unit->second]
+                                  : CopyOrigin::root;
     if (!must_copy_instance && !must_copy_internal &&
-        !(copyable(f) && small(partition, f, is_std))) {
+        !(copyable(f) && small(partition, f, origin))) {
         return std::nullopt;
     }
     return unit->second;
