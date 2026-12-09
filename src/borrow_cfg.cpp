@@ -97,9 +97,12 @@ class Builder {
                 out.push_back(symbol);
             }
         };
-        if (e.kind == Expr::Borrow && !e.args.empty() && e.args[0]) {
+        // A view of a place (`xs[a..b]`, `&xs[..]`, the `for (x in xs)` view) borrows its base
+        // like `&xs` does: without it, reads through the view never kept xs's loans live.
+        if ((e.kind == Expr::Borrow || e.kind == Expr::Subslice) && !e.args.empty() && e.args[0]) {
             const Expr* root = e.args[0].get();
-            while ((root->kind == Expr::Member || root->kind == Expr::Index) &&
+            while ((root->kind == Expr::Member || root->kind == Expr::Index ||
+                    root->kind == Expr::Subslice) &&
                    !root->args.empty() && root->args[0]) {
                 root = root->args[0].get();
             }
