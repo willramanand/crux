@@ -563,7 +563,7 @@ pub(std) fn Context.has_wake(self: &Self): bool {
 
 /// An async wait for this context (`task::Operation`, output = the reason).
 pub fn Context.done(self: &Self): Done {
-    return Done { ctx: self.clone(), timer: null, hook: null, waker: null };
+    return Done { ctx: self.clone(), timer: null, hook: null, waker: null, wake_watch: null };
 }
 
 // ---------------------------------------------------------------- DoneHook
@@ -710,8 +710,16 @@ pub fn Canceller.clone(self: &Self): Canceller {
 /// polls with a different one). A deadline wakes it too, through one OS timer (`timer::Sleep`)
 /// armed on the first pending poll under a reactor executor (`OsReactor`). Without a reactor
 /// no timer is armed (a sleep would block the executor, deaf to cancel): a deadline-only wait
-/// then progresses only under a busy-polling executor such as `task::block_on`. Dropping it
-/// deregisters the hook and releases the timer: no wake afterwards.
+/// then progresses only under a busy-polling executor such as `task::block_on`. If the OS cannot
+/// create or arm that timer (descriptor exhaustion), the deadline wake is silently missing: a
+/// cancel still wakes the task, and a polling executor still sees the deadline through `reason()`.
+/// Dropping it deregisters the hook and releases the timer: no wake afterwards.
+///
+/// Under a reactor executor it also watches the scope's wake object (`Context.wake_socket`) with
+/// the reactor, so a cancel from another thread ends the reactor's wait even when the executor's
+/// waker cannot (a `LocalExecutor` waker only marks the task woken). A `LocalExecutor` task under
+/// `OsReactor.run_local` therefore needs no polling slice. If that object cannot be created the
+/// task is still woken through its waker (enough for `block_on`-style executors).
 ///
 /// Holds its own handle on the scope (`Context.clone`, a refcount), so it borrows nothing: it
 /// can be a `LocalExecutor` task, a field of a leaf, or move to another thread.
@@ -721,6 +729,8 @@ pub struct Done impl task::Operation {
     hook: DoneHook?;
     // The waker the hook holds (compared with `will_wake` on each poll).
     waker: task::Waker?;
+    // The reactor watch on the scope's wake object (re-registered on each pending poll).
+    wake_watch: task::Registration?;
 }
 
 /// The reason the context is done.
@@ -729,6 +739,7 @@ type Done.Output = Reason;
 /// Ready with the reason once the context is done, else pending.
 pub fn Done.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Reason> {
     if let r = self.ctx.reason() {
+        self.wake_watch = null;
         self.hook = null;
         self.timer = null;
         self.waker = null;
@@ -746,15 +757,50 @@ pub fn Done.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Reason> {
         self.hook = move fresh;
         self.waker = cx.waker().clone();
     }
-    if (self.ctx.deadline() != null && cx.has_reactor()) {
-        if let r = self.poll_deadline(cx) {
-            self.hook = null;
-            self.timer = null;
-            self.waker = null;
-            return task::Poll<Reason>.ready { value: r };
+    if (cx.has_reactor()) {
+        self.watch_cancel(cx);
+        if (self.ctx.deadline() != null) {
+            if let r = self.poll_deadline(cx) {
+                self.wake_watch = null;
+                self.hook = null;
+                self.timer = null;
+                self.waker = null;
+                return task::Poll<Reason>.ready { value: r };
+            }
         }
     }
     return task::Poll<Reason>.pending;
+}
+
+// Registers the scope's wake object with `cx`'s reactor, so a cancel from any thread ends the
+// reactor's wait (the hook only wakes the task's waker, which may not signal a blocked
+// reactor). A registration fires once: it is dropped and made again on each pending poll, after
+// draining a stray datagram (Windows) that would otherwise wake the reactor over and over
+// without a cancel. A cancel that lands between the `reason()` check and here leaves the object
+// readable (`Context.wake_socket` signals one created late): the reactor reports it at once.
+fn Done.watch_cancel(self: &mut Self, cx: &mut task::Context) {
+    self.wake_watch = null;
+    self.ctx.drain_foreign_wake();
+    match self.ctx.wake_socket() {
+        ok(handle) => {
+            if let sock = handle {
+                match cx.register_socket(sock, task::SOCKET_READABLE) {
+                    ok(watch) => {
+                        self.wake_watch = move watch;
+                    },
+                    err(_) => {},
+                }
+            }
+        },
+        err(_) => {},
+    }
+}
+
+// The reactor watch goes first: it names the wake object `ctx` keeps open.
+drop fn Done(self: &mut Done) {
+    self.wake_watch = null;
+    self.timer = null;
+    self.hook = null;
 }
 
 // Keeps the deadline timer armed and registered with `cx`'s reactor (it wakes `cx.waker()` once

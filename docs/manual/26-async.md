@@ -271,7 +271,8 @@ fn main(): i32 {
 thread, waits for it to finish (a callback may drop its own hook). Deadline expiry alone does not
 run hooks. `ctx.done()` is the async wait (a `task::Operation` with the reason as output): a
 cancel wakes the task, and under an `OsReactor` executor so does the deadline (one OS timer
-while pending). It holds its own handle on the scope, so it can be a task or move threads;
+while pending); under any reactor executor (`run_local` included) a cancel from another thread
+also ends the reactor's wait. It holds its own handle on the scope, so it can be a task or move threads;
 dropping it before either event wakes nothing.
 
 ## Generators: `gen fn` and `yield`
