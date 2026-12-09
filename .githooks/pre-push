@@ -31,7 +31,7 @@
 # Every check runs against the pushed commit, never uncommitted edits: in place only when HEAD is the
 # pushed sha and the tree is clean (no tracked changes, no untracked files under build inputs); else in
 # a temporary `git worktree add --detach` of the pushed sha under $TMPDIR (own build dir, so the C++
-# gate pays a cold build, ~3-5 min), removed on exit.
+# gate pays a cold build: ~95 s on the 32-thread Windows dev host), removed on exit.
 #
 # CAIRN_PREPUSH_FULL=1 forces the C++ gate, with clang-tidy over every source, for every pushed ref.
 # The full -C Fast -L fast suite runs via scripts/gates.ps1 and milestone gates, not on push; the timed
