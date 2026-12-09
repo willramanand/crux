@@ -2137,6 +2137,9 @@ Engine borrow_engine() {
 // oracle (HX1.2, D1002): oracle_verify treats the first live local it compares as differing from
 // the dense oracle (a seeded mismatch), so a test shows the D410 compare raises E9000; no forced
 // E9000 otherwise (CROSSCHECK only: without it no oracle pass runs).
+// lost (F4 review): every borrowed call result drops its loans before availability is judged, so
+// a test shows the lost-loan guard (E9000) firing, for a whole result and for a pruned variant;
+// no forced E9000 otherwise. Both engines.
 enum class Fault {
     off,
     on,
@@ -2147,7 +2150,8 @@ enum class Fault {
     edges,
     static_m,
     permit_fold,
-    oracle
+    oracle,
+    lost
 };
 Fault sparse_fault() {
     static const Fault fault = [] {
@@ -2161,6 +2165,7 @@ Fault sparse_fault() {
                : value == "static_m"    ? Fault::static_m
                : value == "permit_fold" ? Fault::permit_fold
                : value == "oracle"      ? Fault::oracle
+               : value == "lost"        ? Fault::lost
                                         : Fault::off;
     }();
     return fault;
@@ -2188,6 +2193,8 @@ const char* fault_name(Fault fault) {
         return "permit_fold";
     case Fault::oracle:
         return "oracle";
+    case Fault::lost:
+        return "lost";
     }
     return "?";
 }
@@ -3345,18 +3352,63 @@ class BorrowChecker {
             set_tags(into, combined, tags);
         }
     }
-    bool available(const Type& type, Value& value, Projection prefix = {}) const {
+    // F4 review: an autoref `&mut p` receiver may be two-phase (D1123) when later arguments
+    // follow and the call has none of the shapes the reservation does not model. Autoref only
+    // (the checker gives it its operand's span): an explicit `f(&mut x, x)` stays one phase.
+    static bool autoref_two_phase(const Expr& call, const Expr& arg, bool capture) {
+        const Span& operand = arg.args[0]->span;
+        return arg.span.start == operand.start && arg.span.end == operand.end &&
+               call.args.size() > 1 && !call.operands_first && !capture && !call.store_into &&
+               !call.scoped_spawn && arg.type.element && !arg.type.element->contains_borrow() &&
+               !arg.type.element->contains_result();
+    }
+    // The local a call's returned borrow comes from (`f(&x)`, `x.m()`, `f(x.field)`), when
+    // that local carries borrows or is borrowed; null for temporaries, globals, raw pointers.
+    static const Expr* borrow_source_local(const Expr& call) {
+        if (!call.borrow_source || *call.borrow_source >= call.args.size() ||
+            !call.args[*call.borrow_source]) {
+            return nullptr;
+        }
+        const Expr* root = call.args[*call.borrow_source].get();
+        bool borrowed = false; // `&x` of a local: a loan, whatever x's type
+        while ((root->kind == Expr::Borrow || root->kind == Expr::Member ||
+                root->kind == Expr::Index || root->kind == Expr::Subslice ||
+                root->kind == Expr::Dereference || root->kind == Expr::Move) &&
+               !root->args.empty() && root->args[0]) {
+            if (root->kind == Expr::Dereference && root->args[0]->type.pointer()) {
+                return nullptr; // `&*p` of a raw pointer: no loan to lose
+            }
+            borrowed = borrowed || root->kind == Expr::Borrow || root->kind == Expr::Subslice;
+            root = root->args[0].get();
+        }
+        if (root->kind != Expr::Name || !root->link_name.empty() || root->symbol < 0 ||
+            !(borrowed || root->type.contains_borrow())) {
+            return nullptr;
+        }
+        return root;
+    }
+    // `missing` (F4 review): the kinds of reference with no loan (missing_mut / missing_shared),
+    // so a caller sees a possible tag dropped for a lost loan (its branch would go unchecked).
+    static constexpr unsigned missing_mut = 1, missing_shared = 2;
+    bool available(const Type& type, Value& value, Projection prefix = {},
+                   unsigned* missing = nullptr) const {
         if (!type.contains_borrow()) {
             return true;
         }
         if (type.form == Type::Array) {
-            return available(*type.element, value, std::move(prefix)); // PF1.b: transparent
+            // PF1.b: transparent
+            return available(*type.element, value, std::move(prefix), missing);
         }
         if (type.reference() || type.borrow_parameter()) {
             // DF.3a: a `ref T` value's one opaque loan sits at its own path, like a reference.
             const LoanSet refs = value.references.def();
-            return std::any_of(refs.begin(), refs.end(),
-                               [&](const Reference& reference) { return reference.at == prefix; });
+            const bool found =
+                std::any_of(refs.begin(), refs.end(),
+                            [&](const Reference& reference) { return reference.at == prefix; });
+            if (!found && missing) {
+                *missing |= type.form == Type::MutableReference ? missing_mut : missing_shared;
+            }
+            return found;
         }
         if (type.form == Type::Optional) {
             Facts<size_t> possible;
@@ -3365,7 +3417,8 @@ class BorrowChecker {
             }
             auto payload = prefix;
             payload.push_back(optional_payload);
-            if (may_tag(value, prefix, 1) && available(*type.element, value, std::move(payload))) {
+            if (may_tag(value, prefix, 1) &&
+                available(*type.element, value, std::move(payload), missing)) {
                 possible.insert(1);
             }
             const bool exists = !possible.empty();
@@ -3378,8 +3431,8 @@ class BorrowChecker {
                 auto payload = prefix;
                 payload.insert(payload.end(), {variant, 0});
                 if (may_tag(value, prefix, variant) &&
-                    available(variant == 0 ? *type.element : *type.error, value,
-                              std::move(payload))) {
+                    available(variant == 0 ? *type.element : *type.error, value, std::move(payload),
+                              missing)) {
                     possible.insert(variant);
                 }
             }
@@ -3401,7 +3454,8 @@ class BorrowChecker {
                     auto field = prefix;
                     field.insert(field.end(), {v, f});
                     exists =
-                        available(variants[v].fields[f].type, value, std::move(field)) && exists;
+                        available(variants[v].fields[f].type, value, std::move(field), missing) &&
+                        exists;
                 }
                 if (exists) {
                     possible.insert(v);
@@ -3418,7 +3472,7 @@ class BorrowChecker {
             for (size_t f = 0; f < fields.size(); ++f) {
                 auto field = prefix;
                 field.push_back(f);
-                exists = available(fields[f].type, value, std::move(field)) && exists;
+                exists = available(fields[f].type, value, std::move(field), missing) && exists;
             }
             return exists;
         }
@@ -6246,11 +6300,19 @@ class BorrowChecker {
                     const ReceiverView& candidate = (callee_unit == current_unit)
                                                         ? callee->inferred_receiver_view
                                                         : callee->exported_receiver_view;
-                    if (candidate.active) {
+                    // F4: a borrowed result `from self` holds the view's loans; a view with no
+                    // field (the result reached through a global, say) would leave it none.
+                    if (candidate.active && !(e.borrow_source == 0 && e.type.contains_borrow() &&
+                                              candidate.entries.empty())) {
                         arg0_view = &candidate;
                     }
                 }
             }
+            // F4: a `&mut` result `from self` may lie behind any field the view reads, not only
+            // its exclusive ones: `&mut *self.ptr.add(i)` reads `ptr` shared. Its view loans are
+            // all exclusive, or the result would hold no `&mut` loan at all.
+            const bool view_all_exclusive =
+                arg0_view && e.borrow_source == 0 && e.type.contains_mutable_borrow();
             std::vector<Value> arguments;
             std::optional<Value> spawned; // R8.3: a `Scope.start` closure argument
             Value returned_input;
@@ -6371,20 +6433,25 @@ class BorrowChecker {
                             const Path base_path = referent_path(loan, reference.loan);
                             const bool base_mut = referent_mut(loan);
                             for (const auto& entry : arg0_view->entries) {
-                                Access place{base_path, reference.permits,
-                                             entry.exclusive && base_mut, value_refs.size() == 1};
+                                const bool exclusive = entry.exclusive || view_all_exclusive;
+                                Access place{base_path, reference.permits, exclusive && base_mut,
+                                             value_refs.size() == 1};
                                 place.path.fields.insert(place.path.fields.end(),
                                                          entry.field_indices.begin(),
                                                          entry.field_indices.end());
                                 add_parent(place, reference.loan);
                                 place.ignore_local = reborrow_root->symbol;
                                 place.held_limit = argument_start;
-                                reborrow.references.add(
-                                    borrow(*arg, place, entry.exclusive, state));
-                                if (two_phase && entry.exclusive) {
+                                const auto taken = borrow(*arg, place, exclusive, state);
+                                reborrow.references.add(taken);
+                                if (two_phase && exclusive) {
                                     reservation.references.add(
                                         borrow(*arg, place, false, state, false));
                                     places.push_back(std::move(place));
+                                } else if (two_phase) {
+                                    // F4 verifier: a field the callee only reads stays shared
+                                    // borrowed while the later arguments run (no `&mut` / move).
+                                    reservation.references.add(taken);
                                 }
                             }
                             continue;
@@ -6413,22 +6480,50 @@ class BorrowChecker {
                     }
                     argument = std::move(reborrow);
                     source_local = reborrow_root->symbol;
-                } else if (argument_index == 0 && arg0_view && arg->kind == Expr::Borrow &&
-                           !arg->args.empty() && arg->args[0] &&
-                           !raw_deref_pointer(*arg->args[0])) {
+                } else if (argument_index == 0 && arg->kind == Expr::Borrow && !arg->args.empty() &&
+                           arg->args[0] && !raw_deref_pointer(*arg->args[0]) &&
+                           (arg0_view || (arg->type.form == Type::MutableReference &&
+                                          autoref_two_phase(e, *arg, capture)))) {
+                    // F4 review: an autoref `&mut p` receiver (`p.at(p.count - 1)`,
+                    // `p.bump(p.count)`) is reserved while the later arguments run and activated
+                    // at the call, as a `&mut` local reborrow is (D1123).
+                    const bool two_phase = arg->type.form == Type::MutableReference &&
+                                           autoref_two_phase(e, *arg, capture);
+                    static const std::vector<ReceiverViewEntry> whole_view{
+                        ReceiverViewEntry{{}, {}, true, {}}};
+                    const auto& entries = arg0_view ? arg0_view->entries : whole_view;
                     deref_carried.clear();
                     const auto base_paths = places(*arg->args[0], state);
+                    const size_t own_end = state.held().size();
+                    std::vector<Access> reserve_places;
+                    Value reservation;
                     for (const auto& base_place : base_paths) {
-                        for (const auto& entry : arg0_view->entries) {
+                        for (const auto& entry : entries) {
                             Access fp = base_place;
                             fp.path.fields.insert(fp.path.fields.end(), entry.field_indices.begin(),
                                                   entry.field_indices.end());
-                            fp.mut = entry.exclusive;
-                            argument.references.add(borrow(*arg, fp, entry.exclusive, state));
+                            fp.mut = entry.exclusive || view_all_exclusive || !arg0_view;
+                            const auto taken = borrow(*arg, fp, fp.mut, state);
+                            argument.references.add(taken);
+                            if (two_phase && fp.mut) {
+                                reservation.references.add(borrow(*arg, fp, false, state, false));
+                                fp.held_limit = argument_start;
+                                reserve_places.push_back(std::move(fp));
+                            } else if (two_phase) {
+                                // F4 verifier: a field the callee only reads stays shared
+                                // borrowed while the later arguments run (no `&mut` / move).
+                                reservation.references.add(taken);
+                            }
                         }
                     }
                     deref_carried.clear();
-                    retain(state, argument);
+                    if (!reserve_places.empty()) {
+                        retain(state, reservation);
+                        reserved.push_back({argument_start, own_end, state.held().size(), argument,
+                                            std::move(reserve_places), arg->span, arg.get()});
+                    } else {
+                        retain(state, argument);
+                    }
                 } else if (argument_index == 0 && arg0_view &&
                            arg->type.form == Type::SharedReference) {
                     auto value = expression(*arg, state, true);
@@ -6785,7 +6880,44 @@ class BorrowChecker {
                         }
                     }
                 }
-                state.set_reachable(available(e.type, result));
+                if (sparse_fault() == Fault::lost) {
+                    result.references = {}; // test hook: the result's loans are lost
+                }
+                const bool was_reachable = state.reachable();
+                unsigned missing = 0;
+                const bool exists = available(e.type, result, {}, &missing);
+                // F3: a borrowed result with no loan is an impossible value, so the path ends.
+                // Reached from a live local (a borrow-carrying one, or `&x`), that means its
+                // loans were lost (a missed referent, a wrong prune, a receiver view too narrow
+                // for the result, F4): ending the path here would silently stop checking the
+                // rest of the body, so it is an internal error instead. F4 review: a variant
+                // whose borrowed payload lost its loans (`Optional<&T>`'s some, a ref enum's)
+                // is pruned the same way, leaving its branch unchecked. An input with no loan
+                // at all (`pass(o)` of a null `o`), or a `&mut` payload with no `&mut` input
+                // (`Context.from_waker(&w)`'s `hook`), is the precise case, not a loss.
+                const auto input_mut = [&] {
+                    const auto mut_loan = [&](const Reference& reference) {
+                        return referent_mut(loans.at(static_cast<size_t>(reference.loan)));
+                    };
+                    const LoanSet input_refs = returned_input.references.def();
+                    return std::any_of(input_refs.begin(), input_refs.end(), mut_loan) ||
+                           std::any_of(more_input_refs.begin(), more_input_refs.end(), mut_loan);
+                };
+                const bool lost_variant = (missing & missing_shared) != 0 ||
+                                          ((missing & missing_mut) != 0 && input_mut());
+                if ((!exists || lost_variant) && was_reachable &&
+                    (!returned_input.references.empty() || !more_input_refs.empty())) {
+                    if (const Expr* root = borrow_source_local(e)) {
+                        source.fail("E9000",
+                                    "internal error: borrowed result of a call through '" +
+                                        root->text + "' has no loan" +
+                                        (exists ? " in one of its variants" : "") + " in '" +
+                                        function.name +
+                                        "' (the rest of the body would go unchecked)",
+                                    e.span);
+                    }
+                }
+                state.set_reachable(exists);
                 refresh_presence(result, e.type);
                 filter_results(result);
             } else if (!e.borrow_source && !capture && !e.store_result &&
@@ -8151,7 +8283,7 @@ class BorrowChecker {
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
         if (engine == Engine::sparse && sparse_fault() != Fault::off &&
             sparse_fault() != Fault::addressed && sparse_fault() != Fault::close &&
-            sparse_fault() != Fault::oracle) {
+            sparse_fault() != Fault::oracle && sparse_fault() != Fault::lost) {
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
                             "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=" + fault_name(sparse_fault()) +

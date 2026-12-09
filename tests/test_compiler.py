@@ -5303,6 +5303,193 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    def test_borrow_receiver_view_result_keeps_loans(self):
+        # F4: a call through an inferred (or written) receiver view reborrows only the fields the
+        # method uses, exclusive only where it writes them. `&mut *self.ptr.add(i)` reads `ptr`
+        # shared, so a `&mut T from self` result kept no `&mut` loan, available() called it
+        # impossible and the rest of the caller went unchecked (15 std sites: ArrayList.index_mut,
+        # StreamBox.get via Transport / AsyncTransport, WireConn.driver in WireStmt / WireRows
+        # and their drop glue). Old code: every reject below builds with no diagnostic.
+        decls = (
+            "module main; import std::string::String;\n"
+            "struct Plain { ptr: i32*; count: usize; }\n"
+            "fn Plain.at(self: &mut Self, i: usize): &mut i32 from self {"
+            " assert(i < self.count, \"oob\"); unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.head(self: &mut Self): &mut i32 from self {"
+            " unsafe { return &mut *self.ptr.add(0); } }\n"
+            "fn Plain.first(self: &mut Self): &mut i32 from self { return self.at(0); }\n"
+            "fn Plain.seen(self: &mut Self.{ptr}, i: usize): &mut i32 from self {"
+            " unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.peek(self: &mut Self, i: usize): &i32 from self {"
+            " unsafe { return &*self.ptr.add(i).cast_const(); } }\n"
+            "struct Bx<T> { ptr: T*; n: usize; }\n"
+            "fn Bx.at(self: &mut Self, i: usize): &mut T from self {"
+            " unsafe { return &mut *self.ptr.add(i); } }\n"
+            "enum Pick { one { pl: Plain }, none { n: i32 } }\n"
+            "ref struct Holder { p: &mut Plain; }\n")
+        # A use after move right after the call: the checker must still be running.
+        moved = ' let s = String.from("x"); let s2 = move s; let s3 = move s;'
+        rejects = {
+            # The ArrayList.index_mut shape: an extra argument, a shared read of `count`.
+            "extra_arg": ("fn f(p: &mut Plain) { let r = p.at(0);" + moved + " }", "E0201"),
+            "no_arg": ("fn f(p: &mut Plain) { let r = p.head();" + moved + " }", "E0201"),
+            # An owned local (autoref `&mut p`): old code lost it with no internal error either.
+            "owned_local": ("fn f(q: Plain) { var p = q; let r = p.at(0);" + moved + " }",
+                            "E0201"),
+            "through_method": ("fn f(p: &mut Plain) { let r = p.first();" + moved + " }",
+                               "E0201"),
+            "written_view": ("fn f(p: &mut Plain) { let r = p.seen(0);" + moved + " }", "E0201"),
+            "generic": ("fn f(b: &mut Bx<i32>) { let r = b.at(0);" + moved + " }", "E0201"),
+            # The Transport.read shape: the receiver is a `match self` binding.
+            "match_binding": ("fn Pick.f(self: &mut Self): i32 { match self { .one { pl } => {"
+                              " let r = pl.at(0);" + moved + " return *r; },"
+                              " .none { n } => { return 0; }, } }", "E0201"),
+            # The `drop fn WireStmt` shape: through a `&mut` field of the dropped value.
+            "drop_glue": ("drop fn Holder(self: &mut Holder) { let r = (*self.p).at(0);" + moved +
+                          " }", "E0201"),
+            # The view loans now cover the result: two live `&mut` from one list, or a write of
+            # the field it lies behind, conflict.
+            "two_live": ("fn f(p: &mut Plain) { let a = p.at(0); let b = p.at(1); *a = 1; }",
+                         "E0202"),
+            "write_ptr": ("fn f(p: &mut Plain) { let a = p.at(0); p.ptr = p.ptr; *a = 1; }",
+                          "E0202"),
+        }
+        for name, (body, code) in rejects.items():
+            with self.subTest(reject=name):
+                self.reject(decls + body + "\nfn main() {}", code)
+        # Accepted: one result at a time, a field the view leaves alone, a shared result.
+        self.accept(decls + (
+            "fn f(p: &mut Plain, b: &mut Bx<i32>) {\n"
+            " let a = p.at(0); *a = 1; let c = p.at(1); *c = 2; let n = p.count;\n"
+            " let h = p.head(); p.count = 3; *h = 4;\n"
+            " let x = p.peek(0); let y = p.peek(1); let z = *x + *y;\n"
+            " let g = b.at(0); *g = 5; let k = b.at(1); *k = 6; }\n"
+            "fn main() {}"))
+
+    def test_borrow_autoref_receiver_two_phase(self):
+        # F4 review: an autoref `&mut p` receiver is reserved while the later arguments run and
+        # activated at the call (D1123, as a `&mut` local reborrow already was). Old code:
+        # `p.at(p.count - 1)` E0202 once F4 made the view loans exclusive, `p.bump(p.count)`
+        # E0202 on main. A write, a `&mut` or a shared loan passed on across the call in a later
+        # argument, a read while the result lives, and an explicit `&mut p`, stay E0202.
+        decls = (
+            "module main;\n"
+            "struct Plain { ptr: i32*; count: usize; }\n"
+            "fn Plain.at(self: &mut Self, i: usize): &mut i32 from self {"
+            " assert(i < self.count, \"oob\"); unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.bump(self: &mut Self, n: usize) { self.count += n; }\n"
+            "fn Plain.take(self: &mut Self): usize { self.count = 0; return 1; }\n"
+            "fn Plain.keep(self: &mut Self, r: &usize): usize { self.count += 1; return *r; }\n")
+        dense = dict(os.environ, CRUX_INTERNAL_BORROW_DENSE="1")
+        crosscheck = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        source = decls + (
+            "fn f(q: Plain) { var p = q; p.bump(p.count); let r = p.at(p.count - 1); *r = 1; }\n"
+            "fn g(p: &mut Plain) { p.bump(p.count); let r = p.at(p.count - 1); *r = 1; }\n"
+            "fn main() {}")
+        for env in (None, dense, crosscheck):
+            with self.subTest(accept=env is None, dense=env is dense):
+                self.accept(source, env=env)
+        rejects = {
+            "write in a later argument": "fn f(q: Plain) { var p = q; p.bump(p.take()); }",
+            "shared loan across the call":
+                "fn f(q: Plain): usize { var p = q; return p.keep(&p.count); }",
+            "view write in a later argument":
+                "fn f(q: Plain) { var p = q; let r = p.at(p.take()); *r = 1; }",
+            "read while the result lives":
+                "fn f(q: Plain) { var p = q; let r = p.at(p.count - 1); let n = p.count; *r = 1; }",
+            # Autoref only, as Rust: an explicit `&mut p` argument stays one phase.
+            "explicit borrow": "fn g(p: &mut Plain, n: usize) {}\n"
+                               "fn f(q: Plain) { var p = q; g(&mut p, p.count); }",
+        }
+        for name, body in rejects.items():
+            for env in (None, dense, crosscheck):
+                with self.subTest(reject=name, dense=env is dense):
+                    self.reject(decls + body + "\nfn main() {}", "E0202", env=env)
+        # F4 verifier: a field the callee only reads (a shared view entry) stays borrowed while
+        # the later arguments run, through the autoref receiver and through a `&mut` local
+        # reborrow (D1123) alike: a later `&mut` of it, or a move out of it, is E0202 (old code
+        # accepted all five). Reads of it still pass.
+        view_decls = (
+            "module main; import std::string::String;\n"
+            "struct In { a: usize; b: usize; }\n"
+            "fn In.w2(self: &mut Self, r: &mut usize) { self.a = self.b + *r; }\n"
+            "fn In.rd(self: &mut Self, n: usize) { self.a = self.b + n; }\n"
+            "struct Out { inner: In; c: usize; }\n"
+            "struct T { name: String; n: usize; }\n"
+            "fn T.m(self: &mut Self, x: String) { self.n = self.name.len() + x.len(); }\n")
+        shared_rejects = {
+            "autoref &mut of a read field": "fn g(q: In) { var s = q; s.w2(&mut s.b); }",
+            "autoref nested field": "fn g(s: &mut Out) { s.inner.w2(&mut s.inner.b); }",
+            "autoref move of a read field":
+                "fn f(q: T): usize { var t = move q; t.m(move t.name); return t.n; }",
+            "reborrow &mut of a read field": "fn g(s: &mut In) { s.w2(&mut s.b); }",
+            "local reborrow &mut of a read field":
+                "fn g(q: In) { var s = q; let t = &mut s; t.w2(&mut t.b); }",
+        }
+        for name, body in shared_rejects.items():
+            for env in (None, dense, crosscheck):
+                with self.subTest(reject=name, dense=env is dense):
+                    self.reject(view_decls + body + "\nfn main() {}", "E0202", env=env)
+        reads = view_decls + (
+            "fn g(q: In) { var s = q; s.rd(s.b); s.rd(s.a); }\n"
+            "fn h(s: &mut In) { s.rd(s.b); s.rd(s.a); }\n"
+            "fn main() {}")
+        for env in (None, dense, crosscheck):
+            with self.subTest(accept="reads", dense=env is dense):
+                self.accept(reads, env=env)
+
+    def test_borrow_lost_loan_guard_fault(self):
+        # F4 review: CRUX_INTERNAL_BORROW_SPARSE_FAULT=lost drops every borrowed call result's
+        # loans, so the lost-loan guard is shown firing (E9000) for a whole result and for a
+        # variant (`T?`'s value, `Result`'s ok, a ref enum's) it would prune and leave unchecked.
+        # An input with no loan (`pass(o)` of a null `o`) is the precise case and stays accepted.
+        decls = (
+            "module main;\nenum Bad { bad, }\n"
+            "struct Plain { ptr: i32*; count: usize; }\n"
+            "fn Plain.at(self: &mut Self, i: usize): &mut i32 from self {"
+            " unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.try_at(self: &mut Self, i: usize): &mut i32? from self {"
+            " if (i < self.count) { unsafe { return &mut *self.ptr.add(i); } } return null; }\n"
+            "fn Plain.res_at(self: &mut Self, i: usize): Result<&mut i32, Bad> from self {"
+            " if (i < self.count) { unsafe { return ok(&mut *self.ptr.add(i)); } }"
+            " return err(Bad.bad); }\n"
+            "ref enum Got { none, one { r: &mut i32 } }\n"
+            "fn Plain.got(self: &mut Self): Got from self {"
+            " unsafe { return Got.one { r: &mut *self.ptr.add(0) }; } }\n"
+            "fn pass(o: &i32?): &i32? from o { return o; }\n"
+            "fn unwrap(o: &i32?): &i32 from o { if let r = o { return r; } while (true) {} }\n")
+        cases = {
+            "whole": ("fn lost(p: &mut Plain) { let r = p.at(0); *r = 1; }", ""),
+            "optional": ("fn lost(p: &mut Plain) { if let r = p.try_at(0) { *r = 1; } }",
+                         " in one of its variants"),
+            "result": ("fn lost(p: &mut Plain) { match p.res_at(0) { ok(r) => { *r = 1; }"
+                       " err(_) => {} } }", " in one of its variants"),
+            "ref enum": ("fn lost(p: &mut Plain) { match p.got() { .one { r } => { *r = 1; }"
+                         " .none => {} } }", " in one of its variants"),
+        }
+        for engine in ("sparse", "dense"):
+            env = dict(os.environ, CRUX_INTERNAL_BORROW_SPARSE_FAULT="lost")
+            if engine == "dense":
+                env["CRUX_INTERNAL_BORROW_DENSE"] = "1"
+            for name, (body, variant) in cases.items():
+                with self.subTest(name=name, engine=engine):
+                    self.accept(decls + body + "\nfn main() {}")
+                    data = self.reject(decls + body + "\nfn main() {}", "E9000", env=env)
+                    want = ("internal error: borrowed result of a call through 'p' has no loan" +
+                            variant + " in 'lost' ")
+                    self.assertTrue(any(d["message"].startswith(want)
+                                        for d in data["diagnostics"]), data)
+            with self.subTest(name="no input loan", engine=engine):
+                self.accept(decls + (
+                    "fn f() { let o: &i32? = null; let q = pass(o); if let r = q { let s = *r; }"
+                    " let w = unwrap(o); let t = *w; }\nfn main() {}"), env=env)
+        # No fault: a `&mut` payload with no `&mut` input (std::task `Context.from_waker`'s
+        # `hook`) is pruned precisely, not lost.
+        self.accept(decls + (
+            "ref struct Ctx { cur: &i32; hook: (&mut i32)?; }\n"
+            "fn Ctx.from(w: &i32): Ctx from w { return Ctx { cur: w, hook: null }; }\n"
+            "fn f(): i32 { let z = 1; let c = Ctx.from(&z); return *c.cur; }\nfn main() {}"))
+
     def test_l1_counting_for_lint(self):
         # L1 slice 3 (D-C219, D-C266): `cruxc check --lint` reports W0920 on a counting C-style
         # `for` the range form says the same way, naming the rewrite of its head; loops whose
