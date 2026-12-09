@@ -1057,20 +1057,10 @@ pub fn App.on_server_event<F: Fn(&ServerEvent): void + Share + Transfer>(
 }
 
 /// Emits a `ServerEvent` to every registered `on_server_event` callback (no-op when none registered).
-pub fn App.emit_server_event(
-    self: &Self,
-    kind: ServerEventKind,
-    remote_addr: StringView,
-    detail: StringView,
-    status_code: u16
-) {
-    if (self.server_events.is_empty()) {
-        return;
-    }
-    let ev = ServerEvent.of(kind, remote_addr, detail, status_code);
+pub fn App.emit_server_event(self: &Self, event: &ServerEvent) {
     var i: usize = 0;
     while (i < self.server_events.len()) {
-        self.server_events[i](&ev);
+        self.server_events[i](event);
         i += 1;
     }
 }

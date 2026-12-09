@@ -459,13 +459,8 @@ pub interface ExchangeHandler {
     /// True when `emit_server_event` has listeners (lets the transport skip building events).
     fn has_server_events(self: &Self): bool;
     /// Delivers one transport event (connection, timeout, TLS, saturation, write, h2 protocol).
-    fn emit_server_event(
-        self: &Self,
-        kind: ServerEventKind,
-        remote_addr: StringView,
-        detail: StringView,
-        status_code: u16
-    );
+    /// The transport builds `event` only when `has_server_events` is true.
+    fn emit_server_event(self: &Self, event: &ServerEvent);
 }
 
 /// Runs `h` on an in-memory `Request` without sockets (body = `req.body_buf`).
@@ -539,20 +534,10 @@ pub fn Server.has_server_events(self: &Self): bool {
 }
 
 /// Emits a `ServerEvent` to every registered `on_server_event` callback (no-op when none registered).
-pub fn Server.emit_server_event(
-    self: &Self,
-    kind: ServerEventKind,
-    remote_addr: StringView,
-    detail: StringView,
-    status_code: u16
-) {
-    if (self.on_event.is_empty()) {
-        return;
-    }
-    let ev = ServerEvent.of(kind, remote_addr, detail, status_code);
+pub fn Server.emit_server_event(self: &Self, event: &ServerEvent) {
     var i: usize = 0;
     while (i < self.on_event.len()) {
-        self.on_event[i](&ev);
+        self.on_event[i](event);
         i += 1;
     }
 }
@@ -718,6 +703,35 @@ fn wait_tcp_ready_or_shutdown(
     return false;
 }
 
+// Emits a transport event through `h`; builds the `ServerEvent` (two `String`s) only when `h` has
+// listeners, so a server without `on_server_event` callbacks allocates nothing per event.
+fn emit_event<H: ExchangeHandler>(
+    h: &H,
+    kind: ServerEventKind,
+    remote_addr: StringView,
+    detail: StringView,
+    status_code: u16
+) {
+    if (h.has_server_events()) {
+        let ev = ServerEvent.of(kind, remote_addr, detail, status_code);
+        h.emit_server_event(&ev);
+    }
+}
+
+// `emit_event` over an interface view (the `serve_conn*` paths).
+fn emit_event_dyn(
+    h: &ExchangeHandler,
+    kind: ServerEventKind,
+    remote_addr: StringView,
+    detail: StringView,
+    status_code: u16
+) {
+    if (h.has_server_events()) {
+        let ev = ServerEvent.of(kind, remote_addr, detail, status_code);
+        h.emit_server_event(&ev);
+    }
+}
+
 ref struct ServerConnEventGuard {
     app: &ExchangeHandler;
     remote: String;
@@ -726,7 +740,7 @@ ref struct ServerConnEventGuard {
 
 drop fn ServerConnEventGuard(self: &mut ServerConnEventGuard) {
     if (self.active) {
-        self.app.emit_server_event(.conn_closed, self.remote.view(), "", 0);
+        emit_event_dyn(self.app, .conn_closed, self.remote.view(), "", 0);
     }
 }
 
@@ -738,7 +752,7 @@ fn open_conn_guard(h: &ExchangeHandler, remote_addr: StringView, detail: StringV
             active: false
         };
     }
-    h.emit_server_event(.conn_opened, remote_addr, detail, 0);
+    emit_event_dyn(h, .conn_opened, remote_addr, detail, 0);
     return ServerConnEventGuard {
         app: h,
         remote: String.from(remote_addr),
@@ -848,7 +862,8 @@ pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            h.emit_server_event(
+                            emit_event_dyn(
+                                h,
                                 .write_error,
                                 remote_addr,
                                 we.description(),
@@ -867,14 +882,16 @@ pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
                 if (http_err.kind == .timeout) {
-                    h.emit_server_event(
+                    emit_event_dyn(
+                        h,
                         .header_timeout,
                         remote_addr,
                         http_err.description(),
                         408
                     );
                 } else {
-                    h.emit_server_event(
+                    emit_event_dyn(
+                        h,
                         .protocol_error,
                         remote_addr,
                         http_err.description(),
@@ -884,7 +901,8 @@ pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                 match err_resp.write_to(stream, false, false) {
                     ok() => {},
                     err(we) => {
-                        h.emit_server_event(
+                        emit_event_dyn(
+                            h,
                             .write_error,
                             remote_addr,
                             we.description(),
@@ -917,7 +935,7 @@ fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                 shutdown
             )) {
                 if (!shutdown.is_shutdown()) {
-                    h.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
+                    emit_event(h, .idle_timeout, remote_addr, "idle_timeout", 0);
                 }
                 return;
             }
@@ -939,7 +957,8 @@ fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                     match resp.write_to(tls, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            h.emit_server_event(
+                            emit_event(
+                                h,
                                 .write_error,
                                 remote_addr,
                                 we.description(),
@@ -958,14 +977,16 @@ fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
                 if (http_err.kind == .timeout) {
-                    h.emit_server_event(
+                    emit_event(
+                        h,
                         .header_timeout,
                         remote_addr,
                         http_err.description(),
                         408
                     );
                 } else {
-                    h.emit_server_event(
+                    emit_event(
+                        h,
                         .protocol_error,
                         remote_addr,
                         http_err.description(),
@@ -975,7 +996,8 @@ fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                 match err_resp.write_to(tls, false, false) {
                     ok() => {},
                     err(we) => {
-                        h.emit_server_event(
+                        emit_event(
+                            h,
                             .write_error,
                             remote_addr,
                             we.description(),
@@ -1008,7 +1030,7 @@ fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                 shutdown
             )) {
                 if (!shutdown.is_shutdown()) {
-                    h.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
+                    emit_event(h, .idle_timeout, remote_addr, "idle_timeout", 0);
                 }
                 return;
             }
@@ -1030,7 +1052,8 @@ fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            h.emit_server_event(
+                            emit_event(
+                                h,
                                 .write_error,
                                 remote_addr,
                                 we.description(),
@@ -1049,14 +1072,16 @@ fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
                 if (http_err.kind == .timeout) {
-                    h.emit_server_event(
+                    emit_event(
+                        h,
                         .header_timeout,
                         remote_addr,
                         http_err.description(),
                         408
                     );
                 } else {
-                    h.emit_server_event(
+                    emit_event(
+                        h,
                         .protocol_error,
                         remote_addr,
                         http_err.description(),
@@ -1066,7 +1091,8 @@ fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                 match err_resp.write_to(stream, false, false) {
                     ok() => {},
                     err(we) => {
-                        h.emit_server_event(
+                        emit_event(
+                            h,
                             .write_error,
                             remote_addr,
                             we.description(),
@@ -1124,7 +1150,8 @@ pub fn serve_h2_conn_with_shutdown<H: ExchangeHandler + Share + Transfer, S: io:
             return dispatch_request(app_ref, move req);
         },
         fn(ev: &ServerEvent) {
-            app_ref.emit_server_event(
+            emit_event(
+                app_ref,
                 ev.kind,
                 ev.remote_addr.view(),
                 ev.detail.view(),
@@ -1169,7 +1196,8 @@ fn serve_h2_shared_with_shutdown<H: ExchangeHandler + Share + Transfer>(
             return dispatch_request(app_d.get(), move req);
         },
         fn [move app_ev](ev: &ServerEvent) {
-            app_ev.get().emit_server_event(
+            emit_event(
+                app_ev.get(),
                 ev.kind,
                 ev.remote_addr.view(),
                 ev.detail.view(),
@@ -1316,7 +1344,8 @@ pub fn serve_one_tls<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &Tc
     var tls = match accept_tls_with_deadline(tls_ctx, move raw_stream, h.limits()) {
         ok(t) => move t,
         err(te) => {
-            h.emit_server_event(
+            emit_event(
+                h,
                 .tls_handshake_failed,
                 peer_txt.view(),
                 te.description(),
@@ -1427,7 +1456,8 @@ fn conn_worker_loop<H: ExchangeHandler + Share + Transfer>(shared: AtomicShared<
                         discard tls_stream.shutdown();
                     },
                     err(te) => {
-                        app_c.get().emit_server_event(
+                        emit_event(
+                            app_c.get(),
                             .tls_handshake_failed,
                             peer_txt.view(),
                             te.description(),
@@ -1598,7 +1628,8 @@ fn H1Conn.flush<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H)
         match self.stream.write(all[self.out_pos..all.len()]) {
             ok(n) => {
                 if (n == 0) {
-                    app.emit_server_event(
+                    emit_event(
+                        app,
                         .write_error,
                         self.peer.view(),
                         "write returned 0",
@@ -1611,7 +1642,8 @@ fn H1Conn.flush<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H)
             },
             err(e) => {
                 if (!io_is_wait(&e)) {
-                    app.emit_server_event(
+                    emit_event(
+                        app,
                         .write_error,
                         self.peer.view(),
                         e.description(),
@@ -1649,7 +1681,8 @@ fn H1Conn.write_unbounded<H: ExchangeHandler + Share + Transfer>(
         match io::write_all(&mut self.stream, all[self.out_pos..all.len()]) {
             ok() => {},
             err(we) => {
-                app.emit_server_event(
+                emit_event(
+                    app,
                     .write_error,
                     self.peer.view(),
                     we.description(),
@@ -1665,7 +1698,8 @@ fn H1Conn.write_unbounded<H: ExchangeHandler + Share + Transfer>(
         match resp.write_to(&mut self.stream, keep_alive, is_head) {
             ok() => {},
             err(we) => {
-                app.emit_server_event(
+                emit_event(
+                    app,
                     .write_error,
                     self.peer.view(),
                     we.description(),
@@ -1702,7 +1736,8 @@ fn H1Conn.finish<H: ExchangeHandler + Share + Transfer>(
         match resp.write_to(&mut self.out, keep_alive, is_head) {
             ok() => {},
             err(we) => {
-                app.emit_server_event(
+                emit_event(
+                    app,
                     .write_error,
                     self.peer.view(),
                     we.description(),
@@ -1859,14 +1894,16 @@ fn H1Conn.run_ready<H: ExchangeHandler + Share + Transfer>(
             err(e) => {
                 var resp = error_response_for_http(&e);
                 if (e.kind == .timeout) {
-                    app.emit_server_event(
+                    emit_event(
+                        app,
                         .header_timeout,
                         self.peer.view(),
                         e.description(),
                         408
                     );
                 } else {
-                    app.emit_server_event(
+                    emit_event(
+                        app,
                         .protocol_error,
                         self.peer.view(),
                         e.description(),
@@ -1941,14 +1978,15 @@ fn H1Conn.step<H: ExchangeHandler + Share + Transfer>(
 fn H1Conn.check_deadlines<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H, limits: ServerLimits): bool {
     if (self.has_out()) {
         if (self.last_io.elapsed() >= limits.write_timeout) {
-            app.emit_server_event(.write_error, self.peer.view(), "write_timeout", 0);
+            emit_event(app, .write_error, self.peer.view(), "write_timeout", 0);
             return false;
         }
         return true;
     }
     if let started = self.head_started {
         if (started.elapsed() >= limits.header_timeout) {
-            app.emit_server_event(
+            emit_event(
+                app,
                 .header_timeout,
                 self.peer.view(),
                 "request head not complete within header_timeout",
@@ -1973,7 +2011,8 @@ fn H1Conn.check_deadlines<H: ExchangeHandler + Share + Transfer>(self: &mut Self
                 if (el >= Duration.from_secs(5)) {
                     let needed = (el.as_millis() * (limits.body_min_rate as u64)) / 1000;
                     if ((self.body_recv_bytes as u64) < needed) {
-                        app.emit_server_event(
+                        emit_event(
+                            app,
                             .body_timeout,
                             self.peer.view(),
                             "request body rate below body_min_rate",
@@ -1993,7 +2032,8 @@ fn H1Conn.check_deadlines<H: ExchangeHandler + Share + Transfer>(self: &mut Self
             }
         }
         if (self.last_io.elapsed() >= limits.read_timeout) {
-            app.emit_server_event(
+            emit_event(
+                app,
                 .body_timeout,
                 self.peer.view(),
                 "request body read_timeout",
@@ -2004,7 +2044,7 @@ fn H1Conn.check_deadlines<H: ExchangeHandler + Share + Transfer>(self: &mut Self
         return true;
     }
     if (self.last_io.elapsed() >= limits.idle_timeout) {
-        app.emit_server_event(.idle_timeout, self.peer.view(), "idle_timeout", 0);
+        emit_event(app, .idle_timeout, self.peer.view(), "idle_timeout", 0);
         return false;
     }
     return true;
@@ -2084,7 +2124,7 @@ struct ShardShared<H: ExchangeHandler + Share + Transfer> {
 fn ShardCore.close_at<H: ExchangeHandler + Share + Transfer>(self: &mut Self, idx: usize, app: &H) {
     if let c = memory::replace(&mut self.conns[idx], null) {
         self.poller.deregister(c.reg);
-        app.emit_server_event(.conn_closed, c.peer.view(), "", 0);
+        emit_event(app, .conn_closed, c.peer.view(), "", 0);
         discard move c;
     }
     self.regs[idx] = SHARD_NO_REG;
@@ -2112,7 +2152,7 @@ fn ShardCore.add<H: ExchangeHandler + Share + Transfer>(self: &mut Self, nc: New
             return;
         },
     };
-    app.emit_server_event(.conn_opened, p.view(), "http/1.1", 0);
+    emit_event(app, .conn_opened, p.view(), "http/1.1", 0);
     self.regs[idx] = reg;
     self.conns[idx] = new H1Conn {
         stream: move st,
@@ -2146,7 +2186,7 @@ fn ShardCore.put_back<H: ExchangeHandler + Share + Transfer>(
     var c = move conn;
     if (!keep) {
         self.poller.deregister(c.reg);
-        app.emit_server_event(.conn_closed, c.peer.view(), "", 0);
+        emit_event(app, .conn_closed, c.peer.view(), "", 0);
         discard move c;
         self.regs[idx] = SHARD_NO_REG;
         self.muted[idx] = false;
@@ -2557,7 +2597,8 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
                     }
                     if let st = move late {
                         var ls = move st;
-                        (*app).get().emit_server_event(
+                        emit_event(
+                            (*app).get(),
                             .saturated_503,
                             peer.to_string().view(),
                             "server is shutting down",
@@ -2573,7 +2614,8 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
                         discard gone.write_to(&mut ls, false, false);
                     }
                 } else {
-                    (*app).get().emit_server_event(
+                    emit_event(
+                        (*app).get(),
                         .saturated_503,
                         peer.to_string().view(),
                         "max_connections reached",
@@ -2726,7 +2768,8 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
                         }
                     );
                 } else {
-                    (*app).get().emit_server_event(
+                    emit_event(
+                        (*app).get(),
                         .saturated_503,
                         peer.to_string().view(),
                         "max_connections reached",
