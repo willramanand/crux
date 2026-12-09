@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -6003,6 +6005,40 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         }
     }
 
+    // Std-pure instances (std template, std-only args) left out only because their template has
+    // no snapshot ref: a warm build would miss them (the `$closure0$env<R, F>` E0102 class).
+    std::vector<std::string> unwritable;
+    const auto audit_instance = [&](const void* inst, const std::string& name,
+                                    const std::string& template_module, bool parametric,
+                                    bool root_made, bool non_root_used,
+                                    const std::vector<Type>& args) {
+        if (added.contains(inst) || (parametric && root_made && !non_root_used) ||
+            !ptrs.std_modules.contains(template_module)) {
+            return;
+        }
+        std::set<std::string> deps;
+        for (const auto& a : args) {
+            if (!collect_type_std_modules(a, program, ptrs, pure_nominals, instance_deps, deps)) {
+                return;
+            }
+        }
+        unwritable.push_back(name);
+    };
+    for (const auto& s : program.structure_instances) {
+        if (s && !s->poisoned && s->instance_of) {
+            audit_instance(s.get(), s->type.name.str(), s->instance_of->module_name,
+                           s->type.traits && s->type.traits->parametric, s->root_made,
+                           s->non_root_used, s->instance_args);
+        }
+    }
+    for (const auto& e : program.enumeration_instances) {
+        if (e && !e->poisoned && e->instance_of) {
+            audit_instance(e.get(), e->type.name.str(), e->instance_of->module_name,
+                           e->type.traits && e->type.traits->parametric, e->root_made,
+                           e->non_root_used, e->instance_args);
+        }
+    }
+
     // 3. Serialize Program-level tables into `ProgramTablesBlob`.
     ProgramTablesBlob pt;
     pt.has_const_for = program.has_const_for;
@@ -6036,12 +6072,33 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     }
     pt.type_name_bytes_spent = std_type_name_bytes;
 
-    for (const Structure* s : keep_struct_insts) {
+    // Closure envs before struct instances: an env instance whose template entry was not
+    // written is dropped (its by-name ref would fail every hydrate -> abort_all).
+    std::unordered_set<const Structure*> written_envs;
+    for (const Structure* s : keep_closures) {
         std::set<std::string> deps = instance_deps[s->type.name.str()];
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_structure(*s, true);
         if (!aw.ok || bw.failed) {
+            continue;
+        }
+        written_envs.insert(s);
+        pt.closure_environments.push_back(
+            {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
+    }
+    for (const Structure* s : keep_struct_insts) {
+        if (ptrs.closure_env_to_mod.contains(s->instance_of) &&
+            !written_envs.contains(s->instance_of)) {
+            unwritable.push_back(s->type.name.str());
+            continue;
+        }
+        std::set<std::string> deps = instance_deps[s->type.name.str()];
+        BinWriter bw;
+        AstWriter aw{bw, ptrs, true, &deps};
+        aw.write_structure(*s, true);
+        if (!aw.ok || bw.failed) {
+            unwritable.push_back(s->type.name.str());
             continue;
         }
         pt.struct_instances.push_back(
@@ -6053,6 +6110,7 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_enumeration(*e, true);
         if (!aw.ok || bw.failed) {
+            unwritable.push_back(e->type.name.str());
             continue;
         }
         pt.enum_instances.push_back(
@@ -6069,16 +6127,18 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         pt.tuple_structures.push_back(
             {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
     }
-    for (const Structure* s : keep_closures) {
-        std::set<std::string> deps = instance_deps[s->type.name.str()];
-        BinWriter bw;
-        AstWriter aw{bw, ptrs, true, &deps};
-        aw.write_structure(*s, true);
-        if (!aw.ok || bw.failed) {
-            continue;
+    // Debug assert (lanes / tests): a std-pure instance the snapshot cannot carry is a warm-build
+    // miss waiting to happen; fail loudly instead of publishing without it.
+    if (!unwritable.empty() &&
+        environment_value("CRUX_INTERNAL_STD_SNAPSHOT_STRICT") == std::optional<std::string>("1")) {
+        std::string names;
+        for (const auto& n : unwritable) {
+            names += (names.empty() ? "" : ", ") + n;
         }
-        pt.closure_environments.push_back(
-            {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
+        std::fprintf(stderr, "internal: std.cxmod drops %zu std instance(s) it cannot write: %s\n",
+                     unwritable.size(), names.c_str());
+        std::fflush(stderr);
+        std::_Exit(70);
     }
     for (const Enumeration* rs : keep_results) {
         std::set<std::string> deps = instance_deps[rs->name];
