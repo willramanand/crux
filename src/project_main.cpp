@@ -86,46 +86,63 @@ const char* const host = crux::host_target().name;
 // manifest (untrusted, bounded reader) names every header opened; only inputs under the package
 // root count toward `headers` (SDK / system roots differ per machine), `output` = BLAKE3 of the
 // `.cx` bytes as read now.
+// CI.1: each package-local input is also re-read now (bounded, CRLF folded like bind-c): a
+// vendored output is never regenerated, so its manifest digests alone would hide a header edited
+// since `bind-c --vendor`. `vendored`: the row keeps the manifest digests (what the output was
+// bound from) and `stale` marks a mismatch; otherwise `headers` is the digest of the bytes now
+// on disk (equal to the manifest's right after bind-c; what `check --locked` compares).
 cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string& name,
                                   const cp::CImport& import, const crux::TargetDescription& target,
-                                  const fs::path& output) {
+                                  const fs::path& output, bool vendored) {
     std::string why;
     const auto manifest = crux::bind_c::read_manifest(crux::bind_c::manifest_path(output), why);
     if (!manifest) {
         throw cp::Error("PKG0001", "[c-import." + name + "] bind-c manifest is unusable: " + why);
     }
     if (manifest->target != target.name) {
-        throw cp::Error("PKG0001", "[c-import." + name +
-                                       "] output was generated for another target; run crux "
-                                       "bind-c --vendor --target " +
-                                       std::string(target.name));
+        throw cp::Error("PKG0001",
+                        "[c-import." + name + "] output was generated for another target; run " +
+                            std::string(crux::invoked_brand_cli()) +
+                            (vendored ? " bind-c --vendor --target " : " build --target ") +
+                            std::string(target.name));
     }
     std::vector<fs::path> roots{import.header.parent_path()};
     roots.insert(roots.end(), import.includes.begin(), import.includes.end());
     roots.insert(roots.end(), import.system_includes.begin(), import.system_includes.end());
-    std::string local;
+    std::string recorded;
+    std::string live;
+    const auto append = [](std::string& into, const std::string& spelled, std::string_view digest) {
+        into += std::to_string(spelled.size());
+        into += ':';
+        into += spelled;
+        into += '=';
+        into += digest;
+        into += '\n';
+    };
     for (const auto& input : manifest->inputs) {
         if (input.root >= roots.size()) {
             continue; // the clang builtins root (last) or a root this table no longer names
         }
-        const auto relative = (roots[input.root] / input.path).lexically_relative(package.root);
+        const auto file = roots[input.root] / input.path;
+        const auto relative = file.lexically_relative(package.root);
         if (relative.empty() || *relative.begin() == "..") {
             continue;
         }
         const auto spelled = relative.generic_string();
-        local += std::to_string(spelled.size());
-        local += ':';
-        local += spelled;
-        local += '=';
-        local += input.digest;
-        local += '\n';
+        append(recorded, spelled, input.digest);
+        const auto bytes = crux::read_bounded(file, crux::bind_c::header_max_bytes);
+        append(live, spelled,
+               bytes.status == crux::BoundedRead::Ok ? crux::bind_c::text_digest(bytes.text)
+                                                     : std::string("unreadable"));
     }
     const auto bytes = crux::read_bounded(output, crux::bind_c::manifest_max_bytes);
     if (bytes.status != crux::BoundedRead::Ok) {
         throw cp::Error("PKG0001", "[c-import." + name + "] output is unreadable or too large");
     }
-    return {name, target.name, crux::hash_hex(local), crux::bind_c::text_digest(bytes.text),
-            manifest->generator};
+    cp::CImportLock row{name, target.name, crux::hash_hex(vendored ? recorded : live),
+                        crux::bind_c::text_digest(bytes.text), manifest->generator};
+    row.stale = vendored && live != recorded;
+    return row;
 }
 // R6a.9e (D-C236): runs `crux bind-c` in process for each `[c-import.*]` of the entry package
 // into the project build cache (`.crux/c-import/..`, links refused, cp::c_import_output). The
@@ -155,7 +172,15 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
                 throw cp::Error("PKG0002", "[c-import." + name +
                                                "] is not vendored; run crux bind-c --vendor");
             }
-            rows.push_back(c_import_lock_row(package, name, import, target, vendored));
+            rows.push_back(c_import_lock_row(package, name, import, target, vendored, true));
+            if (rows.back().stale && !locked) {
+                // D-CI1-1: no libclang on this path (D792), so nothing is regenerated; the build
+                // keeps the vendored output and the lock its vendored digest, and says so.
+                std::cerr << "warning: [c-import." << name
+                          << "] a header changed since it was vendored; the build uses "
+                             "vendor/c-import as it is (run "
+                          << crux::invoked_brand_cli() << " bind-c --vendor)\n";
+            }
             continue;
         }
         const auto output = cp::c_import_output(package.root, import);
@@ -214,7 +239,7 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
             throw cp::Error("PKG0001", "[c-import." + name + "] crux bind-c failed (see above)");
         }
         if (declared) {
-            rows.push_back(c_import_lock_row(package, name, import, target, output));
+            rows.push_back(c_import_lock_row(package, name, import, target, output, false));
         }
         if (declared && vendor) {
             // D792: the output and its manifest (lock row inputs) are committed under
@@ -234,6 +259,27 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
         }
     }
     cp::record_c_import_lock(package.root, package, target.name, rows, locked);
+}
+// CI.1: `check --locked` (and the other commands that never run bind-c) still holds each
+// declared table to its crux.lock row: the row is built from what they read (vendor/c-import, or
+// the build cache, as attach_c_imports picks) plus the headers on disk now. A table not
+// generated yet is left to attach_c_imports (PKG0002 "run build").
+void check_c_import_lock(const cp::Package& package, const crux::TargetDescription& target) {
+    if (package.c_imports.empty()) {
+        return;
+    }
+    std::vector<cp::CImportLock> rows;
+    for (const auto& [name, import] : package.c_imports) {
+        const bool vendored = cp::c_import_is_vendored(package.root, import);
+        const auto output = vendored ? cp::c_import_vendored(package.root, import)
+                                     : cp::c_import_output(package.root, import);
+        std::error_code error;
+        if (!fs::is_regular_file(output, error)) {
+            continue;
+        }
+        rows.push_back(c_import_lock_row(package, name, import, target, output, vendored));
+    }
+    cp::record_c_import_lock(package.root, package, target.name, rows, true);
 }
 #ifdef _WIN32
 BOOL WINAPI ignore_interrupt(DWORD event) {
@@ -2695,6 +2741,8 @@ int run_project(int argc, char** argv) {
         if (prepare) {
             generate_c_imports(report.graph->packages.at(report.graph->entry), *selected,
                                report.locked, vendor, cs_build.synthetic_c_imports);
+        } else if (report.locked) {
+            check_c_import_lock(report.graph->packages.at(report.graph->entry), *selected);
         }
         if (vendor) {
             report.emit(0);

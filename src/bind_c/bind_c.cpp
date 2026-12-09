@@ -3491,9 +3491,6 @@ std::optional<fs::path> clang_builtin_include() {
     });
 }
 
-// Bound on one header read for the cache digests (the parse itself is clang's).
-constexpr size_t header_max_bytes = size_t{256} * 1024 * 1024;
-
 // rf1-c nit: the libclang identity in the cache key = BLAKE3 of its bytes (streamed), so an
 // upgrade to a same-size build is a miss; still no load. Unreadable -> "?" (the load then fails).
 std::string hash_libclang(const fs::path& library) {

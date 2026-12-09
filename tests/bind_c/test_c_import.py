@@ -15,6 +15,10 @@ Slice 3: crux.lock `[[c_import]]` rows + `--locked` drift (headers / output) + 8
 (D791), `crux bind-c --vendor` builds and checks without libclang (D792), `${NAME}/sub` include
 roots + 5 env rejects (D793), `clang_builtins = true` (D795).
 
+CI.1: a header edited after `bind-c --vendor` (field, signature, comment, included header) is
+PKG0007 (headers) under `build --locked`, `build --locked --no-incremental` and `check --locked`;
+a plain build warns (D-CI1-1); re-vendoring clears it. `check --locked` checks cache rows too.
+
 Usage: python -I tests/bind_c/test_c_import.py <crux> <work_dir>
 """
 import json
@@ -469,6 +473,96 @@ def vendor_case(crux, work):
            gone.stdout + gone.stderr)
 
 
+VENDOR_HEADER = HEADER + "int demo_area(int w, int h);\n"
+
+VENDOR_EDITS = [
+    ("field added", lambda h: h.replace("int x; int y;", "int x; int y; int z;"), "demo.h"),
+    ("signature changed", lambda h: h.replace("int demo_area(int w, int h);",
+                                              "long demo_area(int w, int h, int d);"), "demo.h"),
+    ("comment only", lambda h: h + "/* a note */\n", "demo.h"),
+    ("included header", lambda h: h + "#define DEMO_MORE 9\n", "extra.h"),
+]
+
+
+def vendor_drift_cases(crux, work):
+    """CI.1: a header edited after `crux bind-c --vendor` is drift: `--locked` build (incremental
+    or not) and check fail PKG0007 (headers) naming bind-c --vendor, the lock untouched; a plain
+    build warns and keeps the vendored output; re-vendoring clears it. Same rule as the
+    non-vendored case: any byte change counts, a comment too."""
+    root = project(work, "vdrift", header=VENDOR_HEADER)
+    vendored = subprocess.run([str(crux), "bind-c", "--vendor", "--manifest-path",
+                               str(root / "crux.toml")], capture_output=True, text=True,
+                              timeout=300)
+    expect("vendor drift: bind-c --vendor records the lock row", vendored.returncode == 0
+           and "[[c_import]]" in lock_text(root), vendored.stdout + vendored.stderr)
+    text = lock_text(root)
+    files = {"demo.h": root / "c" / "demo.h", "extra.h": root / "c" / "inc" / "extra.h"}
+    commands = [["build", "--locked"], ["build", "--locked", "--no-incremental"],
+                ["check", "--locked"]]
+    for label, edit, which in VENDOR_EDITS:
+        path = files[which]
+        original = path.read_text(encoding="utf-8")
+        path.write_text(edit(original), encoding="utf-8", newline="\n")
+        for command in commands:
+            result = subprocess.run([str(crux), *command, "--manifest-path",
+                                     str(root / "crux.toml")], capture_output=True, text=True,
+                                    timeout=300, env=no_libclang(work))
+            output = result.stdout + result.stderr
+            expect(f"vendored + {label}: {' '.join(command)} -> PKG0007 drifted (headers), "
+                   "re-vendor hint, lock unchanged",
+                   result.returncode != 0 and "PKG0007" in output
+                   and "[c-import.demo] drifted from crux.lock (headers)" in output
+                   and "bind-c --vendor" in output and lock_text(root) == text, output)
+        path.write_text(original, encoding="utf-8", newline="\n")
+    clean = locked_build(crux, root, no_libclang(work))
+    expect("vendored + header restored: --locked build passes", clean.returncode == 0,
+           clean.stdout + clean.stderr)
+    header = files["demo.h"]
+    header.write_text(VENDOR_EDITS[0][1](VENDOR_HEADER), encoding="utf-8", newline="\n")
+    plain = crux_run(crux, "build", root, no_libclang(work))
+    expect("vendored + header edit, build without --locked: warns, keeps vendored output, "
+           "lock unchanged",
+           plain.returncode == 0 and "changed since it was vendored" in plain.stderr
+           and lock_text(root) == text, plain.stdout + plain.stderr)
+    again = subprocess.run([str(crux), "bind-c", "--vendor", "--manifest-path",
+                            str(root / "crux.toml")], capture_output=True, text=True, timeout=300)
+    expect("re-run bind-c --vendor after the edit: lock row updated", again.returncode == 0
+           and lock_text(root) != text, again.stdout + again.stderr)
+    # The re-vendored struct has the new field `z`: the program must now name it.
+    main = root / "src" / "main.cx"
+    main.write_text(main.read_text(encoding="utf-8").replace("{ x: 1, y: 2 }",
+                                                             "{ x: 1, y: 2, z: 0 }"),
+                    encoding="utf-8")
+    for command in commands:
+        result = subprocess.run([str(crux), *command, "--manifest-path", str(root / "crux.toml")],
+                                capture_output=True, text=True, timeout=300,
+                                env=no_libclang(work))
+        expect(f"re-vendored: {' '.join(command)} passes", result.returncode == 0,
+               result.stdout + result.stderr)
+
+
+def check_locked_case(crux, work):
+    """CI.1: `crux check --locked` checks the [[c_import]] rows against the cache too (no
+    generation): a header edit after the last build is PKG0007 (headers)."""
+    root = project(work, "checklocked")
+    built = crux_run(crux, "build", root)
+    expect("check --locked: build records the row", built.returncode == 0,
+           built.stdout + built.stderr)
+    passed = subprocess.run([str(crux), "check", "--locked", "--manifest-path",
+                             str(root / "crux.toml")], capture_output=True, text=True,
+                            timeout=300, env=no_libclang(work))
+    expect("check --locked with unchanged headers passes", passed.returncode == 0,
+           passed.stdout + passed.stderr)
+    (root / "c" / "demo.h").write_text(HEADER + "/* a note */\n", encoding="utf-8", newline="\n")
+    drift = subprocess.run([str(crux), "check", "--locked", "--manifest-path",
+                            str(root / "crux.toml")], capture_output=True, text=True,
+                           timeout=300, env=no_libclang(work))
+    output = drift.stdout + drift.stderr
+    expect("check --locked after a header edit -> PKG0007 drifted (headers), libclang unused",
+           drift.returncode != 0 and "drifted from crux.lock (headers)" in output
+           and "libclang" not in output, output)
+
+
 def env_root_cases(crux, work):
     """D793: `${NAME}/sub` include roots outside the package; D795 clang builtins."""
     sdk = work / "fake-sdk"
@@ -535,6 +629,8 @@ def main():
     root = build_cases(crux, work)
     lock_cases(crux, work)
     vendor_case(crux, work)
+    vendor_drift_cases(crux, work)
+    check_locked_case(crux, work)
     env_root_cases(crux, work)
     lsp_case(crux, root)
     lsp_cold_case(crux, work)

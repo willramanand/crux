@@ -46,6 +46,10 @@ struct CImport {
 struct CImportLock {
     std::string name, target, headers, output;
     int64_t generator = 0;
+    // CI.1: a vendored table whose package-local headers no longer match the digests its
+    // vendored manifest recorded (edited since `bind-c --vendor`). Not written to the lock: the
+    // row keeps the vendored digest, `--locked` fails PKG0007 (headers), a plain build warns.
+    bool stale = false;
 };
 inline constexpr size_t max_c_import_lock_entries = 1024;
 inline constexpr size_t max_c_import_target_bytes = 64;
@@ -205,7 +209,7 @@ bool c_import_is_vendored(const fs::path& root, const CImport& import);
 // names the row index, never echoes its bytes). No lock / no array -> empty.
 std::vector<CImportLock> read_c_import_lock(const fs::path& root);
 // Records `current` (this build's rows for `target`) in crux.lock. `locked`: nothing written; a
-// missing or different row -> PKG0007 drift naming the table. Else this target's rows are
+// missing, `stale` or different row -> PKG0007 drift naming the table. Else this target's rows are
 // replaced, rows of tables no longer declared dropped, other targets' rows kept.
 void record_c_import_lock(const fs::path& root, const Package& package, const std::string& target,
                           const std::vector<CImportLock>& current, bool locked);

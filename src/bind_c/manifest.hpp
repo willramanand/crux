@@ -26,6 +26,8 @@ constexpr size_t manifest_max_bytes = size_t{16} * 1024 * 1024;
 constexpr size_t manifest_max_entries = size_t{1} << 20;
 constexpr size_t manifest_max_string = 4096;
 constexpr long long manifest_max_root = 65535;
+// Bound on one header read for the cache / lock digests (the parse itself is clang's).
+constexpr size_t header_max_bytes = size_t{256} * 1024 * 1024;
 
 // One header the parse opened: `path` relative to include root `root` (0 = the header's
 // directory, then each --include in order, then the sysroot), `digest` = BLAKE3 of its bytes.
