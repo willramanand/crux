@@ -707,20 +707,15 @@ pub(std) fn remove_file(path: Slice<u8>) fails i32 {
 
 const ERROR_ACCESS_DENIED: u32 = 5;
 const ERROR_SHARING_VIOLATION: u32 = 32;
+const ERROR_DIRECTORY: u32 = 267;
+const MOVEFILE_REPLACE_EXISTING: u32 = 1;
+const MOVEFILE_WRITE_THROUGH: u32 = 8;
 /// Extra MoveFileExW attempts after ERROR_ACCESS_DENIED / ERROR_SHARING_VIOLATION.
 const RENAME_RETRIES: u32 = 7;
 /// First retry wait; each later wait doubles (5, 10, .. 320 ms).
 const RENAME_FIRST_WAIT_MS: u32 = 5;
 
-/// Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one
-/// volume, not flushed: D986). Replacing a file another process holds open without delete
-/// sharing (an on-access scanner or indexer reading a just written file) fails with
-/// ERROR_ACCESS_DENIED for as long as that handle lives; such handles are short-lived, so up to
-/// `RENAME_RETRIES` retries with doubling waits (5 ms first) ride them out. Sleep rounds up to
-/// the system timer tick (~15.6 ms by default), so the whole retry window is 635 ms at 1 ms
-/// timer resolution and ~700 ms at the default. A lasting holder still fails
-/// `permission_denied`, after that window.
-pub(std) fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
+fn rename_replace_flags(from: Slice<u8>, to: Slice<u8>, flags: u32) fails i32 {
     var wide_from = ArrayList<u16>.new();
     var wide_to = ArrayList<u16>.new();
     if (!wide_path_nul(from, &mut wide_from) || !wide_path_nul(to, &mut wide_to)) {
@@ -735,7 +730,7 @@ pub(std) fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
     while (true) {
         // SAFETY: both names are NUL-terminated and outlive the call.
         unsafe {
-            status = MoveFileExW(a.as_ptr(), b.as_ptr(), 1);
+            status = MoveFileExW(a.as_ptr(), b.as_ptr(), flags);
             if (status == 0) {
                 code = GetLastError();
             }
@@ -755,6 +750,39 @@ pub(std) fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
     }
     if (status == 0) {
         return err(win32_code(code));
+    }
+    return ok();
+}
+
+/// Renames `from` to `to`, replacing a file at `to` (MoveFileExW REPLACE_EXISTING; atomic on one
+/// volume, not flushed: D986). Replacing a file another process holds open without delete
+/// sharing (an on-access scanner or indexer reading a just written file) fails with
+/// ERROR_ACCESS_DENIED for as long as that handle lives; such handles are short-lived, so up to
+/// `RENAME_RETRIES` retries with doubling waits (5 ms first) ride them out. Sleep rounds up to
+/// the system timer tick (~15.6 ms by default), so the whole retry window is 635 ms at 1 ms
+/// timer resolution and ~700 ms at the default. A lasting holder still fails
+/// `permission_denied`, after that window.
+pub(std) fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
+    return rename_replace_flags(from, to, MOVEFILE_REPLACE_EXISTING);
+}
+
+/// Renames `from` to `to`, replacing a file at `to` with write-through
+/// (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`).
+pub(std) fn rename_replace_durable(from: Slice<u8>, to: Slice<u8>) fails i32 {
+    return rename_replace_flags(
+        from,
+        to,
+        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
+    );
+}
+
+/// Validates that `path` exists and is a directory (failing `ERROR_DIRECTORY` otherwise).
+/// Win32 `FlushFileBuffers` on directory handles requires admin volume privileges, so this is
+/// a documented no-op; durable file replacement uses `MOVEFILE_WRITE_THROUGH`.
+pub(std) fn sync_dir(path: Slice<u8>) fails i32 {
+    let st = try stat_path(path, true);
+    if (st.kind != KIND_DIR) {
+        return err(win32_code(ERROR_DIRECTORY));
     }
     return ok();
 }

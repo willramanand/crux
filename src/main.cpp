@@ -139,7 +139,8 @@ void help() {
     const std::string title = crux::invoked_as_legacy_crux() ? "Crux" : "Clynx";
     std::cout << title << " " CRUX_COMPILER_VERSION " (LLVM " CRUX_LLVM_VERSION ")\n"
               << "  " << cc
-              << " check FILE.cx [--format json] [--doc-check] [--lint] [--std-root DIR]\n"
+              << " check FILE.cx [--format json] [--doc-check] [--lint] [--deny-warnings] "
+                 "[--std-root DIR]\n"
               << "  " << cc << " doc FILE.cx [--format json] [--out PATH.json] [--std-root DIR]\n"
               << "  " << cc << " doc FILE.cx --format html --out DIR [--std-root DIR]\n"
               << "  " << cc << " build FILE.cx [-o PATH] [--release] [--format json]\n"
@@ -560,7 +561,7 @@ void write_borrow_facts(const std::string& path, const BorrowFacts& facts) {
 } // namespace
 static int run_compiler(int argc, char** argv) {
     bool json = false, release = false, trace_resources = false, emit_llvm = false,
-         emit_obj = false, doc_check = false, lint_check = false;
+         emit_obj = false, doc_check = false, lint_check = false, deny_warnings = false;
     std::string command = argc > 1 ? argv[1] : "help", target = host;
     fs::path input, output, timings_path, module_root, source_plan_path, doc_out, std_root,
         layout_path;
@@ -704,6 +705,8 @@ static int run_compiler(int argc, char** argv) {
                 doc_check = true;
             } else if (arg == "--lint") {
                 lint_check = true;
+            } else if (arg == "--deny-warnings") {
+                deny_warnings = true;
             } else if (arg == "--trace-resources") {
                 trace_resources = true;
             } else if (arg == "--emit-llvm") {
@@ -1008,6 +1011,11 @@ static int run_compiler(int argc, char** argv) {
         if (lint_check && command != "check") {
             source.fail("E0005", "--lint is a check option (cruxc check FILE --lint)", {0, 0});
         }
+        if (deny_warnings && command != "check") {
+            source.fail("E0005",
+                        "--deny-warnings is a check option (cruxc check FILE --deny-warnings)",
+                        {0, 0});
+        }
         if (explain_cache && command != "build" && command != "run") {
             source.fail("E0005", "--explain-cache is a build/run option", {0, 0});
         }
@@ -1135,6 +1143,7 @@ static int run_compiler(int argc, char** argv) {
         }
         BuildConfig build = build_config(*selected, profile, release, features, declared_features,
                                          !source_plan_path.empty(), cpu, target_feature_changes);
+        build.test_build = test_build;
         // H7.0b: every profile has a code generator (`codegen_only`); only the host links.
         if (command != "check" && !emit_obj && !native_target_available(*selected)) {
             source.fail("E0901",
@@ -2551,7 +2560,8 @@ static int run_compiler(int argc, char** argv) {
         if (command == "check") {
             // Parametric check only: generic function bodies are instantiated on demand during
             // `build` for reachable instances (matching Rust monomorphization).
-            source.report(json, checks, "check", target);
+            const bool denied_warnings = deny_warnings && !source.warnings.empty();
+            source.report(json, checks, "check", target, std::cout, std::cerr, deny_warnings);
             if (!timings_path.empty()) {
                 write_file(timings_path, timings.json(llvm_loaded()));
             }
@@ -2621,7 +2631,7 @@ static int run_compiler(int argc, char** argv) {
                     daemon_store_warm_program(std::move(warm_store));
                 }
             }
-            return 0;
+            return denied_warnings ? 1 : 0;
         }
         checks["code_generation"] = "not_run";
         checks["link"] = "not_run";

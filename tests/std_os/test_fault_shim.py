@@ -185,6 +185,40 @@ fn run(): i32 fails io::Error {
     if (!same(&now, &second)) {
         return ok(7);
     }
+    // V-012: write_atomic_durable failing mid-write cleans up temp file and preserves target.
+    unsafe {
+        fault_fail_writes_after(3);
+    }
+    match fs::write_atomic_durable(path, &first) {
+        ok() => {
+            return ok(13);
+        },
+        err(e) => {
+            match (e.kind) {
+                .storage_full => {},
+                _ => {
+                    return ok(14);
+                },
+            }
+        },
+    }
+    unsafe {
+        fault_fail_writes_after(-1);
+    }
+    let kept_durable = try fs::read_file(path, AllocRef.heap());
+    if (!same(&kept_durable, &second)) {
+        return ok(15);
+    }
+    try fs::write_atomic_durable(path, &first);
+    let now_durable = try fs::read_file(path, AllocRef.heap());
+    if (!same(&now_durable, &first)) {
+        return ok(16);
+    }
+    try fs::write_atomic(path, &second);
+    let restored = try fs::read_file(path, AllocRef.heap());
+    if (!same(&restored, &second)) {
+        return ok(17);
+    }
     // R6a.4d: a read failing mid-file (device error) fails read_file with device_error.
     unsafe {
         fault_fail_reads_after(3);

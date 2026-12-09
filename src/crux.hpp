@@ -83,7 +83,8 @@ struct Source {
     // JSON goes to `out`, human diagnostics to `err` (the driver preformats crash reports, D24).
     void report(bool json, const std::map<std::string, std::string>& checks,
                 const std::string& command, const std::string& target,
-                std::ostream& out = std::cout, std::ostream& err = std::cerr) const;
+                std::ostream& out = std::cout, std::ostream& err = std::cerr,
+                bool deny_warnings = false) const;
     // Line-start index for position(), built eagerly by validate() (text is final from then on;
     // re-validate after replacing it), so position() is a const read, safe to share across
     // threads, costing O(log lines + column). Offsets fit u32: validate() bounds text to
@@ -3602,11 +3603,17 @@ struct SourceProvider {
 Program load_program(Source& entry, Module module, const std::filesystem::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target,
                      const SourceProvider& sources);
+Program load_program(Source& entry, Module module, const std::filesystem::path& root,
+                     const SourcePlan* source_plan, const BuildConfig& build,
+                     const SourceProvider& sources);
 // Editor workspace loads (editor-tooling-r3.md R3c.3, D245): load_program that keeps the program
 // whatever failed. Each failed import leaves only its diagnostic (D201) and the modules that did
 // load stay, so one broken module never empties a workspace index.
 Program load_program_partial(Source& entry, Module module, const std::filesystem::path& root,
                              const SourcePlan* source_plan, const TargetDescription& target,
+                             const SourceProvider& sources);
+Program load_program_partial(Source& entry, Module module, const std::filesystem::path& root,
+                             const SourcePlan* source_plan, const BuildConfig& build,
                              const SourceProvider& sources);
 // The text of a shipped std file (`relative` under stdlib/, e.g. "std/string.cx"); empty when
 // it is missing or unreadable. Diagnostics only (D779 hint): never a program input.

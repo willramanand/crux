@@ -1610,7 +1610,7 @@ void help() {
         << "  " << cli << " update [ALIAS] [--manifest-path PATH] [--offline]\n"
         << "  " << cli
         << " fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
-        << "  " << cli << " check [--lint] [--doc-check]\n"
+        << "  " << cli << " check [--lint] [--doc-check] [--test] [--deny-warnings]\n"
         << "  " << cli
         << " fix [--dry-run] [--manifest-path PATH] [--profile NAME] [--features A,B] "
            "[--release]\n"
@@ -1994,7 +1994,8 @@ int run_project(int argc, char** argv) {
         fs::path manifest = fs::current_path(), output, path, timings, doc_out;
         std::vector<std::string> positional, fuzz_arguments;
         bool release = false, library = false, open_site = false, passthrough = false;
-        bool lint_check = false, doc_check = false, dry_run = false, quiet = false, verbose = false;
+        bool lint_check = false, doc_check = false, check_tests = false, deny_warnings = false,
+             dry_run = false, quiet = false, verbose = false;
         std::string color_flag, diagnostic_style_flag;
         // R6a.9e slice 3 (D792): `crux bind-c --vendor` generates every [c-import.*] of the
         // root package and commits the outputs under vendor/c-import.
@@ -2266,8 +2267,12 @@ int run_project(int argc, char** argv) {
                 open_site = true;
             } else if (arg == "--lint") {
                 lint_check = true;
+            } else if (arg == "--deny-warnings") {
+                deny_warnings = true;
             } else if (arg == "--doc-check") {
                 doc_check = true;
+            } else if (arg == "--test") {
+                check_tests = true;
             } else if (arg == "--dry-run") {
                 dry_run = true;
             } else if (arg == "-q" || arg == "--quiet") {
@@ -2407,7 +2412,8 @@ int run_project(int argc, char** argv) {
             ((!deny_panic_from.empty() || !panic_allowlist.empty()) && !executable_command &&
              report.command != "check") ||
             (!panic_allowlist.empty() && deny_panic_from.empty()) ||
-            ((lint_check || doc_check) && report.command != "check") ||
+            ((lint_check || doc_check || check_tests || deny_warnings) &&
+             report.command != "check") ||
             (dry_run && report.command != "fix" && report.command != "migrate") ||
             (report.command == "migrate" &&
              (report.locked || report.offline || (!target.empty() && target != host) ||
@@ -2554,10 +2560,11 @@ int run_project(int argc, char** argv) {
                 throw cp::Error("PKG0001", "add requires an alias and either --path DIRECTORY or "
                                            "--git URL --rev HASH");
             }
-            const auto root = cp::discover(manifest);
+            fs::path logical_root;
+            const auto root = cp::discover(manifest, &logical_root);
             cp::add_dependency(root, positional[0], {path, git_url, git_rev}, report.locked,
-                               report.offline);
-            report.graph = cp::resolve(root, report.locked, true, report.offline);
+                               report.offline, logical_root);
+            report.graph = cp::resolve(root, report.locked, true, report.offline, logical_root);
             report.emit(0);
             return 0;
         }
@@ -2567,9 +2574,10 @@ int run_project(int argc, char** argv) {
                 throw cp::Error("PKG0001", "update takes at most one dependency alias and cannot "
                                            "use --locked");
             }
-            const auto root = cp::discover(manifest);
+            fs::path logical_root;
+            const auto root = cp::discover(manifest, &logical_root);
             report.graph = cp::update(root, positional.empty() ? std::string() : positional[0],
-                                      report.offline);
+                                      report.offline, logical_root);
             report.emit(0);
             return 0;
         }
@@ -2593,9 +2601,11 @@ int run_project(int argc, char** argv) {
         if ((!graph_commands.contains(report.command) && !vendor) || !positional.empty()) {
             throw cp::Error("PKG0901", "command is not implemented; consult crux capabilities");
         }
-        const auto root = cp::discover(manifest);
+        fs::path logical_root;
+        const auto root = cp::discover(manifest, &logical_root);
         const bool prepare = report.command == "fetch" || report.command == "build" ||
-                             report.command == "run" || report.command == "test" || fuzz || vendor;
+                             report.command == "run" || report.command == "test" || bench_cmd ||
+                             fuzz || vendor;
         // D-B20: a workspace root without [package] only fetches (the lock of every member);
         // refused before resolve, which would write crux.lock first.
         if (report.command != "fetch" && cp::virtual_workspace_root(root)) {
@@ -2604,7 +2614,7 @@ int run_project(int argc, char** argv) {
                                            "(--manifest-path MEMBER/crux.toml)");
         }
         auto start = std::chrono::steady_clock::now();
-        report.graph = cp::resolve(root, report.locked, prepare, report.offline);
+        report.graph = cp::resolve(root, report.locked, prepare, report.offline, logical_root);
         // H5.3a: the root package's profile chain (custom profiles inherit dev / release,
         // D-H5.7) and every package's feature set (slice 2: dependents' requests + the CLI's
         // root choice, closed over [features] entries); both reach cruxc in plan v2.
@@ -2709,8 +2719,8 @@ int run_project(int argc, char** argv) {
             throw cp::Error("PKG0001", "a library package builds no executable (build checks it): "
                                        "-o / --timings / --copy-to do not apply");
         }
-        // L3 (D639): set while compile() builds the `--test` or `--bench` binary.
-        bool unit_tests = false;
+        // L3 (D639): set while compile() builds or checks the `--test` or `--bench` binary.
+        bool unit_tests = check_tests;
         bool bench_build = false;
         const auto root_state_dir = cp::state_dir_name(root);
         struct CompileResult {
@@ -2942,7 +2952,7 @@ int run_project(int argc, char** argv) {
             // RF2.d.5: a gated build never takes the fast path (cruxc refuses it too): the
             // previous, ungated build never ran the gate.
             const bool panic_gated =
-                !is_unit_tests && !fuzz &&
+                !is_unit_tests && !is_bench_build && !fuzz &&
                 !(deny_panic_from.empty() ? entry.lib_deny_panic_from : deny_panic_from).empty();
             if (verbose && !report.json) {
                 const std::lock_guard<std::mutex> lock(verbose_mu);
@@ -3003,6 +3013,9 @@ int run_project(int argc, char** argv) {
                 }
                 if (checking && lint_check) {
                     command.push_back("--lint");
+                }
+                if (checking && deny_warnings) {
+                    command.push_back("--deny-warnings");
                 }
                 if (checking && doc_check) {
                     command.push_back("--doc-check");

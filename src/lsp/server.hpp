@@ -24,6 +24,7 @@ class Server {
         manual_uris;
     mutable int64_t manual_lookups = 0; // manual_directory_uri walks (crux/stats; manual_lock)
     const TargetDescription* target = &host_target();
+    bool test_build = true;
     bool utf8 = false, initialized = false, shutting_down = false;
     std::optional<int> exit_code;
     // `crux/stats` (D216): deterministic work counters, answered only when the client set

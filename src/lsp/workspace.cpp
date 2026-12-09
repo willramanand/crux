@@ -312,8 +312,10 @@ class Builder {
         ResolutionIndex resolution;
         std::optional<Program> program;
         try {
+            BuildConfig build{job.target};
+            build.test_build = job.test_build;
             program.emplace(load_program_partial(entry, std::move(module), root.path,
-                                                 root.plan.get(), *job.target, sources));
+                                                 root.plan.get(), build, sources));
             program->resolutions = &resolution;
             check(*program, false);
         } catch (const Stop&) { // NOLINT(bugprone-empty-catch): what checked stays indexed

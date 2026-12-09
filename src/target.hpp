@@ -35,7 +35,7 @@ bool native_target_available(const TargetDescription& target);
 std::string target_description_json(const TargetDescription& target);
 bool target_predicate_value(std::string_view predicate, std::string_view value);
 // H5.1 (spec 16 "Build conditions"): whether `name` is a leaf predicate (`os` .. `pointer_width`,
-// `build::profile`, `build::feature`).
+// `build::profile`, `build::feature`, `build::test`).
 bool condition_predicate(std::string_view name);
 // H5.3b: a profile or package feature name: `[a-z0-9_-]`, 1..64 bytes (D-H5.5).
 inline constexpr size_t max_build_name = 64;
@@ -60,6 +60,7 @@ struct BuildConfig {
     std::string resolved_cpu = {};
     std::string resolved_features = {};
     bool features_declared = false;
+    bool test_build = false;
     // H5.3a slice 2 (plan v2): per package id its enabled + declared feature sets, sorted by id;
     // empty = one set for every module (`features` / `declared_features`, single-file cruxc).
     // A sorted vector, not a map: MSVC's debug map allocates in its default constructor.

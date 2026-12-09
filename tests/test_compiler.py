@@ -26300,6 +26300,97 @@ pub const fn VertexLayout.of<T>(): VertexLayout {
                 data=self.envelope(self.invoke('check',undeclared,flag,'--format','json'))
                 self.assertEqual(data['diagnostics'][0]['code'],'E0005',data)
 
+    def test_build_test_condition(self):
+        # V-016: `@build::test` (and `build::test` inside combinators) is active when `--test` is
+        # set; normal `build` / `check` drops `@build::test` imports, helpers, blocks, and gated
+        # tests, while keeping unannotated `test "..."` blocks checked in every build.
+        host_os = 'windows' if os.name == 'nt' else ('macos' if sys.platform == 'darwin' else 'linux')
+        program = f'''module build_test_cond;
+@build::test import std::io;
+interface Score {{ fn score(self: &Self): i32; }}
+@build::test struct TestBox impl Score {{ v: i32; }}
+@build::test const TEST_K: i32 = 40;
+@build::test enum TestMode {{ alpha, beta }}
+@build::test fn TestBox.score(self: &Self): i32 {{ return self.v; }}
+@build::test fn helper(): i32 {{
+    let b = TestBox {{ v: TEST_K }};
+    let m = TestMode.alpha;
+    return match m {{
+        .alpha => b.score() + 2,
+        .beta => 0,
+    }};
+}}
+@target::all(os("{host_os}"), build::test) fn platform_test_val(): i32 {{ return 7; }}
+@target::not(build::test) fn mode(): i32 {{ return 11; }}
+@build::test fn mode(): i32 {{ return 22; }}
+fn main(): i32 {{
+    var total = mode();
+    @build::test {{ total += 100; }}
+    return total;
+}}
+@build::test test "uses_io_and_helpers" {{
+    let _out = io::stdout();
+    assert(helper() == 42);
+    assert(platform_test_val() == 7);
+    assert(mode() == 22);
+}}
+test "unannotated_always_checked" {{
+    assert(1 + 1 == 2);
+}}
+'''
+        source = self.fixture(program)
+        suffix = '.exe' if os.name == 'nt' else ''
+        cache = source.parent / 'cache'
+        plain = source.parent / ('plain' + suffix)
+        # Non-test check and build succeed, exclude std::io / helper, and run the not(build::test) branch.
+        check_plain = self.envelope(self.invoke('check', source, '--format', 'json'))
+        self.assertEqual(check_plain['status'], 'success', check_plain)
+        build_plain = self.envelope(self.invoke('build', source, '-o', plain, '--cache-root', cache,
+                                                '--format', 'json', '--emit-llvm'))
+        self.assertEqual(build_plain['status'], 'success', build_plain)
+        ir = ''.join(path.read_text() for path in (cache / 'cache').glob('*/ir/*.ll'))
+        self.assertNotIn('uses_io_and_helpers', ir)
+        self.assertNotIn('TestBox', ir)
+        self.assertEqual(subprocess.run([str(plain)], timeout=10 * SCALE).returncode, 11)
+        # Test check and build include @build::test imports, helpers, and tests.
+        check_test = self.envelope(self.invoke('check', source, '--test', '--format', 'json'))
+        self.assertEqual(check_test['status'], 'success', check_test)
+        runner = source.parent / ('runner' + suffix)
+        build_test = self.envelope(self.invoke('build', source, '-o', runner, '--test',
+                                               '--cache-root', cache, '--format', 'json'))
+        self.assertEqual(build_test['status'], 'success', build_test)
+        listed = subprocess.run([str(runner), '--crux-test-list'], capture_output=True, text=True,
+                                timeout=10 * SCALE)
+        self.assertEqual(listed.returncode, 0, listed.stderr)
+        self.assertEqual(listed.stdout.splitlines(),
+                         ['build_test_cond\t-\tuses_io_and_helpers',
+                          'build_test_cond\t-\tunannotated_always_checked'])
+        for idx in ('0', '1'):
+            ran = subprocess.run([str(runner), '--crux-test-run', idx], capture_output=True,
+                                 text=True, timeout=10 * SCALE)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+        # @build::test import is NOT opened in non-test builds (even cross-target).
+        missing_import = self.fixture('module m;\n@build::test import missing::only_tests;\n'
+                                      'fn main(): i32 { return 0; }\n')
+        self.assertEqual(self.envelope(self.invoke('check', missing_import, '--format', 'json'))['status'],
+                         'success')
+        self.assertEqual(self.envelope(self.invoke('check', missing_import, '--target', 'linux-arm64',
+                                                   '--format', 'json'))['status'], 'success')
+        bad_test_check = self.envelope(self.invoke('check', missing_import, '--test', '--format', 'json'))
+        self.assertEqual(bad_test_check['diagnostics'][0]['code'], 'E0110', bad_test_check)
+        # Unannotated test blocks are still checked in non-test builds.
+        unannotated_bad = self.fixture('module m;\nfn main() {}\ntest "bad" { let x: i32 = true; }\n')
+        bad_plain = self.envelope(self.invoke('check', unannotated_bad, '--format', 'json'))
+        self.assertEqual(bad_plain['diagnostics'][0]['code'], 'E0102', bad_plain)
+        # Reject arguments on @build::test (E0122).
+        for bad_src in ('module bad; @build::test("x") fn f() {} fn main() {}',
+                        'module bad; @build::test() fn f() {} fn main() {}',
+                        'module bad; @target::not(build::test("x")) fn f() {} fn main() {}'):
+            with self.subTest(bad_src=bad_src):
+                data = self.envelope(self.invoke('check', self.fixture(bad_src), '--format', 'json'))
+                self.assertEqual(data['diagnostics'][0]['code'], 'E0122', data)
+                self.assertIn('@build::test does not take arguments', data['diagnostics'][0]['message'])
+
     def test_target_cpu_and_feature_conditions(self):
         # H5.2: `@target::feature` tests the static set --cpu / --target-feature enable (a
         # removal drops what implies it); a non-default set marks every function with
@@ -32985,6 +33076,180 @@ fn main(): i32 {
                 self.assertEqual(run.returncode, 0, f"mode={mode} rc={run.returncode} out={run.stdout} err={run.stderr}")
                 shutil.rmtree(home, ignore_errors=True)
         for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
+    FS_DURABILITY_PROGRAM = r"""
+        module main;
+        import std::io;
+        import std::fs;
+        import std::env;
+        import std::collection::ArrayList;
+        import std::path::Path;
+        import std::path::PathView;
+
+        fn is_kind(e: io::Error, want: io::ErrorKind): bool {
+            match (e.kind) {
+                .not_found => { match (want) { .not_found => { return true; }, _ => { return false; }, } },
+                .not_a_directory => { match (want) { .not_a_directory => { return true; }, _ => { return false; }, } },
+                .invalid_input => { match (want) { .invalid_input => { return true; }, _ => { return false; }, } },
+                _ => { return false; },
+            }
+        }
+
+        fn main(): i32 {
+            // 1. sync_dir on current directory succeeds.
+            match fs::sync_dir(".") {
+                ok() => {},
+                err(_) => { return 1; },
+            }
+
+            // 2. sync_dir on a created nested directory succeeds.
+            match fs::create_dir_all("nested/sub") {
+                ok() => {},
+                err(_) => { return 2; },
+            }
+            match fs::sync_dir("nested") {
+                ok() => {},
+                err(_) => { return 3; },
+            }
+
+            // 3. write_atomic_durable on a bare filename (PathView.parent() == Some("")).
+            match fs::write_atomic_durable("bare.txt", "bare-v1".bytes()) {
+                ok() => {},
+                err(_) => { return 4; },
+            }
+            match fs::read_to_string("bare.txt") {
+                ok(s) => { if (s != "bare-v1") { return 5; } },
+                err(_) => { return 6; },
+            }
+            // Replace existing bare file durably.
+            match fs::write_atomic_durable("bare.txt", "bare-v2-longer".bytes()) {
+                ok() => {},
+                err(_) => { return 7; },
+            }
+            match fs::read_to_string("bare.txt") {
+                ok(s) => { if (s != "bare-v2-longer") { return 8; } },
+                err(_) => { return 9; },
+            }
+
+            // 4. sync_dir on a regular file -> not_a_directory.
+            match fs::sync_dir("bare.txt") {
+                ok() => { return 10; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_a_directory)) { return 11; } },
+            }
+
+            // 5. sync_dir on missing path -> not_found.
+            match fs::sync_dir("missing_dir_xyz") {
+                ok() => { return 12; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.not_found)) { return 13; } },
+            }
+
+            // 6. sync_dir on NUL byte -> invalid_input.
+            match fs::sync_dir("nested\u{0}x") {
+                ok() => { return 14; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.invalid_input)) { return 15; } },
+            }
+
+            // 7. write_atomic_durable on nested path (new + replace).
+            match fs::write_atomic_durable("nested/sub/item.txt", "item-1".bytes()) {
+                ok() => {},
+                err(_) => { return 16; },
+            }
+            match fs::write_atomic_durable("nested/sub/item.txt", "item-2".bytes()) {
+                ok() => {},
+                err(_) => { return 17; },
+            }
+            match fs::read_to_string("nested/sub/item.txt") {
+                ok(s) => { if (s != "item-2") { return 18; } },
+                err(_) => { return 19; },
+            }
+
+            // 8. write_atomic_durable on directory fails and cleans temp file (checked by harness).
+            match fs::write_atomic_durable("nested", "x".bytes()) {
+                ok() => { return 20; },
+                err(_) => {},
+            }
+
+            // 9. write_atomic_durable on no-filename path -> invalid_input.
+            match fs::write_atomic_durable("..", "x".bytes()) {
+                ok() => { return 21; },
+                err(e) => { if (!is_kind(e, io::ErrorKind.invalid_input)) { return 22; } },
+            }
+
+            // 10. write_atomic_durable on long path (> 300 bytes) + sync_dir on long parent.
+            let cwd = match env::current_dir() {
+                ok(c) => move c,
+                err(_) => { return 23; },
+            };
+            var long_dir = Path.from_os(move cwd);
+            let letters: u8[2] = [b'a', b'b'];
+            for (var k: usize = 0; k < 2; k += 1) {
+                var seg = ArrayList<u8>.new();
+                for (var i: usize = 0; i < 120; i += 1) {
+                    seg.push(letters[k]);
+                }
+                long_dir.push(PathView.from_bytes(seg.as_slice()));
+            }
+            var fname = ArrayList<u8>.new();
+            for (var i: usize = 0; i < 120; i += 1) {
+                fname.push(b'n');
+            }
+            let long_file = long_dir.view().join(PathView.from_bytes(fname.as_slice()));
+            if (long_file.len() <= 300) { return 24; }
+            match fs::write_atomic_durable(&long_file, "long-v1".bytes()) {
+                ok() => {},
+                err(_) => { return 25; },
+            }
+            match fs::write_atomic_durable(&long_file, "long-v2".bytes()) {
+                ok() => {},
+                err(_) => { return 26; },
+            }
+            match fs::read_to_string(&long_file) {
+                ok(s) => { if (s != "long-v2") { return 27; } },
+                err(_) => { return 28; },
+            }
+            match fs::sync_dir(&long_dir) {
+                ok() => {},
+                err(_) => { return 29; },
+            }
+            match fs::remove_file(&long_file) {
+                ok() => {},
+                err(_) => { return 30; },
+            }
+            return 0;
+        }
+    """
+
+    def test_std_fs_durability(self):
+        source = self.fixture(textwrap.dedent(self.FS_DURABILITY_PROGRAM).lstrip())
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"fs-durability-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args, timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = (source.parent / f"fs-durability-{mode}-home").resolve()
+                long_root = str(home)
+                if os.name == "nt":
+                    long_root = "\\\\?\\" + long_root
+                shutil.rmtree(long_root, ignore_errors=True)
+                home.mkdir(parents=True)
+                os.makedirs(os.path.join(long_root, "a" * 120, "b" * 120))
+                run = subprocess.run([str(executable)], capture_output=True, cwd=home,
+                                     timeout=30 * SCALE)
+                self.assertEqual(run.returncode, 0, f"mode={mode} rc={run.returncode} out={run.stdout} err={run.stderr}")
+                self.assertEqual(sorted(os.listdir(home)), ["a" * 120, "bare.txt", "nested"])
+                self.assertEqual((home / "bare.txt").read_bytes(), b"bare-v2-longer")
+                self.assertEqual(sorted(os.listdir(home / "nested")), ["sub"])
+                self.assertEqual(sorted(os.listdir(home / "nested" / "sub")), ["item.txt"])
+                self.assertEqual((home / "nested" / "sub" / "item.txt").read_bytes(), b"item-2")
+                self.assertEqual(os.listdir(os.path.join(long_root, "a" * 120, "b" * 120)), [])
+                shutil.rmtree(long_root, ignore_errors=True)
+        for target in ("linux-x64", "linux-arm64", "macos-arm64"):
             with self.subTest(target=target):
                 result = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
                 self.assertEqual(result.returncode, 0, self.envelope(result))
@@ -72234,6 +72499,358 @@ fn main(): i32 {
                 [str(COMPILER), "--daemon-stop"],
                 capture_output=True, text=True, timeout=15, env=env_dm,
             )
+
+    def test_daemon_parsed_ast_cache_preserves_unencoded_fields(self):
+        """V-019: CLYNX_DAEMON=1 `cruxc check` -> `cruxc build --test/--bench` must not silently
+        drop unencoded AST fields (`user_annotations`, `Function::has_default_body`, `Function::bench`)."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="v019_ast_cache_"))
+        exe_ext = ".exe" if os.name == "nt" else ""
+        daemon_id = f"v019-ast-cache-{os.getpid()}-{time.monotonic_ns()}"
+        env_dm = {
+            **os.environ,
+            "CLYNX_DAEMON": "1",
+            "CLYNX_DAEMON_ID": daemon_id,
+            "CLYNX_DAEMON_IDLE_SECS": "30",
+        }
+        env_dm.pop("CRUX_DAEMON", None)
+
+        def run_cruxc(*args):
+            return subprocess.run(
+                [str(COMPILER), *map(str, args)],
+                capture_output=True, text=True, timeout=120 * SCALE, env=env_dm,
+            )
+
+        try:
+            # (a1) Single-module: @meta::annotation("field") + interface default method using const for + f.annotation<T>().
+            single_dir = root / "single"
+            single_dir.mkdir()
+            single_cx = single_dir / "main.cx"
+            single_cx.write_text(
+                "module ua_single;\n"
+                "import std::meta;\n"
+                "@meta::annotation(\"field\")\n"
+                "pub struct Range { pub min: i32; pub max: i32; }\n"
+                "pub interface Validate {\n"
+                "    fn is_valid(self: &Self): bool {\n"
+                "        const for (f in meta::fields<Self>()) {\n"
+                "            if let r = f.annotation<Range>() {\n"
+                "                if let val = f.get_if<i32>(self) {\n"
+                "                    if (*val < r.min || *val > r.max) { return false; }\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "        return true;\n"
+                "    }\n"
+                "}\n"
+                "struct Config impl Validate {\n"
+                "    @ua_single::Range { min: 1, max: 10 }\n"
+                "    pub port: i32;\n"
+                "}\n"
+                "fn main(): i32 { return 0; }\n"
+                "test \"single_default_validate\" {\n"
+                "    let ok_cfg = Config { port: 5 };\n"
+                "    let bad_cfg = Config { port: 99 };\n"
+                "    assert(ok_cfg.is_valid());\n"
+                "    assert(!bad_cfg.is_valid());\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_chk = run_cruxc("check", str(single_cx), "--format", "json")
+            self.assertEqual(r_chk.returncode, 0, r_chk.stdout + r_chk.stderr)
+            single_exe = single_dir / f"single_test{exe_ext}"
+            r_bld = run_cruxc("build", str(single_cx), "--test", "-o", str(single_exe),
+                              "--cache-root", str(single_dir / "cache"), "--format", "json")
+            self.assertEqual(r_bld.returncode, 0, r_bld.stdout + r_bld.stderr)
+            r_run = subprocess.run([str(single_exe), "--crux-test-run", "0"],
+                                   capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual(r_run.returncode, 0, r_run.stdout + r_run.stderr)
+
+            # (a2) Two-module split: `iface` module has NO applied user annotations and NO @meta::annotation,
+            # exercising `Function::has_default_body` across ParsedModuleCache.
+            split_dir = root / "split"
+            split_dir.mkdir()
+            (split_dir / "ann.cx").write_text(
+                "module ann;\n"
+                "@meta::annotation(\"field\")\n"
+                "pub struct Range { pub min: i32; pub max: i32; }\n",
+                encoding="utf-8",
+            )
+            (split_dir / "iface.cx").write_text(
+                "module iface;\n"
+                "import std::meta;\n"
+                "import ann;\n"
+                "pub interface Validate {\n"
+                "    fn is_valid(self: &Self): bool {\n"
+                "        const for (f in meta::fields<Self>()) {\n"
+                "            if let r = f.annotation<ann::Range>() {\n"
+                "                if let val = f.get_if<i32>(self) {\n"
+                "                    if (*val < r.min || *val > r.max) { return false; }\n"
+                "                }\n"
+                "            }\n"
+                "        }\n"
+                "        return true;\n"
+                "    }\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            split_main = split_dir / "main.cx"
+            split_main.write_text(
+                "module split_main;\n"
+                "import ann;\n"
+                "import iface;\n"
+                "struct Config impl iface::Validate {\n"
+                "    @ann::Range { min: 10, max: 20 }\n"
+                "    pub port: i32;\n"
+                "}\n"
+                "fn main(): i32 { return 0; }\n"
+                "test \"split_default_validate\" {\n"
+                "    let ok_cfg = Config { port: 15 };\n"
+                "    let bad_cfg = Config { port: 3 };\n"
+                "    assert(ok_cfg.is_valid());\n"
+                "    assert(!bad_cfg.is_valid());\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            r_schk = run_cruxc("check", str(split_main), "--format", "json")
+            self.assertEqual(r_schk.returncode, 0, r_schk.stdout + r_schk.stderr)
+            split_exe = split_dir / f"split_test{exe_ext}"
+            r_sbld = run_cruxc("build", str(split_main), "--test", "-o", str(split_exe),
+                               "--cache-root", str(split_dir / "cache"), "--format", "json")
+            self.assertEqual(r_sbld.returncode, 0, r_sbld.stdout + r_sbld.stderr)
+            r_srun = subprocess.run([str(split_exe), "--crux-test-run", "0"],
+                                    capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual(r_srun.returncode, 0, r_srun.stdout + r_srun.stderr)
+
+            # (b) `bench "..."` in a module without user annotations across `cruxc check` -> `cruxc build --bench`.
+            bench_dir = root / "bench"
+            bench_dir.mkdir()
+            bench_cx = bench_dir / "main.cx"
+            bench_cx.write_text(
+                "module bench_mod;\n"
+                "import std::test;\n"
+                "bench \"v019_cached_bench\" (b: &mut test::Bencher) { while (b.next()) {} }\n"
+                "fn main(): i32 { return 0; }\n",
+                encoding="utf-8",
+            )
+            r_bchk = run_cruxc("check", str(bench_cx), "--format", "json")
+            self.assertEqual(r_bchk.returncode, 0, r_bchk.stdout + r_bchk.stderr)
+            bench_exe = bench_dir / f"bench_run{exe_ext}"
+            r_bbld = run_cruxc("build", str(bench_cx), "--bench", "-o", str(bench_exe),
+                               "--cache-root", str(bench_dir / "cache"), "--format", "json")
+            self.assertEqual(r_bbld.returncode, 0, r_bbld.stdout + r_bbld.stderr)
+            r_blist = subprocess.run([str(bench_exe), "--crux-bench-list"],
+                                     capture_output=True, text=True, timeout=30 * SCALE)
+            self.assertEqual(r_blist.returncode, 0, r_blist.stdout + r_blist.stderr)
+            self.assertIn("v019_cached_bench", r_blist.stdout)
+        finally:
+            subprocess.run(
+                [str(COMPILER), "--daemon-stop"],
+                capture_output=True, text=True, timeout=15, env=env_dm,
+            )
+
+    def test_v013_non_trapping_abs_family(self):
+        src = (
+            "module v013_abs;\n"
+            "import std::math;\n"
+            "import std::option;\n"
+            "fn main(): i32 {\n"
+            "    let min8: i8 = -128;\n"
+            "    let max8: i8 = 127;\n"
+            "    if (min8.saturating_abs() != max8 || (-1 as i8).saturating_abs() != 1 || (0 as i8).saturating_abs() != 0 || (1 as i8).saturating_abs() != 1 || max8.saturating_abs() != max8) { return 1; }\n"
+            "    if (min8.unsigned_abs() != 128 || (-1 as i8).unsigned_abs() != 1 || (0 as i8).unsigned_abs() != 0 || (1 as i8).unsigned_abs() != 1 || max8.unsigned_abs() != 127) { return 2; }\n"
+            "    if (min8.checked_abs().is_some() || ((-1 as i8).checked_abs() ?? -1) != 1 || ((0 as i8).checked_abs() ?? -1) != 0 || ((1 as i8).checked_abs() ?? -1) != 1 || (max8.checked_abs() ?? -1) != 127) { return 3; }\n"
+            "    let min16: i16 = -32768;\n"
+            "    let max16: i16 = 32767;\n"
+            "    if (min16.saturating_abs() != max16 || (-1 as i16).saturating_abs() != 1 || (0 as i16).saturating_abs() != 0 || (1 as i16).saturating_abs() != 1 || max16.saturating_abs() != max16) { return 4; }\n"
+            "    if (min16.unsigned_abs() != 32768 || (-1 as i16).unsigned_abs() != 1 || (0 as i16).unsigned_abs() != 0 || (1 as i16).unsigned_abs() != 1 || max16.unsigned_abs() != 32767) { return 5; }\n"
+            "    if (min16.checked_abs().is_some() || ((-1 as i16).checked_abs() ?? -1) != 1 || ((0 as i16).checked_abs() ?? -1) != 0 || (max16.checked_abs() ?? -1) != 32767) { return 6; }\n"
+            "    let min32: i32 = -2147483648;\n"
+            "    let max32: i32 = 2147483647;\n"
+            "    if (min32.saturating_abs() != max32 || (-1 as i32).saturating_abs() != 1 || (0 as i32).saturating_abs() != 0 || (1 as i32).saturating_abs() != 1 || max32.saturating_abs() != max32) { return 7; }\n"
+            "    if (min32.unsigned_abs() != 2147483648 || (-1 as i32).unsigned_abs() != 1 || (0 as i32).unsigned_abs() != 0 || max32.unsigned_abs() != 2147483647) { return 8; }\n"
+            "    if (min32.checked_abs().is_some() || ((-1 as i32).checked_abs() ?? -1) != 1 || ((0 as i32).checked_abs() ?? -1) != 0 || (max32.checked_abs() ?? -1) != 2147483647) { return 9; }\n"
+            "    let min64: i64 = -9223372036854775808;\n"
+            "    let max64: i64 = 9223372036854775807;\n"
+            "    if (min64.saturating_abs() != max64 || (-1 as i64).saturating_abs() != 1 || (0 as i64).saturating_abs() != 0 || max64.saturating_abs() != max64) { return 10; }\n"
+            "    if (min64.unsigned_abs() != 9223372036854775808 || (-1 as i64).unsigned_abs() != 1 || (0 as i64).unsigned_abs() != 0 || max64.unsigned_abs() != 9223372036854775807) { return 11; }\n"
+            "    if (min64.checked_abs().is_some() || ((-1 as i64).checked_abs() ?? -1) != 1 || ((0 as i64).checked_abs() ?? -1) != 0 || (max64.checked_abs() ?? -1) != 9223372036854775807) { return 12; }\n"
+            "    let max128_u: u128 = ((0 as u128) -% 1) >> 1;\n"
+            "    let max128: i128 = max128_u.cast_signed();\n"
+            "    let min128: i128 = (max128_u +% 1).cast_signed();\n"
+            "    if (min128.saturating_abs() != max128 || (-1 as i128).saturating_abs() != 1 || (0 as i128).saturating_abs() != 0 || (1 as i128).saturating_abs() != 1 || max128.saturating_abs() != max128) { return 13; }\n"
+            "    if (min128.unsigned_abs() != (max128_u +% 1) || (-1 as i128).unsigned_abs() != 1 || (0 as i128).unsigned_abs() != 0 || max128.unsigned_abs() != max128_u) { return 14; }\n"
+            "    if (min128.checked_abs().is_some() || ((-1 as i128).checked_abs() ?? -1) != 1 || ((0 as i128).checked_abs() ?? -1) != 0 || (max128.checked_abs() ?? -1) != max128) { return 15; }\n"
+            "    let max_size_u: usize = ((0 as usize) -% 1) >> 1;\n"
+            "    let max_size: isize = max_size_u.cast_signed();\n"
+            "    let min_size: isize = (max_size_u +% 1).cast_signed();\n"
+            "    if (min_size.saturating_abs() != max_size || (-1 as isize).saturating_abs() != 1 || (0 as isize).saturating_abs() != 0 || (1 as isize).saturating_abs() != 1 || max_size.saturating_abs() != max_size) { return 16; }\n"
+            "    if (min_size.unsigned_abs() != (max_size_u +% 1) || (-1 as isize).unsigned_abs() != 1 || (0 as isize).unsigned_abs() != 0 || max_size.unsigned_abs() != max_size_u) { return 17; }\n"
+            "    if (min_size.checked_abs().is_some() || ((-1 as isize).checked_abs() ?? -1) != 1 || ((0 as isize).checked_abs() ?? -1) != 0 || (max_size.checked_abs() ?? -1) != max_size) { return 18; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, exit_code=0, mode=mode, build_timeout=60)
+
+    def test_v013_float_saturating_and_try_conversions(self):
+        src = (
+            "module v013_float_conv;\n"
+            "import std::math;\n"
+            "import std::option;\n"
+            "fn main(): i32 {\n"
+            "    let nan32: f32 = 0.0 / 0.0;\n"
+            "    let pinf32: f32 = 1.0 / 0.0;\n"
+            "    let ninf32: f32 = -1.0 / 0.0;\n"
+            "    let nan64: f64 = 0.0 / 0.0;\n"
+            "    let pinf64: f64 = 1.0 / 0.0;\n"
+            "    let ninf64: f64 = -1.0 / 0.0;\n"
+            "    // Special floats: NaN, +inf, -inf, -0.0, -0.5, -1.0\n"
+            "    if (nan32.saturating_to_i32() != 0 || nan32.saturating_to_u32() != 0 || nan64.saturating_to_i64() != 0 || nan64.saturating_to_u64() != 0) { return 1; }\n"
+            "    if (pinf32.saturating_to_i32() != 2147483647 || ninf32.saturating_to_i32() != -2147483648) { return 2; }\n"
+            "    if (pinf32.saturating_to_u32() != 4294967295 || ninf32.saturating_to_u32() != 0) { return 3; }\n"
+            "    if (pinf64.saturating_to_i64() != 9223372036854775807 || ninf64.saturating_to_i64() != -9223372036854775808) { return 4; }\n"
+            "    if (pinf64.saturating_to_u64() != 18446744073709551615 || ninf64.saturating_to_u64() != 0) { return 5; }\n"
+            "    if ((-1.0 as f32).saturating_to_u8() != 0 || (-0.5 as f32).saturating_to_u8() != 0 || (-0.0 as f32).saturating_to_u8() != 0) { return 6; }\n"
+            "    if ((-1.0 as f64).saturating_to_u32() != 0 || (-0.5 as f64).saturating_to_u32() != 0 || (-0.0 as f64).saturating_to_u32() != 0) { return 7; }\n"
+            "    if (nan32.try_to_i32().is_some() || pinf32.try_to_i32().is_some() || ninf32.try_to_i32().is_some()) { return 8; }\n"
+            "    if (nan64.try_to_u64().is_some() || pinf64.try_to_u64().is_some() || ninf64.try_to_u64().is_some()) { return 9; }\n"
+            "    if ((-1.0 as f32).try_to_u32().is_some() || (-1.0 as f64).try_to_u32().is_some()) { return 10; }\n"
+            "    if (((-0.5 as f32).try_to_u32() ?? 99) != 0 || ((-0.5 as f64).try_to_u32() ?? 99) != 0) { return 11; }\n"
+            "    if (((-0.0 as f32).try_to_i32() ?? 99) != 0 || ((-0.0 as f64).try_to_u64() ?? 99) != 0) { return 12; }\n"
+            "    // Exact upper boundaries & precision pitfalls\n"
+            "    let f32_over_i32: f32 = 2147483648.0;\n"
+            "    let f32_near_i32: f32 = 2147483520.0;\n"
+            "    let f32_over_u32: f32 = 4294967296.0;\n"
+            "    let f64_over_i64: f64 = 9223372036854775808.0;\n"
+            "    let f64_over_u64: f64 = 18446744073709551616.0;\n"
+            "    if (f32_over_i32.saturating_to_i32() != 2147483647 || f32_over_i32.try_to_i32().is_some()) { return 13; }\n"
+            "    if (f32_near_i32.saturating_to_i32() != 2147483520 || (f32_near_i32.try_to_i32() ?? 0) != 2147483520) { return 14; }\n"
+            "    if (f32_over_u32.saturating_to_u32() != 4294967295 || f32_over_u32.try_to_u32().is_some()) { return 15; }\n"
+            "    if (f64_over_i64.saturating_to_i64() != 9223372036854775807 || f64_over_i64.try_to_i64().is_some()) { return 16; }\n"
+            "    if (f64_over_u64.saturating_to_u64() != 18446744073709551615 || f64_over_u64.try_to_u64().is_some()) { return 17; }\n"
+            "    // Small widths, negative fractions near MIN, and isize/usize\n"
+            "    if ((-128.5 as f64).saturating_to_i8() != -128 || ((-128.5 as f64).try_to_i8() ?? 0) != -128 || (-129.0 as f64).try_to_i8().is_some()) { return 18; }\n"
+            "    if ((127.9 as f64).saturating_to_i8() != 127 || ((127.9 as f64).try_to_i8() ?? 0) != 127 || (128.0 as f64).try_to_i8().is_some()) { return 19; }\n"
+            "    if ((255.9 as f32).saturating_to_u8() != 255 || ((255.9 as f32).try_to_u8() ?? 0) != 255 || (256.0 as f32).try_to_u8().is_some()) { return 20; }\n"
+            "    if ((32767.5 as f64).saturating_to_i16() != 32767 || (-32768.5 as f64).saturating_to_i16() != -32768 || (65536.0 as f32).saturating_to_u16() != 65535) { return 21; }\n"
+            "    if (((-2147483648.5 as f64).try_to_i32() ?? 0) != -2147483648 || (-2147483649.0 as f64).try_to_i32().is_some()) { return 22; }\n"
+            "    if (((-2147483648.0 as f32).try_to_i32() ?? 0) != -2147483648 || (-2147483904.0 as f32).try_to_i32().is_some()) { return 23; }\n"
+            "    if ((-9223372036854775808.0 as f64).saturating_to_i64() != -9223372036854775808 || ((-9223372036854775808.0 as f64).try_to_i64() ?? 0) != -9223372036854775808) { return 24; }\n"
+            "    if (nan64.saturating_to_isize() != 0 || nan64.saturating_to_usize() != 0 || ninf32.saturating_to_usize() != 0 || ((-0.5 as f64).try_to_usize() ?? 99) != 0) { return 25; }\n"
+            "    if (((42.9 as f32).try_to_isize() ?? 0) != 42 || ((42.9 as f64).try_to_usize() ?? 0) != 42) { return 26; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, exit_code=0, mode=mode, build_timeout=60)
+
+    def test_v013_int_saturating_and_try_conversions(self):
+        src = (
+            "module v013_int_conv;\n"
+            "import std::math;\n"
+            "import std::option;\n"
+            "fn main(): i32 {\n"
+            "    let neg_i32: i32 = -5;\n"
+            "    let big_i32: i32 = 300;\n"
+            "    let mid_i32: i32 = 200;\n"
+            "    if (neg_i32.saturating_to_u8() != 0 || big_i32.saturating_to_u8() != 255 || mid_i32.saturating_to_u8() != 200) { return 1; }\n"
+            "    if (neg_i32.try_to_u8().is_some() || big_i32.try_to_u8().is_some() || (mid_i32.try_to_u8() ?? 0) != 200) { return 2; }\n"
+            "    if (mid_i32.saturating_to_i8() != 127 || (-200 as i32).saturating_to_i8() != -128 || (-128 as i32).saturating_to_i8() != -128) { return 3; }\n"
+            "    if (mid_i32.try_to_i8().is_some() || (-200 as i32).try_to_i8().is_some() || ((-128 as i32).try_to_i8() ?? 0) != -128) { return 4; }\n"
+            "    let big_u8: u8 = 200;\n"
+            "    if (big_u8.saturating_to_i8() != 127 || big_u8.try_to_i8().is_some() || ((127 as u8).try_to_i8() ?? 0) != 127) { return 5; }\n"
+            "    let neg_i8: i8 = -1;\n"
+            "    if (neg_i8.saturating_to_u8() != 0 || neg_i8.try_to_u8().is_some() || ((127 as i8).try_to_u8() ?? 0) != 127) { return 6; }\n"
+            "    let max_u64: u64 = 18446744073709551615;\n"
+            "    if (max_u64.saturating_to_i64() != 9223372036854775807 || max_u64.try_to_i64().is_some()) { return 7; }\n"
+            "    if (max_u64.saturating_to_u32() != 4294967295 || max_u64.try_to_u32().is_some()) { return 8; }\n"
+            "    let min_i64: i64 = -9223372036854775808;\n"
+            "    if (min_i64.saturating_to_u64() != 0 || min_i64.try_to_u64().is_some()) { return 9; }\n"
+            "    if (min_i64.saturating_to_i32() != -2147483648 || min_i64.try_to_i32().is_some()) { return 10; }\n"
+            "    let neg_isize: isize = -42;\n"
+            "    let max_usize: usize = (0 as usize) -% 1;\n"
+            "    if (neg_isize.saturating_to_usize() != 0 || neg_isize.try_to_usize().is_some()) { return 11; }\n"
+            "    if (max_usize.saturating_to_isize() != (((0 as usize) -% 1) >> 1).cast_signed() || max_usize.try_to_isize().is_some()) { return 12; }\n"
+            "    if (max_usize.saturating_to_u16() != 65535 || max_usize.try_to_u16().is_some()) { return 13; }\n"
+            "    if (((42 as u8).try_to_usize() ?? 0) != 42 || ((-7 as i16).try_to_isize() ?? 0) != -7) { return 14; }\n"
+            "    if ((250 as u8).saturating_to_i16() != 250 || ((250 as u8).try_to_i16() ?? 0) != 250) { return 15; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(src, exit_code=0, mode=mode, build_timeout=60)
+
+    def test_v013_lint_clamp_and_deny_warnings(self):
+        src = self.fixture(
+            "module v013_lint_clamp;\n"
+            "import std::math;\n"
+            "fn ok_clamps(x: i32, u: u64): i32 {\n"
+            "    let a = x.clamp(0, 255) as u8;\n"
+            "    let b = x.clamp(-128, 127) as i8;\n"
+            "    let c = (x.clamp(0, 127) | 1) as u8;\n"
+            "    let d = u.clamp(0, 255) as u8;\n"
+            "    return (a as i32) + (b as i32) + (c as i32) + (d as i32);\n"
+            "}\n"
+            "fn bad_clamps(x: i32, f: f64): i32 {\n"
+            "    let bad_low = x.clamp(-1, 255) as u8;\n"
+            "    let bad_high = x.clamp(0, 300) as u8;\n"
+            "    let bad_flt = f.clamp(0.0, 255.0) as u8;\n"
+            "    return (bad_low as i32) + (bad_high as i32) + (bad_flt as i32);\n"
+            "}\n"
+            "fn main(): i32 { return ok_clamps(10, 20) + bad_clamps(10, 20.0); }\n"
+        )
+        text = src.read_text(encoding="utf-8")
+        for frontend in ("crux", "cxx"):
+            with self.subTest(frontend=frontend):
+                warn_res = self.invoke("check", src, "--lint", f"--frontend={frontend}", "--format", "json")
+                warn_data = self.envelope(warn_res)
+                self.assertEqual((warn_res.returncode, warn_data["status"]), (0, "success"), warn_data)
+                got = [
+                    (
+                        d["code"],
+                        d["primary_span"]["start_line"],
+                        text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]],
+                    )
+                    for d in warn_data["diagnostics"]
+                ]
+                expected = [
+                    ("W0925", 11, "x.clamp(-1, 255) as u8"),
+                    ("W0925", 12, "x.clamp(0, 300) as u8"),
+                    ("W0925", 13, "f.clamp(0.0, 255.0) as u8"),
+                ]
+                self.assertEqual(got, expected, warn_data)
+
+                deny_res = self.invoke(
+                    "check", src, "--lint", "--deny-warnings", f"--frontend={frontend}", "--format", "json"
+                )
+                deny_data = self.envelope(deny_res)
+                self.assertEqual((deny_res.returncode, deny_data["status"]), (1, "error"), deny_data)
+                self.assertEqual(len(deny_data["diagnostics"]), 3, deny_data)
+
+        human_deny = self.invoke("check", src, "--lint", "--deny-warnings")
+        self.assertEqual(human_deny.returncode, 1, human_deny.stderr)
+        self.assertIn("W0925", human_deny.stderr)
+
+        clean_src = self.fixture(
+            "module v013_lint_clean;\n"
+            "import std::math;\n"
+            "fn clamp_only(x: i32): u8 {\n"
+            "    return x.clamp(0, 255) as u8;\n"
+            "}\n"
+            "fn main(): i32 { return clamp_only(42); }\n"
+        )
+        clean_res = self.invoke("check", clean_src, "--lint", "--deny-warnings", "--format", "json")
+        clean_data = self.envelope(clean_res)
+        self.assertEqual((clean_res.returncode, clean_data["status"]), (0, "success"), clean_data)
+        self.assertEqual(clean_data["diagnostics"], [], clean_data)
+
+        bad_flag = self.invoke("build", clean_src, "--deny-warnings", "--format", "json")
+        bad_flag_data = self.envelope(bad_flag)
+        self.assertNotEqual(bad_flag.returncode, 0)
+        self.assertEqual(bad_flag_data["diagnostics"][0]["code"], "E0005", bad_flag_data)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.

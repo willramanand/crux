@@ -1651,7 +1651,8 @@ For the proposed filesystem read operation: return bytes without text conversion
    example `@target::not(os("windows"))` and `@target::any(os("linux"), os("macos"))`. Stacked annotations still
    AND. `any` and `all` take at least one argument, `not` exactly one (else E0122). Inside a combinator bare names
    are target predicates; build predicates are spelled qualified: `@target::any(os("linux"),
-   build::feature("posix-backend"))`. `@build::feature` / `@build::profile` also stack alone.
+   build::feature("posix-backend"))` and `@target::not(build::test)`. `@build::feature`, `@build::profile` and
+   `@build::test` also stack alone.
 2. Predicates:
    - `os` gains `none` and `uefi`; `arch` gains `riscv64`; `family` gains `freestanding`.
    - New: `abi`, `env`, `endian("little" | "big")`, `pointer_width("16" | "32" | "64")`.
@@ -1661,8 +1662,11 @@ For the proposed filesystem read operation: return bytes without text conversion
      runtime detection (section 5 SIMD and numeric hardware rule 8). The configuration is the target's CPU
      (`--cpu=x86-64-v3`, default `x86-64`) plus `--target-feature=+a,-b` changes; enabling a feature enables
      what it implies (`avx2` => `avx` => `sse4.2`). Names are checked by spelling only; an unknown name is false.
-3. `@build::profile("dev" | "release" | <custom>)` and `@build::feature("name")`. Profile-dependent code is the
-   user's explicit choice; the compiler changes no semantics, so section 1 rule 4 holds. [T3]
+3. `@build::profile("dev" | "release" | <custom>)`, `@build::feature("name")`, and `@build::test` (zero arguments,
+   E0122 if given `(...)`). `@build::test` is active when `--test` is set (`crux test`, `crux check --test`,
+   `cruxc build --test`, `cruxc check --test`) and in IDE/LSP analysis; unannotated `test "..."` blocks remain
+   checked in every build. Profile-dependent code is the user's explicit choice; the compiler changes no semantics,
+   so section 1 rule 4 holds. [T3]
 4. Package features:
    - Manifest `[features]` has `default = [...]` and entries like `name = ["dep/feature", ...]`; a dependency
      entry may request `features = [...]` and opt out of its defaults with `default_features = false`.

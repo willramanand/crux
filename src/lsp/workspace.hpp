@@ -19,6 +19,7 @@ struct WorkspaceJob {
     std::vector<fs::path> folders;
     std::shared_ptr<Overlays> overlays = std::make_shared<Overlays>();
     const TargetDescription* target = nullptr;
+    bool test_build = true;
     uint64_t generation = 0;
     // Open documents (path key -> version) whose overlay texts the build reads (D246).
     std::map<std::string, int64_t> versions;

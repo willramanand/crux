@@ -1685,11 +1685,12 @@ class Parser {
             auto start = ts[pos - 1];
             mark(start, SyntaxLayout::Prefix);
             auto space = identifier();
-            // H5.3b: `@build::feature("x")` / `@build::profile("x")` are conditions; other
-            // `@build::` directives stay built-in annotations.
+            // H5.3b: `@build::feature("x")` / `@build::profile("x")` / `@build::test` are
+            // conditions; other `@build::` directives stay built-in annotations.
             const bool build_condition =
                 space.text == "build" && at("::") && pos + 1 < ts.size() &&
-                (ts[pos + 1].text == "feature" || ts[pos + 1].text == "profile");
+                (ts[pos + 1].text == "feature" || ts[pos + 1].text == "profile" ||
+                 ts[pos + 1].text == "test");
             if (space.text != "target" && !build_condition) {
                 if (annotations::reserved_namespace(space.text)) {
                     builtin_annotation(start, space);
@@ -1751,6 +1752,12 @@ class Parser {
         if (!condition_predicate(predicate)) {
             s.fail("E0120", "unknown built-in target predicate '" + predicate + "'",
                    name_span.value_or(start.span));
+        }
+        if (predicate == "build::test") {
+            if (at("(")) {
+                s.fail("E0122", "@build::test does not take arguments", peek().span);
+            }
+            return {predicate, "", {start.span.start, ts[pos - 1].span.end}};
         }
         mark(need("("), SyntaxLayout::Tight);
         if (peek().kind != Token::Text) {
@@ -4110,15 +4117,16 @@ class Parser {
         st->span.end = ts[pos - 1].span.end;
         return st;
     }
-    // H5.4: a statement starting `@target::` or `@build::feature` / `@build::profile`.
+    // H5.4: a statement starting `@target::` or `@build::feature` / `@build::profile` /
+    // `@build::test`.
     bool at_condition() const {
         if (!at("@") || pos + 2 >= ts.size() || ts[pos + 2].text != "::") {
             return false;
         }
         const auto& space = ts[pos + 1].text;
-        return space == "target" ||
-               (space == "build" && pos + 3 < ts.size() &&
-                (ts[pos + 3].text == "feature" || ts[pos + 3].text == "profile"));
+        return space == "target" || (space == "build" && pos + 3 < ts.size() &&
+                                     (ts[pos + 3].text == "feature" ||
+                                      ts[pos + 3].text == "profile" || ts[pos + 3].text == "test"));
     }
     // H5.4b: the condition stack of a variant or match arm (built-in directives -> E0122).
     std::vector<TargetPredicate> gated_part(const char* what) {

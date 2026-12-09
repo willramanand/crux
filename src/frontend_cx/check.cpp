@@ -189,7 +189,8 @@ std::shared_ptr<const Exported> cached_dependency_arena(const Program& program, 
     const std::string target_name =
         program.target ? std::string(program.target->name) : std::string();
     const Digest digest = hash_bytes(unit.source->text);
-    const std::string key = unit.source->path + '\n' + unit.module.name + '\n' + target_name;
+    const std::string key = unit.source->path + '\n' + unit.module.name + '\n' + target_name +
+                            (program.build.test_build ? "\ntest" : "");
     if (const auto it = cache.find(key); it != cache.end() && it->second.text_digest == digest) {
         return it->second.exported;
     }

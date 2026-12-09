@@ -1184,6 +1184,32 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.diagnostics(path)['diagnostics'],[])
         self.assertEqual(client.stop(),0)
 
+    def test_build_test_active_in_lsp(self):
+        # V-016: LSP defaults `test_build = true` so `@build::test` imports and helpers resolve,
+        # while `@target::not(build::test)` is marked inactive.
+        text=('module main;\n'
+              '@build::test import std::io;\n'
+              '@build::test fn helper(): i32 { return 7; }\n'
+              '@target::not(build::test) fn only_prod(): i32 { return 1; }\n'
+              'fn main(): i32 { return 0; }\n'
+              '@build::test test "t" {\n'
+              '    let _out = io::stdout();\n'
+              '    assert(helper() == 7);\n'
+              '}\n')
+        path=self.write('main.cx',text)
+        client=self.client()
+        client.open(path,text)
+        diags=client.diagnostics(path)
+        self.assertEqual(errors(diags),[],diags)
+        inactive=[d['range']['start']['line'] for d in diags['diagnostics']
+                  if d.get('code')=='inactive-target']
+        self.assertEqual(inactive,[3],diags)
+        hover=client.result('textDocument/hover',
+                            {'textDocument':{'uri':uri(path)},
+                             'position':position(text,text.index('helper() == 7'),False)})
+        self.assertIn('fn helper',hover['contents']['value'])
+        self.assertEqual(client.stop(),0)
+
     def test_target_configuration_changes_diagnostics(self):
         text=('module main;\n@target::os("linux") fn only_linux(): i32 { return 1; }\n'
               'fn main(): i32 { return only_linux(); }\n')

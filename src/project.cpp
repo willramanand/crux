@@ -118,6 +118,21 @@ std::string portable(const fs::path& path, const fs::path& root) {
     auto relative = path.lexically_relative(root);
     return relative.empty() ? path.generic_string() : relative.generic_string();
 }
+fs::path normalize_logical(const fs::path& p) {
+    auto norm = fs::absolute(p).lexically_normal();
+    while (norm.has_relative_path()) {
+        const auto last = norm.filename();
+        if (!last.empty() && last != ".") {
+            break;
+        }
+        const auto parent = norm.parent_path();
+        if (parent == norm || parent.empty()) {
+            break;
+        }
+        norm = parent;
+    }
+    return norm;
+}
 fs::path contained(const fs::path& root, const std::string& relative) {
     if (fs::path(relative).is_absolute()) {
         fail("PKG0001", "package source paths must be relative: " + relative);
@@ -654,6 +669,7 @@ std::map<std::string, CSource> c_sources_from_toml(const toml::node& node) {
     return result;
 }
 Package package_at(const fs::path& root, const fs::path& workspace,
+                   const fs::path& logical_root = {}, const fs::path& workspace_logical = {},
                    const toml::table* replacement = nullptr) {
     auto data = replacement ? *replacement : document(required_manifest_in(root));
     for (const auto& [key, unused] : data) {
@@ -855,6 +871,10 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         fail("PKG0901", "ordinary packages cannot execute arbitrary build hooks");
     }
     package.root = fs::canonical(root);
+    package.logical_root =
+        logical_root.empty() ? normalize_logical(package.root) : normalize_logical(logical_root);
+    const fs::path ws_logical = workspace_logical.empty() ? normalize_logical(workspace)
+                                                          : normalize_logical(workspace_logical);
     package.name = required(*declaration, "name");
     package.version = required(*declaration, "version");
     if (!std::all_of(package.name.begin(), package.name.end(), [](char c) {
@@ -1062,7 +1082,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 }
                 auto url = required(*requirement, "git");
                 auto rev = required(*requirement, "rev");
-                dependency = Dependency{git_checkout(url, rev, git_fetch), version, url, rev};
+                const fs::path checkout = git_checkout(url, rev, git_fetch);
+                dependency = Dependency{checkout, checkout, version, url, rev};
                 locked = toml::table{{"git", url}, {"rev", rev}, {"version", version}};
             } else {
                 if (requirement->contains("rev")) {
@@ -1070,7 +1091,9 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 }
                 auto path = required(*requirement, "path");
                 fs::path selected;
-                if (const auto here = git_location(root)) {
+                fs::path logical_selected;
+                const auto here = git_location(root);
+                if (here) {
                     // A fetched package's path dependencies stay inside its checkout, at any
                     // depth: a package nested in the checkout (checkout/sub) is held to the
                     // checkout root, not to its own directory (which would break sibling
@@ -1080,16 +1103,28 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                     }
                     selected =
                         contained(here->checkout, (fs::path(here->subdir) / path).generic_string());
+                    logical_selected = selected;
                 }
                 std::error_code selected_error;
                 if (selected.empty()) {
-                    selected = fs::weakly_canonical(root / path, selected_error);
+                    const fs::path given(path);
+                    if (given.is_absolute() || given.has_root_name() ||
+                        given.has_root_directory()) {
+                        selected = fs::weakly_canonical(given, selected_error);
+                        logical_selected = selected;
+                    } else {
+                        logical_selected = normalize_logical(package.logical_root / given);
+                        selected = fs::weakly_canonical(logical_selected, selected_error);
+                        if (logical_selected.lexically_relative(package.logical_root).empty()) {
+                            logical_selected = selected;
+                        }
+                    }
                 }
                 if (selected_error || !fs::is_directory(selected, selected_error)) {
                     fail("PKG0002", "local dependency is unavailable: " +
                                         (selected_error ? path : selected.string()));
                 }
-                dependency = Dependency{selected, version};
+                dependency = Dependency{selected, logical_selected, version};
                 // A target inside a fetched checkout is identified by the checkout, never by
                 // where the cache happens to sit on this machine.
                 if (const auto target = git_location(selected)) {
@@ -1097,7 +1132,10 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                     dependency.rev = target->source->rev;
                     dependency.subdir = target->subdir;
                 }
-                locked = toml::table{{"path", portable(selected, root)}, {"version", version}};
+                const std::string locked_dep_path =
+                    here ? portable(selected, root)
+                         : portable(logical_selected, package.logical_root);
+                locked = toml::table{{"path", locked_dep_path}, {"version", version}};
             }
             // H5.3a slice 2: `features = [..]` / `default_features = false` request features of
             // the dependency (untrusted: bounded count, names by spelling, never echoed; whether
@@ -1194,7 +1232,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         return package;
     }
     package.id = "p_" + lock_fingerprint(package.name + '\n' + package.version + '\n' +
-                                         portable(package.root, workspace));
+                                         portable(package.logical_root, ws_logical));
     return package;
 }
 toml::table locked_graph(const Graph& graph) {
@@ -1214,7 +1252,7 @@ toml::table locked_graph(const Graph& graph) {
                         {"dependencies", std::move(dependencies)}};
         if (package.git.empty()) {
             row.insert("source", "path");
-            row.insert("path", portable(package.root, graph.root));
+            row.insert("path", portable(package.logical_root, graph.logical_root));
         } else {
             // RF2.c PK.1: the checksum pins the checkout's content (git_source.hpp).
             row.insert("source", "git");
@@ -1387,20 +1425,27 @@ void validate_cycle(const Graph& graph) {
 // `entries` (D-B20 workspaces): the member roots, walked in order into one graph (default: just
 // `root`); `replaced` is the package whose manifest `replacement` stands for (default `root`).
 Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr,
-                  const std::vector<fs::path>& entries = {}, const fs::path& replaced = {}) {
+                  const std::vector<fs::path>& entries = {}, const fs::path& replaced = {},
+                  const fs::path& logical_root = {},
+                  const std::vector<fs::path>& logical_entries = {}) {
     Graph graph;
     graph.root = root;
+    graph.logical_root =
+        logical_root.empty() ? normalize_logical(root) : normalize_logical(logical_root);
     std::map<fs::path, std::string> loaded;
     const auto& replaced_root = replaced.empty() ? root : replaced;
     // Loads the package at `path` unless already loaded; returns its identity and whether it is
     // new (its requirements still to be walked).
-    auto load = [&](const fs::path& path) -> std::pair<std::string, bool> {
+    auto load = [&](const fs::path& path,
+                    const fs::path& pkg_logical) -> std::pair<std::string, bool> {
         const auto canonical = fs::canonical(path);
         if (loaded.contains(canonical)) {
             return {loaded.at(canonical), false};
         }
-        auto package =
-            package_at(canonical, root, canonical == replaced_root ? replacement : nullptr);
+        const auto eff_logical =
+            pkg_logical.empty() ? normalize_logical(canonical) : normalize_logical(pkg_logical);
+        auto package = package_at(canonical, root, eff_logical, graph.logical_root,
+                                  canonical == replaced_root ? replacement : nullptr);
         const auto id = package.id;
         loaded[canonical] = id;
         if (!graph.packages.emplace(id, package).second) {
@@ -1430,8 +1475,15 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         std::string pending_target;
     };
     std::vector<Frame> stack;
-    for (const auto& member : entries.empty() ? std::vector<fs::path>{root} : entries) {
-        const auto [id, member_fresh] = load(member);
+    const std::vector<fs::path> default_entries{root};
+    const std::vector<fs::path> default_logical{graph.logical_root};
+    const auto& entry_roots = entries.empty() ? default_entries : entries;
+    const auto& entry_logicals = entries.empty() ? default_logical : logical_entries;
+    for (size_t i = 0; i < entry_roots.size(); ++i) {
+        const auto& member = entry_roots[i];
+        const auto member_logical =
+            i < entry_logicals.size() ? entry_logicals[i] : normalize_logical(member);
+        const auto [id, member_fresh] = load(member, member_logical);
         if (!entries.empty()) {
             graph.members.push_back(id);
         }
@@ -1452,7 +1504,7 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                 continue;
             }
             const auto& edge = *frame.next++;
-            const auto [target, fresh] = load(edge.second.path);
+            const auto [target, fresh] = load(edge.second.path, edge.second.logical_path);
             if (!fresh) {
                 link(frame.id, edge, target);
                 continue;
@@ -1470,7 +1522,8 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
 struct LockedEntry {
     std::string id, name, version, declaration, path;
     std::string git, rev, checksum, subdir; // RF2.c PK.1 `source = "git"` rows
-    fs::path selected; // weakly canonical root / path (git rows: empty until loaded)
+    fs::path selected;         // weakly canonical root / path (git rows: empty until loaded)
+    fs::path logical_selected; // un-dereferenced logical path for non-git path rows
     std::map<std::string, std::string> edges;
 };
 // RF2.c PK.1: a locked `subdir` (the package's directory inside its git checkout) is a plain
@@ -1538,7 +1591,9 @@ fs::path locked_path(const fs::path& root, const std::string& path) {
             !recorded.has_root_path() ||
             (recorded.is_absolute() && !same_root_name(recorded.root_name(), root.root_name()));
         if (allowed) {
-            selected = fs::weakly_canonical(root / recorded);
+            const fs::path target =
+                recorded.has_root_path() ? recorded : normalize_logical(root / recorded);
+            selected = fs::weakly_canonical(target);
         }
     } catch (const std::system_error&) {
         // fs::filesystem_error (invalid name characters, too long) and path conversion errors.
@@ -1557,7 +1612,10 @@ fs::path locked_path(const fs::path& root, const std::string& path) {
 // (empty: a single package at `root`). A lock of the other shape, or naming other members, is
 // stale.
 std::optional<Graph> locked_selection(const fs::path& root, const toml::table& data,
-                                      const std::vector<fs::path>& members = {}) {
+                                      const std::vector<fs::path>& members = {},
+                                      const fs::path& logical_root = {}) {
+    const fs::path eff_logical_root =
+        logical_root.empty() ? normalize_logical(root) : normalize_logical(logical_root);
     const auto* nodes = data["packages"].as_array();
     // No count cap for current locks: the lock is bounded by metadata_size_limit() bytes (on
     // read and write), and the package graph it records has no size limit.
@@ -1680,9 +1738,22 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             fail("PKG0007", "invalid locked declaration digest: " + shown_key(row.id));
         }
         if (!from_git) {
-            row.selected = locked_path(root, row.path);
+            row.selected = locked_path(eff_logical_root, row.path);
             if (!paths.insert(row.selected).second) {
                 fail("PKG0007", "the lock duplicates one local package source");
+            }
+            try {
+                const fs::path recorded(row.path);
+                if (recorded.has_root_path()) {
+                    row.logical_selected = row.selected;
+                } else {
+                    row.logical_selected = normalize_logical(eff_logical_root / recorded);
+                    if (row.logical_selected.lexically_relative(eff_logical_root).empty()) {
+                        row.logical_selected = row.selected;
+                    }
+                }
+            } catch (const std::system_error&) {
+                fail("PKG0007", "invalid locked package path");
             }
         }
         const auto* dependencies = (*selection)["dependencies"].as_table();
@@ -1732,6 +1803,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     }
     Graph graph;
     graph.root = root;
+    graph.logical_root = eff_logical_root;
     graph.entry = entry;
     if (!members.empty()) {
         graph.members = roots;
@@ -1750,13 +1822,14 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                                     row.git + " " + row.rev);
             }
             row.selected = row.subdir.empty() ? checkout : contained(checkout, row.subdir);
+            row.logical_selected = row.selected;
             std::error_code missing;
             if (!fs::is_directory(row.selected, missing)) {
                 fail("PKG0007",
                      "locked git subdirectory is not in the checkout: " + shown_key(row.id));
             }
         }
-        auto package = package_at(row.selected, root);
+        auto package = package_at(row.selected, root, row.logical_selected, eff_logical_root);
         if (package.id != id || package.name != row.name || package.version != row.version ||
             package.declaration != row.declaration ||
             package.requirements.size() != row.edges.size()) {
@@ -1913,8 +1986,8 @@ std::string state_dir_name(const fs::path& root) {
 fs::path lock_path(const fs::path& scope_root) {
     return scope_root / (is_clynx_project(scope_root) ? "clynx.lock" : "crux.lock");
 }
-fs::path discover(const fs::path& start) {
-    auto root = fs::absolute(start).lexically_normal();
+fs::path discover(const fs::path& start, fs::path* logical_out) {
+    auto root = normalize_logical(start);
     if (!fs::exists(root)) {
         fail("PKG0002", "requested manifest/directory does not exist: " + root.string());
     }
@@ -1928,6 +2001,9 @@ fs::path discover(const fs::path& start) {
     }
     for (;;) {
         if (manifest_in(root)) {
+            if (logical_out) {
+                *logical_out = root;
+            }
             return fs::canonical(root);
         }
         if (root == root.parent_path()) {
@@ -2138,13 +2214,42 @@ std::optional<Workspace> workspace_of(const fs::path& root) {
 struct LockScope {
     std::optional<Workspace> workspace;
     fs::path root;
+    fs::path logical_root;
     std::vector<fs::path> members;
+    std::vector<fs::path> logical_members;
 };
-LockScope lock_scope(const fs::path& root) {
-    LockScope scope{workspace_of(root), root, {}};
-    if (scope.workspace) {
-        scope.root = scope.workspace->root;
-        scope.members = scope.workspace->members;
+LockScope lock_scope(const fs::path& root, const fs::path& logical_root = {}) {
+    LockScope scope{workspace_of(root), root, {}, {}, {}};
+    const fs::path eff_logical =
+        logical_root.empty() ? normalize_logical(root) : normalize_logical(logical_root);
+    if (!scope.workspace) {
+        scope.logical_root = eff_logical;
+        return scope;
+    }
+    scope.root = scope.workspace->root;
+    scope.members = scope.workspace->members;
+    fs::path ws_logical = normalize_logical(scope.root);
+    if (scope.root == root) {
+        ws_logical = eff_logical;
+    } else if (eff_logical != normalize_logical(root)) {
+        size_t steps = 0;
+        for (fs::path p = root; p != scope.root && p != p.parent_path(); p = p.parent_path()) {
+            ++steps;
+        }
+        fs::path candidate = eff_logical;
+        for (size_t s = 0; s < steps && candidate != candidate.parent_path(); ++s) {
+            candidate = candidate.parent_path();
+        }
+        std::error_code ec;
+        if (fs::canonical(candidate, ec) == scope.root && !ec) {
+            ws_logical = normalize_logical(candidate);
+        }
+    }
+    scope.logical_root = ws_logical;
+    for (const auto& m : scope.members) {
+        const auto rel = m.lexically_relative(scope.root);
+        scope.logical_members.push_back(rel.empty() ? normalize_logical(m)
+                                                    : normalize_logical(ws_logical / rel));
     }
     return scope;
 }
@@ -2205,9 +2310,10 @@ std::optional<fs::path> configured_build_dir(const fs::path& root) {
     }
     return package.build_dir_path;
 }
-Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
+Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline,
+              const fs::path& logical_root) {
     git_fetch = !prepare ? GitFetch::unprepared : offline ? GitFetch::offline : GitFetch::allowed;
-    const auto scope = lock_scope(root);
+    const auto scope = lock_scope(root, logical_root);
     const auto lock = lock_path(scope.root);
     if (is_clynx_project(scope.root) && !fs::is_regular_file(lock) &&
         fs::is_regular_file(scope.root / "crux.lock") && (locked || !prepare)) {
@@ -2217,7 +2323,7 @@ Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
     if (fs::is_regular_file(lock)) {
         auto data = document(lock);
         check_lock_format(data, lock);
-        if (auto graph = locked_selection(scope.root, data, scope.members)) {
+        if (auto graph = locked_selection(scope.root, data, scope.members, scope.logical_root)) {
             member_view(*graph, root, scope);
             return *graph;
         }
@@ -2225,7 +2331,8 @@ Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
             fail("PKG0007", "lockfile is stale; run " + std::string(invoked_brand_cli()) +
                                 " fetch without --locked to resolve the declaration change");
         }
-        auto graph = fresh_graph(scope.root, nullptr, scope.members);
+        auto graph = fresh_graph(scope.root, nullptr, scope.members, {}, scope.logical_root,
+                                 scope.logical_members);
         write_metadata(lock, text(with_c_import_rows(locked_graph(graph), data)));
         member_view(graph, root, scope);
         return graph;
@@ -2234,7 +2341,8 @@ Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline) {
         fail("PKG0007", "missing " + lock.filename().string() + "; run " +
                             std::string(invoked_brand_cli()) + " fetch before using --locked");
     }
-    auto graph = fresh_graph(scope.root, nullptr, scope.members);
+    auto graph = fresh_graph(scope.root, nullptr, scope.members, {}, scope.logical_root,
+                             scope.logical_members);
     if (!prepare && graph.packages.size() > 1) {
         fail("PKG0007", "dependencies are not prepared; run " + std::string(invoked_brand_cli()) +
                             " fetch explicitly before checking");
@@ -2461,6 +2569,7 @@ void attach_c_imports(Graph& graph, const std::vector<CImport>& extra) {
             const auto state_dir = state_dir_name(entry.root);
             synthetic.root = fs::canonical(
                 entry.root / (vendored ? std::string("vendor") : state_dir) / "c-import" / alias);
+            synthetic.logical_root = synthetic.root;
             synthetic.source_root = synthetic.root;
             if (segments.size() == 1) {
                 synthetic.entry = fs::canonical(output);
@@ -2572,11 +2681,13 @@ void record_c_source_lock(const fs::path& root, const std::vector<CSourceLock>& 
     write_metadata(lock, text(data));
 }
 void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
-                    bool locked, bool offline) {
+                    bool locked, bool offline, const fs::path& logical_root) {
     if (!valid_alias(alias)) {
         fail("PKG0004", "dependency alias must be an explicit source identifier: " + alias);
     }
-    const auto scope = lock_scope(root);
+    const fs::path eff_logical_root =
+        logical_root.empty() ? normalize_logical(root) : normalize_logical(logical_root);
+    const auto scope = lock_scope(root, eff_logical_root);
     refuse_virtual_root(scope, root, "add");
     const auto lock = lock_path(scope.root);
     const auto manifest_path = required_manifest_in(root);
@@ -2595,11 +2706,15 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
         }
         entry = toml::table{{"git", source.git}, {"rev", source.rev}};
     } else {
-        selected = fs::weakly_canonical(fs::absolute(source.path));
+        const fs::path logical_selected = normalize_logical(source.path);
+        selected = fs::weakly_canonical(logical_selected);
         if (!fs::is_directory(selected)) {
             fail("PKG0002", "local dependency is unavailable: " + selected.string());
         }
-        entry = toml::table{{"path", portable(selected, root)}};
+        const std::string dep_path = logical_selected.lexically_relative(eff_logical_root).empty()
+                                         ? portable(selected, root)
+                                         : portable(logical_selected, eff_logical_root);
+        entry = toml::table{{"path", dep_path}};
     }
     auto manifest = document(manifest_path);
     auto* dependencies = manifest["dependencies"].as_table();
@@ -2611,11 +2726,20 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
         const auto old_path = (*existing)["path"].value<std::string>();
         const auto old_git = (*existing)["git"].value<std::string>();
         const auto old_rev = (*existing)["rev"].value<std::string>();
-        const bool same =
-            from_git ? !old_path && old_git == source.git && old_rev == source.rev
-                     : !old_git && old_path && fs::weakly_canonical(root / *old_path) == selected;
+        const auto old_resolved = [&]() -> fs::path {
+            if (!old_path) {
+                return {};
+            }
+            const fs::path given(*old_path);
+            return fs::weakly_canonical(given.is_absolute() || given.has_root_name() ||
+                                                given.has_root_directory()
+                                            ? given
+                                            : normalize_logical(eff_logical_root / given));
+        };
+        const bool same = from_git ? !old_path && old_git == source.git && old_rev == source.rev
+                                   : !old_git && old_path && old_resolved() == selected;
         if (same) {
-            resolve(root, locked, true, offline);
+            resolve(root, locked, true, offline, eff_logical_root);
             return;
         }
     }
@@ -2628,7 +2752,8 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
     }
     dependencies->insert_or_assign(alias, std::move(entry));
     git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
-    auto candidate = fresh_graph(scope.root, &manifest, scope.members, root);
+    auto candidate = fresh_graph(scope.root, &manifest, scope.members, root, scope.logical_root,
+                                 scope.logical_members);
     writable_metadata(manifest_path);
     writable_metadata(lock);
     // Check both sizes before writing either, so a refusal leaves the pair consistent.
@@ -2644,9 +2769,10 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
     // the user-authored manifest exactly as it was.
     write_changed({{lock, lock_text}, {manifest_path, manifest_text}});
 }
-Graph update(const fs::path& root, const std::string& alias, bool offline) {
+Graph update(const fs::path& root, const std::string& alias, bool offline,
+             const fs::path& logical_root) {
     git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
-    const auto scope = lock_scope(root);
+    const auto scope = lock_scope(root, logical_root);
     const auto lock = lock_path(scope.root);
     std::optional<toml::table> old;
     if (fs::is_regular_file(lock)) {
@@ -2665,7 +2791,8 @@ Graph update(const fs::path& root, const std::string& alias, bool offline) {
             discard_git_checkout(*url, (*entry)["rev"].value<std::string>().value_or(""));
         }
     }
-    auto graph = fresh_graph(scope.root, nullptr, scope.members);
+    auto graph = fresh_graph(scope.root, nullptr, scope.members, {}, scope.logical_root,
+                             scope.logical_members);
     if (old) {
         // The old lock is untrusted: only its string fields are compared, nothing is opened or
         // fetched because of it (the fetches above come from the manifests).
@@ -2755,11 +2882,12 @@ std::string graph_json(const Graph& graph) {
         if (result.size() > 1) {
             result += ',';
         }
-        result +=
-            "{\"id\":" + json_string(id) + ",\"name\":" + json_string(package.name) +
-            ",\"version\":" + json_string(package.version) +
-            ",\"source\":\"path\",\"path\":" + json_string(portable(package.root, graph.root)) +
-            '}';
+        const std::string pkg_path = !package.logical_root.empty() && !graph.logical_root.empty()
+                                         ? portable(package.logical_root, graph.logical_root)
+                                         : portable(package.root, graph.root);
+        result += "{\"id\":" + json_string(id) + ",\"name\":" + json_string(package.name) +
+                  ",\"version\":" + json_string(package.version) +
+                  ",\"source\":\"path\",\"path\":" + json_string(pkg_path) + '}';
     }
     return result + ']';
 }

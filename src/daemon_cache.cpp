@@ -279,49 +279,9 @@ void daemon_store_parsed_module(const fs::path& canonical_path, const FileStatMe
         return;
     }
     const int64_t stored_ns = wall_now_ns();
-    auto has_user_annotations = [](const Module& m) {
-        for (const auto& s : m.structures) {
-            if (!s.user_annotations.empty() || s.meta_annotation_targets != 0) {
-                return true;
-            }
-            for (const auto& fl : s.fields) {
-                if (!fl.user_annotations.empty()) {
-                    return true;
-                }
-            }
-        }
-        for (const auto& e : m.enumerations) {
-            if (!e.user_annotations.empty()) {
-                return true;
-            }
-            for (const auto& v : e.variants) {
-                if (!v.user_annotations.empty()) {
-                    return true;
-                }
-                for (const auto& fl : v.fields) {
-                    if (!fl.user_annotations.empty()) {
-                        return true;
-                    }
-                }
-            }
-        }
-        for (const auto& f : m.functions) {
-            if (!f.user_annotations.empty()) {
-                return true;
-            }
-        }
-        for (const auto& g : m.globals) {
-            if (!g.user_annotations.empty() || g.meta_annotation_targets != 0) {
-                return true;
-            }
-        }
-        return false;
-    };
     std::shared_ptr<const ParsedAstBlob> blob;
-    if (!has_user_annotations(module)) {
-        if (const auto encode = g_encode_hook.load(std::memory_order_acquire)) {
-            blob = encode(module);
-        }
+    if (const auto encode = g_encode_hook.load(std::memory_order_acquire)) {
+        blob = encode(module);
     }
     CachedParsedModule entry;
     entry.stat = stat;

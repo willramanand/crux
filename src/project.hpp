@@ -14,6 +14,7 @@ struct Error : std::runtime_error {
 };
 struct Dependency {
     fs::path path; // the selected directory (a git checkout's cache directory for git sources)
+    fs::path logical_path; // un-dereferenced logical directory for non-git path sources
     std::string version;
     // RF2.c PK.1: `{ git = URL, rev = HASH }` sources, and the path sources that land inside a
     // fetched checkout (`subdir` = the directory in it). All empty for any other path source.
@@ -106,7 +107,7 @@ struct Package {
     std::map<std::string, CImport> c_imports;
     // VG G3a (PK.2): `[c-source.<name>]` host C / C++ tables (root or dependency package).
     std::map<std::string, CSource> c_sources;
-    fs::path root, source_root, entry;
+    fs::path root, logical_root, source_root, entry;
     // RF2.c PK.1: set when the package lies in a git checkout (crux.lock `source = "git"` row);
     // `subdir` is its directory inside the checkout (empty at the checkout root).
     std::string git, rev, checksum, subdir;
@@ -156,6 +157,7 @@ struct Package {
 };
 struct Graph {
     fs::path root;
+    fs::path logical_root;
     std::string entry;
     std::map<std::string, Package> packages;
     bool reused_lock = false;
@@ -174,7 +176,7 @@ std::optional<fs::path> find_manifest_file(const fs::path& directory);
 bool is_clynx_project(const fs::path& directory);
 std::string state_dir_name(const fs::path& root);
 fs::path lock_path(const fs::path& scope_root);
-fs::path discover(const fs::path& start);
+fs::path discover(const fs::path& start, fs::path* logical_out = nullptr);
 // crux fmt inputs: the package's .cx sources (source root, tests/, examples/, the entry; not
 // nested packages), and every .cx file under a directory. Sorted, without links, hidden
 // directories or vendor/third_party/build trees.
@@ -184,7 +186,8 @@ std::vector<fs::path> package_sources(const fs::path& root);
 std::vector<fs::path> module_sources(const Package& package);
 std::vector<fs::path> directory_sources(const fs::path& directory);
 // `offline` (RF2.c PK.1): a git dependency missing from the cache is an error, never fetched.
-Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline = false);
+Graph resolve(const fs::path& root, bool locked, bool prepare, bool offline = false,
+              const fs::path& logical_root = {});
 // D-B20: `root` (canonical, from discover) is a workspace root without its own [package].
 bool virtual_workspace_root(const fs::path& root);
 // Reads and validates `[build] dir` from `root / "crux.toml"` (if present) for `crux clean`.
@@ -222,12 +225,13 @@ struct AddSource {
 // Writes the requirement into the manifest and re-resolves the lock (git: fetched unless
 // `offline`). The same source again only re-resolves; `locked` refuses any change.
 void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
-                    bool locked, bool offline = false);
+                    bool locked, bool offline = false, const fs::path& logical_root = {});
 // `crux update [ALIAS]` (D-B19): resolves from the manifests alone (the old lock's selections
 // are ignored) and rewrites crux.lock. A git package whose (url, rev) the old lock already
 // pinned must still have that checksum (else PKG0007, nothing written). ALIAS (a dependency of
 // the root package) re-fetches that git dependency first unless `offline`.
-Graph update(const fs::path& root, const std::string& alias, bool offline);
+Graph update(const fs::path& root, const std::string& alias, bool offline,
+             const fs::path& logical_root = {});
 // H5.3a slice 2: the root's feature choice (CLI); dependents' requests come from manifests.
 struct FeatureRequest {
     std::vector<std::string> features = {};

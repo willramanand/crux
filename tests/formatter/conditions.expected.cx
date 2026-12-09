@@ -1,6 +1,8 @@
 module picked;
 @target::os("windows")
 import std::os::windows;
+@build::test
+import std::io;
 @target::any(os("linux"), os("macos"))
 @target::not(arch("riscv64"))
 fn host(): i32 {
@@ -9,6 +11,18 @@ fn host(): i32 {
 @target::not(any(os("linux"), os("macos")))
 fn host(): i32 {
     return 2;
+}
+@target::not(build::test)
+fn prod_only(): i32 {
+    return 3;
+}
+@build::test
+fn test_helper(): i32 {
+    return 4;
+}
+@build::test
+test "gated" {
+    assert(test_helper() == 4);
 }
 @build::feature("d3d12")
 struct Device {

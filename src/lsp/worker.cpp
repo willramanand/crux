@@ -62,7 +62,7 @@ void AnalysisWorker::loop() {
             } else {
                 result.analysis =
                     analyze(job->path, *job->text, job->version, *job->overlays, *job->target,
-                            job->probing, job->base, job->focus, job->trust_disk);
+                            job->probing, job->base, job->focus, job->trust_disk, job->test_build);
             }
         } catch (const AnalysisCancelled&) {
             result.cancelled = true;

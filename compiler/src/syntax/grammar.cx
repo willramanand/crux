@@ -6364,8 +6364,8 @@ fn target_annotations(g: &mut G) fails Stop {
                 g,
                 1,
                 "profile"
-            ))) {
-                // `@build::feature("x")` conditions: not ported yet.
+            ) || next_is(g, 1, "test"))) {
+                // `@build::feature("x")` / `@build::profile("x")` / `@build::test` conditions: not ported yet.
                 return err(bail(g));
             }
             try builtin_annotation(g, start, space);

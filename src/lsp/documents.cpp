@@ -329,8 +329,9 @@ enum class Recheck { Refused, Rerun, Complete, Stopped };
 // analysis runs on (reason in result.fallback). Rerun: the program changed but the result may
 // differ from a full analysis's, which must run from scratch (reason in `rerun`).
 Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectContext& context,
-                const TargetDescription& target, const SourceProvider& overlays, bool syntax_failed,
+                const BuildConfig& build, const SourceProvider& overlays, bool syntax_failed,
                 bool trust_disk, std::string& rerun) {
+    const auto& target = *build.target;
     auto& source = *result.source;
     const auto refuse = [&](std::string reason) {
         result.fallback = std::move(reason);
@@ -340,7 +341,8 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
         return refuse("not reusable");
     }
     auto& program = *base.program;
-    if (base.target != target.name || program.target != &target) {
+    if (base.target != target.name || program.target != &target ||
+        program.build.test_build != build.test_build) {
         return refuse("target");
     }
     // L4: only the loader reads `@build::embed` files (package-root check, input record).
@@ -403,7 +405,7 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
     try {
         forget_root_checking(program);
         std::vector<Span> inactive;
-        prepare_root(source, module, context.plan.get(), target, inactive);
+        prepare_root(source, module, context.plan.get(), build, inactive);
         install_root(program, source, std::move(module), std::move(inactive));
         program.resolutions = &result.index;
         // The other units' links. A probe's base is the probe's alone (job_for), so its
@@ -483,7 +485,9 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
                                        int64_t version, const SourceProvider& overlays,
                                        const TargetDescription& target, bool probing,
                                        Analysis* base, std::optional<size_t> focus, bool trust_disk,
-                                       std::string& rerun) {
+                                       bool test_build, std::string& rerun) {
+    BuildConfig build{&target};
+    build.test_build = test_build;
     auto result = std::make_shared<Analysis>();
     result->version = version;
     result->target = target.name;
@@ -523,7 +527,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         }
         spelling.emplace(result->spellings);
         // Selecting here keeps inactive ranges even when loading later stops.
-        select_target(source, module, target, result->inactive);
+        select_target(source, module, build, result->inactive);
         // D270: a probe recheck checks only the root body holding the cursor; a full probe
         // checks every body (it is the reference a recheck must match). Tests turn the body
         // scope off to compare a scoped recheck with an unscoped one.
@@ -532,7 +536,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
         if (base && probing && !all_bodies) {
             result->index.probe_focus = focus;
         }
-        const auto outcome = base ? recheck(*result, *base, module, context, target, overlays,
+        const auto outcome = base ? recheck(*result, *base, module, context, build, overlays,
                                             syntax_failed, trust_disk, rerun)
                                   : Recheck::Refused;
         if (outcome == Recheck::Rerun) {
@@ -544,7 +548,7 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
             result->index.probe_focus.reset();
             result->index.probe_bodies_skipped = 0;
             result->program.emplace(load_program(source, std::move(module), context.root,
-                                                 context.plan.get(), target, overlays));
+                                                 context.plan.get(), build, overlays));
             auto& program = *result->program;
             result->depends_on_everything = false;
             for (const auto& unit : program.units) {
@@ -598,17 +602,17 @@ std::shared_ptr<Analysis> analyze_once(const fs::path& path, const std::string& 
 std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text, int64_t version,
                                   const SourceProvider& overlays, const TargetDescription& target,
                                   bool probing, const std::shared_ptr<Analysis>& base,
-                                  std::optional<size_t> focus, bool trust_disk) {
+                                  std::optional<size_t> focus, bool trust_disk, bool test_build) {
     poll_cancellation(); // superseded before it started
     if (!probing) {
         stall_for_tests(path);
     }
     std::string rerun;
     auto result = analyze_once(path, text, version, overlays, target, probing, base.get(), focus,
-                               trust_disk, rerun);
+                               trust_disk, test_build, rerun);
     if (!result) {
         result = analyze_once(path, text, version, overlays, target, probing, nullptr, focus, false,
-                              rerun);
+                              test_build, rerun);
         result->fallback = rerun;
     }
     result->interned_type_name_bytes = interned_type_name_bytes();
@@ -767,6 +771,7 @@ AnalysisJob Server::job_for(const Document& document, std::shared_ptr<const std:
     job.version = document.version;
     collect_overlays(*job.overlays);
     job.target = target;
+    job.test_build = test_build;
     job.probing = probing;
     // D241: only an older version's analysis, which no request reads again.
     if (!probing && document.base && document.base->version < document.version) {

@@ -440,8 +440,8 @@ fn temp_beside(path: PathView, name: PathView, salt: u64): Path {
 }
 
 // Gives the open `file` the permissions `mode` (when `keep_mode`), writes `bytes` to it,
-// then closes it (drop) before returning.
-fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32) fails io::Error {
+// flushes it to disk (when `durable`), then closes it (drop) before returning.
+fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32, durable: bool) fails io::Error {
     var f = move file;
     if (keep_mode) {
         // Best effort: a file system that refuses chmod / attribute changes (CIFS, FUSE, vfat:
@@ -452,7 +452,30 @@ fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32) fails io::Erro
         }
     }
     try io::write_all(&mut f, bytes);
+    if (durable) {
+        try f.sync_all();
+    }
     return ok();
+}
+
+/// Flushes modified directory entries for `path` to the underlying storage device.
+/// On POSIX, opens the directory and calls `fsync(2)`. On Windows, validates that `path`
+/// exists and is a directory (returns `not_a_directory` otherwise) as a documented no-op,
+/// since Win32 `FlushFileBuffers` on directory handles requires volume-level privileges.
+pub fn sync_dir<ref P: PathLike>(path: P) fails io::Error {
+    return sync_dir_view(path.as_path_view());
+}
+
+fn sync_dir_view(path: PathView) fails io::Error {
+    try check_path(path);
+    match sys::sync_dir(path.as_bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
 }
 
 /// Replaces the file at `path` with `bytes` so readers see the old or the new content, never a
@@ -460,21 +483,29 @@ fn fill(file: File, bytes: Slice<u8>, keep_mode: bool, mode: u32) fails io::Erro
 /// O_EXCL, so an existing file or symlink there is never followed or overwritten), then renames
 /// it over `path` (MoveFileExW REPLACE_EXISTING / rename(2)). On any failure the temporary file
 /// is removed and the old file stays as it was. Atomic, not durable: nothing is flushed to disk
-/// (D986), so a power cut may lose the new content (never mix it). `path` must name a file
-/// (`invalid_input` when it has no file name). When a file is at `path`, the new one gets its
-/// permissions before any byte is written, through the open handle (never by name, so a swapped
-/// temporary cannot redirect it): POSIX the 0777 bits (setuid / setgid / sticky dropped), Windows
-/// the hidden / system / archive / not-content-indexed attributes. Not carried over: owner /
-/// group, the Windows ACL (the new file takes the directory's inherited ACL) and read-only (a
-/// read-only file cannot be replaced: `permission_denied`). A new path gets the defaults (0666
-/// minus umask / inherited ACL). Copying the permissions is best effort: a file system that
-/// refuses the change (CIFS, FUSE, vfat) leaves the new file at the defaults and the write still
-/// succeeds.
+/// (D986), so a power cut may lose the new content (never mix it); use `write_atomic_durable`
+/// when crash durability is required. `path` must name a file (`invalid_input` when it has no
+/// file name). When a file is at `path`, the new one gets its permissions before any byte is
+/// written, through the open handle (never by name, so a swapped temporary cannot redirect it):
+/// POSIX the 0777 bits (setuid / setgid / sticky dropped), Windows the hidden / system / archive
+/// / not-content-indexed attributes. Not carried over: owner / group, the Windows ACL (the new
+/// file takes the directory's inherited ACL) and read-only (a read-only file cannot be replaced:
+/// `permission_denied`). A new path gets the defaults (0666 minus umask / inherited ACL).
+/// Copying the permissions is best effort: a file system that refuses the change (CIFS, FUSE,
+/// vfat) leaves the new file at the defaults and the write still succeeds.
 pub fn write_atomic<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error {
-    return write_atomic_view(path.as_path_view(), bytes);
+    return write_atomic_impl(path.as_path_view(), bytes, false);
 }
 
-fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
+/// Replaces the file at `path` atomically and flushes the data and parent directory for crash
+/// durability: flushes the temporary file via `File.sync_all`, renames it over `path`
+/// (`MOVEFILE_WRITE_THROUGH` on Windows), and calls `sync_dir` on the parent directory (`.`
+/// for a bare filename). See `write_atomic` for naming, permission, and cleanup semantics.
+pub fn write_atomic_durable<ref P: PathLike>(path: P, bytes: Slice<u8>) fails io::Error {
+    return write_atomic_impl(path.as_path_view(), bytes, true);
+}
+
+fn write_atomic_impl(path: PathView, bytes: Slice<u8>, durable: bool) fails io::Error {
     try check_path(path);
     var name_end: usize = 0;
     if let name = path.file_name() {
@@ -504,15 +535,29 @@ fn write_atomic_view(path: PathView, bytes: Slice<u8>) fails io::Error {
         }
         match open_with_view(temp.view(), &options) {
             ok(file) => {
-                match fill(move file, bytes, keep_mode, mode) {
+                match fill(move file, bytes, keep_mode, mode, durable) {
                     ok() => {},
                     err(e) => {
                         let _gone = fs_remove_quiet(temp.view());
                         return err(e);
                     },
                 }
-                match sys::rename_replace(temp.as_bytes(), path.as_bytes()) {
+                let renamed = if (durable) {
+                    sys::rename_replace_durable(temp.as_bytes(), path.as_bytes())
+                } else {
+                    sys::rename_replace(temp.as_bytes(), path.as_bytes())
+                };
+                match renamed {
                     ok() => {
+                        if (durable) {
+                            var dir = PathView.with_style_bytes(".".bytes(), path.style());
+                            if let parent = path.parent() {
+                                if (!parent.is_empty()) {
+                                    dir = parent;
+                                }
+                            }
+                            try sync_dir_view(dir);
+                        }
                         return ok();
                     },
                     err(code) => {

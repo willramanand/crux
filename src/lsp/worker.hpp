@@ -13,6 +13,7 @@ struct AnalysisJob {
     int64_t version = 0;
     std::shared_ptr<Overlays> overlays = std::make_shared<Overlays>(); // not copyable itself
     const TargetDescription* target = nullptr;
+    bool test_build = true;
     bool probing = false;
     std::optional<size_t> focus; // a probe's cursor byte offset (D270)
     bool trust_disk = false;     // the base's disk view is current (D272)
