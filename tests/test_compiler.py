@@ -65177,7 +65177,10 @@ fn main(): i32 {
         exe = RUN / (exe_stem + (".exe" if os.name == "nt" else ""))
         r = self.invoke("build", fixture, "--debug=full", "-o", exe, "--format", "json", timeout=90)
         self.assertEqual(r.returncode, 0, self.envelope(r))
-        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout, check=False)
+        # Latency bounds inside the program scale with host load like the hang guards (D337).
+        env = dict(os.environ, CRUX_TEST_SCALE_PCT=str(round(SCALE * 100)))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=timeout, check=False,
+                             env=env)
         self.assertEqual(run.returncode, 0, (rel, run.returncode, run.stdout, run.stderr))
 
     def test_http3_frame_limits(self):

@@ -1,10 +1,14 @@
 // std::context (G1.1, clynx-packages docs/architecture/std-context.md section 6 step 1.1):
 // deadline math, a 3-level child cancel cascade, CancelSource drop cancels + unlinks from its
-// parent, and a cross-thread cancel waking `wait(null)` within 10 ms (100 runs).
+// parent, a cross-thread cancel waking `wait(null)` within 10 ms x host load scale (100 runs),
+// `wait(null)` never returning null on a deadline, `Done` waking its task on cancel, and the
+// inferred Transfer markers of Context / DoneHook.
 // Exit = bitmask of failed cases; stdout notes measurements.
 module test_context_cancel_wait;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::env;
 import std::context::CancelSource;
 import std::context::Context;
 import std::context::Reason;
@@ -356,6 +360,7 @@ fn drop_source(s: CancelSource) {
 // Bit 8: a cancel from another thread wakes `wait(null)` within 10 ms, 100 runs; a Canceller
 // works from that thread.
 fn check_cross_thread_wait(): bool {
+    let bound_us = 10000 * scale_pct() / 100;
     var worst: u64 = 0;
     var late: u32 = 0;
     for (var run: u32 = 0; run < 100; run += 1) {
@@ -377,15 +382,161 @@ fn check_cross_thread_wait(): bool {
         if (us > worst) {
             worst = us;
         }
-        if (!is_reason(r, .cancelled) || us >= 10000) {
+        if (!is_reason(r, .cancelled) || us >= bound_us) {
             late += 1;
         }
     }
-    discard io::println($"cross-thread cancel -> wait(null): worst {worst} us, {late} late of 100");
+    discard io::println(
+        $"cross-thread cancel -> wait(null): worst {worst} us, {late} late of 100 (bound {bound_us} us)"
+    );
     return late == 0;
 }
 
-// Bit 16: the Done skeleton finishes under a busy-poll executor once the context is done.
+// Host load scale x 100 (tests/host_timing.py SCALE, passed in by test_compiler.py), 100 when
+// unset or unreadable.
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+// Bit 32: `wait(null)` on a deadline returns deadline_exceeded, never null, also when the
+// deadline passes between `reason()`'s clock read and the loop's own (deadlines 0..127 ns
+// ahead put that boundary inside the window often). Both the cancellable and the plain path.
+fn check_wait_null_deadline(): bool {
+    let src = CancelSource.new();
+    let base = src.context();
+    var nulls: u32 = 0;
+    var runs: u32 = 0;
+    let start = Instant.now();
+    for (var i: u64 = 0; i < 20000; i += 1) {
+        let span = Duration.from_nanos(i % 128);
+        let plain = Context.timeout(span);
+        if (plain.wait(null) == null) {
+            nulls += 1;
+        }
+        let shared = base.with_timeout(span);
+        if (shared.wait(null) == null) {
+            nulls += 1;
+        }
+        runs += 2;
+        if (start.elapsed() >= Duration.from_secs(3)) {
+            break;
+        }
+    }
+    discard io::println($"wait(null) on a deadline: {nulls} null of {runs}");
+    return nulls == 0;
+}
+
+static WAKES: Atomic<u32> = Atomic.new(0);
+
+fn count_wake(_data: usize) {
+    discard WAKES.fetch_add_wrapping_explicit(1, .relaxed);
+}
+
+fn same_data(data: usize): usize {
+    return data;
+}
+
+fn no_release(_data: usize) {}
+
+fn counting_waker(): task::Waker {
+    unsafe {
+        // SAFETY: the data word is unused; the entry points touch only a static atomic.
+        return task::Waker.from_raw(
+            0,
+            task::WakerVtable { wake: count_wake, clone: same_data, release: no_release }
+        );
+    }
+}
+
+fn poll_reason(p: task::Poll<Reason>): Reason? {
+    match p {
+        .ready { value } => {
+            return value;
+        },
+        .pending => {
+            return null;
+        },
+    }
+}
+
+// Bit 64: a pending `Done` wakes its task on cancel (no busy polling), once; a dropped `Done`
+// deregisters (its cancel wakes nothing).
+fn check_done_wakes(): bool {
+    var good = true;
+    let w = counting_waker();
+    let src = CancelSource.new();
+    let ctx = src.context();
+    {
+        var d = ctx.done();
+        var cx = task::Context.from_waker(&w);
+        if (poll_reason(d.poll(&mut cx)) != null || poll_reason(d.poll(&mut cx)) != null) {
+            good = false;
+        }
+        if (WAKES.load_explicit(.relaxed) != 0) {
+            good = false;
+        }
+        src.cancel();
+        if (WAKES.load_explicit(.relaxed) != 1) {
+            discard io::println("cancel did not wake the pending Done once");
+            good = false;
+        }
+        if (!is_reason(poll_reason(d.poll(&mut cx)), .cancelled)) {
+            good = false;
+        }
+    }
+    let src2 = CancelSource.new();
+    let ctx2 = src2.context();
+    {
+        var d = ctx2.done();
+        var cx = task::Context.from_waker(&w);
+        if (poll_reason(d.poll(&mut cx)) != null) {
+            good = false;
+        }
+    }
+    src2.cancel();
+    if (WAKES.load_explicit(.relaxed) != 1) {
+        discard io::println("a dropped Done was still woken");
+        good = false;
+    }
+    return good;
+}
+
+// Bit 128: Context and DoneHook are Transfer (inferred from State's opt-in): a context clone and
+// a hook move into another thread, which sees the cancel and drops the hook there.
+fn check_markers(): bool {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    let seen = ctx.clone();
+    let hook = ctx.on_done(fn(_r: Reason) {}
+    );
+    let c = src.canceller();
+    let h = thread::start(
+        fn [move seen, move hook, move c](): bool {
+            c.cancel();
+            discard move hook;
+            return is_reason(seen.wait(null), .cancelled);
+        }
+    );
+    return (move h).join();
+}
+
+// Bit 16: Done finishes under a busy-poll executor once the context is done (cancel, and a
+// deadline, which has no wake of its own until step 1.3).
 fn check_done_skeleton(): bool {
     let src = CancelSource.new();
     let ctx = src.context();
@@ -412,6 +563,15 @@ fn main(): i32 {
     }
     if (!check_done_skeleton()) {
         bad = bad | 16;
+    }
+    if (!check_wait_null_deadline()) {
+        bad = bad | 32;
+    }
+    if (!check_done_wakes()) {
+        bad = bad | 64;
+    }
+    if (!check_markers()) {
+        bad = bad | 128;
     }
     return bad;
 }

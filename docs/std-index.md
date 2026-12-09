@@ -1143,13 +1143,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `CancelSource.new` | fn | `pub fn CancelSource.new(): CancelSource` | A new root scope (1 alloc: the shared state). |
 | `CancelSource.child_of` | fn | `pub fn CancelSource.child_of(parent: &Context): CancelSource` | A scope that is cancelled when `parent` is (or by itself) and keeps `parent`'s deadline. |
 | `CancelSource.context` | fn | `pub fn CancelSource.context(self: &Self): Context` | The read side of this scope (refcount + 1). |
-| `CancelSource.cancel` | fn | `pub fn CancelSource.cancel(self: &Self)` | Cancels the scope and every child scope; runs their hooks on this thread. |
+| `CancelSource.cancel` | fn | `pub fn CancelSource.cancel(self: &Self)` | Cancels the scope and every child scope and runs their hooks on this thread. |
 | `CancelSource.canceller` | fn | `pub fn CancelSource.canceller(self: &Self): Canceller` | A cancel trigger for another thread (refcount + 1). |
 | `Canceller` | struct | `pub struct Canceller` | Cancel trigger for other threads (signal listener, service handler). |
 | `Canceller.cancel` | fn | `pub fn Canceller.cancel(self: &Self)` | Cancels the scope (as `CancelSource.cancel`). |
 | `Canceller.clone` | fn | `pub fn Canceller.clone(self: &Self): Canceller` | Another trigger for the same scope. |
 | `Done` | ref struct | `pub ref struct Done impl task::Operation` | Async wait for a context: ready with the reason once it is done. |
-| `Done.poll` | fn | `pub fn Done.poll(self: &mut Self, _cx: &mut task::Context): task::Poll<Reason>` | Ready with the reason once the context is done, else pending. |
+| `Done.poll` | fn | `pub fn Done.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Reason>` | Ready with the reason once the context is done, else pending. |
 
 ## `std::crash`
 

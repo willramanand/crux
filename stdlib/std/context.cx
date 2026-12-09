@@ -406,7 +406,9 @@ pub fn Context.wait(self: &Self, timeout: Duration?): Reason? {
             if let e = end {
                 let now = Instant.now();
                 if (now >= e) {
-                    return null;
+                    // Re-check: the deadline may have passed between the two clock reads;
+                    // null only when the caller's own limit ended the wait.
+                    return self.reason();
                 }
                 discard st.cv.wait_timeout(&mut guard, e.duration_since(now));
             } else {
@@ -421,7 +423,8 @@ pub fn Context.wait(self: &Self, timeout: Duration?): Reason? {
         if let e = end {
             let now = Instant.now();
             if (now >= e) {
-                return null;
+                // As above: the deadline may have passed since `reason()` read the clock.
+                return self.reason();
             }
             thread::sleep(e.duration_since(now));
         } else {
@@ -469,7 +472,9 @@ fn Context.hook(self: &Self, h: Hook): DoneHook {
 /// cancelled). Deadline expiry alone does not fire it.
 ///
 /// SAFETY: `f` is thread-safe and `data` stays valid until the returned hook is dropped (drop
-/// waits for a running call, so the owner may free `data` right after).
+/// waits for a call running on another thread, so the owner may free `data` right after),
+/// except a drop on the thread running the cancel (from inside a hook of the same state):
+/// that drop does not wait, so there `data` must outlive the call.
 pub(std) unsafe fn Context.hook_raw(self: &Self, f: fn(usize), data: usize): DoneHook {
     return self.hook(Hook.raw { f: f, data: data });
 }
@@ -490,6 +495,10 @@ pub fn Context.done(self: &Self): Done from self {
 /// running on another thread has finished: no call after drop (like `task::Registration`,
 /// D1061). A callback that drops its own hook does not wait (same thread). `detach` keeps the
 /// registration for the state's lifetime.
+///
+/// Deadlocks inherent to the wait (caller's job to avoid): dropping a hook while holding a lock
+/// its running callback takes, and two callbacks on different threads (two scopes cancelled
+/// at once) each dropping the other's hook.
 pub struct DoneHook {
     state: AtomicShared<State>?;
     slot: u32;
@@ -566,8 +575,9 @@ pub fn CancelSource.context(self: &Self): Context {
     return Context { due: self.due, state: self.state.clone() };
 }
 
-/// Cancels the scope and every child scope; runs their hooks on this thread. Later calls do
-/// nothing.
+/// Cancels the scope and every child scope and runs their hooks on this thread. Only the
+/// first call does this: a later or concurrent call returns at once, possibly before the
+/// winning call's hooks have finished.
 pub fn CancelSource.cancel(self: &Self) {
     cancel_state(self.state.get());
 }
@@ -618,10 +628,10 @@ pub fn Canceller.clone(self: &Self): Canceller {
 
 // ---------------------------------------------------------------- Done (async)
 
-/// Async wait for a context: ready with the reason once it is done. Step 1.1 skeleton: it
-/// re-checks the context on every poll and arranges no wake yet (only busy-polling executors
-/// such as `task::block_on` progress); step 1.3 adds the waker hook (cancel) and a
-/// `timer::Sleep` armed on the first poll (deadline). Dropping it deregisters.
+/// Async wait for a context: ready with the reason once it is done. A cancel wakes the task
+/// (a waker hook registered on the first pending poll). Deadline expiry alone arranges no wake
+/// yet (step 1.3 adds a `timer::Sleep`): a deadline-only wait progresses only under a
+/// busy-polling executor such as `task::block_on`. Dropping it deregisters.
 pub ref struct Done impl task::Operation {
     ctx: &Context;
     timer: timer::Sleep?;
@@ -632,11 +642,16 @@ pub ref struct Done impl task::Operation {
 type Done.Output = Reason;
 
 /// Ready with the reason once the context is done, else pending.
-pub fn Done.poll(self: &mut Self, _cx: &mut task::Context): task::Poll<Reason> {
+pub fn Done.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Reason> {
     if let r = self.ctx.reason() {
         self.hook = null;
         self.timer = null;
         return task::Poll<Reason>.ready { value: r };
+    }
+    if (self.hook == null) {
+        // First pending poll: a cancel from here on wakes this task. A cancel that landed
+        // since the check above wakes it right away (the hook runs inline).
+        self.hook = self.ctx.hook_waker(cx.waker().clone());
     }
     return task::Poll<Reason>.pending;
 }
