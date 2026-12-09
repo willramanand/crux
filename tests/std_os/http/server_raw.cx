@@ -1,0 +1,265 @@
+// std::http::server::Server with a raw handler (no App, no routes): the handler sees every
+// request as a `&mut Exchange`. Checks over HTTP/1.1 keep-alive: plain GET, Content-Length body
+// via `ex.read_body()`, chunked body via `ex.body_stream()`, `Expect: 100-continue` sent lazily on
+// the first body read, transport events reach `on_server_event`; plus in-memory
+// `Server.dispatch` reading `req.body_buf` through the exchange. Exit = bitmask.
+module test_server_raw;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::http;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+static OPENED: Atomic<u32> = Atomic.new(0);
+
+fn contains(hay: &ArrayList<u8>, needle: StringView): bool {
+    let n = needle.bytes();
+    var i: usize = 0;
+    while (i + n.len() <= hay.len()) {
+        var j: usize = 0;
+        while (j < n.len() && hay[i + j] == n[j]) {
+            j += 1;
+        }
+        if (j == n.len()) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// Reads until `needle` arrived, EOF, error or `limit_ms`.
+fn read_until(s: &mut tcp::TcpStream, needle: StringView, limit_ms: u64): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    var buf: u8[4096] = [0; 4096];
+    let t0 = Instant.now();
+    discard s.set_read_timeout(Duration.from_millis(100));
+    while (t0.elapsed().as_millis() < limit_ms && !contains(&out, needle)) {
+        match s.read((&mut buf)[0..4096]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                for (i in 0..n) {
+                    out.push(buf[i]);
+                }
+            },
+            err(e) => {
+                let wait = match e.kind {
+                    .timed_out => true,
+                    .would_block => true,
+                    _ => false,
+                };
+                if (!wait) {
+                    break;
+                }
+            },
+        }
+    }
+    return move out;
+}
+
+fn send(s: &mut tcp::TcpStream, text: StringView): bool {
+    return match io::write_all(s, text.bytes()) {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+fn sv_eq(a: StringView, b: StringView): bool {
+    let x = a.bytes();
+    let y = b.bytes();
+    if (x.len() != y.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < x.len()) {
+        if (x[i] != y[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+// The raw handler: no routing table, just a match on the path.
+fn handle(ex: &mut http::Exchange): http::Response {
+    let path = String.from(ex.req.uri.path.view());
+    if (sv_eq(path.view(), "/echo")) {
+        var t = String.from("echo:");
+        match ex.read_body() {
+            ok(b) => {
+                t.push_str(String.from_utf8_lossy(b).view());
+            },
+            err(_) => {
+                return http::Response.text(500, "read failed");
+            },
+        }
+        return http::Response.text(200, t.view());
+    }
+    if (sv_eq(path.view(), "/stream")) {
+        var total: usize = 0;
+        var chunks: usize = 0;
+        var failed = false;
+        match ex.body_stream() {
+            ok(st) => {
+                var bs = move st;
+                var buf: u8[3] = [0; 3];
+                while (true) {
+                    match bs.read_chunk((&mut buf)[0..3]) {
+                        ok(n) => {
+                            if (n == 0) {
+                                break;
+                            }
+                            total += n;
+                            chunks += 1;
+                        },
+                        err(_) => {
+                            failed = true;
+                            break;
+                        },
+                    }
+                }
+            },
+            err(_) => {
+                failed = true;
+            },
+        }
+        if (failed || !ex.body_was_read) {
+            return http::Response.text(500, "stream failed");
+        }
+        if (total != 10) {
+            return http::Response.text(200, "streamed:wrong-length");
+        }
+        if (chunks < 2) {
+            return http::Response.text(200, "streamed:one-chunk");
+        }
+        return http::Response.text(200, "streamed:10");
+    }
+    var t = String.from("hello ");
+    t.push_str(path.view());
+    return http::Response.text(200, t.view());
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    var limits = http::ServerLimits.default();
+    limits.read_timeout = Duration.from_secs(2);
+    limits.idle_timeout = Duration.from_secs(2);
+    var server = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            return handle(ex);
+        }
+    ).with_limits(limits);
+    server.on_server_event(
+        fn(ev: &http::ServerEvent) {
+            if (ev.kind == .conn_opened) {
+                discard OPENED.fetch_add_wrapping_explicit(1, .relaxed);
+            }
+        }
+    );
+
+    // Case 1 (in memory): `Server.dispatch` runs the handler; the body comes from `req.body_buf`.
+    match http::Request.new(.post, "/echo") {
+        ok(r) => {
+            let req = (move r).with_bytes_body("mem".bytes());
+            let resp = server.dispatch(move req);
+            let body = String.from_utf8_lossy(resp.body_bytes());
+            if (resp.status.code != 200 || !sv_eq(body.view(), "echo:mem")) {
+                bad = bad | 1;
+            }
+        },
+        err(_) => {
+            bad = bad | 1;
+        },
+    }
+
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 100;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 101;
+        },
+    };
+    let shared = sync::AtomicShared.new(move server);
+    let shutdown = http::ShutdownToken.new();
+    let ss = shared.clone();
+    let stok = shutdown.clone();
+    let h_srv = thread::start(
+        fn [move ss, move listener, move stok](): bool {
+            return http::Server.serve_with_drain(&ss, &listener, &stok, Duration.from_secs(3));
+        }
+    );
+
+    var conn = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => {
+            return 102;
+        },
+    };
+
+    // Case 2: plain GET.
+    discard send(&mut conn, "GET /hi HTTP/1.1\r\nHost: x\r\n\r\n");
+    let r2 = read_until(&mut conn, "hello /hi", 3000);
+    if (!contains(&r2, "HTTP/1.1 200") || !contains(&r2, "hello /hi")) {
+        bad = bad | 2;
+    }
+
+    // Case 3: Content-Length body read through `ex.read_body()` (same keep-alive connection).
+    discard send(&mut conn, "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nabcde");
+    let r3 = read_until(&mut conn, "echo:abcde", 3000);
+    if (!contains(&r3, "echo:abcde")) {
+        bad = bad | 4;
+    }
+
+    // Case 4: chunked body pulled through `ex.body_stream()` in 3-byte reads.
+    discard send(
+        &mut conn,
+        "POST /stream HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nwxyz\r\n6\r\n012345\r\n0\r\n\r\n"
+    );
+    let r4 = read_until(&mut conn, "streamed:", 3000);
+    if (!contains(&r4, "streamed:10") || contains(&r4, "one-chunk")) {
+        bad = bad | 8;
+    }
+
+    // Case 5: `Expect: 100-continue`: the interim response arrives only once the handler reads the
+    // body, then the echo.
+    discard send(
+        &mut conn,
+        "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n"
+    );
+    let r5a = read_until(&mut conn, "100 Continue", 3000);
+    if (!contains(&r5a, "HTTP/1.1 100 Continue")) {
+        bad = bad | 16;
+    }
+    discard send(&mut conn, "xyz");
+    let r5b = read_until(&mut conn, "echo:xyz", 3000);
+    if (!contains(&r5b, "echo:xyz")) {
+        bad = bad | 16;
+    }
+
+    discard move conn;
+    shutdown.shutdown();
+    if (!(move h_srv).join()) {
+        bad = bad | 32;
+    }
+
+    // Case 6: the transport reported the connection to `on_server_event`.
+    if (OPENED.load_explicit(.relaxed) < 1) {
+        bad = bad | 64;
+    }
+    return bad;
+}

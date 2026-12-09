@@ -65,7 +65,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (57 items, `stdlib/std/http.cx`)
+- `std::http` (62 items, `stdlib/std/http.cx`)
 - `std::http::client` (25 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
 - `std::http::controller` (91 items, `stdlib/std/http/controller.cx`)
@@ -78,7 +78,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::multipart` (17 items, `stdlib/std/http/multipart.cx`)
 - `std::http::parser` (6 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
-- `std::http::router` (93 items, `stdlib/std/http/router.cx`)
+- `std::http::router` (80 items, `stdlib/std/http/router.cx`)
+- `std::http::server` (51 items, `stdlib/std/http/server.cx`)
 - `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (51 items, `stdlib/std/http/types.cx`)
 - `std::io` (30 items, `stdlib/std/io.cx`)
@@ -1796,6 +1797,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RouteMeta` | re-export | `pub import std::http::router::RouteMeta` |  |
 | `RouteTemplate` | re-export | `pub import std::http::router::RouteTemplate` |  |
 | `ShutdownToken` | re-export | `pub import std::http::router::ShutdownToken` |  |
+| `BodySource` | re-export | `pub import std::http::server::BodySource` |  |
+| `Exchange` | re-export | `pub import std::http::server::Exchange` |  |
+| `ExchangeFn` | re-export | `pub import std::http::server::ExchangeFn` |  |
+| `Server` | re-export | `pub import std::http::server::Server` |  |
+| `Service` | re-export | `pub import std::http::server::Service` |  |
 | `StaticAssets` | re-export | `pub import std::http::static_files::StaticAssets` |  |
 | `StaticConfig` | re-export | `pub import std::http::static_files::StaticConfig` |  |
 | `StaticDir` | re-export | `pub import std::http::static_files::StaticDir` |  |
@@ -2134,6 +2140,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `BodyStream` | re-export | `pub import std::http::server::BodyStream` |  |
+| `ReloadableTls` | re-export | `pub import std::http::server::ReloadableTls` |  |
+| `ShutdownToken` | re-export | `pub import std::http::server::ShutdownToken` |  |
 | `ConfigErrorKind:` | enum | `pub enum ConfigErrorKind: u8 impl fmt::Describe` | Categories of route or controller configuration errors reported before listening. |
 | `ConfigErrorKind.description` | fn | `pub fn ConfigErrorKind.description(self: &Self): StringView` | Human-readable description for `ConfigErrorKind`. |
 | `ConfigError` | struct | `pub struct ConfigError impl fmt::Describe` | Configuration or route-registration error caught during setup or `app.validate_routes()`. |
@@ -2154,10 +2163,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MiddlewareFn` | type | `pub type MiddlewareFn = own Fn(&mut RequestContext, &mut Next): Response` | Composable onion middleware callback receiving `(ctx, next)` and returning a `Response`. |
 | `RequestContext` | struct | `pub struct RequestContext` | Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks. |
 | `RequestContext.from_request` | fn | `pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self` | Creates a `RequestContext` from an already-populated `Request` (used by `app.dispatch`). |
-| `BodyStream` | ref struct | `pub ref struct BodyStream impl io::Read` | Pull-based streaming request body reader borrowing `&mut RequestContext`. |
-| `BodyStream.bytes_read` | fn | `pub fn BodyStream.bytes_read(self: &Self): usize` | Returns the total number of decoded body bytes read through this stream so far. |
-| `BodyStream.read_chunk` | fn | `pub fn BodyStream.read_chunk(self: &mut Self, buf: SliceMut<u8>): usize fails HttpError` | Reads the next chunk of decoded request body bytes into `buf` (`0` on EOF), enforcing `max_bytes`. |
-| `BodyStream.read` | fn | `pub fn BodyStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping `HttpError` to `std::io::Error`. |
 | `RequestContext.read_body` | fn | `pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`. |
 | `RequestContext.body_stream` | fn | `pub fn RequestContext.body_stream(self: &mut Self): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`. |
 | `RequestContext.body_stream_with_limit` | fn | `pub fn RequestContext.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing an explicit per-route `max_bytes` limit (allowing streaming uploads larger than `ServerLimits.max_body_bytes` over HTTP/1.1). |
@@ -2176,7 +2181,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RouteMeta.has_tag` | fn | `pub fn RouteMeta.has_tag(self: &Self, key: StringView): bool` | Returns `true` if route metadata tag `key` is set. |
 | `RouteMeta.add_policy` | fn | `pub fn RouteMeta.add_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: &mut Self, policy: F )` | Appends a Stage 1 `PreAuth` policy callback to `self`. |
 | `RouteMeta.add_after_hook` | fn | `pub fn RouteMeta.add_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: &mut Self, hook: F )` | Appends a Stage 5 route-specific after-hook callback to `self`. |
-| `App` | struct | `pub struct App impl unsafe Share, unsafe Transfer` | Cross-platform HTTP/1.1 application router, pipeline executor, and server. |
+| `App` | struct | `pub struct App impl unsafe Share, unsafe Transfer, Service` | Cross-platform HTTP/1.1 application router, pipeline executor, and server. |
 | `App.new` | fn | `pub fn App.new(): Self` | Constructs an empty `App` with hardened default `ServerLimits`. |
 | `App.with_limits` | fn | `pub fn App.with_limits(self: Self, limits: ServerLimits): Self` | Configures resource limits (`max_header_bytes`, `max_body_bytes`, `read_timeout`, etc.) on `self`. |
 | `App.limits` | fn | `pub fn App.limits(self: &Self): ServerLimits` | Returns the configured `ServerLimits`. |
@@ -2197,24 +2202,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `App.validate_routes` | fn | `pub fn App.validate_routes(self: &Self) fails ConfigError` | Returns any configuration errors accumulated during shorthand route registration or registered `add_route_check` checks. |
 | `App.dispatch_ctx` | fn | `pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response` | Dispatches an initialized `RequestContext` through the fixed pipeline: `match -> middleware -> Stage 1 PreAuth -> Handler -> Stage 5 AfterHook`. |
 | `App.dispatch` | fn | `pub fn App.dispatch(self: &Self, req: Request): Response` | Dispatches an in-memory `Request` without sockets (ideal for deterministic controller unit tests). |
-| `ShutdownToken` | struct | `pub struct ShutdownToken` | Cooperative graceful shutdown coordinator shared across concurrent `App.serve*` accept loops and workers. |
-| `ShutdownToken.new` | fn | `pub fn ShutdownToken.new(): Self` | Creates a new active `ShutdownToken`. |
-| `ShutdownToken.clone` | fn | `pub fn ShutdownToken.clone(self: &Self): Self` | Clones a handle referring to the same underlying shutdown state. |
-| `ShutdownToken.shutdown` | fn | `pub fn ShutdownToken.shutdown(self: &Self)` | Signals workers and accept loops to stop accepting new connections and close keep-alive sessions. |
-| `ShutdownToken.is_shutdown` | fn | `pub fn ShutdownToken.is_shutdown(self: &Self): bool` | Returns `true` once `shutdown()` has been signaled. |
-| `ShutdownToken.active_connections` | fn | `pub fn ShutdownToken.active_connections(self: &Self): usize` | Returns the current number of active worker connections tracked by this token. |
-| `ShutdownToken.wait_drained` | fn | `pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool` | Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`. |
 | `App.serve_conn_with_shutdown` | fn | `pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, shutdown: &ShutdownToken )` | Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions. |
 | `App.serve_conn` | fn | `pub fn App.serve_conn<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView )` | Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`), lazily reading request bodies only when the matched handler calls `ctx.read_body()`. |
 | `App.serve_h2_conn_with_shutdown` | fn | `pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, shutdown: &ShutdownToken )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown. |
 | `App.serve_h2_conn` | fn | `pub fn App.serve_h2_conn<S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream`. |
 | `App.serve_one` | fn | `pub fn App.serve_one(self: &Self, listener: &TcpListener) fails IoError` | Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests). |
 | `App.serve_one_tls` | fn | `pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError` | Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly. |
-| `ReloadableTls` | struct | `pub struct ReloadableTls impl unsafe Share, unsafe Transfer` | Live-reloadable TLS server context holder shared across acceptors and worker threads. |
-| `ReloadableTls.new` | fn | `pub fn ReloadableTls.new(ctx: ServerContext): Self` | Creates a `ReloadableTls` holder initialized with `ctx`. |
-| `ReloadableTls.clone` | fn | `pub fn ReloadableTls.clone(self: &Self): Self` | Clones a handle referring to the same underlying `ReloadableTls` state. |
-| `ReloadableTls.reload` | fn | `pub fn ReloadableTls.reload(self: &Self, new_ctx: ServerContext)` | Atomically swaps the active TLS `ServerContext` for new connections; in-flight connections keep running with the context from their handshake. |
-| `ReloadableTls.current` | fn | `pub fn ReloadableTls.current(self: &Self): AtomicShared<ServerContext>` | Returns a reference-counted handle to the active `ServerContext`. |
 | `App.try_serve_with_drain` | fn | `pub fn App.try_serve_with_drain(app: &AtomicShared<App>, listener: &TcpListener, shutdown: &ShutdownToken, drain_timeout: Duration ): bool fails ConfigError` | Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled, draining up to `drain_timeout`. |
 | `App.try_serve` | fn | `pub fn App.try_serve(app: &AtomicShared<App>, listener: &TcpListener, shutdown: &ShutdownToken ): bool fails ConfigError` | Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`, draining up to 10 seconds. |
 | `App.serve_with_drain` | fn | `pub fn App.serve_with_drain(app: &AtomicShared<App>, listener: &TcpListener, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled, then waits up to `drain_timeout` for active worker connections to finish. |
@@ -2227,6 +2220,62 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `App.serve_tls_reloadable` | fn | `pub fn App.serve_tls_reloadable(app: &AtomicShared<App>, listener: &TcpListener, tls_holder: &ReloadableTls, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder` on each accepted connection, draining up to `drain_timeout`. |
 | `App.serve_listener` | fn | `pub fn App.serve_listener(self: &Self, listener: &TcpListener)` | Runs a sequential accept loop over plaintext TCP `listener`. |
 | `App.serve_tls_listener` | fn | `pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext)` | Runs a sequential accept loop over TLS `listener` using `tls_ctx`. |
+
+## `std::http::server`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `BodySource` | struct | `pub struct BodySource` | Lazy request-body state of one request: the connection's HTTP/1.1 reader and byte source, the pending `100 Continue` writer, and the body size limit. |
+| `BodySource.detached` | fn | `pub fn BodySource.detached(max_body_bytes: usize): Self` | A body source with no connection behind it: the body is whatever `Request.body_buf` holds. |
+| `BodySource.max_body_bytes` | fn | `pub fn BodySource.max_body_bytes(self: &Self): usize` | The body size limit (`ServerLimits.max_body_bytes` of the serving `Server`). |
+| `BodySource.read_body` | fn | `pub fn BodySource.read_body(self: &mut Self, req: &mut Request, was_read: &mut bool): Slice<u8> fails HttpError from req` | Lazily decodes the body of `req` into `req.body_buf` on first call and returns it, enforcing `max_body_bytes`; sends `100 Continue` first when the client asked for it. |
+| `BodySource.stream` | fn | `pub fn BodySource.stream(self: &mut Self, req: &mut Request, max_bytes: usize, was_read: &mut bool): BodyStream fails HttpError from self, req` | Returns a pull-based `BodyStream` over the body of `req` enforcing `max_bytes`; sends `100 Continue` first when the client asked for it. |
+| `BodyStream` | ref struct | `pub ref struct BodyStream impl io::Read` | Pull-based streaming request body reader borrowing the request and its `BodySource`. |
+| `BodyStream.bytes_read` | fn | `pub fn BodyStream.bytes_read(self: &Self): usize` | Returns the total number of decoded body bytes read through this stream so far. |
+| `BodyStream.read_chunk` | fn | `pub fn BodyStream.read_chunk(self: &mut Self, buf: SliceMut<u8>): usize fails HttpError` | Reads the next chunk of decoded request body bytes into `buf` (`0` on EOF), enforcing `max_bytes`. |
+| `BodyStream.read` | fn | `pub fn BodyStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read`, mapping `HttpError` to `std::io::Error`. |
+| `Exchange` | struct | `pub struct Exchange` | One request as a `Server` handler sees it: the parsed `Request` (body still on the wire until `read_body` / `body_stream` pulls it) and the lazy body state. |
+| `Exchange.from_request` | fn | `pub fn Exchange.from_request(req: Request, max_body_bytes: usize): Self` | An exchange over an in-memory `Request` (its body is `req.body_buf`), as HTTP/2 and `Server.dispatch` build it. |
+| `Exchange.read_body` | fn | `pub fn Exchange.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`; sends `100 Continue` first when the client asked for it. |
+| `Exchange.body_stream` | fn | `pub fn Exchange.body_stream(self: &mut Self): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`. |
+| `Exchange.body_stream_with_limit` | fn | `pub fn Exchange.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing an explicit `max_bytes` limit (allowing streaming uploads larger than `ServerLimits.max_body_bytes` over HTTP/1.1; HTTP/2 buffers request frames up to `S... |
+| `Exchange.take` | fn | `pub fn Exchange.take(self: &mut Self): Exchange` | Moves the live request and body state out, leaving `self` holding an empty `GET` request with a detached body. |
+| `Service` | interface | `pub interface Service` | Anything that answers an in-memory `Request` under some `ServerLimits`: `Server`, and frameworks such as `std::http::router::App`. |
+| `ExchangeFn` | type | `pub type ExchangeFn = own Fn(&mut Exchange): Response` | Boxed `Server` request handler. |
+| `Server` | struct | `pub struct Server impl unsafe Share, unsafe Transfer, Service` | HTTP/1.1 + HTTP/2 server: one handler, `ServerLimits`, and transport event callbacks. |
+| `Server.new` | fn | `pub fn Server.new<F: Fn(&mut Exchange): Response + Share + Transfer>(handler: F): Self` | A server running `handler` for every request, with hardened default `ServerLimits`. |
+| `Server.with_limits` | fn | `pub fn Server.with_limits(self: Self, limits: ServerLimits): Self` | Sets resource limits (`max_header_bytes`, `max_body_bytes`, timeouts, `max_connections`, ...). |
+| `Server.limits` | fn | `pub fn Server.limits(self: &Self): ServerLimits` | Returns the configured `ServerLimits`. |
+| `Server.on_server_event` | fn | `pub fn Server.on_server_event<F: Fn(&ServerEvent): void + Share + Transfer>(self: &mut Self, cb: F )` | Registers a transport observability callback invoked on connection, timeout, TLS handshake, saturation (`503`), write, and HTTP/2 protocol events. |
+| `Server.emit_server_event` | fn | `pub fn Server.emit_server_event(self: &Self, kind: ServerEventKind, remote_addr: StringView, detail: StringView, status_code: u16 )` | Emits a `ServerEvent` to every registered `on_server_event` callback (no-op when none registered). |
+| `Server.handle` | fn | `pub fn Server.handle(self: &Self, ex: &mut Exchange): Response` | Runs the handler on `ex`. |
+| `Server.dispatch` | fn | `pub fn Server.dispatch(self: &Self, req: Request): Response` | Runs the handler on an in-memory `Request` without sockets (body = `req.body_buf`). |
+| `error_response_for_http` | fn | `pub fn error_response_for_http(e: &HttpError): Response` | Maps a request-parse `HttpError` to the problem response the server writes before closing: 431 (header too large), 413 (body too large), 408 (timeout), 415, else 400. |
+| `ShutdownToken` | struct | `pub struct ShutdownToken` | Cooperative graceful shutdown coordinator shared across concurrent `Server.serve*` (and `App.serve*`) accept loops and workers. |
+| `ShutdownToken.new` | fn | `pub fn ShutdownToken.new(): Self` | Creates a new active `ShutdownToken`. |
+| `ShutdownToken.clone` | fn | `pub fn ShutdownToken.clone(self: &Self): Self` | Clones a handle referring to the same underlying shutdown state. |
+| `ShutdownToken.shutdown` | fn | `pub fn ShutdownToken.shutdown(self: &Self)` | Signals workers and accept loops to stop accepting new connections and close keep-alive sessions. |
+| `ShutdownToken.is_shutdown` | fn | `pub fn ShutdownToken.is_shutdown(self: &Self): bool` | Returns `true` once `shutdown()` has been signaled. |
+| `ShutdownToken.active_connections` | fn | `pub fn ShutdownToken.active_connections(self: &Self): usize` | Returns the current number of active worker connections tracked by this token. |
+| `ShutdownToken.wait_drained` | fn | `pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool` | Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`. |
+| `Server.serve_conn_with_shutdown` | fn | `pub fn Server.serve_conn_with_shutdown<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, shutdown: &ShutdownToken )` | Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions. |
+| `Server.serve_conn` | fn | `pub fn Server.serve_conn<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView )` | Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`), lazily reading request bodies only when the handler calls `ex.read_body()` / `ex.body_stream()`. |
+| `Server.serve_h2_conn_with_shutdown` | fn | `pub fn Server.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, shutdown: &ShutdownToken )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown. |
+| `Server.serve_h2_conn` | fn | `pub fn Server.serve_h2_conn<S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream`. |
+| `Server.serve_one` | fn | `pub fn Server.serve_one(self: &Self, listener: &TcpListener) fails IoError` | Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests). |
+| `Server.serve_one_tls` | fn | `pub fn Server.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError` | Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly. |
+| `ReloadableTls` | struct | `pub struct ReloadableTls impl unsafe Share, unsafe Transfer` | Live-reloadable TLS server context holder shared across acceptors and worker threads. |
+| `ReloadableTls.new` | fn | `pub fn ReloadableTls.new(ctx: ServerContext): Self` | Creates a `ReloadableTls` holder initialized with `ctx`. |
+| `ReloadableTls.clone` | fn | `pub fn ReloadableTls.clone(self: &Self): Self` | Clones a handle referring to the same underlying `ReloadableTls` state. |
+| `ReloadableTls.reload` | fn | `pub fn ReloadableTls.reload(self: &Self, new_ctx: ServerContext)` | Atomically swaps the active TLS `ServerContext` for new connections; in-flight connections keep running with the context from their handshake. |
+| `ReloadableTls.current` | fn | `pub fn ReloadableTls.current(self: &Self): AtomicShared<ServerContext>` | Returns a reference-counted handle to the active `ServerContext`. |
+| `Server.serve_with_drain` | fn | `pub fn Server.serve_with_drain(server: &AtomicShared<Server>, listener: &TcpListener, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent plaintext HTTP/1.1 accept loop (h1 shards when the platform has a poller, else a connection worker pool) until `shutdown.shutdown()` is signaled, then waits up to `drain_t... |
+| `Server.serve` | fn | `pub fn Server.serve(server: &AtomicShared<Server>, listener: &TcpListener, shutdown: &ShutdownToken )` | Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`, draining in-flight connections for up to 10 seconds. |
+| `Server.serve_tls_with_drain` | fn | `pub fn Server.serve_tls_with_drain(server: &AtomicShared<Server>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until `shutdown.shutdown()` is signaled, then waits up to `drain_timeout` for active connections to finish. |
+| `Server.serve_tls` | fn | `pub fn Server.serve_tls(server: &AtomicShared<Server>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, shutdown: &ShutdownToken )` | Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`, draining in-flight connections for up to 10 seconds. |
+| `Server.serve_tls_reloadable` | fn | `pub fn Server.serve_tls_reloadable(server: &AtomicShared<Server>, listener: &TcpListener, tls_holder: &ReloadableTls, shutdown: &ShutdownToken, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder` on each accepted connection, draining up to `drain_timeout`. |
+| `Server.serve_listener` | fn | `pub fn Server.serve_listener(self: &Self, listener: &TcpListener)` | Runs a sequential accept loop over plaintext TCP `listener`. |
+| `Server.serve_tls_listener` | fn | `pub fn Server.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext)` | Runs a sequential accept loop over TLS `listener` using `tls_ctx`. |
 
 ## `std::http::static_files`
 

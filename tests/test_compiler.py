@@ -64856,6 +64856,10 @@ fn main(): i32 {
         """Cookie parsing, SetCookie builder, injection rejection, and multiple Set-Cookie headers over h1 & h2."""
         self.run_std_os_http_program("cookies.cx")
 
+    def test_std_http_server_raw_handler(self):
+        """std::http::server::Server with a raw handler (no App): h1 GET, read_body / body_stream via Exchange, lazy 100-continue, events, in-memory dispatch."""
+        self.run_std_os_http_program("server_raw.cx")
+
     def test_std_http_middleware_and_extensions(self):
         """Onion middleware wrapping handler, typed RequestContext extensions (set/get/remove/drop), HSTS/CSP/CORS headers."""
         self.run_std_os_http_program("middleware_ext.cx")

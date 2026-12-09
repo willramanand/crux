@@ -1,6 +1,6 @@
 /// Cross-platform HTTP/1.1 and HTTP/2 (`h2` over TLS ALPN) foundation (`Method`, `Status`,
-/// `Headers`, `Uri`, `Request`, `Response`, `HttpReader`, `App`, `RequestContext`, `ServerLimits`,
-/// `ShutdownToken`, `ChunkProducer`).
+/// `Headers`, `Uri`, `Request`, `Response`, `HttpReader`, `Server`, `Exchange`, `App`,
+/// `RequestContext`, `ServerLimits`, `ShutdownToken`, `ChunkProducer`).
 ///
 /// For HTTP response compression (`CompressConfig`, `compress_response`), import `std::http::compress`.
 /// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
@@ -50,6 +50,11 @@ pub import std::http::router::RequestContext;
 pub import std::http::router::RouteMeta;
 pub import std::http::router::RouteTemplate;
 pub import std::http::router::ShutdownToken;
+pub import std::http::server::BodySource;
+pub import std::http::server::Exchange;
+pub import std::http::server::ExchangeFn;
+pub import std::http::server::Server;
+pub import std::http::server::Service;
 pub import std::http::static_files::StaticAssets;
 pub import std::http::static_files::StaticConfig;
 pub import std::http::static_files::StaticDir;
