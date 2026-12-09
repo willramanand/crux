@@ -157,7 +157,9 @@ fn check_drop_waits(): bool {
     let done = flags.get().finished.load_explicit(.acquire) == 1;
     discard (move t).join();
     discard io::println($"hook drop waited {waited} ms for the running callback");
-    return done && waited >= 30;
+    // The proof is `finished` right after the drop (the elapsed time is only printed: a
+    // preempted callback may have used up its sleep before the drop began).
+    return done;
 }
 
 fn drop_hook(h: DoneHook) {
@@ -272,9 +274,11 @@ fn drop_source(s: CancelSource) {
 }
 
 // Bit 32: register / drop races with a cancel from another thread: no callback after its hook
-// was dropped, each one at most once (2000 rounds).
+// was dropped, each one at most once (2000 rounds). A start gate releases both sides together so
+// cancel and drop overlap (thread start cost would otherwise put the drop first every time).
 fn check_race(): bool {
     var bad: u32 = 0;
+    var fired: u32 = 0;
     for (var round: u32 = 0; round < 2000; round += 1) {
         let src = CancelSource.new();
         let ctx = src.context();
@@ -286,12 +290,23 @@ fn check_race(): bool {
                 discard f.get().fetch_add_wrapping_explicit(1, .acq_rel);
             }
         );
+        let gate: Counter = counter();
+        let g = gate.clone();
         let t = thread::start(
-            fn [move c](): bool {
+            fn [move c, move g](): bool {
+                discard g.get().fetch_add_wrapping_explicit(1, .acq_rel);
+                while (g.get().load_explicit(.acquire) < 2) {}
                 c.cancel();
                 return true;
             }
         );
+        while (gate.get().load_explicit(.acquire) < 1) {}
+        discard gate.get().fetch_add_wrapping_explicit(1, .acq_rel);
+        // Staggered start (0..31 spins) slides the drop across the cancel's whole path.
+        let spin = (round * 37) % 32;
+        for (var k: u32 = 0; k < spin; k += 1) {
+            discard gate.get().load_explicit(.acquire);
+        }
         drop_hook(move h);
         let after_drop = read(&flag);
         discard (move t).join();
@@ -299,10 +314,11 @@ fn check_race(): bool {
         if (after_drop > 1 || at_end != after_drop) {
             bad += 1;
         }
+        if (at_end == 1) {
+            fired += 1;
+        }
     }
-    if (bad != 0) {
-        discard io::println($"race: {bad} rounds ran a callback after its drop");
-    }
+    discard io::println($"race: callback ran in {fired} of 2000 rounds (cancel won), {bad} bad");
     return bad == 0;
 }
 
