@@ -21,7 +21,7 @@ Gates (commands as in docs/archive/fast-builds-p1b-plan.md "Gates" and .githooks
   G6 lowering-escapes  scripts/check_lowering_escapes.py
   G7 perf-gate         ctest -C Fast -L ^perf-gate$ --no-tests=error
   G8 check-cpp         scripts/check-cpp.ps1 -RequireCommitted (format + tidy); -TidySince <ref> = step mode: tidy only
-                       sources changed since the merge base with <ref> + includers of changed headers (pre-push stays full)
+                       sources changed since the merge base with <ref> + includers of changed headers (pre-push: the pushed range)
   G10 tsan             wsl bash <mirror>/scripts/build-linux.sh --tsan (Linux TSan build + whole ctest suite)
   G11 debugger         ctest -L debugger-ext (gdb / cdb cases, D292; G3 + G4 exclude the label; a missing debugger FAILS)
   G12 linux-compile    wsl bash <mirror>/scripts/build-linux.sh --skip-tests Release (Linux Release compile only, own

@@ -142,7 +142,7 @@ def main():
     selection.add_argument("--format-only",action="store_true")
     selection.add_argument("--tidy-only",action="store_true")
     parser.add_argument("--changed-since",metavar="REF",help="step mode: clang-tidy only sources changed since the merge base "
-                        "with REF, plus sources that include a changed header (format still checks every file; pre-push stays full)")
+                        "with REF, plus sources that include a changed header (format still checks every file; .githooks/pre-push passes the pushed range's base)")
     parser.add_argument("--clang-format")
     parser.add_argument("--clang-tidy")
     parser.add_argument("--jobs",type=int,help="clang-tidy processes at once (default $CRUX_TIDY_JOBS, else half the CPUs)")

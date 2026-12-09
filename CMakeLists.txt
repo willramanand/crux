@@ -1377,7 +1377,7 @@ if(BUILD_TESTING)
     --lease "${CMAKE_CURRENT_BINARY_DIR}/test-bench-work/host-lease.json" --lease-owner ctest)
   # Perf counter gate (fast-builds step 3): exact `--timings` counters of the 10k project (cold,
   # no-op, one-body) vs benchmarks/perf-gate/expected.json, ~5 s Debug. Label perf-gate:
-  # .githooks/pre-push runs it after the fast subset. The timed A/B ratio part is not a ctest
+  # .githooks/pre-push runs it after the core smoke set (C++ tier). The timed A/B part is not a ctest
   # (phase ends / by hand: scripts/perf_gate.py --timed).
   add_test(NAME perf-gate COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/perf_gate.py"
     --crux "$<TARGET_FILE:crux>" --work "${CMAKE_CURRENT_BINARY_DIR}/perf-gate-work")
@@ -1430,7 +1430,7 @@ if(BUILD_TESTING)
   set_tests_properties(borrow-model-slow PROPERTIES LABELS slow TIMEOUT 1800 PROCESSORS 4)
   # A few end-to-end compiles (codegen, link, run, diagnostics, cache) for the pre-push subset.
   # CONFIGURATIONS Fast keeps it out of a plain ctest run (conformance already covers these);
-  # only `ctest -C Fast -L fast` (.githooks/pre-push) runs it.
+  # only `ctest -C Fast -L fast` (scripts/gates.ps1 G2) runs it.
   # T2 (D-T2.3): 3 shards (CRUX_TEST_SHARD=i/n over the listed names, each once; G2 pole was 150 s).
   set(CRUX_SMOKE_SHARDS "")
   foreach(shard RANGE 2)
@@ -1454,7 +1454,7 @@ if(BUILD_TESTING)
     CompilerTests.test_generic_instance_foreign_impl CompilerTests.test_generic_instance_cache
     CompilerTests.test_generic_instance_impl_bound)
   set_tests_properties(generic-recheck PROPERTIES ENVIRONMENT CRUX_INTERNAL_RECHECK_INSTANCES=1)
-  # "fast" = everything but the full conformance run; .githooks/pre-push runs ctest -C Fast -L fast.
+  # "fast" = everything but the full conformance run; scripts/gates.ps1 G2 runs ctest -C Fast -L fast.
   set_tests_properties(type-parser doc-comment resolution-spans doc-markdown utf8-core utf8-oracle target-model analysis-cancel arch-table hash layout-vs-llvm ir-failure ir-builder llvm-smoke llvm-sink process-capture lowering-escapes llvm-vendor compiler-rt-vendor llvm-libc-vendor core-math-vendor runtime-embed build-id find-libclang ${CRUX_FAST_SHARDS}
     formatter borrow-regions lsp-interval-index lsp-bench lsp-incremental editor-grammars ${CRUX_SMOKE_SHARDS} generic-recheck host-lease job-guard check-cpp-tests bench-units wsl-mirror runtime-struct-step PROPERTIES LABELS fast)
   # Phase 3/4B harness isolation: default CLYNX_STD_CACHE=off on every ctest so tests never read
