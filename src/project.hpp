@@ -46,10 +46,12 @@ struct CImport {
 struct CImportLock {
     std::string name, target, headers, output;
     int64_t generator = 0;
-    // CI.1: a vendored table whose package-local headers no longer match the digests its
-    // vendored manifest recorded (edited since `bind-c --vendor`). Not written to the lock: the
-    // row keeps the vendored digest, `--locked` fails PKG0007 (headers), a plain build warns.
-    bool stale = false;
+    // CI.1: a vendored table out of date since `bind-c --vendor`: "headers" (package-local
+    // headers no longer match the digests its vendored manifest recorded) or "options" (its
+    // `[c-import]` config no longer matches the manifest's options digest); "" = current. Not
+    // written to the lock: the row keeps the vendored digest, `--locked` fails PKG0007 naming
+    // the kind, a plain build warns.
+    std::string stale;
 };
 inline constexpr size_t max_c_import_lock_entries = 1024;
 inline constexpr size_t max_c_import_target_bytes = 64;

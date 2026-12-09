@@ -2485,12 +2485,14 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
             if (found == old.end()) {
                 message += "] has no " + lock.filename().string() + " row for target ";
                 message += target;
-            } else if (row.stale) {
-                // CI.1: the vendored output was bound from other header bytes; only
-                // re-vendoring makes the output, its manifest and the lock agree again.
-                message += "] drifted from " + lock.filename().string() +
-                           " (headers): a header changed since it was vendored; run " +
-                           std::string(invoked_brand_cli()) + " bind-c --vendor";
+            } else if (!row.stale.empty()) {
+                // CI.1: the vendored output was bound from other header bytes or other
+                // options; only re-vendoring makes the output, its manifest and the lock agree.
+                message += "] drifted from " + lock.filename().string() + " (" + row.stale +
+                           (row.stale == "options"
+                                ? "): its [c-import] options changed since it was vendored"
+                                : "): a header changed since it was vendored") +
+                           "; run " + std::string(invoked_brand_cli()) + " bind-c --vendor";
                 fail("PKG0007", message);
             } else if (found->generator != row.generator || found->headers != row.headers ||
                        found->output != row.output) {
@@ -2564,9 +2566,12 @@ void attach_c_imports(Graph& graph, const std::vector<CImport>& extra) {
             vendored ? c_import_vendored(entry.root, import) : c_import_output(entry.root, import);
         std::error_code error;
         if (!fs::is_regular_file(output, error)) {
-            fail("PKG0002", "[c-import." + name +
-                                (vendored ? "] is not vendored; run crux bind-c --vendor"
-                                          : "] is not generated yet; run crux build"));
+            fail("PKG0002",
+                 "[c-import." + name +
+                     (vendored ? "] is not vendored; run " + std::string(invoked_brand_cli()) +
+                                     " bind-c --vendor"
+                               : "] is not generated yet; run " + std::string(invoked_brand_cli()) +
+                                     " build"));
         }
         if (!graph.packages.contains(id)) {
             Package synthetic;

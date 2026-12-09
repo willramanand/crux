@@ -181,6 +181,17 @@ std::optional<Manifest> parse_manifest(std::string_view text, std::string& error
         error = "key and output must be 64 lower-case hex digits";
         return std::nullopt;
     }
+    if (doc.contains("options")) {
+        auto options = string_field(doc, "options", error, "manifest");
+        if (!options) {
+            return std::nullopt;
+        }
+        if (!hex_digest(*options)) {
+            error = "options must be 64 lower-case hex digits";
+            return std::nullopt;
+        }
+        manifest.options = std::move(*options);
+    }
     const toml::array* inputs = table_array(doc, "input", true, error);
     if (!inputs) {
         return std::nullopt;

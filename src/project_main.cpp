@@ -29,6 +29,7 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string_view>
 #include <thread>
@@ -91,6 +92,47 @@ const char* const host = crux::host_target().name;
 // since `bind-c --vendor`. `vendored`: the row keeps the manifest digests (what the output was
 // bound from) and `stale` marks a mismatch; otherwise `headers` is the digest of the bytes now
 // on disk (equal to the manifest's right after bind-c; what `check --locked` compares).
+// The `bind-c` arguments for one table (argv[0] = "bind-c"): what generate_c_imports runs, and
+// what a vendored table's options digest is recomputed from (CI.1).
+std::vector<std::string> c_import_arguments(const cp::Package& package, const cp::CImport& import,
+                                            const crux::TargetDescription& target,
+                                            const fs::path& output) {
+    std::vector<std::string> arguments{"bind-c",
+                                       "--header",
+                                       import.header.string(),
+                                       "--module",
+                                       cp::c_import_module_declaration(import),
+                                       "--target",
+                                       target.name,
+                                       "--out",
+                                       output.string()};
+    for (const auto& include : import.includes) {
+        arguments.insert(arguments.end(), {"--include", include.string()});
+    }
+    for (const auto& include : import.system_includes) {
+        arguments.insert(arguments.end(), {"--system-include", include.string()});
+    }
+    if (import.clang_builtins) {
+        arguments.emplace_back("--clang-builtins");
+    }
+    for (const auto& define : import.defines) {
+        arguments.insert(arguments.end(), {"--define", define});
+    }
+    // HX1.7 (L1604): the paths were checked at manifest parse; bind-c re-resolves them and
+    // refuses one that a link swapped in since then takes outside the package root or, for
+    // an env-rooted entry (D793), outside the canonical ${NAME} value the manifest check
+    // resolved (the base, not the entry: bind-c would canonicalize the entry to itself).
+    // The package root comes first: the options digest spells paths relative to it.
+    arguments.insert(arguments.end(), {"--confine", package.root.string()});
+    for (const auto& base : import.env_bases) {
+        arguments.insert(arguments.end(), {"--confine", base.string()});
+    }
+    return arguments;
+}
+// CI.1 (finding 5): a committed manifest is untrusted; its inputs are read at most once each
+// and at most this many bytes in all, so a hostile one cannot make a check re-read the same
+// large header a million times.
+constexpr uint64_t c_import_lock_read_budget = uint64_t{1} << 30;
 cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string& name,
                                   const cp::CImport& import, const crux::TargetDescription& target,
                                   const fs::path& output, bool vendored) {
@@ -119,6 +161,8 @@ cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string&
         into += digest;
         into += '\n';
     };
+    std::set<std::string> seen;
+    uint64_t budget = c_import_lock_read_budget;
     for (const auto& input : manifest->inputs) {
         if (input.root >= roots.size()) {
             continue; // the clang builtins root (last) or a root this table no longer names
@@ -129,8 +173,20 @@ cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string&
             continue;
         }
         const auto spelled = relative.generic_string();
+        if (!seen.insert(spelled).second) {
+            continue; // listed twice (bind-c never does): read and counted once
+        }
         append(recorded, spelled, input.digest);
-        const auto bytes = crux::read_bounded(file, crux::bind_c::header_max_bytes);
+        const auto bytes = crux::read_bounded(
+            file, static_cast<size_t>(std::min<uint64_t>(crux::bind_c::header_max_bytes, budget)));
+        if (bytes.status == crux::BoundedRead::Ok) {
+            budget -= bytes.text.size();
+        } else if (bytes.status == crux::BoundedRead::TooLarge &&
+                   budget < crux::bind_c::header_max_bytes) {
+            throw cp::Error("PKG0001",
+                            "[c-import." + name + "] the headers its manifest lists exceed " +
+                                std::to_string(c_import_lock_read_budget >> 20) + " MiB in all");
+        }
         append(live, spelled,
                bytes.status == crux::BoundedRead::Ok ? crux::bind_c::text_digest(bytes.text)
                                                      : std::string("unreadable"));
@@ -139,9 +195,27 @@ cp::CImportLock c_import_lock_row(const cp::Package& package, const std::string&
     if (bytes.status != crux::BoundedRead::Ok) {
         throw cp::Error("PKG0001", "[c-import." + name + "] output is unreadable or too large");
     }
-    cp::CImportLock row{name, target.name, crux::hash_hex(vendored ? recorded : live),
-                        crux::bind_c::text_digest(bytes.text), manifest->generator};
-    row.stale = vendored && live != recorded;
+    cp::CImportLock row{name,
+                        target.name,
+                        crux::hash_hex(vendored ? recorded : live),
+                        crux::bind_c::text_digest(bytes.text),
+                        manifest->generator,
+                        ""};
+    if (vendored && live != recorded) {
+        row.stale = "headers";
+    } else if (vendored && !manifest->options.empty()) {
+        // CI.1 (D-CI1-2): a `define`, header or include edit in the toml changes what bind-c
+        // would bind (a define can change a struct's layout) without touching a header byte.
+        // A manifest from before CI.1 has no options digest and is not checked this way.
+        const auto current =
+            crux::bind_c::options_digest(c_import_arguments(package, import, target, output), why);
+        if (!current) {
+            throw cp::Error("PKG0001", "[c-import." + name + "] bind-c options: " + why);
+        }
+        if (*current != manifest->options) {
+            row.stale = "options";
+        }
+    }
     return row;
 }
 // R6a.9e (D-C236): runs `crux bind-c` in process for each `[c-import.*]` of the entry package
@@ -169,16 +243,18 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
         if (declared && !vendor && cp::c_import_is_vendored(package.root, import)) {
             const auto vendored = cp::c_import_vendored(package.root, import);
             if (!fs::is_regular_file(vendored)) {
-                throw cp::Error("PKG0002", "[c-import." + name +
-                                               "] is not vendored; run crux bind-c --vendor");
+                throw cp::Error("PKG0002", "[c-import." + name + "] is not vendored; run " +
+                                               std::string(crux::invoked_brand_cli()) +
+                                               " bind-c --vendor");
             }
             rows.push_back(c_import_lock_row(package, name, import, target, vendored, true));
-            if (rows.back().stale && !locked) {
+            if (const auto& stale = rows.back().stale; !stale.empty() && !locked) {
                 // D-CI1-1: no libclang on this path (D792), so nothing is regenerated; the build
                 // keeps the vendored output and the lock its vendored digest, and says so.
                 std::cerr << "warning: [c-import." << name
-                          << "] a header changed since it was vendored; the build uses "
-                             "vendor/c-import as it is (run "
+                          << (stale == "options" ? "] its [c-import] options changed"
+                                                 : "] a header changed")
+                          << " since it was vendored; the build uses vendor/c-import as it is (run "
                           << crux::invoked_brand_cli() << " bind-c --vendor)\n";
             }
             continue;
@@ -191,35 +267,7 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
                                    "c-import cache path");
         }
         fs::create_directories(output.parent_path());
-        std::vector<std::string> arguments{"bind-c",
-                                           "--header",
-                                           import.header.string(),
-                                           "--module",
-                                           cp::c_import_module_declaration(import),
-                                           "--target",
-                                           target.name,
-                                           "--out",
-                                           output.string()};
-        for (const auto& include : import.includes) {
-            arguments.insert(arguments.end(), {"--include", include.string()});
-        }
-        for (const auto& include : import.system_includes) {
-            arguments.insert(arguments.end(), {"--system-include", include.string()});
-        }
-        if (import.clang_builtins) {
-            arguments.emplace_back("--clang-builtins");
-        }
-        for (const auto& define : import.defines) {
-            arguments.insert(arguments.end(), {"--define", define});
-        }
-        // HX1.7 (L1604): the paths were checked at manifest parse; bind-c re-resolves them and
-        // refuses one that a link swapped in since then takes outside the package root or, for
-        // an env-rooted entry (D793), outside the canonical ${NAME} value the manifest check
-        // resolved (the base, not the entry: bind-c would canonicalize the entry to itself).
-        arguments.insert(arguments.end(), {"--confine", package.root.string()});
-        for (const auto& base : import.env_bases) {
-            arguments.insert(arguments.end(), {"--confine", base.string()});
-        }
+        auto arguments = c_import_arguments(package, import, target, output);
         crux::internal_race_hook("CRUX_INTERNAL_C_IMPORT_RACE");
         std::vector<char*> argv;
         argv.reserve(arguments.size());
@@ -236,7 +284,7 @@ void generate_c_imports(const cp::Package& package, const crux::TargetDescriptio
         }
         std::cout.rdbuf(saved);
         if (code != 0) {
-            throw cp::Error("PKG0001", "[c-import." + name + "] crux bind-c failed (see above)");
+            throw cp::Error("PKG0001", "[c-import." + name + "] bind-c failed (see above)");
         }
         if (declared) {
             rows.push_back(c_import_lock_row(package, name, import, target, output, false));

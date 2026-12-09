@@ -378,6 +378,10 @@ def malformed_manifest_cases(crux, work):
         "path not string": (head + entry.format(root=0, path="7"), "path must be a non-empty"),
         "bad key": (head.replace(f'key = "{hexa}"', 'key = "XYZ"') + entry.format(root=0, path='"a.h"'),
                     "64 lower-case hex"),
+        "bad options": (head + 'options = "XYZ"\n' + entry.format(root=0, path='"a.h"'),
+                        "options must be 64 lower-case hex"),
+        "options not string": (head + "options = 7\n" + entry.format(root=0, path='"a.h"'),
+                               "options"),
         "no inputs": (head, "missing [[input]]"),
         "input not tables": (head + "input = [1, 2]\n", "input must be an array of tables"),
         "escape in skip reason": (head + entry.format(root=0, path='"a.h"')

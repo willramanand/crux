@@ -3626,13 +3626,65 @@ std::string cache_key(const Options& options, const std::vector<fs::path>& roots
     return hasher.hex_digest();
 }
 
+// CI.1 (D-CI1-2): the options alone (no libclang, no header bytes), so a vendored table can be
+// checked against its current `[c-import]` config without libclang. Paths are spelled relative
+// to the first --confine directory (the package root under `build`), so the digest is the same
+// on every checkout; a path outside it counts by its filename (header) or as `outside` (roots).
+// Written to the manifest as `options`; generator version excluded (a vendored output is frozen
+// across crux upgrades on purpose).
+std::string options_digest(const Options& options) {
+    Hasher hasher;
+    const auto field = [&](std::string_view value) {
+        hasher.update(std::to_string(value.size()));
+        hasher.update(":");
+        hasher.update(value);
+    };
+    const fs::path base =
+        options.confine.empty() ? fs::path() : options.confine.front().lexically_normal();
+    const auto spell = [&](const fs::path& path, bool header) {
+        if (!base.empty()) {
+            const fs::path relative = path.lexically_normal().lexically_relative(base);
+            if (!relative.empty() && *relative.begin() != "..") {
+                return relative.generic_string();
+            }
+        }
+        return header ? "outside/" + path.filename().generic_string() : std::string("outside");
+    };
+    field("crux-bind-c-options");
+    field(options.target);
+    field(options.module);
+    field(spell(options.header, true));
+    field(std::to_string(options.includes.size()));
+    for (const fs::path& include : options.includes) {
+        field(spell(include, false));
+    }
+    field(std::to_string(options.system_includes.size()));
+    for (const fs::path& include : options.system_includes) {
+        field(spell(include, false));
+    }
+    field(options.sysroot ? "sysroot" : "no-sysroot");
+    field(options.clang_builtins ? "clang-builtins" : "no-clang-builtins");
+    field(std::to_string(options.defines.size()));
+    for (const std::string& define : options.defines) {
+        field(define);
+    }
+    field(options.overlay_digest);
+    field(options.com ? "com" : "no-com");
+    field(std::to_string(options.com_implement.size()));
+    for (const std::string& name : options.com_implement) {
+        field(name);
+    }
+    field(options.strip_prefix);
+    return hasher.hex_digest();
+}
+
 // Whether `old` (an untrusted manifest) still describes `out`: every input re-read from the
 // current roots (confined to its root), the key recomputed, the output bytes unchanged.
 bool up_to_date(const Manifest& old, const Options& options, const std::vector<fs::path>& roots,
                 const fs::path& out) {
     if (old.generator != generator_version || old.target != options.target ||
-        old.module != options.module) {
-        return false;
+        old.module != options.module || old.options != options_digest(options)) {
+        return false; // an older manifest without `options` regenerates once
     }
     std::vector<ManifestInput> current;
     current.reserve(old.inputs.size());
@@ -3961,6 +4013,7 @@ int generate(const Options& options, const Overlay* overlay) {
              << "key = "
              << toml_quote(cacheable ? cache_key(options, roots, inputs) : std::string(64, '0'))
              << "\n"
+             << "options = " << toml_quote(options_digest(options)) << "\n"
              << "output = " << toml_quote(text_digest(output)) << "\n";
     for (const ManifestInput& input : inputs) {
         manifest << "\n[[input]]\nroot = " << input.root << "\npath = " << toml_quote(input.path)
@@ -3984,6 +4037,30 @@ int generate(const Options& options, const Overlay* overlay) {
     return 0;
 }
 } // namespace
+
+std::optional<std::string> options_digest(const std::vector<std::string>& arguments,
+                                          std::string& error) {
+    std::vector<char*> argv;
+    std::vector<std::string> copy = arguments;
+    argv.reserve(copy.size());
+    for (std::string& argument : copy) {
+        argv.push_back(argument.data());
+    }
+    try {
+        Options options = parse_options(static_cast<int>(argv.size()), argv.data());
+        if (options.overlay) {
+            const BoundedRead bytes = read_bounded(*options.overlay, overlay_max_bytes);
+            if (bytes.status != BoundedRead::Ok) {
+                throw Failure("--overlay is unreadable or too large");
+            }
+            options.overlay_digest = text_digest(bytes.text);
+        }
+        return options_digest(options);
+    } catch (const Failure& failure) {
+        error = failure.what();
+        return std::nullopt;
+    }
+}
 
 int run_bind_c(int argc, char** argv) {
     if (argc == 2 && (std::string_view(argv[1]) == "--help" || std::string_view(argv[1]) == "-h")) {

@@ -18,6 +18,8 @@ roots + 5 env rejects (D793), `clang_builtins = true` (D795).
 CI.1: a header edited after `bind-c --vendor` (field, signature, comment, included header) is
 PKG0007 (headers) under `build --locked`, `build --locked --no-incremental` and `check --locked`;
 a plain build warns (D-CI1-1); re-vendoring clears it. `check --locked` checks cache rows too.
+A `[c-import]` config edit after vendoring (define, header file, clang_builtins) is PKG0007
+(options) the same way (D-CI1-2); a copied vendored package still passes.
 
 Usage: python -I tests/bind_c/test_c_import.py <crux> <work_dir>
 """
@@ -541,6 +543,95 @@ def vendor_drift_cases(crux, work):
                result.stdout + result.stderr)
 
 
+VENDOR_OPTION_EDITS = [
+    ("define changed", lambda m: m.replace('"DEMO_EXTRA=7"', '"DEMO_EXTRA=8"')),
+    ("define added", lambda m: m.replace('"DEMO_EXTRA=7"', '"DEMO_EXTRA=7", "DEMO_NEW=1"')),
+    ("header renamed (same bytes)", lambda m: m.replace('"c/demo.h"', '"c/same.h"')),
+    ("clang_builtins added", lambda m: m + "clang_builtins = true\n"),
+]
+
+
+def vendor_options_cases(crux, work):
+    """CI.1 (D-CI1-2): a `[c-import]` config edit after `crux bind-c --vendor` (a define, the
+    header file, clang_builtins) changes what bind-c would bind without touching a header byte:
+    `--locked` build and check fail PKG0007 (options) naming bind-c --vendor, the lock untouched;
+    a plain build warns. The options digest spells paths relative to the package root: a copy of
+    the vendored package elsewhere still passes `--locked`."""
+    root = project(work, "vopts")
+    shutil.copyfile(root / "c" / "demo.h", root / "c" / "same.h")
+    vendored = subprocess.run([str(crux), "bind-c", "--vendor", "--manifest-path",
+                               str(root / "crux.toml")], capture_output=True, text=True,
+                              timeout=300)
+    expect("vendor options: bind-c --vendor records the lock row and an options digest",
+           vendored.returncode == 0 and "[[c_import]]" in lock_text(root)
+           and re.search(r'^options = "[0-9a-f]{64}"$',
+                         (root / "vendor" / "c-import" / "c" / "demo.bind-c.toml").read_text(
+                             encoding="utf-8"), re.M) is not None,
+           vendored.stdout + vendored.stderr)
+    text = lock_text(root)
+    manifest = root / "crux.toml"
+    commands = [["build", "--locked"], ["check", "--locked"]]
+    for label, edit in VENDOR_OPTION_EDITS:
+        manifest.write_text(edit(MANIFEST), encoding="utf-8")
+        for command in commands:
+            result = subprocess.run([str(crux), *command, "--manifest-path", str(manifest)],
+                                    capture_output=True, text=True, timeout=300,
+                                    env=no_libclang(work))
+            output = result.stdout + result.stderr
+            expect(f"vendored + {label}: {' '.join(command)} -> PKG0007 drifted (options), "
+                   "re-vendor hint, lock unchanged",
+                   result.returncode != 0 and "PKG0007" in output
+                   and "[c-import.demo] drifted from crux.lock (options)" in output
+                   and "bind-c --vendor" in output and lock_text(root) == text, output)
+    manifest.write_text(VENDOR_OPTION_EDITS[0][1](MANIFEST), encoding="utf-8")
+    plain = crux_run(crux, "build", root, no_libclang(work))
+    expect("vendored + define edit, build without --locked: warns, lock unchanged",
+           plain.returncode == 0 and "options changed since it was vendored" in plain.stderr
+           and lock_text(root) == text, plain.stdout + plain.stderr)
+    manifest.write_text(MANIFEST, encoding="utf-8")
+    clean = locked_build(crux, root, no_libclang(work))
+    expect("vendored + options restored: --locked build passes", clean.returncode == 0,
+           clean.stdout + clean.stderr)
+    moved = work / "vopts-moved"
+    shutil.rmtree(moved, ignore_errors=True)
+    shutil.copytree(root, moved, ignore=shutil.ignore_patterns(".crux"))
+    for command in commands:
+        result = subprocess.run([str(crux), *command, "--manifest-path", str(moved / "crux.toml")],
+                                capture_output=True, text=True, timeout=300,
+                                env=no_libclang(work))
+        expect(f"vendored package copied elsewhere: {' '.join(command)} passes",
+               result.returncode == 0, result.stdout + result.stderr)
+
+
+def vendor_duplicate_inputs_case(crux, work):
+    """CI.1: a committed vendored manifest is untrusted. One listing the same 1 MiB header
+    100k times (~100 GiB of reads if each were re-read) is read once: `check --locked` finishes
+    quickly and, the duplicates counted once, still matches the lock."""
+    big = HEADER + "/*" + "x" * (1024 * 1024) + "*/\n"
+    root = project(work, "vdup", header=big)
+    vendored = subprocess.run([str(crux), "bind-c", "--vendor", "--manifest-path",
+                               str(root / "crux.toml")], capture_output=True, text=True,
+                              timeout=300)
+    expect("duplicate inputs: bind-c --vendor", vendored.returncode == 0,
+           vendored.stdout + vendored.stderr)
+    manifest = root / "vendor" / "c-import" / "c" / "demo.bind-c.toml"
+    text = manifest.read_text(encoding="utf-8")
+    entry = re.search(r'\n\[\[input\]\]\nroot = 0\npath = "demo\.h"\ndigest = "[0-9a-f]{64}"\n',
+                      text)
+    if not expect("duplicate inputs: vendored manifest lists demo.h", entry is not None, text):
+        return
+    manifest.write_text(text + entry.group(0) * 100_000, encoding="utf-8", newline="\n")
+    try:
+        result = subprocess.run([str(crux), "check", "--locked", "--manifest-path",
+                                 str(root / "crux.toml")], capture_output=True, text=True,
+                                timeout=60, env=no_libclang(work))
+        expect("duplicate inputs: check --locked reads each header once and passes",
+               result.returncode == 0, result.stdout + result.stderr)
+    except subprocess.TimeoutExpired:
+        expect("duplicate inputs: check --locked reads each header once and passes", False,
+               "timed out after 60 s")
+
+
 def check_locked_case(crux, work):
     """CI.1: `crux check --locked` checks the [[c_import]] rows against the cache too (no
     generation): a header edit after the last build is PKG0007 (headers)."""
@@ -630,6 +721,8 @@ def main():
     lock_cases(crux, work)
     vendor_case(crux, work)
     vendor_drift_cases(crux, work)
+    vendor_options_cases(crux, work)
+    vendor_duplicate_inputs_case(crux, work)
     check_locked_case(crux, work)
     env_root_cases(crux, work)
     lsp_case(crux, root)

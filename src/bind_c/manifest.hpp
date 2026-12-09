@@ -47,6 +47,9 @@ struct Manifest {
     std::string target;
     std::string module;
     std::string key;
+    // CI.1: bind-c options digest (absent in older manifests = ""); a vendored table compares it
+    // with its current [c-import] config.
+    std::string options;
     std::string output;
     std::vector<ManifestInput> inputs;
     std::vector<ManifestSkip> skipped;
