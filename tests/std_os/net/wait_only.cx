@@ -39,10 +39,12 @@ fn main(): i32 {
     }
     // A live cancellable scope with time left polls: socket startup, the wake object and the OS
     // poll all run in this program. Handle 0 is no socket on Windows (the poll reports it, so
-    // ready) and stdin elsewhere (ready or timed out): any outcome, but no error.
+    // ready) and stdin elsewhere (a tty or /dev/null is ready at once; else times out): any
+    // outcome, but no error. The deadline is long so it cannot pass before the wait polls
+    // (a 1 ms one could, skipping the wake object).
     let live = CancelSource.new();
-    let ctx = live.context().with_timeout(Duration.from_millis(1));
-    match wait::wait(0, .readable, &ctx) {
+    let ctx = live.context().with_timeout(Duration.from_millis(1000));
+    match wait::wait(0, .read_write, &ctx) {
         ok(o) => {
             if (o == wait::WaitOutcome.cancelled) {
                 bad = bad | 8;

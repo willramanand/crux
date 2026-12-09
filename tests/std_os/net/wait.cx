@@ -51,6 +51,18 @@ fn is_timed_out(e: &io::Error): bool {
     }
 }
 
+// Makes `ctx`'s wake object deterministically, as the first wait on the scope would (a short
+// first wait can find its deadline passed and return before making it); true when it exists.
+fn made_wake(ctx: &Context): bool {
+    match wait::diagnostic_wake_signalled(ctx) {
+        ok(_) => {},
+        err(_) => {
+            return false;
+        },
+    }
+    return wait::diagnostic_has_wake(ctx);
+}
+
 fn listen_local(): (tcp::TcpListener, u16) fails io::Error {
     let l = try tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0));
     let a = try l.local_addr();
@@ -180,7 +192,7 @@ fn check_pending(): i32 {
     var bad: i32 = 0;
     let src = CancelSource.new();
     let ctx = src.context();
-    if (!is_outcome(
+    if (!made_wake(&ctx) || !is_outcome(
         wait_on(pair.0.raw_socket(), .readable, &ctx.with_timeout(ms(20))),
         .timed_out
     )) {
@@ -371,15 +383,16 @@ fn check_foreign_wake(): bool {
     };
     let src = CancelSource.new();
     let ctx = src.context();
-    // The first wait makes the scope's wake object.
-    if (!is_outcome(
-        wait_on(pair.0.raw_socket(), .readable, &ctx.with_timeout(ms(10))),
-        .timed_out
-    )) {
+    if (!made_wake(&ctx)) {
         return false;
     }
     let port = wait::diagnostic_wake_port(&ctx);
     if (port == 0) {
+        // Windows: the wake object is a loopback UDP socket, so no port is a failure.
+        @target::os("windows") {
+            discard io::println("FAIL foreign wake: no wake port");
+            return false;
+        }
         discard io::println("skip foreign wake: no wake port on this platform");
         return true;
     }
@@ -423,7 +436,7 @@ fn check_orphan_canceller(): bool {
             return false;
         },
     };
-    if (!is_outcome(
+    if (!made_wake(&src.context()) || !is_outcome(
         wait_on(pair.0.raw_socket(), .readable, &src.context().with_timeout(ms(5))),
         .timed_out
     )) {
@@ -446,7 +459,7 @@ fn check_flood(): bool {
     };
     let src = CancelSource.new();
     let ctx = src.context();
-    if (!is_outcome(
+    if (!made_wake(&ctx) || !is_outcome(
         wait_on(pair.0.raw_socket(), .readable, &ctx.with_timeout(ms(5))),
         .timed_out
     )) {

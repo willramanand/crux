@@ -20,6 +20,7 @@ import std::net::addr as addr;
 import std::net::tcp;
 import std::net::udp;
 import std::net::wait;
+import std::string::StringView;
 import std::thread;
 import std::time::Duration;
 import std::time::Instant;
@@ -159,19 +160,39 @@ fn check_deadline(sock: usize): bool {
     return good;
 }
 
+// Makes `ctx`'s wake object deterministically (a wait could find its deadline passed first and
+// return before making it) and returns its port: 0 on failure or where the wake object has no
+// address.
+fn made_wake_port(ctx: &Context): u16 {
+    match wait::diagnostic_wake_signalled(ctx) {
+        ok(_) => {},
+        err(_) => {
+            return 0;
+        },
+    }
+    return wait::diagnostic_wake_port(ctx);
+}
+
+// No wake port: a failure on Windows (the wake object is a loopback UDP socket there), a skip
+// elsewhere (eventfd / pipe have no address).
+fn no_wake_port(what: StringView): bool {
+    @target::os("windows") {
+        discard io::println($"FAIL {what}: no wake port");
+        return false;
+    }
+    discard io::println($"skip {what}: no wake port on this platform");
+    return true;
+}
+
 // Bit 8: datagrams from a foreign socket to the wake port, sent while a wait is blocked, do not
 // end it (it runs to its deadline); a real cancel still ends the next wait. Windows only (the
 // other wake objects have no address).
 fn check_foreign(sock: usize): bool {
     let src = CancelSource.new();
     let ctx = src.context();
-    if (!is_outcome(wait_on(sock, &ctx.with_timeout(ms(5))), .timed_out)) {
-        return false;
-    }
-    let port = wait::diagnostic_wake_port(&ctx);
+    let port = made_wake_port(&ctx);
     if (port == 0) {
-        discard io::println("skip foreign datagram: no wake port on this platform");
-        return true;
+        return no_wake_port("foreign datagram");
     }
     let h = thread::start(
         fn [move port](): bool {
@@ -273,11 +294,9 @@ fn close_probe(s: usize) {}
 fn check_exclusive(sock: usize): bool {
     let src = CancelSource.new();
     let ctx = src.context().with_timeout(ms(2000));
-    discard wait_on(sock, &src.context().with_timeout(ms(1)));
-    let port = wait::diagnostic_wake_port(&ctx);
+    let port = made_wake_port(&ctx);
     if (port == 0) {
-        discard io::println("skip wake-port squatting: no wake port on this platform");
-        return true;
+        return no_wake_port("wake-port squatting");
     }
     let same = reuse_bind(port, 0x0100007F);
     let wild = reuse_bind(port, 0);
@@ -360,6 +379,17 @@ fn shown(n: u64?): i64 {
 // wait each do hold one (the probe sees them), and dropping them closes every one.
 fn check_lazy(sock: usize): bool {
     var good = true;
+    // Always writable: a live-scope wait on it polls (making the wake object) and returns ready
+    // at once, so no deadline can pass before the wait gets there.
+    let ready = match udp::UdpSocket.bind(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        udp::UdpOptions.default()
+    ) {
+        ok(u) => move u,
+        err(_) => {
+            return false;
+        },
+    };
     let before = open_handles();
     var keep = ArrayList<CancelSource>.new();
     for (_ in 0..1000) {
@@ -390,8 +420,11 @@ fn check_lazy(sock: usize): bool {
     keep.clear();
     for (_ in 0..1000) {
         let s = CancelSource.new();
-        discard wait_on(sock, &s.context().with_timeout(ms(1)));
-        if (wait::diagnostic_has_wake(&s.context())) {
+        let r = match wait::wait(ready.raw_socket(), .writable, &s.context().with_timeout(ms(5000))) {
+            ok(o) => o,
+            err(_) => wait::WaitOutcome.cancelled,
+        };
+        if (wait::diagnostic_has_wake(&s.context()) && r == wait::WaitOutcome.ready) {
             made += 1;
         }
         keep.push(move s);
@@ -463,7 +496,7 @@ fn check_cancel_before_wake(): bool {
 }
 
 fn main(): i32 {
-    let l =match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
         err(_) => {
             return 255;
