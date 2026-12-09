@@ -107,8 +107,8 @@ fn main(): i32 {
 Both programs link against the C runtime, so `abs` and `strlen` resolve there. A system library
 joins the link line through `[target.<name>] libraries` in `clynx.toml` (bare names, see
 [Symbol names and system libraries](#symbol-names-and-system-libraries)). A prebuilt library
-inside your package (a Rust `staticlib`, a C archive, a DLL's import library) joins it by name
-from `library-dirs`, never by a path on the link line (see
+inside your package (a Rust `staticlib`, a C archive, a DLL's import library) is named in
+`libraries` and found in `library-dirs`; the manifest never takes a file path (see
 [Your own prebuilt libraries](#your-own-prebuilt-libraries-library-dirs)); a library you load
 while the program runs goes through [`std::dylib`](#loading-libraries-at-run-time-stddylib).
 C / C++ sources declared under `[c-source.*]` are compiled and linked into the program.
@@ -608,13 +608,17 @@ libraries = ["thoth_native"]
   compiling. The file must be a regular file of at most 1 GiB. `check` reads none of this, so it
   passes before the library is built.
 - **Each package its own.** A dependency's `library-dirs` resolve against the dependency's root,
-  and its libraries link into every program that uses it.
+  and its libraries link into every program that uses it. A name two packages both list must
+  mean the same library in each: the same file, or a system library in both. Two different
+  files, or one package's own file and another's system library, stop the build with `PKG0001`
+  naming both packages; rename one library.
 - **Rebuilds and the lock.** The library's bytes key the link: a rebuilt library relinks the
   program (without recompiling it), and going back to the old bytes gives the old program. A
   build records each library's digest in `clynx.lock` (`[[link_library]]` rows); `--locked`
   with a library that changed since is `PKG0007` (`... libraries thoth_native drifted ...`), so
   commit the lock with the library you ship. A CI that builds the library itself produces other
-  bytes: run that build without `--locked`, or commit the built library.
+  bytes: run that build without `--locked`, or commit the built library. In a workspace the
+  members share one lock; building one member keeps the other members' rows.
 - **The C runtime (Windows).** Programs link the static C runtime (`libcmt`, the `/MT` flavour),
   so build your library for it too. A library built `/MD` (dynamic runtime) still links, but the
   executable then carries both runtimes (it imports `VCRUNTIME140.dll`); the build warns
@@ -629,7 +633,15 @@ A Rust library builds as a `staticlib` with the static runtime; the names
 [lib]
 crate-type = ["staticlib"]
 
-# Windows (any shell; or put it in native/.cargo/config.toml under [build] rustflags)
+# Windows, shell-neutral: native/.cargo/config.toml, read when cargo runs in native/
+# (cargo looks for it from the current directory, not from --manifest-path)
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# or, in PowerShell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo build --release --manifest-path native/Cargo.toml
+# or, in a POSIX shell (Git Bash, MSYS2)
 RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --manifest-path native/Cargo.toml
 ```
 

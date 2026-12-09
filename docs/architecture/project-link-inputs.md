@@ -30,22 +30,30 @@ libraries = ["thoth_native", "ws2_32", "userenv", "ntdll", "bcrypt"]
   (`--link-lib`, as before). Linux / macOS: a `lib<name>.so` / `.dylib` there with no `.a` is
   PKG0001 (a shared library linked by path would record that path as its run-time name; D-CI2-2).
 - Each package resolves against its own root; a dependency contributes its own dirs and files.
-  First use of a name across the graph wins (as R6a.8).
+  A name several packages use links once and must resolve the same way in each: one system
+  library, or one canonical file. Two different files, or a file in one package and a system
+  library in another, is PKG0001 naming both uses (package + index), never the name (D-CI2-6).
 
 ## Trust boundary (untrusted manifest -> linker command line + file reads)
 
 - A project library reaches cruxc as `--link-archive=<canonical absolute path>` (the VG G3a
   channel): never a `/LIBPATH:` / `-L` search path (D-CI2-1). The file digested is the file
   linked; the link's working directory or an SDK copy of the same name can never shadow it.
-  A canonical path starts with a drive letter, `\\` or `/` (ELF): never `-`, `@` or a COFF
-  `/option`, so it is never parsed as a linker flag or a response file; spaces / quotes are the
-  linker command's quoting (link_command / response file), as for every other input.
+  A canonical path starts with a drive letter, `\\` or `/` (ELF): never `-` or `@`, so it is
+  never parsed as a linker flag or a response file; spaces / quotes are the linker command's
+  quoting (link_command / response file), as for every other input. cruxc refuses a relative
+  `--link-archive` (E0005), and on a Windows host also one starting with `/` (`//srv/x` is
+  absolute there, but lld-link reads a leading `/` as an option; crux passes `\\srv\x`). A
+  cross-host COFF link of a POSIX `/path` relies on lld-link's own file fallback.
 - Confinement: package root and each dir are `fs::canonical` (symlinks, junctions and 8.3 short
   names resolve: Windows `GetFinalPathNameByHandleW` returns the long final path) and the dir
   must lie inside the root component-wise; the resolved file is canonicalized again and must
   lie inside the root too (a symlinked `.lib` pointing out is refused), be a regular file and
-  at most 1 GiB. Errors are PKG0001 naming the package, target and index, never the value;
-  cruxc is never spawned.
+  at most 1 GiB. A candidate that cannot be canonicalized (a dangling link) is its own error.
+  Errors are PKG0001 naming the package, target and index, never the value; cruxc is never
+  spawned. Hard links pass component-wise confinement (one inode, a name inside the root):
+  harmless here (the file is only digested and linked, never followed further; a git checkout
+  cannot create one), and a writer who can make one already controls the package's files.
 - Bounded reads: the digest streams at most the size cap (BLAKE3); a file that grows past it
   while read is refused.
 - TOCTOU: the path checked is the path passed; a local writer who swaps a directory for a
@@ -60,8 +68,13 @@ libraries = ["thoth_native", "ws2_32", "userenv", "ntdll", "bcrypt"]
   revert relinks to the earlier bytes (D-CI2-4).
 - `clynx.lock` gains `[[link_library]]` rows `{ target, name, digest }` (BLAKE3, 64 hex),
   written by build / run / test (never check / fetch). `--locked`: a missing row or another
-  digest -> PKG0007 `[target.<t>] libraries <name> drifted`. Rows of other targets stay while
-  some package still names them (D-CI2-3). Lock reader: bounded count (256 per lock), fixed keys.
+  digest -> PKG0007 `[target.<t>] libraries <name> drifted`. An unlocked build replaces only
+  the rows its graph owns (a (target, name) some package of the graph names): owned rows of the
+  selected target come from this build, owned rows of other targets stay. An unowned row is
+  dropped in a single package but kept in a workspace (one shared lock, D-B20: another member
+  may own it; building member A must not break `--locked` of member B) (D-CI2-3). Lock reader:
+  bounded count (256 per lock), exactly three string keys, a known target, a bare name, 64
+  lower-case hex, no repeated (target, name): PKG0007 naming the row index.
 - `library-dirs` joins the package's declaration digest (like `libraries`): only users move.
 
 ## CRT
@@ -89,6 +102,8 @@ the build warns once per library; not refused (mixing works when each side frees
   without `--locked` or commits the binary). Alt: lock only dependency libraries.
 - D-CI2-4 digest keys link identity + no-op manifest, not the CGU slot (no recompiles).
 - D-CI2-5 dynamic-CRT library: warn, not refuse.
+- D-CI2-6 a name resolved differently by two packages of one graph: refuse, not "first use
+  wins" (the winner would hang on package-id order, and the lock keys rows by (target, name)).
 
 ## Tests (test_project `test_project_link_libraries*`)
 
@@ -100,4 +115,23 @@ the build warns once per library; not refused (mixing works when each side frees
 4. Rebuilt `.lib` -> no-op miss + new exit code; revert -> old exit code; then a no-op hit.
 5. `--locked` after a rebuilt `.lib` -> PKG0007, lock untouched.
 6. A dependency's `library-dirs` resolve against the dependency root.
-RED: confinement off fails the escape rows; digest out of the key fails (4).
+7. Two packages naming one library: two files / file vs system -> PKG0001; same system name links.
+8. Workspace: build A, B, A -> `--locked` A and B both pass (both rows kept).
+9. Tampered `[[link_library]]` rows (digest, target, name, keys, repeats, count) -> PKG0007.
+10. test_compiler `test_link_archive_absolute_only`: relative / `@x` / `-x` (Windows: `//srv`)
+    `--link-archive` -> E0005.
+RED: confinement off fails the escape rows; digest out of the key fails (4); first use wins
+fails (7); dropping all same-target rows fails (8).
+
+## Implementation notes
+
+- `resolve_link_inputs` (project.cpp): per package in graph order, confines dirs, looks names
+  up, records each name's first resolution (`seen`) and refuses a different one; a name already
+  resolved to the same file is not digested twice.
+- `record_link_library_lock` (project.cpp): `--locked` compares only; otherwise ownership +
+  workspace rule above; the lock file is rewritten only when rows change.
+- `link_library_rows` (project.cpp): the untrusted reader; runs on every linking build, so a
+  tampered row fails even an unlocked build.
+- Known limit: two workspace members naming one (target, name) with different files share one
+  lock row; the last unlocked build wins it and the other member's `--locked` reports drift.
+  Rename one library.
