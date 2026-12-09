@@ -81,11 +81,11 @@ const LibClang* libclang(std::string& error) {
         const std::filesystem::path library = configured_path();
         if (library.empty()) {
             s.error = "libclang is not configured (no libclang found at build time; set "
-                      "CRUX_LIBCLANG to its absolute path)";
+                      "CLYNX_LIBCLANG to its absolute path)";
             return true;
         }
         if (!library.is_absolute()) {
-            s.error = "CRUX_LIBCLANG must be an absolute path";
+            s.error = "CLYNX_LIBCLANG must be an absolute path";
             return true;
         }
         std::string os_error;
