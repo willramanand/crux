@@ -3,11 +3,12 @@
 Crux calls C and C calls Crux through plain C functions. This chapter covers what the compiler
 accepts today: C function declarations and definitions with C scalars, raw pointers, 128-bit
 integers, `c struct` / `c union` (by value too), C callbacks, `c enum` / `c opaque`
-and imported C globals; system libraries on the link line; libraries built from Crux for a C
-host; libraries loaded at run time (`std::dylib`); and the `clynx bind-c` header importer with
-its `[c-import]` manifest tables. Exported C storage follows (spec section 14 is the full
-surface). A prebuilt library file you ship is loaded at run time, not linked in; C / C++
-sources under `[c-source.*]` are compiled and linked into the program.
+and imported C globals; system libraries and your own prebuilt libraries on the link line;
+libraries built from Crux for a C host; libraries loaded at run time (`std::dylib`); and the
+`clynx bind-c` header importer with its `[c-import]` manifest tables. Exported C storage follows
+(spec section 14 is the full surface). A prebuilt library inside your package (a static library
+or a DLL's import library) links by name from `library-dirs`; C / C++ sources under
+`[c-source.*]` are compiled and linked into the program.
 
 ## Calling C: `extern C fn`
 
@@ -106,10 +107,11 @@ fn main(): i32 {
 Both programs link against the C runtime, so `abs` and `strlen` resolve there. A system library
 joins the link line through `[target.<name>] libraries` in `clynx.toml` (bare names, see
 [Symbol names and system libraries](#symbol-names-and-system-libraries)). A prebuilt library
-file (a path, a `.lib` / `.a` / `.dll` / `.so` you ship) never goes on the link line: ship it as
-a shared library and load it at run time with
-[`std::dylib`](#loading-libraries-at-run-time-stddylib). C / C++ sources declared under
-`[c-source.*]` are different: the build compiles them and links them into the program.
+inside your package (a Rust `staticlib`, a C archive, a DLL's import library) joins it by name
+from `library-dirs`, never by a path on the link line (see
+[Your own prebuilt libraries](#your-own-prebuilt-libraries-library-dirs)); a library you load
+while the program runs goes through [`std::dylib`](#loading-libraries-at-run-time-stddylib).
+C / C++ sources declared under `[c-source.*]` are compiled and linked into the program.
 
 ```crux expect-error=E0830
 module interop::needs_unsafe;
@@ -577,6 +579,64 @@ path is refused (`PKG0001`), so a manifest cannot smuggle options onto the link 
 selected target's list is used, every package in the graph contributes, and an edit rebuilds.
 Only a package that names libraries changes its `clynx.lock` digest. `clynxc build` takes the same
 names as `--link-lib=NAME` (`E0005` otherwise).
+
+### Your own prebuilt libraries: `library-dirs`
+
+A library your package builds or ships itself links by name too. `library-dirs` lists
+directories inside the package; each name in `libraries` is looked up there first:
+
+```toml
+[target.windows-x64]
+library-dirs = ["native/target/release"]
+libraries = ["thoth_native", "ntdll", "userenv", "ws2_32", "dbghelp"]
+
+[target.linux-x64]
+library-dirs = ["native/target/release"]
+libraries = ["thoth_native"]
+```
+
+- **What is found.** Windows: `<name>.lib`, a static library or a DLL's import library (ship the
+  `.dll` beside the executable). Linux / macOS: `lib<name>.a`. The first directory holding the
+  file wins; a name no directory holds stays a system library (`ntdll` above). A `lib<name>.so` /
+  `.dylib` alone in a directory is refused: load a shared library with `std::dylib`, or build a
+  static archive.
+- **Inside the package only.** An entry is a relative path of `/`-separated segments
+  (ASCII letters, digits, `_`, `.`, `+`, `-`; no `.` or `..` segment, no leading `-`), at most
+  256 bytes, at most 16 per target, no repeats. At build time the directory and the file are
+  resolved through every symbolic link and junction and must still lie inside the package;
+  otherwise, or when the directory does not exist yet, the build stops with `PKG0001` before
+  compiling. The file must be a regular file of at most 1 GiB. `check` reads none of this, so it
+  passes before the library is built.
+- **Each package its own.** A dependency's `library-dirs` resolve against the dependency's root,
+  and its libraries link into every program that uses it.
+- **Rebuilds and the lock.** The library's bytes key the link: a rebuilt library relinks the
+  program (without recompiling it), and going back to the old bytes gives the old program. A
+  build records each library's digest in `clynx.lock` (`[[link_library]]` rows); `--locked`
+  with a library that changed since is `PKG0007` (`... libraries thoth_native drifted ...`), so
+  commit the lock with the library you ship. A CI that builds the library itself produces other
+  bytes: run that build without `--locked`, or commit the built library.
+- **The C runtime (Windows).** Programs link the static C runtime (`libcmt`, the `/MT` flavour),
+  so build your library for it too. A library built `/MD` (dynamic runtime) still links, but the
+  executable then carries both runtimes (it imports `VCRUNTIME140.dll`); the build warns
+  (`warning: ... was built for the dynamic C runtime`). Allocate and free on one side either way.
+
+A Rust library builds as a `staticlib` with the static runtime; the names
+`cargo rustc --release -- --print native-static-libs` prints, other than the C runtime ones
+(`msvcrt`, `libcmt`, `/defaultlib:...`), go into `libraries` after it:
+
+```text
+# native/Cargo.toml
+[lib]
+crate-type = ["staticlib"]
+
+# Windows (any shell; or put it in native/.cargo/config.toml under [build] rustflags)
+RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --manifest-path native/Cargo.toml
+```
+
+The exports are ordinary `#[no_mangle] pub extern "C" fn`s, declared on the Crux side with
+`extern C fn` (or bound with `clynx bind-c` from a header); the boundary rules of
+[Calling a runtime-loaded library safely](#calling-a-runtime-loaded-library-safely) apply the
+same way, minus the run-time lookup.
 
 ## Loading libraries at run time: `std::dylib`
 
