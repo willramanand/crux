@@ -1,0 +1,103 @@
+# Project link inputs: a package's own prebuilt libraries (CI.2)
+
+Extends R6a.8 (`[target.<alias>] libraries`, system names only, D988). User decision 2026-12-09:
+a project may link a library it builds or ships itself (a Rust `staticlib`, a C archive, a DLL's
+import library) instead of loading it at run time through `std::dylib`.
+
+## Problem
+
+`libraries = ["thoth_native"]` reaches the linker as `thoth_native.lib` / `-lthoth_native`,
+found on the SDK / toolchain search paths only. A library under the package (say
+`native/target/release/thoth_native.lib`) cannot be named: a path is refused (`PKG0001`) so a
+manifest never smuggles a linker option or an outside file onto the link line. The only way in
+was `std::dylib` (run-time load, symbol tables by name, no type check at link time).
+
+## Manifest shape
+
+```toml
+[target.windows-x64]
+library-dirs = ["native/target/release"]
+libraries = ["thoth_native", "ws2_32", "userenv", "ntdll", "bcrypt"]
+```
+
+- `library-dirs`: package-relative directories, `/`-separated segments of
+  `[A-Za-z0-9_.+-]`, no `.` / `..` segment, no leading `-`, no absolute / drive / UNC form,
+  at most 16 per target, each at most 256 bytes, no repeats. Syntax only at manifest parse
+  (so `check` passes before the library is built).
+- `libraries`: unchanged names. At build time each name is looked up in the package's own dirs,
+  in order: `<name>.lib` (Windows: a static library or a DLL's import library) or `lib<name>.a`
+  (Linux / macOS). The first hit is a *project library*; a miss stays a system library
+  (`--link-lib`, as before). Linux / macOS: a `lib<name>.so` / `.dylib` there with no `.a` is
+  PKG0001 (a shared library linked by path would record that path as its run-time name; D-CI2-2).
+- Each package resolves against its own root; a dependency contributes its own dirs and files.
+  First use of a name across the graph wins (as R6a.8).
+
+## Trust boundary (untrusted manifest -> linker command line + file reads)
+
+- A project library reaches cruxc as `--link-archive=<canonical absolute path>` (the VG G3a
+  channel): never a `/LIBPATH:` / `-L` search path (D-CI2-1). The file digested is the file
+  linked; the link's working directory or an SDK copy of the same name can never shadow it.
+  A canonical path starts with a drive letter, `\\` or `/` (ELF): never `-`, `@` or a COFF
+  `/option`, so it is never parsed as a linker flag or a response file; spaces / quotes are the
+  linker command's quoting (link_command / response file), as for every other input.
+- Confinement: package root and each dir are `fs::canonical` (symlinks, junctions and 8.3 short
+  names resolve: Windows `GetFinalPathNameByHandleW` returns the long final path) and the dir
+  must lie inside the root component-wise; the resolved file is canonicalized again and must
+  lie inside the root too (a symlinked `.lib` pointing out is refused), be a regular file and
+  at most 1 GiB. Errors are PKG0001 naming the package, target and index, never the value;
+  cruxc is never spawned.
+- Bounded reads: the digest streams at most the size cap (BLAKE3); a file that grows past it
+  while read is refused.
+- TOCTOU: the path checked is the path passed; a local writer who swaps a directory for a
+  junction between the check and the link already controls the package's files (out of the
+  threat model). Git dependency checkouts refuse links and special files (PK.1), so a fetched
+  package cannot plant one.
+
+## Cache / lock
+
+- The archive digest joins cruxc's link identity and the no-op manifest (`archive=path:digest`,
+  existing G3a keying), not the CGU slot: a rebuilt library relinks from cached objects; a
+  revert relinks to the earlier bytes (D-CI2-4).
+- `clynx.lock` gains `[[link_library]]` rows `{ target, name, digest }` (BLAKE3, 64 hex),
+  written by build / run / test (never check / fetch). `--locked`: a missing row or another
+  digest -> PKG0007 `[target.<t>] libraries <name> drifted`. Rows of other targets stay while
+  some package still names them (D-CI2-3). Lock reader: bounded count (256 per lock), fixed keys.
+- `library-dirs` joins the package's declaration digest (like `libraries`): only users move.
+
+## CRT
+
+cairn links the static CRT on Windows (`libcmt` / `libucrt` / `libvcruntime`, clang-driver
+default; only `--dev-shared-deps` switches to `msvcrt`); a plain program imports KERNEL32 only.
+Measured (lld-link, 2026-12-09): a C archive built `/MD` (its objects carry
+`/DEFAULTLIB:MSVCRT`) links **without an error** and the exe then also imports
+`VCRUNTIME140.dll` + `api-ms-win-crt-*` (two CRTs, two heaps). A Rust 1.99 `staticlib` carries
+no `/DEFAULTLIB` directive at all (rustc only prints `native-static-libs`, ending in
+`/defaultlib:msvcrt` by default) and linked + ran both with and without
+`-C target-feature=+crt-static`; the flag is still the documented recipe so C code its build
+scripts compile (cc-rs) uses `/MT` too. D-CI2-5: `resolve_link_inputs` scans the library bytes
+(during the digest read) for `defaultlib:msvcrt` / `defaultlib:"msvcrt` (ASCII case-folded) and
+the build warns once per library; not refused (mixing works when each side frees its own memory).
+
+## Calls
+
+- D-CI2-1 file path on the link line (`--link-archive`), not `/LIBPATH:` / `-L` + name: what is
+  digested is what links; no cwd / SDK shadowing. cruxc now refuses a relative `--link-archive`.
+- D-CI2-2 Linux / macOS static archives only from `library-dirs` (a `.so` by path records an
+  absolute / build-tree DT_NEEDED unless it has a SONAME; rpath policy is its own step).
+- D-CI2-3 digests in `clynx.lock` (`--locked` reproducibility, like `[[c_import]]`). Cost: a
+  locally built library moves the lock on every byte change (CI building its own copy runs
+  without `--locked` or commits the binary). Alt: lock only dependency libraries.
+- D-CI2-4 digest keys link identity + no-op manifest, not the CGU slot (no recompiles).
+- D-CI2-5 dynamic-CRT library: warn, not refuse.
+
+## Tests (test_project `test_project_link_libraries*`)
+
+1. C static lib built in the test (`cl /c` + `lib`, Linux `cc` + `ar`) under `native/`, linked
+   by name; the program's exit code comes from it.
+2. Windows: a DLL's import library linked by name, DLL beside the exe, runs.
+3. Rejections: absolute, drive, UNC, `..`, junction / symlink escaping the root (dir and file),
+   too many, overlong, repeats, bad charset, missing dir: PKG0001, value not echoed, no cruxc.
+4. Rebuilt `.lib` -> no-op miss + new exit code; revert -> old exit code; then a no-op hit.
+5. `--locked` after a rebuilt `.lib` -> PKG0007, lock untouched.
+6. A dependency's `library-dirs` resolve against the dependency root.
+RED: confinement off fails the escape rows; digest out of the key fails (4).
