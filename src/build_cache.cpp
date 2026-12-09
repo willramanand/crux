@@ -641,6 +641,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 19: G0.3 A2 fair cross-unit copy budget (tiny callees exempt, explicit-inline own pool).
     // 18: Phase 7B canonical pure-`shipped_std` `<std-instances>` shards & finer `-O2` user shards.
     // 17: Phase 5A fast_x64 non-LLVM O0 backend isolation (`backend=fast|llvm`).
     // 16: closure ABI/signature folding in layout_text & unit_provider_context_digest.
@@ -651,7 +652,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-18\n");
+    base.update("crux-cgu-19\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);

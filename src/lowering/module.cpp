@@ -518,8 +518,18 @@ void Backend::run() {
     }
     size_t lowered_unit = SIZE_MAX;
     size_t current_depth = 0;
-    size_t optional_clones = 0;
-    size_t optional_bytes = 0;
+    // G0.3 A2 (fair budget, CrossUnitInlineBudget): plain and explicit-`inline` optional copies
+    // count against separate pools; a tiny callee against neither.
+    struct CopyPool {
+        size_t clones = 0, bytes = 0;
+    };
+    CopyPool plain_pool, hot_pool;
+    const auto pool_of = [&](const Function& f) -> CopyPool* {
+        if (function_source_bytes(f) <= partition.cross_unit_budget.tiny_callee_max_bytes) {
+            return nullptr;
+        }
+        return f.inline_hint == "inline" ? &hot_pool : &plain_pool;
+    };
     std::vector<size_t> import_depths;
     auto base_resolve = std::move(module.resolve);
     struct RestoreResolve {
@@ -547,13 +557,14 @@ void Backend::run() {
                         const size_t max_depth =
                             is_std ? budget.std_max_depth : budget.user_max_depth;
                         const size_t fn_bytes = function_source_bytes(f);
-                        const size_t clone_cap = explicit_inline ? budget.max_clones_per_cgu * 2
+                        const CopyPool* pool = pool_of(f);
+                        const size_t clone_cap = explicit_inline ? budget.hot_max_clones_per_cgu
                                                                  : budget.max_clones_per_cgu;
-                        const size_t byte_cap = explicit_inline ? budget.max_bytes_per_cgu * 2
+                        const size_t byte_cap = explicit_inline ? budget.hot_max_bytes_per_cgu
                                                                 : budget.max_bytes_per_cgu;
                         const bool over_depth = !explicit_inline && current_depth >= max_depth;
                         const bool over_budget =
-                            optional_clones >= clone_cap || optional_bytes + fn_bytes > byte_cap;
+                            pool && (pool->clones >= clone_cap || pool->bytes + fn_bytes > byte_cap);
                         if (over_depth || over_budget) {
                             if (cgu.instances || unit->second != cgu.unit) {
                                 cross_unit_callees.push_back(f.link_name);
@@ -575,9 +586,10 @@ void Backend::run() {
                 const bool must_copy_internal =
                     !imported.instance && imported_unit < partition.unit_buckets.size() &&
                     !cgu_visible(partition, imported, partition.unit_buckets[imported_unit]);
-                if (!must_copy_internal && !must_copy_instance) {
-                    ++optional_clones;
-                    optional_bytes += function_source_bytes(imported);
+                if (CopyPool* pool = pool_of(imported);
+                    pool && !must_copy_internal && !must_copy_instance) {
+                    ++pool->clones;
+                    pool->bytes += function_source_bytes(imported);
                 }
             }
         }

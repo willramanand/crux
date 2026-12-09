@@ -303,7 +303,6 @@ class ProjectTests(unittest.TestCase):
             'buf: Slice<u8>','buf.as_slice()')
         self.assertEqual([s for s in undefined if s.endswith('$scan_mix')],[],undefined)
 
-    @unittest.expectedFailure # G0.3 A2 (fair budget) makes it pass
     def test_xpkg_inline_explicit_inline_keeps_small_std_copies(self):
         # xpkg-inline.md §2.2: `inline` on big dep fns used up the CGU's copy budget, so the
         # SipHash round's std helpers (rotl, 72 B) became external calls: std_sip 8.9x slower.
@@ -318,7 +317,6 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([s for s in undefined if '$heavy_' in s],[],undefined)
         self.assertEqual([s for s in undefined if 'std.hash$' in s],[],undefined)
 
-    @unittest.expectedFailure # G0.3 A2 (fair budget) makes it pass
     def test_xpkg_inline_tiny_callee_ignores_the_clone_cap(self):
         # xpkg-inline.md §4.3: 70 copied 129-192 B dep fns fill the CGU's 64-clone cap; a <=128 B
         # callee after them (rotl-class) must still be copied, not called out of line.

@@ -122,7 +122,9 @@ no split regression. Faster path = option i, owned by sql-split.
 - C1 stable class covers path deps too (default yes). Alt: only locked/registry deps. Cost: editing a path
   dep invalidates more copying CGUs → step 4 limits it.
 - C2 loop-hot cap 2048 B depth 1 (default). Alt 1024. Gate decides: must hold build budget.
-- C3 tiny exempt ≤128 B (default). Covers rotl-class helpers.
+- C3 tiny exempt ≤128 B (default). Covers rotl-class helpers. **A2 took 96 B**: veyl hello_crux clean
+  (410 CGUs) at 128 → fns lowered +17 %, IR instrs +9.5 %, obj-gen CPU +12 % (fails +5 % build gate);
+  96 → +7 % / +4.7 %; 80 → +6 % / +4.0 %. Wall A/B unreadable on shared host (noise > 20 %).
 - C4 no always-on LTO for release (default; measured 3.4x / 5x). `full` stays opt-in.
 - C5 fn address of a copied fn → always the external symbol; copies serve direct calls only (default,
   keeps ptr identity). Verify existing behavior in step A3.
