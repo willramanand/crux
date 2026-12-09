@@ -1,27 +1,223 @@
 #!/bin/sh
-# Pre-push: configure + incremental build, C++ quality checks, fast core smoke subset, and perf-gate.
-# The build runs first: it generates build_id.hpp and refreshes compile_commands.json, which
-# clang-tidy needs (a build dir configured before a new generated header would otherwise fail).
-# Runs a fast ~30-60s deterministic 22-test core smoke set + perf-gate (--no-tests=error fails the
-# push if a renamed test or missing build dir would otherwise select nothing and pass).
-# The full -C Fast -L fast suite runs via scripts/gates.ps1 and milestone gates, not on every push.
-# The perf counter gate (ctest perf-gate = scripts/perf_gate.py: exact --timings counters on the
-# generated 10k project vs benchmarks/perf-gate/expected.json, ~5 s) stays here; the timed A/B
-# ratio check (perf_gate.py --timed) runs at phase ends, not here.
+# Pre-push gate, proportional to what is pushed (Windows Git Bash and Linux share this script).
+#
+# Git passes one line per pushed ref on stdin: `<local ref> <local sha> <remote ref> <remote sha>`.
+# For each ref the hook diffs the pushed range (merge base of remote sha and local sha -> local sha;
+# a new branch, remote sha all zeros, diffs from its merge base with the remote's default branch; a
+# remote tip missing locally -> full gate; deletes are skipped) and picks a tier:
+#
+#   C++ gate  the range touches anything that feeds the compiler build, the smoke set or the gate
+#             itself (cpp_gate_path below): src/, include/, cmake/, any CMakeLists.txt or *.cmake,
+#             runtime/, third_party/, compiler/ (Crux frontend linked into cruxc), tools/ (fmt-cx),
+#             C/C++ files under tests/, smoke inputs (examples/ + tests/fuzz/ = fuzz-replay corpora,
+#             tests/doc/, docs/manual/13-diagnostics.md, the smoke drivers), .clang-format / .clang-tidy,
+#             this hook, the build / check / perf-gate scripts and benchmarks/perf-gate/.
+#             Steps: configure + incremental build (generates build_id.hpp and refreshes
+#             compile_commands.json, which clang-tidy needs); check-cpp (clang-format on every file,
+#             clang-tidy on the C++ sources changed in the range plus includers of changed headers,
+#             every source when a global tidy input changed); the 22-test core smoke set
+#             (PRE_PUSH_TESTS, ~100 s on Windows Debug -j 4, dominated by borrow-model + formatter);
+#             the perf counter gate (ctest perf-gate = scripts/perf_gate.py: exact --timings counters
+#             on the generated 10k project vs benchmarks/perf-gate/expected.json, ~15 s).
+#             --no-tests=error fails the push if a renamed test or missing build dir would otherwise
+#             select nothing and pass.
+#   cheap     everything else (stdlib/, other docs/, editors/, tests/*.cx, other test drivers, other
+#             scripts): scripts/gen_std_index.py --check when stdlib/, docs/std-index.md or the
+#             generator changed (< 1 s), nothing otherwise. std semantics are covered by the full
+#             suite (scripts/gates.ps1, nightly); the perf counters do not depend on std.
+#
+# Every check runs against the pushed commit, never uncommitted edits: in place only when HEAD is the
+# pushed sha and the tree is clean (no tracked changes, no untracked files under build inputs); else in
+# a temporary `git worktree add --detach` of the pushed sha under $TMPDIR (own build dir, so the C++
+# gate pays a cold build, ~3-5 min), removed on exit.
+#
+# CAIRN_PREPUSH_FULL=1 forces the C++ gate, with clang-tidy over every source, for every pushed ref.
+# The full -C Fast -L fast suite runs via scripts/gates.ps1 and milestone gates, not on push; the timed
+# perf A/B (perf_gate.py --timed) runs at phase ends.
 set -eu
+remote_name=${1:-origin}
 root=$(git rev-parse --show-toplevel)
+start=$(date +%s)
 PRE_PUSH_TESTS='^(type-parser|doc-comment|resolution-spans|doc-markdown|utf8-core|borrow-regions|lsp-interval-index|target-model|analysis-cancel|arch-table|hash|ir-builder|llvm-smoke|diagnostic-index|formatter|fmt-cx-cli|fuzz-replay-lexer|fuzz-replay-parser|fuzz-replay-checker|fuzz-replay-borrow|fuzz-replay-formatter|borrow-model)$'
 case "$(uname -s)" in
-  MINGW*|MSYS*|CYGWIN*)
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/build.ps1")" -SkipTests
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$root/scripts/check-cpp.ps1")" -RequireCommitted
-    ctest --test-dir "$root/build" -R "$PRE_PUSH_TESTS" -j 4 --no-tests=error --output-on-failure
-    ctest --test-dir "$root/build" -C Fast -L '^perf-gate$' --no-tests=error --output-on-failure
-    ;;
-  *)
-    bash "$root/scripts/build-linux.sh" --skip-tests
-    python3 "$root/scripts/check_cpp.py" --build-dir "$root/build-linux" --require-committed
-    ctest --test-dir "$root/build-linux" -R "$PRE_PUSH_TESTS" -j 4 --no-tests=error --output-on-failure
-    ctest --test-dir "$root/build-linux" -C Fast -L '^perf-gate$' --no-tests=error --output-on-failure
-    ;;
+  MINGW*|MSYS*|CYGWIN*) windows=1 ;;
+  *) windows=0 ;;
 esac
+
+progress() {
+  printf 'pre-push [%4ss] %s\n' "$(( $(date +%s) - start ))" "$*" >&2
+}
+
+# Paths whose change runs the C++ gate (see the header).
+cpp_gate_path() {
+  case "$1" in
+    src/*|include/*|cmake/*|runtime/*|third_party/*|compiler/*|tools/*|examples/*) return 0 ;;
+    CMakeLists.txt|*/CMakeLists.txt|*.cmake) return 0 ;;
+    .clang-format|.clang-tidy|.githooks/pre-push|benchmarks/perf-gate/*) return 0 ;;
+    scripts/build.ps1|scripts/build-linux.sh|scripts/check_cpp.py|scripts/check-cpp.ps1) return 0 ;;
+    scripts/perf_gate.py|scripts/gen_project.py) return 0 ;;
+    tests/*.c|tests/*.cc|tests/*.cpp|tests/*.cxx|tests/*.h|tests/*.hh|tests/*.hpp|tests/*.hxx|tests/*.in|tests/*.def) return 0 ;;
+    tests/fuzz/*|tests/doc/*|docs/manual/13-diagnostics.md) return 0 ;;
+    tests/test_explain.py|tests/test_borrow_model.py|tests/test_fmt_cx.py|tests/test_formatter.py|tests/test_hash.py) return 0 ;;
+  esac
+  return 1
+}
+
+std_index_path() {
+  case "$1" in
+    stdlib/*|docs/std-index.md|scripts/gen_std_index.py) return 0 ;;
+  esac
+  return 1
+}
+
+is_zero() {
+  case "$1" in *[!0]*) return 1 ;; esac
+  return 0
+}
+
+short() {
+  printf '%.10s' "$1"
+}
+
+# Merge base of $1 with the remote's default branch (new-branch pushes); empty when unknown.
+default_base() {
+  for candidate in "$(git symbolic-ref -q "refs/remotes/$remote_name/HEAD" 2>/dev/null || true)" \
+                   "refs/remotes/$remote_name/main" "refs/remotes/$remote_name/master"; do
+    if [ -n "$candidate" ] && git rev-parse -q --verify "$candidate^{commit}" >/dev/null 2>&1; then
+      git merge-base "$candidate" "$1" 2>/dev/null && return 0
+    fi
+  done
+  return 0
+}
+
+# Sets $dir to a tree holding exactly commit $1: the working tree when HEAD is $1 and nothing that
+# feeds a check differs (tracked edits, or untracked files CMake globs would compile), else a temp
+# worktree ($wt, removed by leave_tree / the exit trap).
+wt=""
+enter_tree() {
+  if [ "$(git -C "$root" rev-parse HEAD)" = "$1" ] && git -C "$root" diff --quiet HEAD -- \
+     && [ -z "$(git -C "$root" ls-files --others --exclude-standard -- src include cmake runtime third_party compiler tools tests stdlib examples)" ]; then
+    dir=$root
+    return 0
+  fi
+  wt=$(mktemp -d "${TMPDIR:-/tmp}/cairn-prepush.XXXXXX")
+  trap 'leave_tree' EXIT
+  trap 'leave_tree; exit 130' INT TERM
+  progress "working tree is not clean at $(short "$1"): temp worktree $wt"
+  git -C "$root" worktree add --detach --quiet "$wt" "$1"
+  dir=$wt
+}
+
+leave_tree() {
+  if [ -n "$wt" ] && [ -d "$wt" ]; then
+    progress "removing temp worktree $wt"
+    git -C "$root" worktree remove --force "$wt" 2>/dev/null || { rm -rf "$wt"; git -C "$root" worktree prune; }
+  fi
+  wt=""
+  trap - EXIT INT TERM
+}
+
+std_index_check() {
+  progress "std index check"
+  if [ "$windows" = 1 ]; then python=python; else python=python3; fi
+  "$python" -I "$dir/scripts/gen_std_index.py" --check
+}
+
+# C++ gate in $dir; $1 = range base (empty: clang-tidy over every source).
+cpp_gate() {
+  tidy_since=$1
+  if [ "$windows" = 1 ]; then
+    build="$dir/build"
+    progress "build $build"
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$dir/scripts/build.ps1")" -SkipTests -BuildDirectory "$(cygpath -w "$build")"
+    progress "check-cpp${tidy_since:+ (clang-tidy: sources changed since $(short "$tidy_since") + includers)}"
+    if [ -n "$tidy_since" ]; then
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$dir/scripts/check-cpp.ps1")" -RequireCommitted -BuildDirectory "$(cygpath -w "$build")" -ChangedSince "$tidy_since"
+    else
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$dir/scripts/check-cpp.ps1")" -RequireCommitted -BuildDirectory "$(cygpath -w "$build")"
+    fi
+  else
+    build="$dir/build-linux"
+    progress "build $build"
+    bash "$dir/scripts/build-linux.sh" --skip-tests
+    progress "check-cpp${tidy_since:+ (clang-tidy: sources changed since $(short "$tidy_since") + includers)}"
+    if [ -n "$tidy_since" ]; then
+      python3 "$dir/scripts/check_cpp.py" --build-dir "$build" --require-committed --changed-since "$tidy_since"
+    else
+      python3 "$dir/scripts/check_cpp.py" --build-dir "$build" --require-committed
+    fi
+  fi
+  progress "core smoke (22 tests)"
+  ctest --test-dir "$build" -R "$PRE_PUSH_TESTS" -j 4 --no-tests=error --output-on-failure
+  progress "perf-gate"
+  ctest --test-dir "$build" -C Fast -L '^perf-gate$' --no-tests=error --output-on-failure
+}
+
+full=0
+case "${CAIRN_PREPUSH_FULL:-0}" in 0|'') ;; *) full=1 ;; esac
+jobs=""   # one "sha:base:tier" per pushed ref; tier = cpp | std | none, empty base = full scope
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  if is_zero "$local_sha"; then
+    progress "$remote_ref: delete, skipped"
+    continue
+  fi
+  sha=$(git rev-parse -q --verify "$local_sha^{commit}" 2>/dev/null) || { progress "$local_ref: not a commit, skipped"; continue; }
+  if is_zero "$remote_sha"; then
+    base=$(default_base "$sha")
+  elif git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+    base=$(git merge-base "$remote_sha" "$sha" 2>/dev/null || true)
+  else
+    base=""
+  fi
+  if [ "$full" = 1 ]; then
+    progress "$remote_ref: CAIRN_PREPUSH_FULL=1 -> full C++ gate"
+    jobs="$jobs $sha::cpp"
+    continue
+  fi
+  if [ -z "$base" ]; then
+    progress "$remote_ref: range unknown (no merge base with the remote) -> full C++ gate"
+    jobs="$jobs $sha::cpp"
+    continue
+  fi
+  cpp="" std=0 count=0
+  files=$(git diff --name-only "$base" "$sha")
+  old_ifs=$IFS
+  IFS='
+'
+  for path in $files; do
+    count=$((count + 1))
+    if [ -z "$cpp" ] && cpp_gate_path "$path"; then cpp=$path; fi
+    if std_index_path "$path"; then std=1; fi
+  done
+  IFS=$old_ifs
+  range="$remote_ref: $count file(s) $(short "$base")..$(short "$sha")"
+  if [ -n "$cpp" ] && [ "$std" = 1 ]; then
+    progress "$range -> C++ gate + std index (first C++ input: $cpp)"
+    jobs="$jobs $sha:$base:cpp+std"
+  elif [ -n "$cpp" ]; then
+    progress "$range -> C++ gate (first C++ input: $cpp)"
+    jobs="$jobs $sha:$base:cpp"
+  elif [ "$std" = 1 ]; then
+    progress "$range -> cheap tier (std index)"
+    jobs="$jobs $sha:$base:std"
+  else
+    progress "$range -> cheap tier (nothing to check)"
+  fi
+done
+
+done_jobs=" "
+for job in $jobs; do
+  case "$done_jobs" in *" $job "*) continue ;; esac
+  done_jobs="$done_jobs$job "
+  sha=${job%%:*} rest=${job#*:}
+  base=${rest%%:*} tier=${rest#*:}
+  enter_tree "$sha"
+  case "$tier" in
+    cpp) cpp_gate "$base" ;;
+    cpp+std) cpp_gate "$base"; std_index_check ;;
+    std) std_index_check ;;
+  esac
+  leave_tree
+done
+progress "done"
