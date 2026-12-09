@@ -127,7 +127,11 @@ no split regression. Faster path = option i, owned by sql-split.
   96 → +7 % / +4.7 %; 80 → +6 % / +4.0 %. Wall A/B unreadable on shared host (noise > 20 %).
 - C4 no always-on LTO for release (default; measured 3.4x / 5x). `full` stays opt-in.
 - C5 fn address of a copied fn → always the external symbol; copies serve direct calls only (default,
-  keeps ptr identity). Verify existing behavior in step A3.
+  keeps ptr identity). Verify existing behavior in step A3. **A3 found**: old = copy address (each CGU
+  holding a copy got its own pointer). Fixed: optional copy emitted as `<sym>.copy` (internal),
+  `fn(..)` pointer → original `<sym>` (`Backend::function_pointer`). Private fns (must-copy, no
+  external symbol) still per CGU; == on fn ptrs stays E0102 anyway. Thunks cloned from a callee
+  (fn-ptr thunk, FnOnce once-thunk) clear `symbol` → never alias the `.copy` (veyl hello_crux ICE).
 - C6 generic placement + true ThinLTO → phase B, not A (not package-boundary specific: gen_l slow too).
 
 ## 5. File map
@@ -203,7 +207,8 @@ Thin=full proof (for A6 notes):
 ## 8. Format bump
 
 - Build cache: `crux-cgu-copy-2`→`3` (`build_cache.cpp:872`), `crux-cgu-copies 1`→`2` (`:1068`, MAC domain
-  `-mac-2`), CGU base `crux-cgu-18`→`19` (`:654`, policy change → old objs never reused). Old caches → miss →
+  `-mac-2`), CGU base `crux-cgu-18`→`19` (`:654`, policy change → old objs never reused; A2 = 19,
+  A3 C5 `.copy` symbols = 20). Old caches → miss →
   rebuild, no migration. The std cache is keyed by compiler hash → self-invalidates (A7 checks).
 - Manifest: `lto = "full"` added, `"thin"` kept as alias → no manifest/lock format change.
 - No language/spec change. Spec 964-976 already allows cross-module body availability with a body-hash dependency.

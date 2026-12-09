@@ -918,6 +918,16 @@ const Callee& ModuleBuilder::callee(const std::string& name) {
     }
     return found->second;
 }
+const Callee& ModuleBuilder::external(const Callee& callee) {
+    auto [found, inserted] = callees.emplace(callee.name, callee);
+    if (inserted) {
+        sink.declare_external(callee);
+    } else if (!(found->second == callee)) {
+        throw std::logic_error("internal error: IR type mismatch: two signatures for @" +
+                               callee.name);
+    }
+    return found->second;
+}
 const Callee& ModuleBuilder::intrinsic(const Callee& callee) {
     auto [found, inserted] = callees.emplace(callee.name, callee);
     if (inserted) {

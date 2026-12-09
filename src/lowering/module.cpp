@@ -4,6 +4,10 @@
 #include <cctype>
 
 namespace crux::lowering {
+namespace {
+// G0.3 A3 (C5): appended to the symbol of an optional cross-unit copy (import_body).
+constexpr char copy_suffix[] = ".copy";
+} // namespace
 std::string Backend::fn_pointer_thunk(const Type& pointer) {
     Function shape;
     shape.result = *pointer.element;
@@ -47,6 +51,7 @@ std::string Backend::fn_pointer_thunk(const Type& pointer) {
     if (fn_thunks.insert(name).second) {
         Callee thunk = target;
         thunk.name = name;
+        thunk.symbol.clear(); // its own symbol, never the target's
         thunk.params.insert(thunk.params.begin(), types.ptr());
         thunk.pointees.insert(thunk.pointees.begin(), IrType());
         thunk.param_attributes.insert(thunk.param_attributes.begin(), Attributes{});
@@ -99,6 +104,7 @@ std::string Backend::once_thunk(const Type& env, const std::string& closure) {
             lead = types.leaves(ir(env)).size();
         }
         thunk.name = name;
+        thunk.symbol.clear(); // its own symbol, never the copied closure's `.copy` (G0.3 A3)
         const auto drop_lead = [&](auto& list) {
             list.erase(list.begin(), std::next(list.begin(), static_cast<std::ptrdiff_t>(
                                                                  std::min(lead, list.size()))));
@@ -442,13 +448,31 @@ bool Backend::import_body(const Function& f) {
         // CGU copied it last build). The build reruns without summaries; nothing is stored.
         throw SummaryStale{};
     }
+    auto copy = signature(f);
     if (!f.instance || partition.instances_owned) {
         copies.insert(&f);
+        // G0.3 A3 (C5): a function another CGU defines too (visible, or an owned instance)
+        // keeps that symbol for its address (function_pointer); its copy serves direct calls
+        // under a symbol of its own. A private function has no other definition to name.
+        if (f.instance || cgu_visible(partition, f, partition.unit_buckets[*from])) {
+            copy.symbol = f.link_name + copy_suffix;
+        }
     }
-    module.declare(signature(f));
+    module.declare(copy);
     lower_queue.push_back(cgu.fns.size() + imports.size());
     imports.push_back({*from, &f});
     return true;
+}
+Value Backend::function_pointer(const std::string& name) {
+    const Callee& target = module.callee(name);
+    if (!target.symbol.ends_with(copy_suffix)) {
+        return module.function_address(target);
+    }
+    // The original definition, under a registry key no link name spells.
+    Callee original = target;
+    original.name = "\x01" "addr " + name;
+    original.symbol = target.symbol.substr(0, target.symbol.size() - (sizeof copy_suffix - 1));
+    return module.function_address(module.external(original));
 }
 std::vector<std::string> Backend::take_cross_unit_callees() {
     auto names = std::move(cross_unit_callees);
@@ -460,8 +484,8 @@ std::string Backend::linkage(const Function& f) const {
     if (copies.contains(&f)) {
         // P2 a3 (D-P2.30): a private copy, like an `available_externally` body but with the
         // local-linkage inlining bonus (a single-call helper inlines whatever its size), so the
-        // map twin runs at whole-program speed (AE: 1.10-1.19x). Fn pointer equality is not a
-        // language guarantee (hardening-debt R4d d2), and `export C fn`s are never copied.
+        // map twin runs at whole-program speed (AE: 1.10-1.19x). A `fn(..)` pointer names the
+        // original, not the copy (G0.3 A3, function_pointer); `export C fn`s are never copied.
         return "internal";
     }
     if (f.c_abi == Function::CAbi::Export) {

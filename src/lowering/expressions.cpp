@@ -1270,7 +1270,7 @@ Value Backend::expression_value(const Expr& e) {
     }
     case Expr::Name:
         if (e.dyn_slot == Expr::fn_pointer_slot) {
-            return module.function_address(module.callee(e.link_name)); // R4d d2
+            return function_pointer(e.link_name); // R4d d2
         }
         if (e.type.name == "void") {
             return {}; // a generic R = void local (statements.cpp Binding stores nothing)

@@ -15,6 +15,7 @@ import unittest
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n, gate-speed-t1.md ### 8)
 from host_timing import SCALE
 from work_dir import work_dir
+sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts')) # vendor_c (llvm-nm, dumpbin)
 
 TOOL=Path(sys.argv[1]).resolve()
 COMPILER=Path(sys.argv[2]).resolve()
@@ -251,34 +252,53 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(build(3),0)
         self.assertEqual(build(4),1)
 
-    def xpkg_inline_undefined(self,pa_source,probe_body,probe_params='seed: u64',probe_args='7'):
+    def xpkg_inline_undefined(self,pa_source,probe_body,probe_params='seed: u64',probe_args='7',
+                              app_modules={}):
         # G0.3 A1 (xpkg-inline.md §6): obj guard. Release-builds `app` with the path dep `pa`
-        # (`module lib;` = pa_source), finds the CGU object defining main's `probe` and returns
-        # the symbols it leaves undefined (llvm-nm `U`): a cross-unit callee copied into the CGU
-        # is `internal` there, one called out of line stays `U`.
+        # (`module lib;` = pa_source) and app's own modules (name -> body after `module name;`),
+        # finds the CGU object defining main's `probe` and returns the symbols it leaves
+        # undefined (llvm-nm `U`): a cross-unit callee copied into the CGU is `internal` there,
+        # one called out of line stays `U`.
         app=self.new('xapp')
         pa=self.new('pa',True)
         (pa/'src/lib.cx').write_text('module lib;\n'+pa_source)
         self.invoke('add','pa','--path',pa,'--manifest-path',app/'crux.toml','--offline')
+        for name,body in app_modules.items():
+            (app/f'src/{name}.cx').write_text(f'module {name};\n'+body)
         (app/'src/main.cx').write_text('module main;\nimport pa;\nimport std::hash::SipHash13;\n'
-            'import std::collection::ArrayList;\n'
+            'import std::collection::ArrayList;\n'+''.join(f'import {name};\n' for name in app_modules)+
             f'noinline fn probe({probe_params}): u64 {{\n{probe_body}}}\n'
             'fn main(): i32 {\n    var buf = ArrayList<u8>.new();\n    var k: u8 = 0;\n'
             '    while (k < 64) {\n        buf.push(k);\n        k += 1;\n    }\n'
             f'    if (probe({probe_args}) == 0) {{\n        return 1;\n    }}\n    return 0;\n}}\n')
         self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release')
-        sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts'))
+        return self.undefined_beside(app,'main$probe')
+
+    def undefined_beside(self,app,defined):
+        # The symbols left undefined (llvm-nm `U`) by the one CGU object of `app` defining a
+        # function whose symbol ends with `defined`.
         import vendor_c
         nm=str(vendor_c.find_tool(None,['llvm-nm']))
         undefined=None
         for obj in sorted((app/'.crux/compiler/objects').glob('*.o')):
             listed=subprocess.run([nm,str(obj)],capture_output=True,text=True,timeout=60*SLOW).stdout
             rows=[line.split() for line in listed.splitlines()]
-            if any(len(row)==3 and row[1] in 'Tt' and row[2].endswith('main$probe') for row in rows):
-                self.assertIsNone(undefined,'two objects define main$probe')
+            if any(len(row)==3 and row[1] in 'Tt' and row[2].endswith(defined) for row in rows):
+                self.assertIsNone(undefined,f'two objects define {defined}')
                 undefined=[row[1] for row in rows if len(row)==2 and row[0]=='U']
-        self.assertIsNotNone(undefined,'no object defines main$probe')
+        self.assertIsNotNone(undefined,f'no object defines {defined}')
         return undefined
+
+    def defining_objects(self,app,symbol):
+        # How many CGU objects of `app` define `symbol` (llvm-nm `T` / `t`), exact name.
+        import vendor_c
+        nm=str(vendor_c.find_tool(None,['llvm-nm']))
+        count=0
+        for obj in sorted((app/'.crux/compiler/objects').glob('*.o')):
+            listed=subprocess.run([nm,str(obj)],capture_output=True,text=True,timeout=60*SLOW).stdout
+            count+=any(row[1:]==[t,symbol] for row in (line.split() for line in listed.splitlines())
+                       for t in 'Tt')
+        return count
 
     # The bench's 30-line loop helper (scan_mix, 793 B): a dep's loop helper called in a hot loop.
     XPKG_SCAN_MIX=('pub fn scan_mix(data: Slice<u8>, seed: u64): u64 {\n'
@@ -318,15 +338,16 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([s for s in undefined if 'std.hash$' in s],[],undefined)
 
     def test_xpkg_inline_tiny_callee_ignores_the_clone_cap(self):
-        # xpkg-inline.md §4.3: 70 copied 129-192 B dep fns fill the CGU's 64-clone cap; a <=128 B
-        # callee after them (rotl-class) must still be copied, not called out of line.
+        # xpkg-inline.md §4.3: 70 copied dep fns over the 96 B tiny exemption fill the CGU's
+        # 64-clone cap; a <=96 B callee after them (rotl-class) must still be copied, not called
+        # out of line.
         def mid(k):
             return (f'pub fn mid_{k}(x: u64): u64 {{\n    var h: u64 = x ^ {k};\n'
                 '    h = (h ^ (h >> 7)) *% 0x100000001b3;\n    h = (h ^ (h >> 13)) *% 0x100000001b3;\n'
                 '    return h;\n}\n')
         tiny='pub fn tiny(x: u64): u64 {\n    return (x << 13) | (x >> 51);\n}\n'
-        self.assertTrue(128<len(mid(10))-1<=192,len(mid(10)))
-        self.assertLess(len(tiny),128)
+        self.assertTrue(96<len(mid(10))-1<=192,len(mid(10)))
+        self.assertLessEqual(len(tiny)-1,96)
         undefined=self.xpkg_inline_undefined(''.join(mid(k) for k in range(10,80))+tiny,
             '    var h: u64 = seed;\n'+''.join(f'    h = h ^ pa::mid_{k}(h);\n' for k in range(10,80))+
             '    return pa::tiny(h);\n')
@@ -342,6 +363,95 @@ class ProjectTests(unittest.TestCase):
         self.assertTrue(400<len(mid)<700,len(mid))
         undefined=self.xpkg_inline_undefined(mid,'    return pa::mid_mix(seed, seed + 1);\n')
         self.assertEqual([s for s in undefined if s.endswith('$mid_mix')],[],undefined)
+
+    def test_xpkg_inline_dep_export_fn_is_never_copied(self):
+        # G0.3 A3 (xpkg-inline.md §6, `copyable`): a dep's `export C fn` keeps its one C symbol:
+        # however small, no CGU copies it. main's CGU calls it out of line, and exactly one
+        # object (pa's) defines it.
+        undefined=self.xpkg_inline_undefined(
+            'pub export C fn xpkg_tiny(a: u64): u64 {\n    return a + 1;\n}\n',
+            '    return pa::xpkg_tiny(seed) ^ pa::xpkg_tiny(seed + 3);\n')
+        self.assertIn('xpkg_tiny',undefined)
+        self.assertEqual(self.defining_objects(self.root/'xapp','xpkg_tiny'),1)
+
+    def test_xpkg_inline_copied_dep_fn_panics_at_its_own_line(self):
+        # G0.3 A3: a small dep fn copied into main's CGU panics at its own file:line (the dep's
+        # `@.source`), not at the caller's.
+        pick=('pub fn pick(i: usize): u64 {\n    let a: u64[2] = [7, 9];\n'
+            '    return a[i] *% 0x100000001b3;\n}\n')
+        self.assertLessEqual(len(pick),192)
+        undefined=self.xpkg_inline_undefined(pick,'    return pa::pick(seed as usize);\n')
+        self.assertEqual([s for s in undefined if s.endswith('$pick')],[],undefined)
+        exe=next((self.root/'xapp/.crux/build/release').glob('*.exe' if os.name=='nt' else 'xapp'))
+        run=subprocess.run([str(exe)],capture_output=True,text=True,timeout=30*SLOW)
+        self.assertNotEqual(run.returncode,0)
+        lines=('module lib;\n'+pick).splitlines()
+        line=next(n for n,text in enumerate(lines,1) if 'a[i]' in text)
+        column=lines[line-1].index('a[i]')+1
+        self.assertEqual(run.stderr.splitlines()[0],
+                         f'pa/lib.cx:{line}:{column}: P0006: index out of bounds',run.stderr)
+
+    def test_xpkg_inline_copied_dep_fn_keeps_one_address_and_its_statics(self):
+        # G0.3 A3 (xpkg-inline.md C5): CGUs holding a copy of a dep fn (main, other) form a
+        # `fn(..)` pointer to it: the pointer names the dep's own definition, equal to the one
+        # the dep forms itself (old code: each copy's address). The copied body bumps the dep's
+        # `static`: every copy shares the one the dep defines. `third` only calls it, so the
+        # copy is shown to happen (no `U`).
+        app=self.new('xptr')
+        pa=self.new('pa',True)
+        self.invoke('add','pa','--path',pa,'--manifest-path',app/'crux.toml','--offline')
+        address=lambda target,sig: (f'    let p: fn({sig}): u64 = {target};\n'
+            '    unsafe {\n        return memory::transmute<usize>(p);\n    }\n')
+        # Over the 96 B tiny exemption, under the 192 B copy threshold; bumps the dep's static.
+        mid=('pub fn mid_mix(a: u64, b: u64): u64 {\n    HITS.fetch_add_wrapping(1);\n'
+            '    let h = (a ^ (b >> 7)) *% 0x100000001b3;\n    return h ^ (h >> 33);\n}\n')
+        self.assertTrue(96<len(mid)<=192,len(mid))
+        (pa/'src/lib.cx').write_text('module lib;\nimport std::memory;\nimport std::atomic::Atomic;\n'
+            'static HITS: Atomic<u64> = Atomic.new(0);\n'
+            'pub fn small(a: u64): u64 {\n    return a + 1;\n}\n'+mid+
+            'pub fn hits(): u64 {\n    return HITS.load();\n}\n'
+            'pub noinline fn addr_small(): usize {\n'+address('small','u64')+'}\n'
+            'pub noinline fn addr_mid(): usize {\n'+address('mid_mix','u64, u64')+'}\n')
+        def copier(name):
+            return (f'module {name};\nimport pa;\nimport std::memory;\n'
+                'pub noinline fn addr_small(x: u64): usize {\n'
+                '    if (pa::small(x) == 0) {\n        return 0;\n    }\n'+address('pa::small','u64')+'}\n'
+                'pub noinline fn addr_mid(x: u64): usize {\n'
+                '    if (pa::mid_mix(x, x) == 0) {\n        return 0;\n    }\n'+address('pa::mid_mix','u64, u64')+'}\n')
+        (app/'src/main.cx').write_text(copier('main').replace('module main;\n','module main;\nimport other;\nimport third;\n')+
+            'fn main(): i32 {\n    var rc: i32 = 0;\n'
+            '    if (addr_small(3) != pa::addr_small()) {\n        rc += 1;\n    }\n'
+            '    if (other::addr_small(3) != pa::addr_small()) {\n        rc += 2;\n    }\n'
+            '    if (addr_mid(3) != pa::addr_mid()) {\n        rc += 4;\n    }\n'
+            '    if (other::addr_mid(3) != pa::addr_mid()) {\n        rc += 8;\n    }\n'
+            '    if (third::call_mid(5) == 0 || pa::hits() != 3) {\n        rc += 16;\n    }\n'
+            '    return rc;\n}\n')
+        (app/'src/other.cx').write_text(copier('other'))
+        (app/'src/third.cx').write_text('module third;\nimport pa;\n'
+            'pub noinline fn call_mid(x: u64): u64 {\n    return pa::mid_mix(x, x + 1);\n}\n')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release')
+        undefined=self.undefined_beside(app,'third$call_mid')
+        self.assertEqual([s for s in undefined if s.endswith('$mid_mix')],[],undefined)
+        exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'xptr'))
+        self.assertEqual(subprocess.run([str(exe)],timeout=30*SLOW).returncode,0)
+
+    def test_xpkg_inline_copied_closure_keeps_its_once_thunk_apart(self):
+        # G0.3 A3 (C5): a dep fn hands its closure to std's thread::start; the copied instances
+        # of std's FnOnce closure get a `.copy` symbol. Its once-thunk is a function of its own:
+        # cloned from the closure's callee it kept that symbol, defining the copy twice (veyl
+        # hello_crux: "Referring to an instruction in another function!" or an access violation).
+        app=self.new('xthunk')
+        pa=self.new('pa',True)
+        self.invoke('add','pa','--path',pa,'--manifest-path',app/'crux.toml','--offline')
+        (pa/'src/lib.cx').write_text('module lib;\nimport std::thread;\n'
+            'pub fn bump(x: u8): u8 {\n'
+            '    let h = thread::start(fn [move x](): u8 {\n        return x + 1;\n    });\n'
+            '    return (move h).join();\n}\n')
+        (app/'src/main.cx').write_text('module main;\nimport pa;\n'
+            'fn main(): i32 {\n    return pa::bump(41) as i32 - 42;\n}\n')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release')
+        exe=next((app/'.crux/build/release').glob('*.exe' if os.name=='nt' else 'xthunk'))
+        self.assertEqual(subprocess.run([str(exe)],timeout=30*SLOW).returncode,0)
 
     def test_release_copy_keys_rebuild_exactly_the_copying_cgus(self):
         # P2 a4 (D-P2.31): copier's CGU copies the small engine::small, caller's only calls the
@@ -926,7 +1036,6 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn('dep_cb',header)
         self.assertNotIn('DepRec',header)
         product=library/'.crux/build/dev'/('capi.dll' if windows else 'libcapi.so')
-        sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts'))
         import vendor_c
         tool=vendor_c.find_tool(None,['llvm-readobj' if windows else 'llvm-nm'])
         args=[tool,'--coff-exports',product] if windows else [tool,'-D','--defined-only',product]
