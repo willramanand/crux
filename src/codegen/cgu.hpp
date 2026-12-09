@@ -26,12 +26,19 @@ struct SummaryReachMap;
 // Phase 3A: deterministic per-CGU clone budget & callee-size thresholds for O2 `cross_unit_inline`.
 // Prevents quadratic IR copy fanout across large multi-module `-O2` builds while preserving small
 // helper inlining, stdlib iterator fusion, and explicit `inline` hints.
+// G0.3 A2 (xpkg-inline.md §4.3, fair budget): a callee of at most tiny_callee_max_bytes is never
+// counted nor refused by the per-CGU caps (a 72 B SipHash `rotl` behind them ran 8.9x slower), and
+// explicit-`inline` copies draw from their own pool, so they cannot starve the plain ones.
 struct CrossUnitInlineBudget {
     size_t std_callee_max_bytes = 700;       // stdlib small helper threshold (Map.find, SipHash13)
     size_t user_callee_max_bytes = 192;      // user module small leaf helper threshold
     size_t explicit_inline_max_bytes = 4096; // cap on huge explicit `inline fn` cross-unit copies
-    size_t max_clones_per_cgu = 64;          // max optional cross-unit copies per CGU
-    size_t max_bytes_per_cgu = 16384;        // max total optional cross-unit source bytes per CGU
+    size_t tiny_callee_max_bytes = 96;       // exempt from every per-CGU cap below (C3: 128 cost
+                                             // veyl +9.5% IR, 96 +4.7%)
+    size_t max_clones_per_cgu = 64;          // max plain optional cross-unit copies per CGU
+    size_t max_bytes_per_cgu = 16384;        // max total plain optional copy source bytes per CGU
+    size_t hot_max_clones_per_cgu = 128;     // own pool: explicit-`inline` copies per CGU
+    size_t hot_max_bytes_per_cgu = 32768;    // own pool: explicit-`inline` source bytes per CGU
     size_t std_max_depth = 6;                // transitive copy depth into stdlib
     size_t user_max_depth = 3;               // transitive copy depth into user modules
 };

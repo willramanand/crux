@@ -1,0 +1,294 @@
+module main;
+
+import pa;
+import local;
+import std::io;
+import std::env;
+import std::time::Instant;
+import std::collection::ArrayList;
+import std::string::StringView;
+import std::string::utf8;
+import std::hash::SipHash13;
+
+struct OtherP impl pa::Source {
+    k: i64;
+}
+
+fn OtherP.value_at(self: &OtherP, idx: usize): i64 {
+    return self.k * (idx as i64);
+}
+
+struct OtherL impl local::Source {
+    k: i64;
+}
+
+fn OtherL.value_at(self: &OtherL, idx: usize): i64 {
+    return self.k - (idx as i64);
+}
+
+struct MPoint {
+    x: i64;
+    y: i64;
+}
+
+fn MPoint.get_x(self: &MPoint): i64 {
+    return self.x;
+}
+
+fn m_scan_mix(data: Slice<u8>, seed: u64): u64 {
+    var h: u64 = seed ^ 0xcbf29ce484222325;
+    var digits: u64 = 0;
+    var spaces: u64 = 0;
+    var i: usize = 0;
+    let n = data.len();
+    while (i < n) {
+        let b = data[i];
+        if (b >= 0x30 && b <= 0x39) {
+            digits += 1;
+            h = (h ^ (b as u64)) *% 0x100000001b3;
+        } else if (b == 0x20 || b == 0x09) {
+            spaces += 1;
+            h = h ^ (h >> 29);
+        } else if (b >= 0x41 && b <= 0x5A) {
+            h = (h ^ ((b | 0x20) as u64)) *% 0x100000001b3;
+        } else {
+            h = (h ^ (b as u64)) *% 0x9E3779B97F4A7C15;
+        }
+        i += 1;
+    }
+    h = h ^ (digits << 32) ^ spaces;
+    h = h ^ (h >> 33);
+    h = h *% 0xff51afd7ed558ccd;
+    h = h ^ (h >> 33);
+    return h;
+}
+
+noinline fn b_getx_m(pts: Slice<MPoint>, iters: usize): i64 {
+    var s: i64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        s = s +% pts[i & 1023].get_x();
+        i += 1;
+    }
+    return s;
+}
+
+noinline fn b_getx_l(pts: Slice<local::Point>, iters: usize): i64 {
+    var s: i64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        s = s +% pts[i & 1023].get_x();
+        i += 1;
+    }
+    return s;
+}
+
+noinline fn b_getx_p(pts: Slice<pa::Point>, iters: usize): i64 {
+    var s: i64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        s = s +% pts[i & 1023].get_x();
+        i += 1;
+    }
+    return s;
+}
+
+noinline fn b_scan_m(buf: Slice<u8>, iters: usize): u64 {
+    var h: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        h = h ^ m_scan_mix(buf[at..at + 4], h);
+        i += 1;
+    }
+    return h;
+}
+
+noinline fn b_scan_l(buf: Slice<u8>, iters: usize): u64 {
+    var h: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        h = h ^ local::scan_mix(buf[at..at + 4], h);
+        i += 1;
+    }
+    return h;
+}
+
+noinline fn b_scan_p(buf: Slice<u8>, iters: usize): u64 {
+    var h: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        h = h ^ pa::scan_mix(buf[at..at + 4], h);
+        i += 1;
+    }
+    return h;
+}
+
+noinline fn b_gen_l(buf: Slice<u8>, iters: usize): u64 {
+    var h: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        h = h ^ local::scan_mix_g(buf[at..at + 4], h, fn(b: u8): u64 => b as u64);
+        i += 1;
+    }
+    return h;
+}
+
+noinline fn b_gen_p(buf: Slice<u8>, iters: usize): u64 {
+    var h: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        h = h ^ pa::scan_mix_g(buf[at..at + 4], h, fn(b: u8): u64 => b as u64);
+        i += 1;
+    }
+    return h;
+}
+
+noinline fn b_dyn_l(src: &local::Source, iters: usize): i64 {
+    var s: i64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        s = s +% src.value_at(i);
+        i += 1;
+    }
+    return s;
+}
+
+noinline fn b_dyn_p(src: &pa::Source, iters: usize): i64 {
+    var s: i64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        s = s +% src.value_at(i);
+        i += 1;
+    }
+    return s;
+}
+
+noinline fn b_std_validate(buf: Slice<u8>, iters: usize): u64 {
+    var c: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        if (utf8::validate(buf[at..at + 4])) {
+            c += 1;
+        }
+        i += 1;
+    }
+    return c;
+}
+
+noinline fn b_std_trim(buf: Slice<u8>, iters: usize): u64 {
+    var c: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        unsafe {
+            let v = StringView.from_utf8_unchecked(buf[at..at + 4]);
+            c += v.trim_end().byte_len() as u64;
+        }
+        i += 1;
+    }
+    return c;
+}
+
+noinline fn b_std_sip(buf: Slice<u8>, iters: usize): u64 {
+    var h: u64 = 0;
+    var i: usize = 0;
+    while (i < iters) {
+        let at = (i * 4) & 4095;
+        var s = SipHash13.new();
+        s.write(buf[at..at + 4]);
+        h = h ^ s.finish();
+        i += 1;
+    }
+    return h;
+}
+
+fn main() fails io::Error {
+    let seed = env::args().len();
+    let iters: usize = 20000000 * seed;
+    var mp = ArrayList<MPoint>.with_capacity(1024);
+    var lp = ArrayList<local::Point>.with_capacity(1024);
+    var pp = ArrayList<pa::Point>.with_capacity(1024);
+    var buf = ArrayList<u8>.with_capacity(4096);
+    var k: usize = 0;
+    while (k < 1024) {
+        mp.push(MPoint { x: (k + seed) as i64, y: 0 });
+        lp.push(local::Point.make((k + seed) as i64, 0));
+        pp.push(pa::Point.make((k + seed) as i64, 0));
+        k += 1;
+    }
+    k = 0;
+    while (k < 4096) {
+        let r = (k * 37 + seed) % 64;
+        if (r < 10) {
+            buf.push(0x20);
+        } else {
+            buf.push((0x30 + r) as u8);
+        }
+        k += 1;
+    }
+    let bytes = buf.as_slice();
+    let lt = local::Table.make(seed as i64);
+    let pt = pa::Table.make(seed as i64);
+    var t = Instant.now();
+    let r1 = b_getx_m(mp.as_slice(), iters);
+    try io::println($"getx_m {t.elapsed().as_micros()} us {r1}");
+    t = Instant.now();
+    let r2 = b_getx_l(lp.as_slice(), iters);
+    try io::println($"getx_l {t.elapsed().as_micros()} us {r2}");
+    t = Instant.now();
+    let r3 = b_getx_p(pp.as_slice(), iters);
+    try io::println($"getx_p {t.elapsed().as_micros()} us {r3}");
+    t = Instant.now();
+    let r4 = b_scan_m(bytes, iters);
+    try io::println($"scan_m {t.elapsed().as_micros()} us {r4}");
+    t = Instant.now();
+    let r5 = b_scan_l(bytes, iters);
+    try io::println($"scan_l {t.elapsed().as_micros()} us {r5}");
+    t = Instant.now();
+    let r6 = b_scan_p(bytes, iters);
+    try io::println($"scan_p {t.elapsed().as_micros()} us {r6}");
+    t = Instant.now();
+    let r7 = b_gen_l(bytes, iters);
+    try io::println($"gen_l {t.elapsed().as_micros()} us {r7}");
+    t = Instant.now();
+    let r8 = b_gen_p(bytes, iters);
+    try io::println($"gen_p {t.elapsed().as_micros()} us {r8}");
+    t = Instant.now();
+    let lt2 = local::Table.make(5);
+    let ol = OtherL { k: 1 };
+    let op = OtherP { k: 2 };
+    var r9: i64 = 0;
+    if (seed > 100) {
+        r9 = b_dyn_l(&lt2, iters);
+    } else {
+        r9 = b_dyn_l(&lt, iters);
+    }
+    if (seed > 101) {
+        r9 = r9 + b_dyn_l(&ol, 1);
+    }
+    try io::println($"dyn_l {t.elapsed().as_micros()} us {r9}");
+    t = Instant.now();
+    var r10: i64 = 0;
+    if (seed > 100) {
+        r10 = b_dyn_p(&op, iters);
+    } else {
+        r10 = b_dyn_p(&pt, iters);
+    }
+    try io::println($"dyn_p {t.elapsed().as_micros()} us {r10}");
+    t = Instant.now();
+    let r11 = b_std_validate(bytes, iters);
+    try io::println($"std_validate {t.elapsed().as_micros()} us {r11}");
+    t = Instant.now();
+    let r12 = b_std_trim(bytes, iters);
+    try io::println($"std_trim {t.elapsed().as_micros()} us {r12}");
+    t = Instant.now();
+    let r13 = b_std_sip(bytes, iters);
+    try io::println($"std_sip {t.elapsed().as_micros()} us {r13}");
+    return ok();
+}

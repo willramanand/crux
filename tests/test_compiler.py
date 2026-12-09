@@ -68766,7 +68766,12 @@ fn main(): i32 {
             imports.append(f"import {mod};")
             lines = [f"module {mod};\n"]
             for k in range(20):
-                lines.append(f"pub fn fn_{k}(x: i32): i32 {{ return x + {m * 20 + k + 1}; }}\n")
+                # G0.3 A2: over the 96 B tiny-callee exemption, so the 64-clone cap binds.
+                helper = (f"pub fn fn_{k}(x: i32): i32 {{\n"
+                          "    // padded past the tiny-callee exemption, under the user threshold\n"
+                          f"    return x + {m * 20 + k + 1};\n}}\n")
+                self.assertTrue(96 < len(helper) - 1 <= 192, len(helper))
+                lines.append(helper)
                 calls.append(f"    acc = acc + {mod}::fn_{k}(0);")
             files[f"{mod}.cx"] = "".join(lines)
         # Normal small explicit `inline fn` (should still be copied into main's CGU).

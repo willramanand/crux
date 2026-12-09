@@ -1,0 +1,86 @@
+module lib;
+
+pub struct Point {
+    x: i64;
+    y: i64;
+}
+
+pub fn Point.make(x: i64, y: i64): Point {
+    return Point { x: x, y: y };
+}
+
+pub fn Point.get_x(self: &Point): i64 {
+    return self.x;
+}
+
+pub fn scan_mix(data: Slice<u8>, seed: u64): u64 {
+    var h: u64 = seed ^ 0xcbf29ce484222325;
+    var digits: u64 = 0;
+    var spaces: u64 = 0;
+    var i: usize = 0;
+    let n = data.len();
+    while (i < n) {
+        let b = data[i];
+        if (b >= 0x30 && b <= 0x39) {
+            digits += 1;
+            h = (h ^ (b as u64)) *% 0x100000001b3;
+        } else if (b == 0x20 || b == 0x09) {
+            spaces += 1;
+            h = h ^ (h >> 29);
+        } else if (b >= 0x41 && b <= 0x5A) {
+            h = (h ^ ((b | 0x20) as u64)) *% 0x100000001b3;
+        } else {
+            h = (h ^ (b as u64)) *% 0x9E3779B97F4A7C15;
+        }
+        i += 1;
+    }
+    h = h ^ (digits << 32) ^ spaces;
+    h = h ^ (h >> 33);
+    h = h *% 0xff51afd7ed558ccd;
+    h = h ^ (h >> 33);
+    return h;
+}
+
+pub fn scan_mix_g<F: Fn(u8): u64>(data: Slice<u8>, seed: u64, weight: F): u64 {
+    var h: u64 = seed ^ 0xcbf29ce484222325;
+    var digits: u64 = 0;
+    var spaces: u64 = 0;
+    var i: usize = 0;
+    let n = data.len();
+    while (i < n) {
+        let b = data[i];
+        if (b >= 0x30 && b <= 0x39) {
+            digits += 1;
+            h = (h ^ weight(b)) *% 0x100000001b3;
+        } else if (b == 0x20 || b == 0x09) {
+            spaces += 1;
+            h = h ^ (h >> 29);
+        } else if (b >= 0x41 && b <= 0x5A) {
+            h = (h ^ weight(b | 0x20)) *% 0x100000001b3;
+        } else {
+            h = (h ^ weight(b)) *% 0x9E3779B97F4A7C15;
+        }
+        i += 1;
+    }
+    h = h ^ (digits << 32) ^ spaces;
+    h = h ^ (h >> 33);
+    h = h *% 0xff51afd7ed558ccd;
+    h = h ^ (h >> 33);
+    return h;
+}
+
+pub interface Source {
+    fn value_at(self: &Self, idx: usize): i64;
+}
+
+pub struct Table impl Source {
+    base: i64;
+}
+
+pub fn Table.make(base: i64): Table {
+    return Table { base: base };
+}
+
+pub fn Table.value_at(self: &Table, idx: usize): i64 {
+    return self.base + ((idx & 7) as i64);
+}

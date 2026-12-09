@@ -251,6 +251,98 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(build(3),0)
         self.assertEqual(build(4),1)
 
+    def xpkg_inline_undefined(self,pa_source,probe_body,probe_params='seed: u64',probe_args='7'):
+        # G0.3 A1 (xpkg-inline.md §6): obj guard. Release-builds `app` with the path dep `pa`
+        # (`module lib;` = pa_source), finds the CGU object defining main's `probe` and returns
+        # the symbols it leaves undefined (llvm-nm `U`): a cross-unit callee copied into the CGU
+        # is `internal` there, one called out of line stays `U`.
+        app=self.new('xapp')
+        pa=self.new('pa',True)
+        (pa/'src/lib.cx').write_text('module lib;\n'+pa_source)
+        self.invoke('add','pa','--path',pa,'--manifest-path',app/'crux.toml','--offline')
+        (app/'src/main.cx').write_text('module main;\nimport pa;\nimport std::hash::SipHash13;\n'
+            'import std::collection::ArrayList;\n'
+            f'noinline fn probe({probe_params}): u64 {{\n{probe_body}}}\n'
+            'fn main(): i32 {\n    var buf = ArrayList<u8>.new();\n    var k: u8 = 0;\n'
+            '    while (k < 64) {\n        buf.push(k);\n        k += 1;\n    }\n'
+            f'    if (probe({probe_args}) == 0) {{\n        return 1;\n    }}\n    return 0;\n}}\n')
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline','--release')
+        sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts'))
+        import vendor_c
+        nm=str(vendor_c.find_tool(None,['llvm-nm']))
+        undefined=None
+        for obj in sorted((app/'.crux/compiler/objects').glob('*.o')):
+            listed=subprocess.run([nm,str(obj)],capture_output=True,text=True,timeout=60*SLOW).stdout
+            rows=[line.split() for line in listed.splitlines()]
+            if any(len(row)==3 and row[1] in 'Tt' and row[2].endswith('main$probe') for row in rows):
+                self.assertIsNone(undefined,'two objects define main$probe')
+                undefined=[row[1] for row in rows if len(row)==2 and row[0]=='U']
+        self.assertIsNotNone(undefined,'no object defines main$probe')
+        return undefined
+
+    # The bench's 30-line loop helper (scan_mix, 793 B): a dep's loop helper called in a hot loop.
+    XPKG_SCAN_MIX=('pub fn scan_mix(data: Slice<u8>, seed: u64): u64 {\n'
+        '    var h: u64 = seed ^ 0xcbf29ce484222325;\n    var digits: u64 = 0;\n    var spaces: u64 = 0;\n'
+        '    var i: usize = 0;\n    let n = data.len();\n    while (i < n) {\n        let b = data[i];\n'
+        '        if (b >= 0x30 && b <= 0x39) {\n            digits += 1;\n'
+        '            h = (h ^ (b as u64)) *% 0x100000001b3;\n'
+        '        } else if (b == 0x20 || b == 0x09) {\n            spaces += 1;\n            h = h ^ (h >> 29);\n'
+        '        } else if (b >= 0x41 && b <= 0x5A) {\n            h = (h ^ ((b | 0x20) as u64)) *% 0x100000001b3;\n'
+        '        } else {\n            h = (h ^ (b as u64)) *% 0x9E3779B97F4A7C15;\n        }\n        i += 1;\n    }\n'
+        '    h = h ^ (digits << 32) ^ spaces;\n    h = h ^ (h >> 33);\n    h = h *% 0xff51afd7ed558ccd;\n'
+        '    h = h ^ (h >> 33);\n    return h;\n}\n')
+
+    @unittest.expectedFailure # G0.3 A4 (loop-hot copies) makes it pass
+    def test_xpkg_inline_dep_loop_helper_is_copied(self):
+        # xpkg-inline.md §2.2 scan_p: a 793 B dep helper called in a loop stays an external
+        # call (1.34x slower than the same-module twin).
+        self.assertGreater(len(self.XPKG_SCAN_MIX),700)
+        undefined=self.xpkg_inline_undefined(self.XPKG_SCAN_MIX,
+            '    var h: u64 = 0;\n    var i: usize = 0;\n    while (i < 1000) {\n'
+            '        h = h ^ pa::scan_mix(buf, h);\n        i += 1;\n    }\n    return h;\n',
+            'buf: Slice<u8>','buf.as_slice()')
+        self.assertEqual([s for s in undefined if s.endswith('$scan_mix')],[],undefined)
+
+    def test_xpkg_inline_explicit_inline_keeps_small_std_copies(self):
+        # xpkg-inline.md §2.2: `inline` on big dep fns used up the CGU's copy budget, so the
+        # SipHash round's std helpers (rotl, 72 B) became external calls: std_sip 8.9x slower.
+        # Six ~3.5 KB explicit-inline dep fns run first; SipHash13 must still be copied whole.
+        heavy=''.join(f'pub inline fn heavy_{k}(seed: u64): u64 {{\n    var h: u64 = seed;\n'+
+            ''.join(f'    h = (h ^ (h >> {1+(j*7+k)%60})) *% 0x100000001b3;\n' for j in range(72))+
+            '    return h;\n}\n' for k in range(6))
+        undefined=self.xpkg_inline_undefined(heavy,
+            '    var h: u64 = '+' ^ '.join(f'pa::heavy_{k}(7)' for k in range(6))+';\n'
+            '    var s = SipHash13.new();\n    s.write(buf);\n    return h ^ s.finish();\n',
+            'buf: Slice<u8>','buf.as_slice()')
+        self.assertEqual([s for s in undefined if '$heavy_' in s],[],undefined)
+        self.assertEqual([s for s in undefined if 'std.hash$' in s],[],undefined)
+
+    def test_xpkg_inline_tiny_callee_ignores_the_clone_cap(self):
+        # xpkg-inline.md §4.3: 70 copied 129-192 B dep fns fill the CGU's 64-clone cap; a <=128 B
+        # callee after them (rotl-class) must still be copied, not called out of line.
+        def mid(k):
+            return (f'pub fn mid_{k}(x: u64): u64 {{\n    var h: u64 = x ^ {k};\n'
+                '    h = (h ^ (h >> 7)) *% 0x100000001b3;\n    h = (h ^ (h >> 13)) *% 0x100000001b3;\n'
+                '    return h;\n}\n')
+        tiny='pub fn tiny(x: u64): u64 {\n    return (x << 13) | (x >> 51);\n}\n'
+        self.assertTrue(128<len(mid(10))-1<=192,len(mid(10)))
+        self.assertLess(len(tiny),128)
+        undefined=self.xpkg_inline_undefined(''.join(mid(k) for k in range(10,80))+tiny,
+            '    var h: u64 = seed;\n'+''.join(f'    h = h ^ pa::mid_{k}(h);\n' for k in range(10,80))+
+            '    return pa::tiny(h);\n')
+        self.assertEqual([s for s in undefined if s.endswith('$tiny')],[],undefined)
+
+    @unittest.expectedFailure # G0.3 A3 (stable-origin class) makes it pass
+    def test_xpkg_inline_dep_mid_size_fn_is_copied(self):
+        # xpkg-inline.md §1: a driver-shaped dep fn (193-700 B, no loop) gets the user 192 B
+        # threshold, so it stays an external call; inside std it was copied (700 B).
+        mid=('pub fn mid_mix(a: u64, b: u64): u64 {\n    var h: u64 = a ^ 0xcbf29ce484222325;\n'+
+            ''.join(f'    h = (h ^ (b >> {s})) *% 0x100000001b3;\n' for s in (3,7,11,17,23,29,31,37,41))+
+            '    return h ^ (h >> 33);\n}\n')
+        self.assertTrue(400<len(mid)<700,len(mid))
+        undefined=self.xpkg_inline_undefined(mid,'    return pa::mid_mix(seed, seed + 1);\n')
+        self.assertEqual([s for s in undefined if s.endswith('$mid_mix')],[],undefined)
+
     def test_release_copy_keys_rebuild_exactly_the_copying_cgus(self):
         # P2 a4 (D-P2.31): copier's CGU copies the small engine::small, caller's only calls the
         # noinline heavy::big. A body edit rebuilds its unit + exactly the CGUs that copied from

@@ -1,0 +1,4 @@
+[package]
+entry = "src/lib.cx"
+name = "pa"
+version = "0.1.0"
