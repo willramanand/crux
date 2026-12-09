@@ -809,9 +809,85 @@ fn bytes_eq_norm_sep(a: Slice<u8>, b: Slice<u8>): bool {
     return true;
 }
 
+// Drive letter (upper case) of a `C:` / `\\?\C:` prefix, else 0.
+fn disk_letter(kind: PrefixKind, p: Slice<u8>): u8 {
+    match (kind) {
+        .disk => {
+            return ascii_upper(p[0]);
+        },
+        .verbatim_disk => {
+            return ascii_upper(p[4]);
+        },
+        _ => {
+            return 0;
+        },
+    }
+}
+
+// Where `server\share` starts in a `\\srv\shr` / `\\?\UNC\srv\shr` prefix, else 0.
+fn unc_start(kind: PrefixKind): usize {
+    match (kind) {
+        .unc => {
+            return 2;
+        },
+        .verbatim_unc => {
+            return 8;
+        },
+        _ => {
+            return 0;
+        },
+    }
+}
+
+// A verbatim drive / UNC prefix against its plain form: `\\?\C:` = `C:` (letter case ignored)
+// and `\\?\UNC\srv\shr` = `\\srv\shr`. Windows gives the verbatim form for long paths
+// (GetFinalPathNameByHandleW through `canonical` / `File.final_path`, which drop `\\?\` only
+// under 260 bytes), so a long path must still start with its short root. A verbatim drive
+// names the volume root, so a drive-relative `C:a` never matches it. 0 = not such a pair,
+// 1 = equal, 2 = different.
+fn mixed_prefix_eq(
+    a_path: PathView,
+    ak: PrefixKind,
+    a: Slice<u8>,
+    b_path: PathView,
+    bk: PrefixKind,
+    b: Slice<u8>
+): u8 {
+    if (is_verbatim(ak) == is_verbatim(bk)) {
+        return 0;
+    }
+    let ad = disk_letter(ak, a);
+    let bd = disk_letter(bk, b);
+    if (ad != 0 && bd != 0) {
+        let plain = if (is_verbatim(ak)) { b_path.bytes } else { a_path.bytes };
+        if (plain.len() <= 2 || !either_sep(plain[2])) {
+            return 2;
+        }
+        return if (ad == bd) { 1 } else { 2 };
+    }
+    let au = unc_start(ak);
+    let bu = unc_start(bk);
+    if (au == 0 || bu == 0) {
+        return 0;
+    }
+    // In the verbatim form `/` is a name byte, not a separator: such a server or share has no
+    // plain spelling.
+    let verbatim_body = if (is_verbatim(ak)) { a[au..a.len()] } else { b[bu..b.len()] };
+    for (i in 0..verbatim_body.len()) {
+        if (verbatim_body[i] == SLASH) {
+            return 2;
+        }
+    }
+    return if (bytes_eq_norm_sep(a[au..a.len()], b[bu..b.len()])) { 1 } else { 2 };
+}
+
 fn prefix_eq(a_path: PathView, a: Slice<u8>, b_path: PathView, b: Slice<u8>): bool {
     let ak = parse_prefix(a_path.bytes, a_path.win).kind;
     let bk = parse_prefix(b_path.bytes, b_path.win).kind;
+    let mixed = mixed_prefix_eq(a_path, ak, a, b_path, bk, b);
+    if (mixed != 0) {
+        return mixed == 1;
+    }
     if (!prefix_kind_eq(ak, bk) || a.len() != b.len()) {
         return false;
     }
@@ -902,7 +978,9 @@ fn starts_with_view(me: PathView, base: PathView): bool {
 }
 
 /// True when `base` is a component-wise prefix of this path (separators and Windows drive
-/// letters in prefixes are normalized; normal components compare byte-for-byte).
+/// letters in prefixes are normalized; normal components compare byte-for-byte). A Windows
+/// verbatim drive or UNC prefix matches its plain form (`\\?\C:\a\b` starts with `C:\a`,
+/// `\\?\UNC\srv\shr\x` with `\\srv\shr`), as Windows names long paths in the verbatim form.
 pub fn PathView.starts_with<ref P: PathLike>(self: &Self, base: P): bool {
     return starts_with_view(*self, base.as_path_view());
 }

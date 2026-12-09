@@ -31347,7 +31347,15 @@ fn main(): i32 {
                 let verb = PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\.\\\\b");
                 if (!verb.starts_with(PathView.windows("\\\\\\\\?\\\\c:\\\\a")) || !expect_strip(verb, PathView.windows("\\\\\\\\?\\\\c:\\\\a"), ".\\\\b")) { return 99; }
                 if (!verb.starts_with(PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\.")) || !expect_strip(verb, PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\."), "b")) { return 100; }
-                if (verb.starts_with(PathView.windows("C:\\\\a"))) { return 101; }
+                // Verbatim and plain drive prefixes name the same drive (long final paths come
+                // back verbatim); `.` stays a normal component on the verbatim side.
+                if (!verb.starts_with(PathView.windows("C:\\\\a")) || !expect_strip(verb, PathView.windows("c:/a"), ".\\\\b")) { return 101; }
+                if (verb.starts_with(PathView.windows("C:\\\\a\\\\b"))) { return 105; }
+                if (verb.starts_with(PathView.windows("D:\\\\a"))) { return 106; }
+                let plain = PathView.windows("C:\\\\a\\\\b");
+                if (!plain.starts_with(PathView.windows("\\\\\\\\?\\\\c:\\\\a")) || !expect_strip(plain, PathView.windows("\\\\\\\\?\\\\C:\\\\a"), "b")) { return 107; }
+                if (PathView.windows("C:a").starts_with(PathView.windows("\\\\\\\\?\\\\C:"))) { return 108; }
+                if (verb.starts_with(PathView.windows("C:")) || !verb.starts_with(PathView.windows("C:/"))) { return 114; }
 
                 let dev = PathView.windows("\\\\\\\\.\\\\COM1\\\\a");
                 if (!dev.starts_with(PathView.windows("//./COM1")) || !expect_strip(dev, PathView.windows("//./COM1"), "a")) { return 102; }
@@ -31355,6 +31363,13 @@ fn main(): i32 {
                 let vunc = PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr\\\\x");
                 if (!vunc.starts_with(PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr")) || !expect_strip(vunc, PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr"), "\\\\x")) { return 103; }
                 if (!vunc.starts_with(PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr\\\\")) || !expect_strip(vunc, PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr\\\\"), "x")) { return 104; }
+                // Verbatim UNC = plain UNC, both directions; other share / server differs.
+                if (!vunc.starts_with(PathView.windows("//srv/shr")) || !expect_strip(vunc, PathView.windows("\\\\\\\\srv\\\\shr"), "x")) { return 109; }
+                if (!PathView.windows("\\\\\\\\srv\\\\shr\\\\x").starts_with(PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr"))) { return 110; }
+                if (vunc.starts_with(PathView.windows("\\\\\\\\srv\\\\other")) || vunc.starts_with(PathView.windows("\\\\\\\\srv2\\\\shr"))) { return 111; }
+                if (vunc.starts_with(PathView.windows("C:\\\\"))) { return 112; }
+                // `/` is a name byte in a verbatim server name, so verbatim server "s/x" is not plain server "s" share "x".
+                if (PathView.windows("\\\\\\\\?\\\\UNC\\\\s/x\\\\y").starts_with(PathView.windows("\\\\\\\\s\\\\x"))) { return 113; }
                 return 0;
             }
 
