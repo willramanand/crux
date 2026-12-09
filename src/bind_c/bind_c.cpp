@@ -3498,6 +3498,7 @@ void usage(std::ostream& out) {
            "                   [--system-include DIR].. [--clang-builtins] [--timeout SECONDS]\n"
            "                   [--confine DIR].. [--overlay FILE.toml] [--com]\n"
            "                   [--com-implement INTERFACE[:BASE,..]]..\n"
+           "                   [--strip-prefix PREFIX] [--dylib-table NAME]\n"
            "  Every file the header opens must lie under the header's directory, an --include\n"
            "  directory, a --system-include directory or the sysroot (no default system include\n"
            "  paths). Declarations under the sysroot or a --system-include are not bound.\n"
