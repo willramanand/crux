@@ -1,0 +1,23 @@
+format_version = 3
+root = 'p_9370ddc1e387c0619f59eb0bc7a49044'
+
+[[packages]]
+declaration = '10f8c3d3ce32c29d777792e5e01a9dd8'
+id = 'p_9370ddc1e387c0619f59eb0bc7a49044'
+name = 'app'
+path = '.'
+source = 'path'
+version = '0.1.0'
+
+    [packages.dependencies]
+    pa = 'p_f95b101a4aa4a0432177a3e6a6cc53c4'
+
+[[packages]]
+declaration = '951dc691a9c29b6ec83ed1ed04d6feeb'
+id = 'p_f95b101a4aa4a0432177a3e6a6cc53c4'
+name = 'pa'
+path = '../pa'
+source = 'path'
+version = '0.1.0'
+
+    [packages.dependencies]
