@@ -16,7 +16,9 @@
 #             compile_commands.json, which clang-tidy needs); check-cpp (clang-format on every file,
 #             clang-tidy on the C++ sources changed in the range plus includers of changed headers,
 #             every source when a global tidy input changed); the 22-test core smoke set
-#             (PRE_PUSH_TESTS, ~100 s on Windows Debug -j 4, dominated by borrow-model + formatter);
+#             (PRE_PUSH_TESTS, ~65 s on Windows Debug at -j 8; serial 171 s, dominated by
+#             fuzz-replay-borrow 45 s, borrow-model 44 s (PROCESSORS 4, so -j 4 ran it alone:
+#             ~105 s), fuzz-replay-checker 34 s, formatter 22 s);
 #             the perf counter gate (ctest perf-gate = scripts/perf_gate.py: exact --timings counters
 #             on the generated 10k project vs benchmarks/perf-gate/expected.json, ~15 s).
 #             --no-tests=error fails the push if a renamed test or missing build dir would otherwise
@@ -148,7 +150,7 @@ cpp_gate() {
     fi
   fi
   progress "core smoke (22 tests)"
-  ctest --test-dir "$build" -R "$PRE_PUSH_TESTS" -j 4 --no-tests=error --output-on-failure
+  ctest --test-dir "$build" -R "$PRE_PUSH_TESTS" -j 8 --no-tests=error --output-on-failure
   progress "perf-gate"
   ctest --test-dir "$build" -C Fast -L '^perf-gate$' --no-tests=error --output-on-failure
 }
