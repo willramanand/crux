@@ -138,7 +138,7 @@ fn handle(ex: &mut http::Exchange): http::Response {
                 failed = true;
             },
         }
-        if (failed || !ex.body_was_read) {
+        if (failed || !ex.body_was_read()) {
             return http::Response.text(500, "stream failed");
         }
         if (total != 10) {

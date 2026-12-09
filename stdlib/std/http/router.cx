@@ -1,6 +1,6 @@
 /// HTTP/1.1 and HTTP/2 (`h2`) router, route template matcher and middleware/policy/after-hook
 /// pipeline (`App`, `RequestContext`, `RouteTemplate`, `RouteMeta`, `ConfigError`). `App.serve*`
-/// validate routes, then run the app on `std::http::server::Server` (`ShutdownToken`,
+/// validate routes, then run the app on the `std::http::server` transport (`ShutdownToken`,
 /// `ReloadableTls` and `BodyStream` are re-exported from there).
 ///
 /// Layer: os.
@@ -19,8 +19,9 @@ import std::http::server::BodySource;
 pub import std::http::server::BodyStream;
 import std::http::server::Exchange;
 pub import std::http::server::ReloadableTls;
-import std::http::server::Server;
+import std::http::server::ExchangeHandler;
 import std::http::server::Service;
+import std::http::server as transport;
 pub import std::http::server::ShutdownToken;
 import std::http::types::HttpError;
 import std::http::types::Method;
@@ -608,7 +609,10 @@ fn ext_unbox_value<T>(raw: u8*): T {
 }
 
 /// Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks.
-pub struct RequestContext {
+///
+/// A `ref struct`: it borrows the connection's body state for the request, so it lives only in
+/// locals and parameters (it cannot be stored in a plain struct, a static or a boxed closure).
+pub ref struct RequestContext {
     /// Incoming HTTP request (with lazy `body_buf` until `read_body()` runs).
     pub req: Request;
     /// True once `read_body()` or `body_stream*()` has been invoked for this request.
@@ -669,7 +673,9 @@ fn RequestContext.with_body(req: Request, body: BodySource): Self {
 ///
 /// @fails Returns `HttpError` (`.body_too_large` -> 413, framing error -> 400, or `.io`).
 pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self {
-    return self.body.read_body(&mut self.req, &mut self.body_was_read);
+    let bytes = try self.body.read_body(&mut self.req);
+    self.body_was_read = true;
+    return ok(bytes);
 }
 
 /// Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`.
@@ -690,7 +696,9 @@ pub fn RequestContext.body_stream(self: &mut Self): BodyStream fails HttpError f
 ///
 /// @fails Returns `HttpError` if `body_stream*()` was already acquired or sending `100 Continue` fails.
 pub fn RequestContext.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self {
-    return self.body.stream(&mut self.req, max_bytes, &mut self.body_was_read);
+    let stream = try self.body.stream(&mut self.req, max_bytes);
+    self.body_was_read = true;
+    return ok(move stream);
 }
 
 /// Returns the matched route metadata tag value for `key`, or `null` if unset.
@@ -874,7 +882,7 @@ struct RouteEntry {
 /// SAFETY: All registered closures (`middleware`, `handlers`, `policies`, `after_hooks`, `route_checks`)
 /// require `Share + Transfer` at registration sites and are never mutated during request dispatch,
 /// so sharing `&App` across worker threads is data-race free.
-pub struct App impl unsafe Share, unsafe Transfer, Service {
+pub struct App impl unsafe Share, unsafe Transfer, Service, ExchangeHandler {
     routes: ArrayList<RouteEntry>;
     static_routes: Map<u64, ArrayList<usize>>;
     prefix_routes: Map<String, ArrayList<usize>>;
@@ -1465,68 +1473,17 @@ pub fn App.dispatch(self: &Self, req: Request): Response {
 
 // --- Serving: `App` runs on `std::http::server::Server` --------------------------------------
 
-// Wraps the server's `Exchange` in a `RequestContext`, runs the pipeline, and hands the request
-// and its body state back so the transport sees what the handlers read.
-fn App.handle_exchange(self: &Self, ex: &mut Exchange): Response {
-    let Exchange { req: live_req, body_was_read: was_read, body: live_body } = ex.take();
-    var ctx = RequestContext.with_body(move live_req, move live_body);
-    ctx.body_was_read = was_read;
-    let resp = self.dispatch_ctx(&mut ctx);
-    memory::swap(&mut ex.req, &mut ctx.req);
-    memory::swap(&mut ex.body, &mut ctx.body);
-    ex.body_was_read = ctx.body_was_read;
-    return move resp;
+/// Runs the pipeline on one transport `Exchange` (`ExchangeHandler`): wraps the request and its
+/// body state in a `RequestContext`.
+pub fn App.handle(self: &Self, ex: Exchange): Response {
+    let (req, body) = (move ex).into_parts();
+    var ctx = RequestContext.with_body(move req, move body);
+    return self.dispatch_ctx(&mut ctx);
 }
 
-// Delivers a server event to every `on_server_event` callback.
-fn App.forward_server_event(self: &Self, ev: &ServerEvent) {
-    var i: usize = 0;
-    while (i < self.server_events.len()) {
-        self.server_events[i](ev);
-        i += 1;
-    }
-}
-
-// A shared `Server` running `app`: same limits, server events forwarded (none registered keeps
-// the server's no-callback fast path).
-fn shared_server(app: &AtomicShared<App>): AtomicShared<Server> {
-    let app_h = (*app).clone();
-    var srv = Server.new(fn [move app_h](ex: &mut Exchange): Response {
-        return app_h.get().handle_exchange(ex);
-    }).with_limits((*app).get().server_limits);
-    if (!(*app).get().server_events.is_empty()) {
-        let app_ev = (*app).clone();
-        srv.on_server_event(fn [move app_ev](ev: &ServerEvent) {
-            app_ev.get().forward_server_event(ev);
-        });
-    }
-    return AtomicShared.new(move srv);
-}
-
-/// Raw `&App` for a `Server` that lives only inside one `&self` call.
-/// Invariant (unsafe Share/Transfer): `App` is Share + Transfer, and the server holding this
-/// pointer is dropped before the borrow of the `App` ends.
-struct AppRef impl unsafe Share, unsafe Transfer {
-    p: const App*;
-}
-
-// A `Server` running `self` for the duration of one borrowed call (`serve_conn`, `serve_one`, ...).
-fn App.borrowed_server(self: &Self): Server {
-    let app_h = AppRef { p: &raw *self };
-    var srv = Server.new(fn [move app_h](ex: &mut Exchange): Response {
-        unsafe {
-            return (*app_h.p).handle_exchange(ex);
-        }
-    }).with_limits(self.server_limits);
-    if (!self.server_events.is_empty()) {
-        let app_ev = AppRef { p: &raw *self };
-        srv.on_server_event(fn [move app_ev](ev: &ServerEvent) {
-            unsafe {
-                (*app_ev.p).forward_server_event(ev);
-            }
-        });
-    }
-    return move srv;
+/// True when at least one `on_server_event` callback is registered.
+pub fn App.has_server_events(self: &Self): bool {
+    return !self.server_events.is_empty();
 }
 
 /// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions.
@@ -1536,8 +1493,7 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    let srv = self.borrowed_server();
-    srv.serve_conn_with_shutdown(stream, remote_addr, shutdown);
+    transport::serve_conn_with_shutdown(self, stream, remote_addr, shutdown);
 }
 
 /// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
@@ -1547,8 +1503,7 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
     stream: &mut S,
     remote_addr: StringView
 ) {
-    let srv = self.borrowed_server();
-    srv.serve_conn(stream, remote_addr);
+    transport::serve_conn(self, stream, remote_addr);
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
@@ -1562,8 +1517,7 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    let srv = self.borrowed_server();
-    srv.serve_h2_conn_with_shutdown(stream, remote_addr, shutdown);
+    transport::serve_h2_conn_with_shutdown(self, stream, remote_addr, shutdown);
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
@@ -1572,24 +1526,21 @@ pub fn App.serve_h2_conn<S: io::Read + io::Write>(
     stream: &mut S,
     remote_addr: StringView
 ) {
-    let srv = self.borrowed_server();
-    srv.serve_h2_conn(stream, remote_addr);
+    transport::serve_h2_conn(self, stream, remote_addr);
 }
 
 /// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
 ///
 /// @fails Returns `io::Error` if `listener.accept()` fails.
 pub fn App.serve_one(self: &Self, listener: &TcpListener) fails IoError {
-    let srv = self.borrowed_server();
-    return srv.serve_one(listener);
+    return transport::serve_one(self, listener);
 }
 
 /// Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly.
 ///
 /// @fails Returns `TlsError` if accepting TCP or TLS handshake fails.
 pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
-    let srv = self.borrowed_server();
-    return srv.serve_one_tls(listener, tls_ctx);
+    return transport::serve_one_tls(self, listener, tls_ctx);
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 accept loop until
@@ -1603,8 +1554,7 @@ pub fn App.try_serve_with_drain(
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    let srv = shared_server(app);
-    return ok(Server.serve_with_drain(&srv, listener, shutdown, drain_timeout));
+    return ok(transport::serve_with_drain(app, listener, shutdown, drain_timeout));
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 server loop until
@@ -1656,8 +1606,7 @@ pub fn App.try_serve_tls_with_drain(
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    let srv = shared_server(app);
-    return ok(Server.serve_tls_with_drain(&srv, listener, tls_ctx, shutdown, drain_timeout));
+    return ok(transport::serve_tls_with_drain(app, listener, tls_ctx, shutdown, drain_timeout));
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent HTTPS server loop until
@@ -1724,8 +1673,7 @@ pub fn App.try_serve_tls_reloadable(
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    let srv = shared_server(app);
-    return ok(Server.serve_tls_reloadable(&srv, listener, tls_holder, shutdown, drain_timeout));
+    return ok(transport::serve_tls_reloadable(app, listener, tls_holder, shutdown, drain_timeout));
 }
 
 /// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder`
@@ -1751,12 +1699,10 @@ pub fn App.serve_tls_reloadable(
 
 /// Runs a sequential accept loop over plaintext TCP `listener`.
 pub fn App.serve_listener(self: &Self, listener: &TcpListener) {
-    let srv = self.borrowed_server();
-    srv.serve_listener(listener);
+    transport::serve_listener(self, listener);
 }
 
 /// Runs a sequential accept loop over TLS `listener` using `tls_ctx`.
 pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) {
-    let srv = self.borrowed_server();
-    srv.serve_tls_listener(listener, tls_ctx);
+    transport::serve_tls_listener(self, listener, tls_ctx);
 }

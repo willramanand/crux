@@ -4,7 +4,12 @@
 ///
 /// A `Server` knows nothing about routes: one handler sees every request as a `&mut Exchange`
 /// (the request plus its lazy body) and returns the `Response`. Frameworks such as
-/// `std::http::router::App` run on top of it.
+/// `std::http::router::App` implement `ExchangeHandler` and call the free `serve*` functions
+/// directly (static dispatch, no boxing).
+///
+/// `Exchange`, `BodySource` and `BodyStream` are `ref struct`s: they borrow the connection's
+/// reader and stream, so handler code cannot keep them past the request (no static, plain
+/// struct field or boxed closure can hold one).
 ///
 /// Layer: os.
 module std::http::server;
@@ -121,65 +126,107 @@ fn http_error_to_io(he: &HttpError): IoError {
     return IoError { kind: kind, code: 0 };
 }
 
-/// Lazy request-body state of one request: the connection's HTTP/1.1 reader and byte source,
-/// the pending `100 Continue` writer, and the body size limit. Opaque; `Exchange` and framework
-/// request contexts hold one next to the `Request` and pass both to `read_body` / `stream`.
-///
-/// A detached source (in-memory dispatch, HTTP/2) reads only `Request.body_buf`.
-pub struct BodySource {
-    reader: HttpReader*?;
+// One request's live connection state: the HTTP/1.1 reader, its byte source, the `100 Continue`
+// writer (null unless the client sent `Expect: 100-continue`) and what the handler did with the
+// body. Lives on the transport's stack for exactly one request; `BodySource` reaches it only
+// through a `&mut` borrow, so safe code cannot keep the raw pointers past the request.
+struct BodyLink {
+    reader: HttpReader*;
     stream_data: u8*?;
     stream_table: usize*?;
     expect_data: u8*?;
     expect_table: usize*?;
+    body_read: bool;
     expect_sent: bool;
+}
+
+// Erases `stream` to the raw parts of its `io::Read` (and, with `expect_100`, `io::Write`) view.
+fn BodyLink.new<ref S: io::Read + io::Write>(reader: &mut HttpReader, stream: &mut S, expect_100: bool): BodyLink {
+    var link = BodyLink.read_only(reader, stream);
+    if (expect_100) {
+        unsafe {
+            let dyn_w: DynIoWrite = &mut *stream;
+            let parts_w = memory::transmute<RawIfaceParts>(move dyn_w);
+            link.expect_data = parts_w.data;
+            link.expect_table = parts_w.table;
+        }
+    }
+    return move link;
+}
+
+fn BodyLink.read_only<ref S: io::Read>(reader: &mut HttpReader, stream: &mut S): BodyLink {
+    var s_data: u8*? = null;
+    var s_table: usize*? = null;
+    unsafe {
+        let dyn_r: DynIoRead = &mut *stream;
+        let parts_r = memory::transmute<RawIfaceParts>(move dyn_r);
+        s_data = parts_r.data;
+        s_table = parts_r.table;
+    }
+    return BodyLink {
+        reader: &raw mut *reader,
+        stream_data: s_data,
+        stream_table: s_table,
+        expect_data: null,
+        expect_table: null,
+        body_read: false,
+        expect_sent: false,
+    };
+}
+
+/// Lazy request-body state of one request: a borrow of the connection's HTTP/1.1 reader, byte
+/// source and pending `100 Continue` writer, plus the body size limit. A `ref struct`: it cannot
+/// be stored in a plain struct, a static or a boxed closure, so it never outlives the request.
+/// `Exchange` and framework request contexts hold one next to the `Request` and pass the request
+/// to `read_body` / `stream`.
+///
+/// A detached source (in-memory dispatch, HTTP/2) reads only `Request.body_buf`.
+pub ref struct BodySource {
+    link: (&mut BodyLink)?;
     streaming: bool;
+    was_read: bool;
     limit: usize;
 }
 
 /// A body source with no connection behind it: the body is whatever `Request.body_buf` holds.
 pub fn BodySource.detached(max_body_bytes: usize): Self {
-    return BodySource {
-        reader: null,
-        stream_data: null,
-        stream_table: null,
-        expect_data: null,
-        expect_table: null,
-        expect_sent: false,
-        streaming: false,
-        limit: max_body_bytes,
-    };
+    return BodySource { link: null, streaming: false, was_read: false, limit: max_body_bytes };
 }
 
-/// The body size limit (`ServerLimits.max_body_bytes` of the serving `Server`).
+/// The body size limit (`ServerLimits.max_body_bytes` of the serving server).
 pub fn BodySource.max_body_bytes(self: &Self): usize {
     return self.limit;
 }
 
-// Unhooks the connection pointers once the handler returned (they die with the request).
-fn BodySource.unhook(self: &mut Self) {
-    self.reader = null;
-    self.stream_data = null;
-    self.stream_table = null;
-    self.expect_data = null;
-    self.expect_table = null;
+/// True once `read_body` or `stream` succeeded.
+pub fn BodySource.body_was_read(self: &Self): bool {
+    return self.was_read;
+}
+
+fn BodySource.mark_read(self: &mut Self) {
+    self.was_read = true;
+    if let l = &mut self.link {
+        (*l).body_read = true;
+    }
 }
 
 fn BodySource.maybe_send_expect_continue(self: &mut Self) fails HttpError {
-    if (self.expect_sent) {
-        return ok();
-    }
-    if let wd = self.expect_data {
-        if let wt = self.expect_table {
-            self.expect_sent = true;
-            self.expect_data = null;
-            self.expect_table = null;
-            var adapter = RawWriteAdapter { data: wd, table: wt };
-            match io::write_all(&mut adapter, "HTTP/1.1 100 Continue\r\n\r\n".bytes()) {
-                ok() => {},
-                err(e) => {
-                    return err(HttpError.from_io(e));
-                },
+    if let l = &mut self.link {
+        if ((*l).expect_sent) {
+            return ok();
+        }
+        if let wd = (*l).expect_data {
+            if let wt = (*l).expect_table {
+                (*l).expect_sent = true;
+                (*l).expect_data = null;
+                (*l).expect_table = null;
+                var adapter = RawWriteAdapter { data: wd, table: wt };
+                match io::write_all(&mut adapter, "HTTP/1.1 100 Continue\r\n\r\n".bytes()) {
+                    ok() => {},
+                    err(e) => {
+                        return err(HttpError.from_io(e));
+                    },
+                }
             }
         }
     }
@@ -187,12 +234,11 @@ fn BodySource.maybe_send_expect_continue(self: &mut Self) fails HttpError {
 }
 
 /// Lazily decodes the body of `req` into `req.body_buf` on first call and returns it, enforcing
-/// `max_body_bytes`; sends `100 Continue` first when the client asked for it. Sets `*was_read`
-/// on success.
+/// `max_body_bytes`; sends `100 Continue` first when the client asked for it.
 ///
 /// @fails Returns `HttpError` (`.protocol` if the body is already being streamed,
 /// `.body_too_large` -> 413, framing error -> 400, or `.io`).
-pub fn BodySource.read_body(self: &mut Self, req: &mut Request, was_read: &mut bool): Slice<u8> fails HttpError from req {
+pub fn BodySource.read_body(self: &mut Self, req: &mut Request): Slice<u8> fails HttpError from req {
     if (self.streaming) {
         return err(
             HttpError.with_detail(.protocol, "request body is already being streamed")
@@ -200,16 +246,13 @@ pub fn BodySource.read_body(self: &mut Self, req: &mut Request, was_read: &mut b
     }
     try self.maybe_send_expect_continue();
     if (!req.body_loaded) {
-        if let rp = self.reader {
-            if let dp = self.stream_data {
-                if let tp = self.stream_table {
+        if let l = &mut self.link {
+            if let dp = (*l).stream_data {
+                if let tp = (*l).stream_table {
                     var adapter = RawReadAdapter { data: dp, table: tp };
+                    let rp = (*l).reader;
                     unsafe {
-                        try (*rp).read_body(
-                            &mut adapter,
-                            &mut req.body_buf,
-                            self.limit
-                        );
+                        try (*rp).read_body(&mut adapter, &mut req.body_buf, self.limit);
                     }
                 }
             }
@@ -219,28 +262,32 @@ pub fn BodySource.read_body(self: &mut Self, req: &mut Request, was_read: &mut b
     if (req.body_buf.len() > self.limit) {
         return err(HttpError.of(.body_too_large));
     }
-    *was_read = true;
+    self.mark_read();
     return ok(req.body_buf.as_slice());
 }
 
 /// Returns a pull-based `BodyStream` over the body of `req` enforcing `max_bytes`; sends
-/// `100 Continue` first when the client asked for it. Sets `*was_read` on success.
+/// `100 Continue` first when the client asked for it.
 ///
 /// @fails Returns `HttpError` if a stream was already acquired for this request or sending
 /// `100 Continue` fails.
-pub fn BodySource.stream(self: &mut Self, req: &mut Request, max_bytes: usize, was_read: &mut bool): BodyStream fails HttpError from self, req {
+pub fn BodySource.stream(self: &mut Self, req: &mut Request, max_bytes: usize): BodyStream fails HttpError from self, req {
     if (self.streaming) {
         return err(
             HttpError.with_detail(.protocol, "body_stream already acquired for this request")
         );
     }
     try self.maybe_send_expect_continue();
-    *was_read = true;
+    self.mark_read();
     self.streaming = true;
+    var link: (&mut BodyLink)? = null;
+    if let l = &mut self.link {
+        link = &mut **l;
+    }
     return ok(
         BodyStream {
             req: move req,
-            src: move self,
+            link: move link,
             max_bytes: max_bytes,
             total_read: 0,
             buf_pos: 0,
@@ -249,7 +296,7 @@ pub fn BodySource.stream(self: &mut Self, req: &mut Request, max_bytes: usize, w
     );
 }
 
-/// Pull-based streaming request body reader borrowing the request and its `BodySource`.
+/// Pull-based streaming request body reader borrowing the request and its connection.
 ///
 /// Implements `std::io::Read` so callers can stream large uploads incrementally in O(1) memory
 /// over HTTP/1.1 without buffering the entire payload. On HTTP/2 and synthetic in-memory
@@ -257,7 +304,7 @@ pub fn BodySource.stream(self: &mut Self, req: &mut Request, max_bytes: usize, w
 /// DATA frames up to `ServerLimits.max_body_bytes` before handler dispatch).
 pub ref struct BodyStream impl io::Read {
     req: &mut Request;
-    src: &mut BodySource;
+    link: (&mut BodyLink)?;
     max_bytes: usize;
     total_read: usize;
     buf_pos: usize;
@@ -305,10 +352,11 @@ pub fn BodyStream.read_chunk(self: &mut Self, buf: SliceMut<u8>): usize fails Ht
         }
         return ok(take);
     }
-    if let rp = self.src.reader {
-        if let dp = self.src.stream_data {
-            if let tp = self.src.stream_table {
+    if let l = &mut self.link {
+        if let dp = (*l).stream_data {
+            if let tp = (*l).stream_table {
                 var adapter = RawReadAdapter { data: dp, table: tp };
+                let rp = (*l).reader;
                 var n: usize = 0;
                 unsafe {
                     n = try (*rp).read_body_chunk(&mut adapter, buf, self.max_bytes);
@@ -338,25 +386,41 @@ pub fn BodyStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError 
     }
 }
 
-/// One request as a `Server` handler sees it: the parsed `Request` (body still on the wire until
-/// `read_body` / `body_stream` pulls it) and the lazy body state.
-pub struct Exchange {
+/// One request as a handler sees it: the parsed `Request` (body still on the wire until
+/// `read_body` / `body_stream` pulls it) and the lazy body state. A `ref struct` bound to the
+/// connection for the duration of the request.
+pub ref struct Exchange {
     /// Incoming HTTP request (with lazy `body_buf` until `read_body()` runs).
     pub req: Request;
-    /// True once `read_body()` or `body_stream*()` succeeded for this request.
-    pub body_was_read: bool;
-    /// Lazy body state (connection reader, `100 Continue` writer, size limit).
-    pub body: BodySource;
+    body: BodySource;
 }
 
 /// An exchange over an in-memory `Request` (its body is `req.body_buf`), as HTTP/2 and
-/// `Server.dispatch` build it.
+/// `dispatch_request` build it.
 pub fn Exchange.from_request(req: Request, max_body_bytes: usize): Self {
-    return Exchange {
-        req: move req,
-        body_was_read: false,
-        body: BodySource.detached(max_body_bytes),
-    };
+    return Exchange { req: move req, body: BodySource.detached(max_body_bytes) };
+}
+
+/// Reassembles an exchange from the parts `into_parts` returned.
+pub fn Exchange.from_parts(req: Request, body: BodySource): Self from body {
+    return Exchange { req: move req, body: move body };
+}
+
+/// Splits the exchange into the request and its body state, so a framework can wrap both in its
+/// own (`ref struct`) context.
+pub fn Exchange.into_parts(self: Self): (Request, BodySource) from self {
+    let Exchange { req, body } = move self;
+    return (move req, move body);
+}
+
+/// True once `read_body()` or `body_stream*()` succeeded for this request.
+pub fn Exchange.body_was_read(self: &Self): bool {
+    return self.body.was_read;
+}
+
+/// The body size limit (`ServerLimits.max_body_bytes`).
+pub fn Exchange.max_body_bytes(self: &Self): usize {
+    return self.body.limit;
 }
 
 /// Lazily decodes and returns the request body bytes on first call, enforcing
@@ -364,7 +428,7 @@ pub fn Exchange.from_request(req: Request, max_body_bytes: usize): Self {
 ///
 /// @fails Returns `HttpError` (`.body_too_large` -> 413, framing error -> 400, or `.io`).
 pub fn Exchange.read_body(self: &mut Self): Slice<u8> fails HttpError from self {
-    return self.body.read_body(&mut self.req, &mut self.body_was_read);
+    return self.body.read_body(&mut self.req);
 }
 
 /// Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`.
@@ -372,7 +436,7 @@ pub fn Exchange.read_body(self: &mut Self): Slice<u8> fails HttpError from self 
 /// @fails Returns `HttpError` if a stream was already acquired or sending `100 Continue` fails.
 pub fn Exchange.body_stream(self: &mut Self): BodyStream fails HttpError from self {
     let limit = self.body.limit;
-    return self.body.stream(&mut self.req, limit, &mut self.body_was_read);
+    return self.body.stream(&mut self.req, limit);
 }
 
 /// Returns a pull-based `BodyStream` enforcing an explicit `max_bytes` limit (allowing streaming
@@ -381,35 +445,33 @@ pub fn Exchange.body_stream(self: &mut Self): BodyStream fails HttpError from se
 ///
 /// @fails Returns `HttpError` if a stream was already acquired or sending `100 Continue` fails.
 pub fn Exchange.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self {
-    return self.body.stream(&mut self.req, max_bytes, &mut self.body_was_read);
+    return self.body.stream(&mut self.req, max_bytes);
 }
 
-/// Moves the live request and body state out, leaving `self` holding an empty `GET` request
-/// with a detached body. Frameworks use it to wrap the exchange in their own context, then move
-/// `req`, `body` and `body_was_read` back before returning to the server.
-pub fn Exchange.take(self: &mut Self): Exchange {
-    let empty = Exchange {
-        req: Request {
-            method: Method.get,
-            raw_method: String.new(),
-            uri: Uri {
-                raw: String.new(),
-                path: String.new(),
-                raw_query: null,
-                query: ArrayList<QueryParam>.new(),
-            },
-            version_major: 1,
-            version_minor: 1,
-            headers: Headers.new(),
-            path_params: ArrayList<QueryParam>.new(),
-            remote_addr: String.new(),
-            body_buf: ArrayList<u8>.new(),
-            body_loaded: true,
-        },
-        body_was_read: false,
-        body: BodySource.detached(self.body.limit),
-    };
-    return memory::replace(self, move empty);
+/// What the HTTP/1.1 and HTTP/2 transport runs: `Server`, and frameworks such as
+/// `std::http::router::App`. The transport fns of this module (`serve_with_drain`, `serve_conn`,
+/// ...) are generic over it, so a framework's `handle` is called directly (no boxing).
+pub interface ExchangeHandler {
+    /// Handles one request and returns the response.
+    fn handle(self: &Self, ex: Exchange): Response;
+    /// The limits to serve under.
+    fn limits(self: &Self): ServerLimits;
+    /// True when `emit_server_event` has listeners (lets the transport skip building events).
+    fn has_server_events(self: &Self): bool;
+    /// Delivers one transport event (connection, timeout, TLS, saturation, write, h2 protocol).
+    fn emit_server_event(
+        self: &Self,
+        kind: ServerEventKind,
+        remote_addr: StringView,
+        detail: StringView,
+        status_code: u16
+    );
+}
+
+/// Runs `h` on an in-memory `Request` without sockets (body = `req.body_buf`).
+pub fn dispatch_request<H: ExchangeHandler>(h: &H, req: Request): Response {
+    let limit = h.limits().max_body_bytes;
+    return h.handle(Exchange.from_request(move req, limit));
 }
 
 /// Anything that answers an in-memory `Request` under some `ServerLimits`: `Server`, and
@@ -429,7 +491,7 @@ pub type ExchangeFn = own Fn(&mut Exchange): Response;
 /// Invariant (unsafe Share/Transfer): the handler and event callbacks are boxed from
 /// `Share + Transfer` closures and never mutated while serving, so `&Server` is shared across
 /// connection threads without data races.
-pub struct Server impl unsafe Share, unsafe Transfer, Service {
+pub struct Server impl unsafe Share, unsafe Transfer, Service, ExchangeHandler {
     server_limits: ServerLimits;
     handler: ExchangeFn;
     on_event: ArrayList<ServerEventFn>;
@@ -471,6 +533,11 @@ pub fn Server.on_server_event<F: Fn(&ServerEvent): void + Share + Transfer>(
     self.on_event.push(move boxed);
 }
 
+/// True when at least one `on_server_event` callback is registered.
+pub fn Server.has_server_events(self: &Self): bool {
+    return !self.on_event.is_empty();
+}
+
 /// Emits a `ServerEvent` to every registered `on_server_event` callback (no-op when none registered).
 pub fn Server.emit_server_event(
     self: &Self,
@@ -491,15 +558,15 @@ pub fn Server.emit_server_event(
 }
 
 /// Runs the handler on `ex`.
-pub fn Server.handle(self: &Self, ex: &mut Exchange): Response {
+pub fn Server.handle(self: &Self, ex: Exchange): Response {
+    var live = move ex;
     let h = &self.handler;
-    return h(ex);
+    return h(&mut live);
 }
 
 /// Runs the handler on an in-memory `Request` without sockets (body = `req.body_buf`).
 pub fn Server.dispatch(self: &Self, req: Request): Response {
-    var ex = Exchange.from_request(move req, self.server_limits.max_body_bytes);
-    return self.handle(&mut ex);
+    return dispatch_request(self, move req);
 }
 
 /// Maps a request-parse `HttpError` to the problem response the server writes before closing:
@@ -651,31 +718,29 @@ fn wait_tcp_ready_or_shutdown(
     return false;
 }
 
-struct ServerConnEventGuard {
-    app: const Server*;
+ref struct ServerConnEventGuard {
+    app: &ExchangeHandler;
     remote: String;
     active: bool;
 }
 
 drop fn ServerConnEventGuard(self: &mut ServerConnEventGuard) {
     if (self.active) {
-        unsafe {
-            (*self.app).emit_server_event(.conn_closed, self.remote.view(), "", 0);
-        }
+        self.app.emit_server_event(.conn_closed, self.remote.view(), "", 0);
     }
 }
 
-fn Server.open_conn_guard(self: &Self, remote_addr: StringView, detail: StringView): ServerConnEventGuard {
-    if (self.on_event.is_empty()) {
+fn open_conn_guard(h: &ExchangeHandler, remote_addr: StringView, detail: StringView): ServerConnEventGuard from h {
+    if (!h.has_server_events()) {
         return ServerConnEventGuard {
-            app: &raw *self,
+            app: h,
             remote: String.new(),
             active: false
         };
     }
-    self.emit_server_event(.conn_opened, remote_addr, detail, 0);
+    h.emit_server_event(.conn_opened, remote_addr, detail, 0);
     return ServerConnEventGuard {
-        app: &raw *self,
+        app: h,
         remote: String.from(remote_addr),
         active: true,
     };
@@ -719,9 +784,10 @@ fn check_expect_header(req: &Request): ExpectHeaderState {
 }
 
 // Runs the handler for `head` over a blocking/duplex transport; enforces `Expect` (417 on invalid,
-// lazy 100-continue on body read) and returns `(response, body_unread)`.
-fn Server.run_parsed_expect<ref S: io::Read + io::Write>(
-    self: &Self,
+// lazy 100-continue on body read) and returns `(response, body_unread)`. Takes an interface view:
+// `serve_conn_with_shutdown` calls it with a generic `ref S` (see `serve_conn`).
+fn run_parsed_expect<ref S: io::Read + io::Write>(
+    h: &ExchangeHandler,
     reader: &mut HttpReader,
     stream: &mut S,
     head: ParsedHead
@@ -735,73 +801,54 @@ fn Server.run_parsed_expect<ref S: io::Read + io::Write>(
     }
     let has_body = head.has_body;
     let has_expect_100 = expect_state == .continue_100 && head.request.version_minor >= 1;
-    var s_data: u8*? = null;
-    var s_table: usize*? = null;
-    var w_data: u8*? = null;
-    var w_table: usize*? = null;
-    unsafe {
-        let dyn_r: DynIoRead = &mut *stream;
-        let parts_r = memory::transmute<RawIfaceParts>(move dyn_r);
-        s_data = parts_r.data;
-        s_table = parts_r.table;
-        if (has_expect_100) {
-            let dyn_w: DynIoWrite = &mut *stream;
-            let parts_w = memory::transmute<RawIfaceParts>(move dyn_w);
-            w_data = parts_w.data;
-            w_table = parts_w.table;
-        }
-    }
-    var ex = Exchange {
+    var link = BodyLink.new(reader, stream, has_expect_100);
+    let ex = Exchange {
         req: move head.request,
-        body_was_read: false,
         body: BodySource {
-            reader: &raw mut *reader,
-            stream_data: s_data,
-            stream_table: s_table,
-            expect_data: w_data,
-            expect_table: w_table,
-            expect_sent: false,
+            link: &mut link,
             streaming: false,
-            limit: self.server_limits.max_body_bytes,
+            was_read: false,
+            limit: h.limits().max_body_bytes,
         },
     };
-    var resp = self.handle(&mut ex);
-    ex.body.unhook();
-    var body_unread = has_body && (!ex.body_was_read || !(*reader).is_body_complete());
-    if (has_expect_100 && !ex.body.expect_sent) {
+    let resp = h.handle(move ex);
+    var body_unread = has_body && (!link.body_read || !(*reader).is_body_complete());
+    if (has_expect_100 && !link.expect_sent) {
         body_unread = true;
     }
     return (move resp, body_unread);
 }
 
 /// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions.
-pub fn Server.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
-    self: &Self,
+/// `h` is an interface view for the same reason as `serve_conn`.
+pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
+    h: &ExchangeHandler,
     stream: &mut S,
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    let _conn_guard = self.open_conn_guard(remote_addr, "http/1.1");
-    var reader = HttpReader.new(self.server_limits);
+    let _conn_guard = open_conn_guard(h, remote_addr, "http/1.1");
+    var reader = HttpReader.new(h.limits());
     var req_count: usize = 0;
-    while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
+    while (req_count < h.limits().max_requests_per_conn && !shutdown.is_shutdown()) {
         req_count += 1;
-        match reader.read_head(stream, self.server_limits, remote_addr) {
+        match reader.read_head(stream, h.limits(), remote_addr) {
             ok(head_opt) => {
                 if let head = move head_opt {
                     let is_head = head.request.method == Method.head;
                     let head_ka = head.keep_alive;
-                    let (resp_v, body_unread) = self.run_parsed_expect(
+                    let (resp_v, body_unread) = run_parsed_expect(
+                        h,
                         &mut reader,
                         stream,
                         move head
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
+                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            self.emit_server_event(
+                            h.emit_server_event(
                                 .write_error,
                                 remote_addr,
                                 we.description(),
@@ -820,14 +867,14 @@ pub fn Server.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
                 if (http_err.kind == .timeout) {
-                    self.emit_server_event(
+                    h.emit_server_event(
                         .header_timeout,
                         remote_addr,
                         http_err.description(),
                         408
                     );
                 } else {
-                    self.emit_server_event(
+                    h.emit_server_event(
                         .protocol_error,
                         remote_addr,
                         http_err.description(),
@@ -837,7 +884,7 @@ pub fn Server.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                 match err_resp.write_to(stream, false, false) {
                     ok() => {},
                     err(we) => {
-                        self.emit_server_event(
+                        h.emit_server_event(
                             .write_error,
                             remote_addr,
                             we.description(),
@@ -851,47 +898,48 @@ pub fn Server.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     }
 }
 
-fn Server.serve_tls_h1_conn_with_shutdown(
-    self: &Self,
+fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
+    h: &H,
     tls: &mut TlsStream<TcpStream>,
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    let _conn_guard = self.open_conn_guard(remote_addr, "tls-http/1.1");
-    discard tls.get_ref().set_write_timeout(self.server_limits.write_timeout);
-    var reader = HttpReader.new(self.server_limits);
+    let _conn_guard = open_conn_guard(h, remote_addr, "tls-http/1.1");
+    discard tls.get_ref().set_write_timeout(h.limits().write_timeout);
+    var reader = HttpReader.new(h.limits());
     var req_count: usize = 0;
-    while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
+    while (req_count < h.limits().max_requests_per_conn && !shutdown.is_shutdown()) {
         if (!reader.has_pending_bytes() && !tls.has_buffered_input()) {
             if (!wait_tcp_ready_or_shutdown(
                 tls.get_ref(),
-                self.server_limits.idle_timeout,
-                self.server_limits.read_timeout,
+                h.limits().idle_timeout,
+                h.limits().read_timeout,
                 shutdown
             )) {
                 if (!shutdown.is_shutdown()) {
-                    self.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
+                    h.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
                 }
                 return;
             }
         }
         req_count += 1;
-        match reader.read_head(tls, self.server_limits, remote_addr) {
+        match reader.read_head(tls, h.limits(), remote_addr) {
             ok(head_opt) => {
                 if let head = move head_opt {
                     let is_head = head.request.method == Method.head;
                     let head_ka = head.keep_alive;
-                    let (resp_v, body_unread) = self.run_parsed_expect(
+                    let (resp_v, body_unread) = run_parsed_expect(
+                        h,
                         &mut reader,
                         tls,
                         move head
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
+                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(tls, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            self.emit_server_event(
+                            h.emit_server_event(
                                 .write_error,
                                 remote_addr,
                                 we.description(),
@@ -910,14 +958,14 @@ fn Server.serve_tls_h1_conn_with_shutdown(
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
                 if (http_err.kind == .timeout) {
-                    self.emit_server_event(
+                    h.emit_server_event(
                         .header_timeout,
                         remote_addr,
                         http_err.description(),
                         408
                     );
                 } else {
-                    self.emit_server_event(
+                    h.emit_server_event(
                         .protocol_error,
                         remote_addr,
                         http_err.description(),
@@ -927,7 +975,7 @@ fn Server.serve_tls_h1_conn_with_shutdown(
                 match err_resp.write_to(tls, false, false) {
                     ok() => {},
                     err(we) => {
-                        self.emit_server_event(
+                        h.emit_server_event(
                             .write_error,
                             remote_addr,
                             we.description(),
@@ -941,47 +989,48 @@ fn Server.serve_tls_h1_conn_with_shutdown(
     }
 }
 
-fn Server.serve_tcp_conn_with_shutdown(
-    self: &Self,
+fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
+    h: &H,
     stream: &mut TcpStream,
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    let _conn_guard = self.open_conn_guard(remote_addr, "http/1.1");
-    discard stream.set_write_timeout(self.server_limits.write_timeout);
-    var reader = HttpReader.new(self.server_limits);
+    let _conn_guard = open_conn_guard(h, remote_addr, "http/1.1");
+    discard stream.set_write_timeout(h.limits().write_timeout);
+    var reader = HttpReader.new(h.limits());
     var req_count: usize = 0;
-    while (req_count < self.server_limits.max_requests_per_conn && !shutdown.is_shutdown()) {
+    while (req_count < h.limits().max_requests_per_conn && !shutdown.is_shutdown()) {
         if (!reader.has_pending_bytes()) {
             if (!wait_tcp_ready_or_shutdown(
                 &*stream,
-                self.server_limits.idle_timeout,
-                self.server_limits.read_timeout,
+                h.limits().idle_timeout,
+                h.limits().read_timeout,
                 shutdown
             )) {
                 if (!shutdown.is_shutdown()) {
-                    self.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
+                    h.emit_server_event(.idle_timeout, remote_addr, "idle_timeout", 0);
                 }
                 return;
             }
         }
         req_count += 1;
-        match reader.read_head(stream, self.server_limits, remote_addr) {
+        match reader.read_head(stream, h.limits(), remote_addr) {
             ok(head_opt) => {
                 if let head = move head_opt {
                     let is_head = head.request.method == Method.head;
                     let head_ka = head.keep_alive;
-                    let (resp_v, body_unread) = self.run_parsed_expect(
+                    let (resp_v, body_unread) = run_parsed_expect(
+                        h,
                         &mut reader,
                         stream,
                         move head
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < self.server_limits.max_requests_per_conn);
+                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            self.emit_server_event(
+                            h.emit_server_event(
                                 .write_error,
                                 remote_addr,
                                 we.description(),
@@ -1000,14 +1049,14 @@ fn Server.serve_tcp_conn_with_shutdown(
             err(http_err) => {
                 var err_resp = error_response_for_http(&http_err);
                 if (http_err.kind == .timeout) {
-                    self.emit_server_event(
+                    h.emit_server_event(
                         .header_timeout,
                         remote_addr,
                         http_err.description(),
                         408
                     );
                 } else {
-                    self.emit_server_event(
+                    h.emit_server_event(
                         .protocol_error,
                         remote_addr,
                         http_err.description(),
@@ -1017,7 +1066,7 @@ fn Server.serve_tcp_conn_with_shutdown(
                 match err_resp.write_to(stream, false, false) {
                     ok() => {},
                     err(we) => {
-                        self.emit_server_event(
+                        h.emit_server_event(
                             .write_error,
                             remote_addr,
                             we.description(),
@@ -1033,13 +1082,16 @@ fn Server.serve_tcp_conn_with_shutdown(
 
 /// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
 /// lazily reading request bodies only when the handler calls `ex.read_body()` / `ex.body_stream()`.
-pub fn Server.serve_conn<ref S: io::Read + io::Write>(
-    self: &Self,
+///
+/// `h` is an interface view (`&ExchangeHandler`, one indirect call per request): a generic
+/// handler beside a `ref S` stream would make every pass-through caller E0204 (SA.12).
+pub fn serve_conn<ref S: io::Read + io::Write>(
+    h: &ExchangeHandler,
     stream: &mut S,
     remote_addr: StringView
 ) {
     let tok = ShutdownToken.new();
-    self.serve_conn_with_shutdown(stream, remote_addr, &tok);
+    serve_conn_with_shutdown(h, stream, remote_addr, &tok);
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
@@ -1047,18 +1099,18 @@ pub fn Server.serve_conn<ref S: io::Read + io::Write>(
 /// A generic `S` has no readiness probe, so during a bulk send peer frames (RST_STREAM,
 /// WINDOW_UPDATE) are read only once the send stalls; the built-in TCP / TLS servers probe the
 /// socket and read them between bounded flushes.
-pub fn Server.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
-    self: &Self,
+pub fn serve_h2_conn_with_shutdown<H: ExchangeHandler + Share + Transfer, S: io::Read + io::Write>(
+    h: &H,
     stream: &mut S,
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    let _conn_guard = self.open_conn_guard(remote_addr, "h2");
-    let app_ref = self;
+    let _conn_guard = open_conn_guard(h, remote_addr, "h2");
+    let app_ref = h;
     let tok_ref = shutdown;
     h2::serve_h2_conn_with_events(
         stream,
-        self.server_limits,
+        h.limits(),
         remote_addr,
         fn(): bool {
             return tok_ref.is_shutdown();
@@ -1069,7 +1121,7 @@ pub fn Server.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
             return false;
         },
         fn(req: Request): Response {
-            return app_ref.dispatch(move req);
+            return dispatch_request(app_ref, move req);
         },
         fn(ev: &ServerEvent) {
             app_ref.emit_server_event(
@@ -1094,17 +1146,17 @@ fn tls_tcp_input_ready(s: &mut TlsStream<TcpStream>): bool {
     };
 }
 
-fn serve_h2_shared_with_shutdown(
-    app: &AtomicShared<Server>,
+fn serve_h2_shared_with_shutdown<H: ExchangeHandler + Share + Transfer>(
+    app: &AtomicShared<H>,
     stream: &mut TlsStream<TcpStream>,
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    let _conn_guard = (*app).get().open_conn_guard(remote_addr, "h2");
+    let _conn_guard = open_conn_guard((*app).get(), remote_addr, "h2");
     let app_d = (*app).clone();
     let app_ev = (*app).clone();
     let tok_d = (*shutdown).clone();
-    let limits = (*app).get().server_limits;
+    let limits = (*app).get().limits();
     h2::serve_h2_conn_shared_with_events(
         stream,
         limits,
@@ -1114,7 +1166,7 @@ fn serve_h2_shared_with_shutdown(
         },
         tls_tcp_input_ready,
         fn [move app_d](req: Request): Response {
-            return app_d.get().dispatch(move req);
+            return dispatch_request(app_d.get(), move req);
         },
         fn [move app_ev](ev: &ServerEvent) {
             app_ev.get().emit_server_event(
@@ -1128,13 +1180,13 @@ fn serve_h2_shared_with_shutdown(
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
-pub fn Server.serve_h2_conn<S: io::Read + io::Write>(
-    self: &Self,
+pub fn serve_h2_conn<H: ExchangeHandler + Share + Transfer, S: io::Read + io::Write>(
+    h: &H,
     stream: &mut S,
     remote_addr: StringView
 ) {
     let tok = ShutdownToken.new();
-    self.serve_h2_conn_with_shutdown(stream, remote_addr, &tok);
+    serve_h2_conn_with_shutdown(h, stream, remote_addr, &tok);
 }
 
 fn tls_negotiated_h2(alpn: String?): bool {
@@ -1234,22 +1286,22 @@ fn accept_tls_with_deadline(ctx: &ServerContext, stream: TcpStream, limits: Serv
 /// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
 ///
 /// @fails Returns `io::Error` if `listener.accept()` fails.
-pub fn Server.serve_one(self: &Self, listener: &TcpListener) fails IoError {
+pub fn serve_one<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener) fails IoError {
     let accepted = try listener.accept();
     var stream = move accepted.0;
     let peer = accepted.1;
-    discard stream.set_read_timeout(self.server_limits.read_timeout);
-    discard stream.set_write_timeout(self.server_limits.write_timeout);
+    discard stream.set_read_timeout(h.limits().read_timeout);
+    discard stream.set_write_timeout(h.limits().write_timeout);
     discard stream.set_nodelay(true);
     let peer_txt = peer.to_string();
-    self.serve_conn(&mut stream, peer_txt.view());
+    serve_conn(h, &mut stream, peer_txt.view());
     return ok();
 }
 
 /// Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly.
 ///
 /// @fails Returns `TlsError` if accepting TCP or TLS handshake fails.
-pub fn Server.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
+pub fn serve_one_tls<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
     var accepted = match listener.accept() {
         ok(pair) => move pair,
         err(e) => {
@@ -1258,13 +1310,13 @@ pub fn Server.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &Serve
     };
     var raw_stream = move accepted.0;
     let peer_txt = accepted.1.to_string();
-    discard raw_stream.set_read_timeout(self.server_limits.read_timeout);
-    discard raw_stream.set_write_timeout(self.server_limits.write_timeout);
+    discard raw_stream.set_read_timeout(h.limits().read_timeout);
+    discard raw_stream.set_write_timeout(h.limits().write_timeout);
     discard raw_stream.set_nodelay(true);
-    var tls = match accept_tls_with_deadline(tls_ctx, move raw_stream, self.server_limits) {
+    var tls = match accept_tls_with_deadline(tls_ctx, move raw_stream, h.limits()) {
         ok(t) => move t,
         err(te) => {
-            self.emit_server_event(
+            h.emit_server_event(
                 .tls_handshake_failed,
                 peer_txt.view(),
                 te.description(),
@@ -1274,9 +1326,10 @@ pub fn Server.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &Serve
         },
     };
     if (tls_negotiated_h2(tls.alpn_protocol())) {
-        self.serve_h2_conn(&mut tls, peer_txt.view());
+        serve_h2_conn(h, &mut tls, peer_txt.view());
     } else {
-        self.serve_tls_h1_conn_with_shutdown(
+        serve_tls_h1_conn_with_shutdown(
+            h,
             &mut tls,
             peer_txt.view(),
             &ShutdownToken.new()
@@ -1286,8 +1339,8 @@ pub fn Server.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &Serve
     return ok();
 }
 
-struct ConnTask {
-    app: AtomicShared<Server>;
+struct ConnTask<H: ExchangeHandler + Share + Transfer> {
+    app: AtomicShared<H>;
     tls_ctx: AtomicShared<ServerContext>?;
     stream: TcpStream;
     peer_txt: String;
@@ -1295,8 +1348,8 @@ struct ConnTask {
     slot: ConnSlotGuard;
 }
 
-struct ConnWorkerQueue {
-    pending: ArrayList<ConnTask?>;
+struct ConnWorkerQueue<H: ExchangeHandler + Share + Transfer> {
+    pending: ArrayList<ConnTask<H>?>;
     next_pending: usize;
     idle_workers: usize;
     total_workers: usize;
@@ -1304,15 +1357,15 @@ struct ConnWorkerQueue {
     closed: bool;
 }
 
-struct ConnWorkerPoolShared {
-    queue: Mutex<ConnWorkerQueue>;
+struct ConnWorkerPoolShared<H: ExchangeHandler + Share + Transfer> {
+    queue: Mutex<ConnWorkerQueue<H>>;
     ready: Condvar;
 }
 
-fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
+fn conn_worker_loop<H: ExchangeHandler + Share + Transfer>(shared: AtomicShared<ConnWorkerPoolShared<H>>): i32 {
     let st = shared.get();
     while (true) {
-        var task_opt: ConnTask? = null;
+        var task_opt: ConnTask<H>? = null;
         {
             var guard = st.queue.lock();
             while (true) {
@@ -1349,7 +1402,7 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
             } = move task;
             var tcp_s = move raw_s;
             if let tls_c = move tls_opt {
-                let limits = app_c.get().server_limits;
+                let limits = app_c.get().limits();
                 match accept_tls_with_deadline(tls_c.get(), move tcp_s, limits) {
                     ok(tls) => {
                         var tls_stream = move tls;
@@ -1364,7 +1417,8 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
                                 &tok_c
                             );
                         } else {
-                            app_c.get().serve_tls_h1_conn_with_shutdown(
+                            serve_tls_h1_conn_with_shutdown(
+                                app_c.get(),
                                 &mut tls_stream,
                                 peer_txt.view(),
                                 &tok_c
@@ -1382,7 +1436,8 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
                     },
                 }
             } else {
-                app_c.get().serve_tcp_conn_with_shutdown(
+                serve_tcp_conn_with_shutdown(
+                    app_c.get(),
                     &mut tcp_s,
                     peer_txt.view(),
                     &tok_c
@@ -1393,10 +1448,10 @@ fn conn_worker_loop(shared: AtomicShared<ConnWorkerPoolShared>): i32 {
     return 0;
 }
 
-fn enqueue_conn_task(
-    pool_shared: &AtomicShared<ConnWorkerPoolShared>,
+fn enqueue_conn_task<H: ExchangeHandler + Share + Transfer>(
+    pool_shared: &AtomicShared<ConnWorkerPoolShared<H>>,
     handles: &mut ArrayList<thread::JoinHandle<i32>>,
-    task: ConnTask
+    task: ConnTask<H>
 ) {
     let st = (*pool_shared).get();
     var need_spawn = false;
@@ -1485,38 +1540,25 @@ fn response_is_unbounded(resp: &Response): bool {
 
 // Runs the handler for `head`; `body_src` feeds `ex.read_body()` / `ex.body_stream()` past
 // the reader's buffered bytes. Returns the response and whether a request body was left unread.
-fn Server.run_parsed<ref S: io::Read>(
-    self: &Self,
+fn run_parsed<H: ExchangeHandler + Share + Transfer, ref S: io::Read>(
+    h: &H,
     reader: &mut HttpReader,
     body_src: &mut S,
     head: ParsedHead
 ): (Response, bool) {
     let has_body = head.has_body;
-    var s_data: u8*? = null;
-    var s_table: usize*? = null;
-    unsafe {
-        let dyn_r: DynIoRead = &mut *body_src;
-        let parts = memory::transmute<RawIfaceParts>(move dyn_r);
-        s_data = parts.data;
-        s_table = parts.table;
-    }
-    var ex = Exchange {
+    var link = BodyLink.read_only(reader, body_src);
+    let ex = Exchange {
         req: move head.request,
-        body_was_read: false,
         body: BodySource {
-            reader: &raw mut *reader,
-            stream_data: s_data,
-            stream_table: s_table,
-            expect_data: null,
-            expect_table: null,
-            expect_sent: false,
+            link: &mut link,
             streaming: false,
-            limit: self.server_limits.max_body_bytes,
+            was_read: false,
+            limit: h.limits().max_body_bytes,
         },
     };
-    var resp = self.handle(&mut ex);
-    ex.body.unhook();
-    let body_unread = has_body && (!ex.body_was_read || !(*reader).is_body_complete());
+    let resp = h.handle(move ex);
+    let body_unread = has_body && (!link.body_read || !(*reader).is_body_complete());
     return (move resp, body_unread);
 }
 
@@ -1550,7 +1592,7 @@ fn H1Conn.has_out(self: &Self): bool {
 }
 
 // Writes buffered output without blocking; false on a hard error.
-fn H1Conn.flush(self: &mut Self, app: &Server): bool {
+fn H1Conn.flush<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H): bool {
     while (self.out_pos < self.out.bytes.len()) {
         let all = self.out.bytes.as_slice();
         match self.stream.write(all[self.out_pos..all.len()]) {
@@ -1591,9 +1633,9 @@ fn H1Conn.flush(self: &mut Self, app: &Server): bool {
 }
 
 // Blocking write of everything buffered plus an unbounded response (stream / file body).
-fn H1Conn.write_unbounded(
+fn H1Conn.write_unbounded<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
-    app: &Server,
+    app: &H,
     resp: &mut Response,
     keep_alive: bool,
     is_head: bool,
@@ -1638,9 +1680,9 @@ fn H1Conn.write_unbounded(
     return good;
 }
 
-fn H1Conn.finish(
+fn H1Conn.finish<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
-    app: &Server,
+    app: &H,
     resp_in: Response,
     unread_body: bool,
     head_keep_alive: bool,
@@ -1676,9 +1718,9 @@ fn H1Conn.finish(
 }
 
 // Body fully buffered: run the handler inline.
-fn H1Conn.dispatch(
+fn H1Conn.dispatch<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
-    app: &Server,
+    app: &H,
     shutdown: &ShutdownToken,
     limits: ServerLimits,
     head: ParsedHead
@@ -1686,15 +1728,15 @@ fn H1Conn.dispatch(
     let is_head = head.request.method == Method.head;
     let ka = head.keep_alive;
     var nb = NoMoreBytes { unused: 0 };
-    let (resp, unread) = app.run_parsed(&mut self.reader, &mut nb, move head);
+    let (resp, unread) = run_parsed(app, &mut self.reader, &mut nb, move head);
     self.finish(app, move resp, unread, ka, is_head, shutdown, limits);
 }
 
 // Chunked, oversized Content-Length, or Expect: 100-continue body: run with blocking socket reads
 // (the step may hand the shard off).
-fn H1Conn.dispatch_blocking(
+fn H1Conn.dispatch_blocking<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
-    app: &Server,
+    app: &H,
     shutdown: &ShutdownToken,
     limits: ServerLimits,
     head: ParsedHead
@@ -1719,7 +1761,8 @@ fn H1Conn.dispatch_blocking(
         self.out.bytes.clear();
         self.out_pos = 0;
     }
-    let (resp, unread) = app.run_parsed_expect(
+    let (resp, unread) = run_parsed_expect(
+        app,
         &mut self.reader,
         &mut self.stream,
         move head
@@ -1730,9 +1773,9 @@ fn H1Conn.dispatch_blocking(
 }
 
 // Parses and serves every complete request in the buffer (pipelining: responses batch in `out`).
-fn H1Conn.run_ready(
+fn H1Conn.run_ready<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
-    app: &Server,
+    app: &H,
     shutdown: &ShutdownToken,
     limits: ServerLimits
 ) {
@@ -1839,9 +1882,9 @@ fn H1Conn.run_ready(
 }
 
 // One readiness step: flush, read, serve. False = close the connection.
-fn H1Conn.step(
+fn H1Conn.step<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
-    app: &Server,
+    app: &H,
     shutdown: &ShutdownToken,
     limits: ServerLimits
 ): bool {
@@ -1895,7 +1938,7 @@ fn H1Conn.step(
 }
 
 // Deadline check; false = close now.
-fn H1Conn.check_deadlines(self: &mut Self, app: &Server, limits: ServerLimits): bool {
+fn H1Conn.check_deadlines<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H, limits: ServerLimits): bool {
     if (self.has_out()) {
         if (self.last_io.elapsed() >= limits.write_timeout) {
             app.emit_server_event(.write_error, self.peer.view(), "write_timeout", 0);
@@ -2022,7 +2065,7 @@ fn MonitorPark.wake(self: &Self) {
     }
 }
 
-struct ShardShared {
+struct ShardShared<H: ExchangeHandler + Share + Transfer> {
     slot: Mutex<(own ShardCore)?>;
     park: AtomicShared<MonitorPark>;
     // Microseconds since `epoch` + 1 when the core was parked for a step, 0 when not parked.
@@ -2033,12 +2076,12 @@ struct ShardShared {
     spares: Mutex<SpareQueue>;
     spare_ready: Condvar;
     waker: poll::PollWaker;
-    app: AtomicShared<Server>;
+    app: AtomicShared<H>;
     shutdown: ShutdownToken;
     finished: Atomic<bool>;
 }
 
-fn ShardCore.close_at(self: &mut Self, idx: usize, app: &Server) {
+fn ShardCore.close_at<H: ExchangeHandler + Share + Transfer>(self: &mut Self, idx: usize, app: &H) {
     if let c = memory::replace(&mut self.conns[idx], null) {
         self.poller.deregister(c.reg);
         app.emit_server_event(.conn_closed, c.peer.view(), "", 0);
@@ -2050,7 +2093,7 @@ fn ShardCore.close_at(self: &mut Self, idx: usize, app: &Server) {
     self.live -= 1;
 }
 
-fn ShardCore.add(self: &mut Self, nc: NewConn, app: &Server, limits: ServerLimits) {
+fn ShardCore.add<H: ExchangeHandler + Share + Transfer>(self: &mut Self, nc: NewConn, app: &H, limits: ServerLimits) {
     let NewConn { stream: st, peer: p, slot: sl } = move nc;
     discard st.set_nonblocking(true);
     discard st.set_nodelay(true);
@@ -2093,12 +2136,12 @@ fn ShardCore.add(self: &mut Self, nc: NewConn, app: &Server, limits: ServerLimit
     self.live += 1;
 }
 
-fn ShardCore.put_back(
+fn ShardCore.put_back<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
     idx: usize,
     conn: own H1Conn,
     keep: bool,
-    app: &Server
+    app: &H
 ) {
     var c = move conn;
     if (!keep) {
@@ -2124,7 +2167,7 @@ fn ShardCore.put_back(
 }
 
 // Takes new connections from the acceptor and connections back from handed-off runners.
-fn ShardCore.adopt(self: &mut Self, s: &ShardShared, app: &Server, limits: ServerLimits) {
+fn ShardCore.adopt<H: ExchangeHandler + Share + Transfer>(self: &mut Self, s: &ShardShared<H>, app: &H, limits: ServerLimits) {
     var fresh = ArrayList<NewConn>.new();
     {
         var g = s.inbox.lock();
@@ -2152,7 +2195,7 @@ fn ShardCore.adopt(self: &mut Self, s: &ShardShared, app: &Server, limits: Serve
     }
 }
 
-fn ShardCore.sweep(self: &mut Self, app: &Server, limits: ServerLimits, shutting_down: bool) {
+fn ShardCore.sweep<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H, limits: ServerLimits, shutting_down: bool) {
     var i: usize = 0;
     while (i < self.conns.len()) {
         var close = false;
@@ -2169,7 +2212,7 @@ fn ShardCore.sweep(self: &mut Self, app: &Server, limits: ServerLimits, shutting
 
 // Marks the shard finished if its inbox is empty, under the inbox lock: the acceptor checks
 // `finished` under the same lock, so a connection is either adopted or refused, never stranded.
-fn shard_try_finish(s: &ShardShared): bool {
+fn shard_try_finish<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>): bool {
     let g = s.inbox.lock();
     if (!g.get().is_empty()) {
         return false;
@@ -2180,10 +2223,10 @@ fn shard_try_finish(s: &ShardShared): bool {
 
 // Runs the shard while this thread owns `core`. Returns true if the core was handed to a spare
 // (this thread becomes a spare), false once the shard finished (shutdown, no connections).
-fn shard_drive(s: &ShardShared, core_in: own ShardCore): bool {
+fn shard_drive<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>, core_in: own ShardCore): bool {
     var core = move core_in;
     let app = s.app.get();
-    let limits = app.server_limits;
+    let limits = app.limits();
     var ready = ArrayList<usize>.new();
     while (true) {
         let stopping = s.shutdown.is_shutdown();
@@ -2263,7 +2306,7 @@ fn shard_drive(s: &ShardShared, core_in: own ShardCore): bool {
 }
 
 // Spare runner: waits for a handed-off core; null once the shard finished or after idling.
-fn shard_wait_spare(s: &ShardShared): (own ShardCore)? {
+fn shard_wait_spare<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>): (own ShardCore)? {
     let started = Instant.now();
     var g = s.spares.lock();
     g.get_mut().idle += 1;
@@ -2284,7 +2327,7 @@ fn shard_wait_spare(s: &ShardShared): (own ShardCore)? {
     return null;
 }
 
-fn shard_runner(sh: AtomicShared<ShardShared>, first: (own ShardCore)?): i32 {
+fn shard_runner<H: ExchangeHandler + Share + Transfer>(sh: AtomicShared<ShardShared<H>>, first: (own ShardCore)?): i32 {
     let s = sh.get();
     var next = move first;
     while (true) {
@@ -2303,8 +2346,8 @@ fn shard_runner(sh: AtomicShared<ShardShared>, first: (own ShardCore)?): i32 {
 }
 
 // Monitor: hands a core parked longer than SHARD_HANDOFF_US to a spare runner.
-fn shard_monitor(
-    shards: ArrayList<AtomicShared<ShardShared>>,
+fn shard_monitor<H: ExchangeHandler + Share + Transfer>(
+    shards: ArrayList<AtomicShared<ShardShared<H>>>,
     park_sh: AtomicShared<MonitorPark>
 ): i32 {
     let park = park_sh.get();
@@ -2384,13 +2427,13 @@ fn shard_monitor(
 
 // Plain h1 accept loop over per-CPU shards; null if the shards could not start (caller falls
 // back to the thread pool).
-fn serve_h1_sharded(
-    app: &AtomicShared<Server>,
+fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
+    app: &AtomicShared<H>,
     listener: &TcpListener,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
 ): bool? {
-    let limits_init = (*app).get().server_limits;
+    let limits_init = (*app).get().limits();
     var n = limits_init.workers;
     if (n == 0) {
         n = thread::available_parallelism();
@@ -2398,7 +2441,7 @@ fn serve_h1_sharded(
     if (n == 0) {
         n = 1;
     }
-    var shards = ArrayList<AtomicShared<ShardShared>>.new();
+    var shards = ArrayList<AtomicShared<ShardShared<H>>>.new();
     var cores = ArrayList<own ShardCore>.new();
     let park = AtomicShared.new(
         MonitorPark {
@@ -2431,7 +2474,7 @@ fn serve_h1_sharded(
         );
         shards.push(
             AtomicShared.new(
-                ShardShared {
+                ShardShared<H> {
                     slot: Mutex.new(null),
                     park: park.clone(),
                     busy_since: Atomic<u64>.new(0),
@@ -2467,7 +2510,7 @@ fn serve_h1_sharded(
             );
         }
     }
-    var mon_list = ArrayList<AtomicShared<ShardShared>>.new();
+    var mon_list = ArrayList<AtomicShared<ShardShared<H>>>.new();
     i = 0;
     while (i < n) {
         mon_list.push(shards[i].clone());
@@ -2486,7 +2529,7 @@ fn serve_h1_sharded(
         match (*listener).accept() {
             ok((raw_stream, peer)) => {
                 var conn_stream = move raw_stream;
-                let limits = (*app).get().server_limits;
+                let limits = (*app).get().limits();
                 if let slot = (*shutdown).try_acquire_slot(limits.max_connections) {
                     let s = shards[rr % n].get();
                     rr += 1;
@@ -2620,8 +2663,8 @@ enum TlsSource {
     reloadable { pub holder: ReloadableTls },
 }
 
-fn serve_accept_loop(
-    app: &AtomicShared<Server>,
+fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
+    app: &AtomicShared<H>,
     listener: &TcpListener,
     tls_src: TlsSource,
     shutdown: &ShutdownToken,
@@ -2636,12 +2679,12 @@ fn serve_accept_loop(
             return drained;
         }
     }
-    let limits_init = (*app).get().server_limits;
+    let limits_init = (*app).get().limits();
     let pool_shared = AtomicShared.new(
-        ConnWorkerPoolShared {
+        ConnWorkerPoolShared<H> {
             queue: Mutex.new(
-                ConnWorkerQueue {
-                    pending: ArrayList<ConnTask?>.new(),
+                ConnWorkerQueue<H> {
+                    pending: ArrayList<ConnTask<H>?>.new(),
                     next_pending: 0,
                     idle_workers: 0,
                     total_workers: 0,
@@ -2659,7 +2702,7 @@ fn serve_accept_loop(
         match (*listener).accept() {
             ok((raw_stream, peer)) => {
                 var conn_stream = move raw_stream;
-                let limits = (*app).get().server_limits;
+                let limits = (*app).get().limits();
                 discard conn_stream.set_nonblocking(false);
                 discard conn_stream.set_read_timeout(limits.read_timeout);
                 discard conn_stream.set_write_timeout(limits.write_timeout);
@@ -2673,7 +2716,7 @@ fn serve_accept_loop(
                     enqueue_conn_task(
                         &pool_shared,
                         &mut handles,
-                        ConnTask {
+                        ConnTask<H> {
                             app: (*app).clone(),
                             tls_ctx: move req_tls,
                             stream: move conn_stream,
@@ -2733,8 +2776,8 @@ fn serve_accept_loop(
 /// poller, else a connection worker pool) until `shutdown.shutdown()` is signaled, then waits up
 /// to `drain_timeout` for active connections to finish. Returns `true` if all active connections
 /// drained in time.
-pub fn Server.serve_with_drain(
-    server: &AtomicShared<Server>,
+pub fn serve_with_drain<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
     listener: &TcpListener,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
@@ -2744,19 +2787,19 @@ pub fn Server.serve_with_drain(
 
 /// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
 /// draining in-flight connections for up to 10 seconds.
-pub fn Server.serve(
-    server: &AtomicShared<Server>,
+pub fn serve<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
     listener: &TcpListener,
     shutdown: &ShutdownToken
 ) {
-    discard Server.serve_with_drain(server, listener, shutdown, Duration.from_secs(10));
+    discard serve_with_drain(server, listener, shutdown, Duration.from_secs(10));
 }
 
 /// Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until
 /// `shutdown.shutdown()` is signaled, then waits up to `drain_timeout` for active connections to
 /// finish. Returns `true` if all active connections drained in time.
-pub fn Server.serve_tls_with_drain(
-    server: &AtomicShared<Server>,
+pub fn serve_tls_with_drain<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
     shutdown: &ShutdownToken,
@@ -2773,13 +2816,13 @@ pub fn Server.serve_tls_with_drain(
 
 /// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`,
 /// draining in-flight connections for up to 10 seconds.
-pub fn Server.serve_tls(
-    server: &AtomicShared<Server>,
+pub fn serve_tls<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
     shutdown: &ShutdownToken
 ) {
-    discard Server.serve_tls_with_drain(
+    discard serve_tls_with_drain(
         server,
         listener,
         tls_ctx,
@@ -2791,8 +2834,8 @@ pub fn Server.serve_tls(
 /// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from
 /// `tls_holder` on each accepted connection, draining up to `drain_timeout`. Returns `true` if
 /// all active connections drained in time.
-pub fn Server.serve_tls_reloadable(
-    server: &AtomicShared<Server>,
+pub fn serve_tls_reloadable<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
     listener: &TcpListener,
     tls_holder: &ReloadableTls,
     shutdown: &ShutdownToken,
@@ -2808,9 +2851,9 @@ pub fn Server.serve_tls_reloadable(
 }
 
 /// Runs a sequential accept loop over plaintext TCP `listener`.
-pub fn Server.serve_listener(self: &Self, listener: &TcpListener) {
+pub fn serve_listener<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener) {
     while (true) {
-        match self.serve_one(listener) {
+        match serve_one(h, listener) {
             ok() => {},
             err(_) => { // fallback: error translated to domain error type
                 return;
@@ -2820,13 +2863,132 @@ pub fn Server.serve_listener(self: &Self, listener: &TcpListener) {
 }
 
 /// Runs a sequential accept loop over TLS `listener` using `tls_ctx`.
-pub fn Server.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) {
+pub fn serve_tls_listener<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener, tls_ctx: &ServerContext) {
     while (true) {
-        match self.serve_one_tls(listener, tls_ctx) {
+        match serve_one_tls(h, listener, tls_ctx) {
             ok() => {},
             err(_) => { // fallback: error translated to domain error type
                 return;
             },
         }
     }
+}
+
+// ---------------------------------------------------------------- `Server` entry points
+// Thin wrappers over the generic transport fns above (`H = Server`).
+
+/// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive
+/// transitions.
+pub fn Server.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
+    self: &Self,
+    stream: &mut S,
+    remote_addr: StringView,
+    shutdown: &ShutdownToken
+) {
+    serve_conn_with_shutdown(self, stream, remote_addr, shutdown);
+}
+
+/// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to
+/// `limits.max_requests_per_conn`).
+pub fn Server.serve_conn<ref S: io::Read + io::Write>(
+    self: &Self,
+    stream: &mut S,
+    remote_addr: StringView
+) {
+    serve_conn(self, stream, remote_addr);
+}
+
+/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
+pub fn Server.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
+    self: &Self,
+    stream: &mut S,
+    remote_addr: StringView,
+    shutdown: &ShutdownToken
+) {
+    serve_h2_conn_with_shutdown(self, stream, remote_addr, shutdown);
+}
+
+/// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
+pub fn Server.serve_h2_conn<S: io::Read + io::Write>(
+    self: &Self,
+    stream: &mut S,
+    remote_addr: StringView
+) {
+    serve_h2_conn(self, stream, remote_addr);
+}
+
+/// Accepts one plaintext TCP connection from `listener` and serves it to completion.
+///
+/// @fails Returns `IoError` if `accept` fails.
+pub fn Server.serve_one(self: &Self, listener: &TcpListener) fails IoError {
+    return serve_one(self, listener);
+}
+
+/// Accepts one TLS connection from `listener`, negotiates ALPN (`h2` / `http/1.1`) and serves it.
+///
+/// @fails Returns `TlsError` if `accept` or the TLS handshake fails.
+pub fn Server.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
+    return serve_one_tls(self, listener, tls_ctx);
+}
+
+/// Runs a sequential accept loop over plaintext TCP `listener`.
+pub fn Server.serve_listener(self: &Self, listener: &TcpListener) {
+    serve_listener(self, listener);
+}
+
+/// Runs a sequential accept loop over TLS `listener` using `tls_ctx`.
+pub fn Server.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) {
+    serve_tls_listener(self, listener, tls_ctx);
+}
+
+/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()`, then
+/// waits up to `drain_timeout` for active connections. Returns `true` if all drained in time.
+pub fn Server.serve_with_drain(
+    server: &AtomicShared<Server>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    return serve_with_drain(server, listener, shutdown, drain_timeout);
+}
+
+/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
+/// draining in-flight connections for up to 10 seconds.
+pub fn Server.serve(server: &AtomicShared<Server>, listener: &TcpListener, shutdown: &ShutdownToken) {
+    serve(server, listener, shutdown);
+}
+
+/// Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until
+/// `shutdown.shutdown()`, then waits up to `drain_timeout`. Returns `true` if all drained in time.
+pub fn Server.serve_tls_with_drain(
+    server: &AtomicShared<Server>,
+    listener: &TcpListener,
+    tls_ctx: &AtomicShared<ServerContext>,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    return serve_tls_with_drain(server, listener, tls_ctx, shutdown, drain_timeout);
+}
+
+/// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`, draining in-flight
+/// connections for up to 10 seconds.
+pub fn Server.serve_tls(
+    server: &AtomicShared<Server>,
+    listener: &TcpListener,
+    tls_ctx: &AtomicShared<ServerContext>,
+    shutdown: &ShutdownToken
+) {
+    serve_tls(server, listener, tls_ctx, shutdown);
+}
+
+/// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from
+/// `tls_holder` per connection, draining up to `drain_timeout`. Returns `true` if all drained.
+pub fn Server.serve_tls_reloadable(
+    server: &AtomicShared<Server>,
+    listener: &TcpListener,
+    tls_holder: &ReloadableTls,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    return serve_tls_reloadable(server, listener, tls_holder, shutdown, drain_timeout);
 }

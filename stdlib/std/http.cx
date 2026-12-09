@@ -70,6 +70,7 @@ pub import std::http::router::ShutdownToken;
 pub import std::http::server::BodySource;
 pub import std::http::server::Exchange;
 pub import std::http::server::ExchangeFn;
+pub import std::http::server::ExchangeHandler;
 pub import std::http::server::Server;
 pub import std::http::server::Service;
 pub import std::http::static_files::StaticAssets;
