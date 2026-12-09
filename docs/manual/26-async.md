@@ -272,13 +272,47 @@ thread, waits for it to finish (a callback may drop its own hook). Deadline expi
 run hooks. `ctx.done()` is the async wait (a `task::Operation` with the reason as output): a
 cancel wakes the task, and under an `OsReactor` executor so does the deadline (one OS timer
 while pending); under any reactor executor (`run_local` included) a cancel from another thread
-also ends the reactor's wait. It holds its own handle on the scope, so it can be a task or move threads;
-dropping it before either event wakes nothing.
+also ends the reactor's wait. It holds its own handle on the scope, so it can be a task or move
+threads; dropping it before either event wakes nothing. Once polled under an `OsReactor`, drop it
+on its polling thread or while that reactor is not waiting (elsewhere its timer and wake object
+close while the reactor may still wait on them).
 
 Limit on Windows: an `OsReactor` waits on at most about 63 handles, and each pending deadline
 wait (a `Done` with a deadline, or a `timer::Sleep`) takes one. Beyond that the deadline wake is
 missing: only a cancel, or a polling executor, finishes the wait. A later pending poll tries
 again. Linux has no such cap (one timer descriptor each, bounded by the descriptor limit).
+
+Signals end a scope through `os::signal::cancel_on(signals, canceller)`: Ctrl-C (`interrupt`),
+SIGTERM or a console close (`terminate`), SIGHUP (`hangup`, POSIX only) cancel it. A watcher
+thread runs the cancel, never the signal handler. Dropping the returned `SignalCancel` puts back
+what each signal did before. A Windows service's main fn gets a `&Context` the same way:
+`os::windows::service::run_service` cancels it on an SCM stop, and `run_service_or_console` in
+console mode on Ctrl-C / console close.
+
+```crux run expect-exit=0
+module manual::signal_cancel;
+
+import std::context::CancelSource;
+import std::os::signal;
+
+fn main(): i32 {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    let signals: signal::Signal[2] = [.interrupt, .terminate];
+    let hook = match signal::cancel_on(&signals, src.canceller()) {
+        ok(h) => move h,
+        err(e) => {
+            return 1;
+        },
+    };
+    // ... serve until `ctx` is done (Ctrl-C / SIGTERM) ...
+    discard move hook; // the signals act as before again
+    if (ctx.is_done()) {
+        return 2;
+    }
+    return 0;
+}
+```
 
 ## Generators: `gen fn` and `yield`
 

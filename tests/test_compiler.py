@@ -65241,7 +65241,7 @@ fn main(): i32 {
         self.run_std_os_program("context", "hooks.cx", "context_hooks")
 
     def test_std_context_async_done(self):
-        """std::context Done under OsReactor + LocalExecutor: cross-thread cancel readies it, the deadline readies it (OS timer, deadline_exceeded, never early), dropping a pending Done wakes nothing + releases its timer, a different waker moves the cancel hook + timer; PollWaker.to_waker wakes a poller (std-context 1.3)."""
+        """std::context Done under OsReactor + LocalExecutor: cross-thread cancel readies it, the deadline readies it (OS timer, deadline_exceeded, never early), dropping a pending Done wakes nothing + releases its timer, a different waker moves the cancel hook + timer; a pending Done moved to another thread and dropped there races a cross-thread cancel (either order leaves the reactor empty); a cancel from another thread wakes OsReactor.run_local without a wait slice; PollWaker.to_waker wakes a poller (std-context 1.3)."""
         self.run_std_os_program("context", "async_done.cx", "context_async_done")
 
     def test_std_context_signal_cancel(self):

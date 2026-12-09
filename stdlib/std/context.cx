@@ -236,7 +236,7 @@ fn cancel_state(root: &State) {
 }
 
 /// One state's cancel: swap `done`, wake `wait`ers, then run the hooks one at a time outside the
-/// lock (the ServiceStopToken pattern). Each user hook is marked running under the same lock
+/// lock. Each user hook is marked running under the same lock
 /// that takes it out of the slab, so a concurrent `drop fn DoneHook` sees it either registered
 /// (removes it), running (waits) or finished (returns): never "taken but not yet run".
 fn fire(st: &State, work: &mut ArrayList<AtomicShared<State>>) {
@@ -719,7 +719,10 @@ pub fn Canceller.clone(self: &Self): Canceller {
 /// `run_local` only a cancel (or a polling executor) finishes it. Each later pending poll tries
 /// the timer again (it may fit once another wait ends). The phase-5 timer wheel (C13) removes
 /// the limit.
-/// Dropping it deregisters the hook and releases the timer: no wake afterwards.
+/// Dropping it deregisters the hook and releases the timer: no wake afterwards. Once polled
+/// under an `OsReactor`, drop it on its polling thread or while that reactor is not waiting:
+/// a drop elsewhere closes its timer / wake object while the reactor may still wait on them
+/// (on Windows a closed handle can be reused). The phase-5 reactor fix defers the close.
 ///
 /// Under a reactor executor it also watches the scope's wake object (`Context.wake_socket`) with
 /// the reactor, so a cancel from another thread ends the reactor's wait even when the executor's
