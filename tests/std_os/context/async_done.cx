@@ -1,16 +1,171 @@
 // std::context async leaf (G1.1 step 1.3, clynx-packages docs/architecture/std-context.md
-// section 6): `PollWaker.to_waker` wakes a poller from another thread, clones balance their
-// references (the wake source outlives the poller until the last waker drops).
+// section 6): `Done` wakes its task on a cancel from another thread and on the context deadline
+// (one OS timer per pending `Done`), under `OsReactor` (manual poll + wait loop) and under
+// `LocalExecutor` (`Task<Done>`); dropping a pending `Done` before either wakes nothing and
+// releases its timer; polling with a different waker moves the registrations to the new waker.
+// `PollWaker.to_waker` wakes a poller from another thread. Every wait loop is capped, so a
+// missing wake fails a case instead of hanging the test.
 // Exit = bitmask of failed cases; stdout notes measurements.
 module test_context_async_done;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::Done;
+import std::context::Reason;
+import std::env;
 import std::io;
 import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
 import std::task::poll;
+import std::task::reactor::OsReactor;
 import std::thread;
 import std::time::Duration;
 import std::time::Instant;
+
+// Host load scale x 100 (tests/host_timing.py SCALE, passed in by test_compiler.py), 100 when
+// unset or unreadable.
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn is_reason(r: Reason?, want: Reason): bool {
+    if let x = r {
+        return x == want;
+    }
+    return false;
+}
+
+static WAKE_A: Atomic<u32> = Atomic.new(0);
+static WAKE_B: Atomic<u32> = Atomic.new(0);
+
+fn count_wake(data: usize) {
+    if (data == 0) {
+        discard WAKE_A.fetch_add_wrapping_explicit(1, .relaxed);
+    } else {
+        discard WAKE_B.fetch_add_wrapping_explicit(1, .relaxed);
+    }
+}
+
+fn same_data(data: usize): usize {
+    return data;
+}
+
+fn no_release(_data: usize) {}
+
+// Waker 0 counts into WAKE_A, waker 1 into WAKE_B.
+fn counting_waker(which: usize): task::Waker {
+    unsafe {
+        // SAFETY: the data word only picks a static atomic; the entry points touch nothing else.
+        return task::Waker.from_raw(
+            which,
+            task::WakerVtable { wake: count_wake, clone: same_data, release: no_release }
+        );
+    }
+}
+
+fn reset_wakes() {
+    WAKE_A.store_explicit(0, .relaxed);
+    WAKE_B.store_explicit(0, .relaxed);
+}
+
+fn wakes_a(): u32 {
+    return WAKE_A.load_explicit(.relaxed);
+}
+
+fn wakes_b(): u32 {
+    return WAKE_B.load_explicit(.relaxed);
+}
+
+fn poll_reason(p: task::Poll<Reason>): Reason? {
+    match p {
+        .ready { value } => {
+            return value;
+        },
+        .pending => {
+            return null;
+        },
+    }
+}
+
+// One poll of `d` with `w` as the task waker and `reactor` in the context.
+fn poll_once(d: &mut Done, w: &task::Waker, reactor: &mut OsReactor): Reason? {
+    var cx = task::Context.with_reactor(w, &mut *reactor);
+    return poll_reason(d.poll(&mut cx));
+}
+
+// `Done` of `ctx` driven by hand under `reactor` (what `OsReactor.block_on` does, but giving up
+// after `limit`): the reason, or null when no wake ended the wait in time.
+fn drive_os(reactor: &mut OsReactor, ctx: &Context, limit: Duration): Reason? {
+    var d = ctx.done();
+    let waker = reactor.waker();
+    let t0 = Instant.now();
+    while (true) {
+        if let r = poll_once(&mut d, &waker, &mut *reactor) {
+            return r;
+        }
+        if (t0.elapsed() >= limit) {
+            return null;
+        }
+        match reactor.wait(limit) {
+            ok() => {},
+            err(_) => {
+                return null;
+            },
+        }
+    }
+    return null;
+}
+
+// The same under a `LocalExecutor` with `Done` as its one task, sleeping in `reactor.wait(slice)`
+// when nothing is woken. A `LocalExecutor` waker only sets the entry's woken flag: it cannot end
+// a reactor wait, so a wake from another thread (cancel) is seen after at most one `slice`
+// (known gap, docs/architecture/std-context.md section 11); a timer wake ends the wait itself.
+fn drive_local(reactor: &mut OsReactor, ctx: &Context, limit: Duration, slice: Duration): Reason? {
+    var ex = LocalExecutor.new(1);
+    var t = Task.new(ctx.done());
+    unsafe {
+        if (!ex.spawn_in(&mut t)) {
+            return null;
+        }
+    }
+    let t0 = Instant.now();
+    while (ex.len() > 0) {
+        if (ex.run_until_stalled_with(&mut *reactor) == 0) {
+            if (t0.elapsed() >= limit) {
+                return null;
+            }
+            match reactor.wait(slice) {
+                ok() => {},
+                err(_) => {
+                    return null;
+                },
+            }
+        }
+    }
+    return t.take();
+}
 
 // Bit 1: a task::Waker from a PollWaker ends an unbounded `Poller.wait` from another thread, a
 // clone works the same, a wake before the wait is kept, and the waker outlives its poller.
@@ -41,10 +196,10 @@ fn check_poll_waker(): bool {
         },
         err(_) => {},
     }
-    let ms = t0.elapsed().as_millis();
+    let elapsed = t0.elapsed().as_millis();
     discard (move h).join();
-    if (!woke || ms < 25 || ms >= 5000) {
-        discard io::println($"to_waker wake: woke {woke}, {ms} ms");
+    if (!woke || elapsed < 25 || elapsed >= 5000) {
+        discard io::println($"to_waker wake: woke {woke}, {elapsed} ms");
         return false;
     }
 
@@ -73,10 +228,277 @@ fn drop_poller(p: poll::Poller) {
     discard move p;
 }
 
+// A cancel from another thread readies a pending `Done` within 20 ms (`OsReactor`; 50 ms under
+// `LocalExecutor`, whose 1 ms reactor slice is a Windows timer tick or more) x host load scale (20 runs):
+// no busy polling: the reactor wait is woken (`OsReactor`), or the task's woken flag is set and
+// seen within one 1 ms reactor slice (`LocalExecutor`, see `drive_local`). `local` selects it.
+fn check_cancel(local: bool): bool {
+    var reactor = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    var base_us: u64 = 20000;
+    if (local) {
+        base_us = 50000;
+    }
+    let bound_us = base_us * scale_pct() / 100;
+    var worst: u64 = 0;
+    var bad: u32 = 0;
+    for (var run: u32 = 0; run < 20; run += 1) {
+        let src = CancelSource.new();
+        let ctx = src.context();
+        let c = src.canceller();
+        let h = thread::start(
+            fn [move c](): Instant {
+                thread::sleep(ms(5));
+                let fired = Instant.now();
+                c.cancel();
+                return fired;
+            }
+        );
+        var r: Reason? = null;
+        if (local) {
+            r = drive_local(&mut reactor, &ctx, Duration.from_secs(10), ms(1));
+        } else {
+            r = drive_os(&mut reactor, &ctx, Duration.from_secs(10));
+        }
+        let woke = Instant.now();
+        let fired = (move h).join();
+        let us = woke.duration_since(fired).as_micros();
+        if (us > worst) {
+            worst = us;
+        }
+        if (!is_reason(r, .cancelled) || us >= bound_us) {
+            bad += 1;
+        }
+    }
+    discard io::println(
+        $"cancel -> Done ready (local {local}): worst {worst} us, {bad} bad of 20 (bound {bound_us} us)"
+    );
+    return bad == 0 && reactor.len() == 0;
+}
+
+// A deadline readies a pending `Done` with deadline_exceeded, never before it and within 100 ms
+// x host load scale after it (OS timer granularity), with and without a cancellable scope.
+fn check_deadline(local: bool): bool {
+    var reactor = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let slack = ms(100 * scale_pct() / 100);
+    let span = ms(40);
+    var worst: u64 = 0;
+    var bad: u32 = 0;
+    let src = CancelSource.new();
+    for (var run: u32 = 0; run < 6; run += 1) {
+        let plain = Context.timeout(span);
+        let shared = src.context().with_timeout(span);
+        for (var which: u32 = 0; which < 2; which += 1) {
+            let t0 = Instant.now();
+            var r: Reason? = null;
+            let limit = span + slack;
+            if (local) {
+                r = drive_local(&mut reactor, if (which == 0) { &plain } else { &shared }, limit, limit);
+            } else {
+                r = drive_os(&mut reactor, if (which == 0) { &plain } else { &shared }, limit);
+            }
+            let took = t0.elapsed();
+            let us = took.as_micros();
+            if (us > worst) {
+                worst = us;
+            }
+            if (!is_reason(r, .deadline_exceeded) || took >= limit) {
+                bad += 1;
+            }
+        }
+    }
+    discard io::println(
+        $"deadline -> Done ready (local {local}): worst {worst} us, {bad} bad of 12 (40 ms span, slack {slack.as_millis()} ms)"
+    );
+    return bad == 0 && reactor.len() == 0;
+}
+
+// Dropping a pending `Done` before the cancel / deadline wakes nothing and releases its timer
+// (the reactor holds no registration), with a deadline and without, directly and as a task.
+fn check_drop_before(): bool {
+    var reactor = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    var good = true;
+    let wa = counting_waker(0);
+    reset_wakes();
+
+    // With a deadline far away: one timer while pending, none after the drop.
+    let src = CancelSource.new();
+    let dl = src.context().with_timeout(Duration.from_secs(30));
+    {
+        var d = dl.done();
+        if (poll_once(&mut d, &wa, &mut reactor) != null || poll_once(&mut d, &wa, &mut reactor) != null) {
+            good = false;
+        }
+        if (reactor.len() != 1) {
+            discard io::println($"pending Done holds {reactor.len()} reactor registrations, want 1 (its timer)");
+            good = false;
+        }
+    }
+    if (reactor.len() != 0) {
+        discard io::println("a dropped Done left its timer registered");
+        good = false;
+    }
+    src.cancel();
+
+    // No deadline: no timer at all, and the cancel hook is gone after the drop.
+    let src2 = CancelSource.new();
+    let plain = src2.context();
+    {
+        var d = plain.done();
+        if (poll_once(&mut d, &wa, &mut reactor) != null || reactor.len() != 0) {
+            good = false;
+        }
+    }
+    src2.cancel();
+
+    // As a task on a LocalExecutor: dropping the task drops the Done.
+    let src3 = CancelSource.new();
+    let dl3 = src3.context().with_timeout(Duration.from_secs(30));
+    {
+        var ex = LocalExecutor.new(1);
+        var t = Task.new(dl3.done());
+        unsafe {
+            if (!ex.spawn_in(&mut t)) {
+                return false;
+            }
+        }
+        if (ex.run_until_stalled_with(&mut reactor) != 1 || reactor.len() != 1) {
+            discard io::println("task Done: want one poll and one timer registration");
+            good = false;
+        }
+    }
+    if (reactor.len() != 0) {
+        discard io::println("a dropped Done task left its timer registered");
+        good = false;
+    }
+    src3.cancel();
+
+    if (wakes_a() != 0) {
+        discard io::println($"a dropped Done was woken {wakes_a()} times");
+        good = false;
+    }
+    return good;
+}
+
+// Polling with another waker moves both registrations to it: the cancel hook (a cancel wakes
+// waker B, never A), and the deadline timer (the reactor wakes B). The same waker again keeps one
+// hook (one wake).
+fn check_waker_swap(): bool {
+    var reactor = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    var good = true;
+    let wa = counting_waker(0);
+    let wb = counting_waker(1);
+
+    // Cancel only: A, A again, then B.
+    reset_wakes();
+    {
+        let src = CancelSource.new();
+        let ctx = src.context();
+        var d = ctx.done();
+        if (poll_once(&mut d, &wa, &mut reactor) != null) {
+            good = false;
+        }
+        if (poll_once(&mut d, &wa, &mut reactor) != null) {
+            good = false;
+        }
+        if (poll_once(&mut d, &wb, &mut reactor) != null) {
+            good = false;
+        }
+        src.cancel();
+        if (wakes_a() != 0 || wakes_b() != 1) {
+            discard io::println($"cancel after A, A, B: woke A {wakes_a()}, B {wakes_b()} (want 0, 1)");
+            good = false;
+        }
+        if (!is_reason(poll_once(&mut d, &wb, &mut reactor), .cancelled)) {
+            good = false;
+        }
+    }
+
+    // The same waker twice keeps one hook: one wake, not two.
+    reset_wakes();
+    {
+        let src = CancelSource.new();
+        let ctx = src.context();
+        var d = ctx.done();
+        discard poll_once(&mut d, &wa, &mut reactor);
+        discard poll_once(&mut d, &wa, &mut reactor);
+        src.cancel();
+        if (wakes_a() != 1 || wakes_b() != 0) {
+            discard io::println($"cancel after A, A: woke A {wakes_a()}, B {wakes_b()} (want 1, 0)");
+            good = false;
+        }
+    }
+
+    // Deadline: the timer follows the waker too (A, then B; the reactor wakes B only).
+    reset_wakes();
+    {
+        let src = CancelSource.new();
+        let ctx = src.context().with_timeout(ms(40));
+        var d = ctx.done();
+        if (poll_once(&mut d, &wa, &mut reactor) != null || poll_once(&mut d, &wb, &mut reactor) != null) {
+            good = false;
+        }
+        let t0 = Instant.now();
+        while (wakes_b() == 0 && t0.elapsed() < Duration.from_secs(5)) {
+            match reactor.wait(Duration.from_secs(5)) {
+                ok() => {},
+                err(_) => {
+                    return false;
+                },
+            }
+        }
+        if (wakes_a() != 0 || wakes_b() != 1) {
+            discard io::println($"deadline after A, B: woke A {wakes_a()}, B {wakes_b()} (want 0, 1)");
+            good = false;
+        }
+        if (!is_reason(poll_once(&mut d, &wb, &mut reactor), .deadline_exceeded)) {
+            good = false;
+        }
+    }
+    return good && reactor.len() == 0;
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     if (!check_poll_waker()) {
         bad = bad | 1;
+    }
+    if (!check_cancel(false)) {
+        bad = bad | 2;
+    }
+    if (!check_cancel(true)) {
+        bad = bad | 4;
+    }
+    if (!check_deadline(false)) {
+        bad = bad | 8;
+    }
+    if (!check_deadline(true)) {
+        bad = bad | 16;
+    }
+    if (!check_drop_before()) {
+        bad = bad | 32;
+    }
+    if (!check_waker_swap()) {
+        bad = bad | 64;
     }
     return bad;
 }

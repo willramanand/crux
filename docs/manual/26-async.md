@@ -269,7 +269,10 @@ fn main(): i32 {
 `ctx.check()` fails with `io::ErrorKind.cancelled` or `.timed_out`; `ctx.reason()` says which.
 `on_done(f)` returns a `DoneHook`: dropping it deregisters and, if `f` is running on another
 thread, waits for it to finish (a callback may drop its own hook). Deadline expiry alone does not
-run hooks. `ctx.done()` is the async wait (a `task::Operation` with the reason as output).
+run hooks. `ctx.done()` is the async wait (a `task::Operation` with the reason as output): a
+cancel wakes the task, and under an `OsReactor` executor so does the deadline (one OS timer
+while pending). It holds its own handle on the scope, so it can be a task or move threads;
+dropping it before either event wakes nothing.
 
 ## Generators: `gen fn` and `yield`
 

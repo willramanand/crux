@@ -1136,7 +1136,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Context.check` | fn | `pub fn Context.check(self: &Self): void fails io::Error` | Fails with `io::ErrorKind.cancelled` / `.timed_out` once done; ok while live. |
 | `Context.wait` | fn | `pub fn Context.wait(self: &Self, timeout: Duration?): Reason?` | Blocks the calling thread until the context is done or `timeout` (null = no limit) passed: the reason, or null on timeout. |
 | `Context.on_done` | fn | `pub fn Context.on_done<F: FnOnce(Reason): void + Transfer>(self: &Self, f: F): DoneHook` | Registers `f` to run once when the scope is cancelled (on the cancelling thread, outside every lock), or right now on this thread when the context is already done. |
-| `Context.done` | fn | `pub fn Context.done(self: &Self): Done from self` | An async wait for this context (`task::Operation`, output = the reason). |
+| `Context.done` | fn | `pub fn Context.done(self: &Self): Done` | An async wait for this context (`task::Operation`, output = the reason). |
 | `DoneHook` | struct | `pub struct DoneHook` | One registration (`on_done`, std seams). |
 | `DoneHook.detach` | fn | `pub fn DoneHook.detach(var self: Self)` | Keeps the registration until it fires or the state is freed; the callback may still run at any later time. |
 | `CancelSource` | struct | `pub struct CancelSource` | Owns one cancel scope. |
@@ -1148,7 +1148,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Canceller` | struct | `pub struct Canceller` | Cancel trigger for other threads (signal listener, service handler). |
 | `Canceller.cancel` | fn | `pub fn Canceller.cancel(self: &Self)` | Cancels the scope (as `CancelSource.cancel`). |
 | `Canceller.clone` | fn | `pub fn Canceller.clone(self: &Self): Canceller` | Another trigger for the same scope. |
-| `Done` | ref struct | `pub ref struct Done impl task::Operation` | Async wait for a context: ready with the reason once it is done. |
+| `Done` | struct | `pub struct Done impl task::Operation` | Async wait for a context: ready with the reason once it is done. |
 | `Done.poll` | fn | `pub fn Done.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Reason>` | Ready with the reason once the context is done, else pending. |
 
 ## `std::crash`

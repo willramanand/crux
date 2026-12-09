@@ -136,6 +136,12 @@ pub const SOCKET_READABLE: u32 = 1;
 /// Socket readiness interest bit: writable (send buffer space or finished non-blocking connect).
 pub const SOCKET_WRITABLE: u32 = 2;
 
+/// Std-internal: whether this poll runs under a reactor executor (`register*` then return a
+/// registration rather than null). A leaf that would otherwise block in place (a timer) checks it.
+pub(std) fn Context.has_reactor(self: &Context): bool {
+    return self.hook != null;
+}
+
 /// Registers `source` with the polling executor's reactor, to wake `cx.waker()` once it is
 /// signalled: the registration (dropping it deregisters), or null when the executor has no
 /// reactor (the leaf then waits in place or reports that it cannot).

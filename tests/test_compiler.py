@@ -65232,7 +65232,7 @@ fn main(): i32 {
         self.run_std_os_program("context", "hooks.cx", "context_hooks")
 
     def test_std_context_async_done(self):
-        """std::context async leaf: PollWaker.to_waker wakes a poller from another thread (std-context 1.3)."""
+        """std::context Done under OsReactor + LocalExecutor: cross-thread cancel readies it, the deadline readies it (OS timer, deadline_exceeded, never early), dropping a pending Done wakes nothing + releases its timer, a different waker moves the cancel hook + timer; PollWaker.to_waker wakes a poller (std-context 1.3)."""
         self.run_std_os_program("context", "async_done.cx", "context_async_done")
 
     def test_http_poller_readiness_and_waker(self):

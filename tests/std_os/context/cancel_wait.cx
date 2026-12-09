@@ -538,7 +538,7 @@ fn check_markers(): bool {
 }
 
 // Bit 16: Done finishes under a busy-poll executor once the context is done (cancel, and a
-// deadline, which has no wake of its own until step 1.3).
+// deadline: no reactor, so no timer; the wakes under a reactor are in async_done.cx).
 fn check_done_skeleton(): bool {
     let src = CancelSource.new();
     let ctx = src.context();

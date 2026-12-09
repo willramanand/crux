@@ -562,8 +562,8 @@ pub(std) fn Context.has_wake(self: &Self): bool {
 }
 
 /// An async wait for this context (`task::Operation`, output = the reason).
-pub fn Context.done(self: &Self): Done from self {
-    return Done { ctx: self, timer: null, hook: null };
+pub fn Context.done(self: &Self): Done {
+    return Done { ctx: self.clone(), timer: null, hook: null, waker: null };
 }
 
 // ---------------------------------------------------------------- DoneHook
@@ -705,14 +705,22 @@ pub fn Canceller.clone(self: &Self): Canceller {
 
 // ---------------------------------------------------------------- Done (async)
 
-/// Async wait for a context: ready with the reason once it is done. A cancel wakes the task
-/// (a waker hook registered on the first pending poll). Deadline expiry alone arranges no wake
-/// yet (step 1.3 adds a `timer::Sleep`): a deadline-only wait progresses only under a
-/// busy-polling executor such as `task::block_on`. Dropping it deregisters.
-pub ref struct Done impl task::Operation {
-    ctx: &Context;
+/// Async wait for a context: ready with the reason once it is done. A cancel wakes the task (a
+/// waker hook registered on the first pending poll, moved to the new waker when the executor
+/// polls with a different one). A deadline wakes it too, through one OS timer (`timer::Sleep`)
+/// armed on the first pending poll under a reactor executor (`OsReactor`). Without a reactor
+/// no timer is armed (a sleep would block the executor, deaf to cancel): a deadline-only wait
+/// then progresses only under a busy-polling executor such as `task::block_on`. Dropping it
+/// deregisters the hook and releases the timer: no wake afterwards.
+///
+/// Holds its own handle on the scope (`Context.clone`, a refcount), so it borrows nothing: it
+/// can be a `LocalExecutor` task, a field of a leaf, or move to another thread.
+pub struct Done impl task::Operation {
+    ctx: Context;
     timer: timer::Sleep?;
     hook: DoneHook?;
+    // The waker the hook holds (compared with `will_wake` on each poll).
+    waker: task::Waker?;
 }
 
 /// The reason the context is done.
@@ -723,12 +731,62 @@ pub fn Done.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Reason> {
     if let r = self.ctx.reason() {
         self.hook = null;
         self.timer = null;
+        self.waker = null;
         return task::Poll<Reason>.ready { value: r };
     }
-    if (self.hook == null) {
-        // First pending poll: a cancel from here on wakes this task. A cancel that landed
-        // since the check above wakes it right away (the hook runs inline).
-        self.hook = self.ctx.hook_waker(cx.waker().clone());
+    var same = false;
+    if let w = &self.waker {
+        same = w.will_wake(cx.waker());
+    }
+    if (self.hook == null || !same) {
+        // First pending poll, or a new waker: a cancel from here on wakes this one. A cancel that
+        // landed since the check above wakes it right away (the hook runs inline). The new hook
+        // is registered before the old one drops, so no cancel falls in a gap.
+        let fresh = self.ctx.hook_waker(cx.waker().clone());
+        self.hook = move fresh;
+        self.waker = cx.waker().clone();
+    }
+    if (self.ctx.deadline() != null && cx.has_reactor()) {
+        if let r = self.poll_deadline(cx) {
+            self.hook = null;
+            self.timer = null;
+            self.waker = null;
+            return task::Poll<Reason>.ready { value: r };
+        }
     }
     return task::Poll<Reason>.pending;
+}
+
+// Keeps the deadline timer armed and registered with `cx`'s reactor (it wakes `cx.waker()` once
+// due). The reason once the context is done, else null. An OS timer may fire a hair before the
+// monotonic clock reaches the deadline: it is then armed again for the rest.
+fn Done.poll_deadline(self: &mut Self, cx: &mut task::Context): Reason? {
+    while (true) {
+        if (self.timer == null) {
+            if let left = self.ctx.remaining() {
+                self.timer = timer::sleep(left);
+            } else {
+                return null;
+            }
+        }
+        if let t = &mut self.timer {
+            match t.poll(cx) {
+                .pending => {
+                    return null;
+                }
+                .ready { value } => {
+                    self.timer = null;
+                    if let r = self.ctx.reason() {
+                        return r;
+                    }
+                    if (value != null) {
+                        // The OS timer failed: no deadline wake (busy-polling executors still
+                        // see the deadline through `reason()`).
+                        return null;
+                    }
+                }
+            }
+        }
+    }
+    return null;
 }
