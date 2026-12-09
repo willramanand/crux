@@ -3353,9 +3353,12 @@ class BorrowChecker {
         }
     }
     // F4 review: an autoref `&mut p` receiver may be two-phase (D1123) when later arguments
-    // follow and the call has none of the shapes the reservation does not model.
+    // follow and the call has none of the shapes the reservation does not model. Autoref only
+    // (the checker gives it its operand's span): an explicit `f(&mut x, x)` stays one phase.
     static bool autoref_two_phase(const Expr& call, const Expr& arg, bool capture) {
-        return call.args.size() > 1 && !call.operands_first && !capture && !call.store_into &&
+        const Span& operand = arg.args[0]->span;
+        return arg.span.start == operand.start && arg.span.end == operand.end &&
+               call.args.size() > 1 && !call.operands_first && !capture && !call.store_into &&
                !call.scoped_spawn && arg.type.element && !arg.type.element->contains_borrow() &&
                !arg.type.element->contains_result();
     }

@@ -5371,7 +5371,7 @@ fn main():i32{
         # activated at the call (D1123, as a `&mut` local reborrow already was). Old code:
         # `p.at(p.count - 1)` E0202 once F4 made the view loans exclusive, `p.bump(p.count)`
         # E0202 on main. A write, a `&mut` or a shared loan passed on across the call in a later
-        # argument, and a read while the result lives, stay E0202.
+        # argument, a read while the result lives, and an explicit `&mut p`, stay E0202.
         decls = (
             "module main;\n"
             "struct Plain { ptr: i32*; count: usize; }\n"
@@ -5397,6 +5397,9 @@ fn main():i32{
                 "fn f(q: Plain) { var p = q; let r = p.at(p.take()); *r = 1; }",
             "read while the result lives":
                 "fn f(q: Plain) { var p = q; let r = p.at(p.count - 1); let n = p.count; *r = 1; }",
+            # Autoref only, as Rust: an explicit `&mut p` argument stays one phase.
+            "explicit borrow": "fn g(p: &mut Plain, n: usize) {}\n"
+                               "fn f(q: Plain) { var p = q; g(&mut p, p.count); }",
         }
         for name, body in rejects.items():
             for env in (None, dense, crosscheck):
