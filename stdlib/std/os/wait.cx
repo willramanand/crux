@@ -35,6 +35,31 @@ pub fn WaitResult.is_signalled(self: &WaitResult): bool {
     }
 }
 
+/// How a wait bounded by a `context::Context` ended (`net::wait::wait`; later every ctx-aware
+/// wait).
+pub enum WaitOutcome impl Eq {
+    /// The awaited object is ready (a socket: ready for the interest, or in error / hung up:
+    /// the next call reports it).
+    ready,
+    /// The context's deadline passed first.
+    timed_out,
+    /// The context was cancelled first.
+    cancelled,
+}
+
+fn outcome_id(o: &WaitOutcome): u8 {
+    return match (*o) {
+        .ready => 0,
+        .timed_out => 1,
+        .cancelled => 2,
+    };
+}
+
+/// Both are the same outcome.
+pub fn WaitOutcome.eq(self: &WaitOutcome, other: &WaitOutcome): bool {
+    return outcome_id(self) == outcome_id(other);
+}
+
 /// An owned waitable OS object; dropping it closes the handle / descriptor.
 pub struct WaitHandle {
     raw: usize;

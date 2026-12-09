@@ -2316,7 +2316,7 @@ fn PgConn.wait_socket(self: &mut Self, interest: Interest, deadline: Instant?) f
         .ready => {
             return ok();
         },
-        .interrupted => {
+        .cancelled => {
             self.call_cancelled = true;
             if (!self.cancel_dispatched) {
                 self.cancel_dispatched = true;
@@ -6393,7 +6393,7 @@ fn PgConn.drain_async_frames(self: &mut Self, blocking_deadline: Instant?) fails
                             .timed_out => {
                                 return ok();
                             },
-                            .interrupted => {
+                            .cancelled => {
                                 var ce = SqlError.with_detail(
                                     .io_error,
                                     0,

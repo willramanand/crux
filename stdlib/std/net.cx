@@ -2,7 +2,7 @@
 ///
 /// Layer: os (re-exports core address types from `std::net::addr`, RFC 3986 URLs from
 /// `std::net::url`, UDP from `std::net::udp`, TCP from `std::net::tcp`, standalone TLS
-/// streams from `std::net::tls`, and the interruptible socket wait from `std::net::wait`).
+/// streams from `std::net::tls`, and the context-bounded socket wait from `std::net::wait`).
 module std::net;
 
 pub import std::net::addr::AddrParseError;
@@ -47,6 +47,4 @@ pub import std::net::url::QueryPair;
 pub import std::net::url::Url;
 pub import std::net::url::UrlError;
 pub import std::net::wait::Interest;
-pub import std::net::wait::Interrupter;
 pub import std::net::wait::WaitOutcome;
-pub import std::net::wait::Waiter;

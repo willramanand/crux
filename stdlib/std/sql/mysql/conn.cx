@@ -1594,7 +1594,7 @@ fn MySqlConn.write_all_deadlined(
                             },
                         };
                         match out {
-                            .interrupted => {
+                            .cancelled => {
                                 if (allow_interrupt) {
                                     self.interrupted_kind = 1;
                                     return err(
@@ -1654,7 +1654,7 @@ fn MySqlConn.write_all_deadlined(
                             },
                         };
                         match out {
-                            .interrupted => {
+                            .cancelled => {
                                 if (allow_interrupt) {
                                     self.interrupted_kind = 1;
                                     return err(
@@ -1843,7 +1843,7 @@ fn MySqlConn.read_next_packet_lazy(
                             },
                         };
                         match out {
-                            .interrupted => {
+                            .cancelled => {
                                 if (allow_interrupt) {
                                     self.interrupted_kind = 1;
                                     return err(
@@ -3969,7 +3969,7 @@ fn MySqlConn.wait_batch_socket(
         },
     };
     match out {
-        .interrupted => {
+        .cancelled => {
             if (allow_interrupt) {
                 self.interrupted_kind = 1;
                 return err(SqlError.with_detail(.server_error, 1317, "query cancelled"));

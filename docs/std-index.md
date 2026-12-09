@@ -109,7 +109,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
-- `std::net` (45 items, `stdlib/std/net.cx`)
+- `std::net` (43 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::async_tcp` (36 items, `stdlib/std/net/async_tcp.cx`)
 - `std::net::async_tls` (25 items, `stdlib/std/net/async_tls.cx`)
@@ -123,12 +123,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
 - `std::net::unix` (36 items, `stdlib/std/net/unix.cx`)
 - `std::net::url` (25 items, `stdlib/std/net/url.cx`)
-- `std::net::wait` (12 items, `stdlib/std/net/wait.cx`)
+- `std::net::wait` (5 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (37 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
-- `std::os` (6 items, `stdlib/std/os.cx`)
+- `std::os` (7 items, `stdlib/std/os.cx`)
 - `std::os::signal` (10 items, `stdlib/std/os/signal.cx`)
-- `std::os::wait` (10 items, `stdlib/std/os/wait.cx`)
+- `std::os::wait` (12 items, `stdlib/std/os/wait.cx`)
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::eventlog` (6 items, `stdlib/std/os/windows/eventlog.cx`)
@@ -4108,9 +4108,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Url` | re-export | `pub import std::net::url::Url` |  |
 | `UrlError` | re-export | `pub import std::net::url::UrlError` |  |
 | `Interest` | re-export | `pub import std::net::wait::Interest` |  |
-| `Interrupter` | re-export | `pub import std::net::wait::Interrupter` |  |
 | `WaitOutcome` | re-export | `pub import std::net::wait::WaitOutcome` |  |
-| `Waiter` | re-export | `pub import std::net::wait::Waiter` |  |
 
 ## `std::net::addr`
 
@@ -4620,18 +4618,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Interest` | enum | `pub enum Interest` | What `Waiter.wait` waits for on the socket. |
-| `WaitOutcome` | enum | `pub enum WaitOutcome impl Eq` | How a `Waiter.wait` ended. |
-| `WaitOutcome.eq` | fn | `pub fn WaitOutcome.eq(self: &WaitOutcome, other: &WaitOutcome): bool` | Both are the same outcome. |
-| `Interrupter` | struct | `pub struct Interrupter impl unsafe Share, unsafe Transfer` | Wakes a `Waiter`'s current or next `wait` from any thread. |
-| `Interrupter.interrupt` | fn | `pub fn Interrupter.interrupt(self: &Self)` | Wakes the waiter's current `wait`, or the next one if none runs (any thread). |
-| `Interrupter.clone` | fn | `pub fn Interrupter.clone(self: &Self): Interrupter` | Another interrupter for the same waiter. |
-| `Waiter` | struct | `pub struct Waiter impl unsafe Transfer` | Blocks one thread on one socket until ready / deadline / interrupt (see module doc). |
-| `Waiter.new` | fn | `pub fn Waiter.new(): Waiter fails io::Error` | A waiter with its own wake object. |
-| `Waiter.interrupter` | fn | `pub fn Waiter.interrupter(self: &Self): Interrupter` | An interrupter for this waiter (any thread). |
-| `Waiter.diagnostic_wake_port` | fn | `pub fn Waiter.diagnostic_wake_port(self: &Self): u16` | Diagnostics only, not a stable API (the wake mechanism may change): the loopback UDP port of the Windows wake socket, 0 elsewhere. |
-| `Waiter.take_interrupt` | fn | `pub fn Waiter.take_interrupt(self: &Self): bool fails io::Error` | Whether an interrupt is pending; consumes it. |
-| `Waiter.wait` | fn | `pub fn Waiter.wait(self: &Self, sock: usize, interest: Interest, deadline: Instant?): WaitOutcome fails io::Error` | Blocks until `sock` (a raw socket, e.g. |
+| `WaitOutcome` | re-export | `pub import std::os::wait::WaitOutcome` |  |
+| `Interest` | enum | `pub enum Interest` | What `wait` waits for on the socket. |
+| `wait` | fn | `pub fn wait(sock: usize, interest: Interest, ctx: &Context): WaitOutcome fails io::Error` | Blocks until `sock` (a raw socket, e.g. |
+| `diagnostic_wake_port` | fn | `pub fn diagnostic_wake_port(ctx: &Context): u16` | Diagnostics only, not a stable API (the wake mechanism may change): the loopback UDP port of `ctx`'s Windows wake socket, 0 when it was not created yet (no wait on that scope so far), `ctx` cannot... |
+| `diagnostic_has_wake` | fn | `pub fn diagnostic_has_wake(ctx: &Context): bool` | Diagnostics only, not a stable API: whether `ctx`'s scope holds its wake object yet (every OS; never creates it). |
 
 ## `std::ops`
 
@@ -4695,6 +4686,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `WaitResult` | re-export | `pub import std::os::wait::WaitResult` |  |
+| `WaitOutcome` | re-export | `pub import std::os::wait::WaitOutcome` |  |
 | `WaitHandle` | re-export | `pub import std::os::wait::WaitHandle` |  |
 | `Signal` | re-export | `pub import std::os::signal::Signal` |  |
 | `SignalOutcome` | re-export | `pub import std::os::signal::SignalOutcome` |  |
@@ -4723,6 +4715,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `WaitResult` | enum | `pub enum WaitResult impl Eq` | How a `wait` ended. |
 | `WaitResult.eq` | fn | `pub fn WaitResult.eq(self: &WaitResult, other: &WaitResult): bool` | Both are the same outcome. |
 | `WaitResult.is_signalled` | fn | `pub fn WaitResult.is_signalled(self: &WaitResult): bool` | The wait ended because the object is signalled. |
+| `WaitOutcome` | enum | `pub enum WaitOutcome impl Eq` | How a wait bounded by a `context::Context` ended (`net::wait::wait`; later every ctx-aware wait). |
+| `WaitOutcome.eq` | fn | `pub fn WaitOutcome.eq(self: &WaitOutcome, other: &WaitOutcome): bool` | Both are the same outcome. |
 | `WaitHandle` | struct | `pub struct WaitHandle` | An owned waitable OS object; dropping it closes the handle / descriptor. |
 | `WaitHandle.from_raw` | fn | `pub unsafe fn WaitHandle.from_raw(raw: usize): WaitHandle` | Takes ownership of Win32 handle `raw` (as `usize`, the pointer-width `HANDLE`). |
 | `WaitHandle.from_raw` | fn | `pub unsafe fn WaitHandle.from_raw(raw: i32): WaitHandle` | Takes ownership of file descriptor `raw`. |

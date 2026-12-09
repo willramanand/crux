@@ -1464,7 +1464,7 @@ fn TdsConn.write_all_deadlined(
                             },
                         };
                         match out {
-                            .interrupted => {
+                            .cancelled => {
                                 if (allow_interrupt) {
                                     self.interrupted_kind = 1;
                                     return err(
@@ -1524,7 +1524,7 @@ fn TdsConn.write_all_deadlined(
                             },
                         };
                         match out {
-                            .interrupted => {
+                            .cancelled => {
                                 if (allow_interrupt) {
                                     self.interrupted_kind = 1;
                                     return err(
@@ -1634,7 +1634,7 @@ fn TdsConn.read_more_wire_lazy(
                             },
                         };
                         match out {
-                            .interrupted => {
+                            .cancelled => {
                                 if (allow_interrupt) {
                                     self.interrupted_kind = 1;
                                     return err(
