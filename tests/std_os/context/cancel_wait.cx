@@ -9,6 +9,8 @@ module test_context_cancel_wait;
 import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::env;
+@target::os("linux")
+import std::fs;
 import std::context::CancelSource;
 import std::context::Context;
 import std::context::Reason;
@@ -278,7 +280,7 @@ fn process_bytes(): usize? {
 
 @target::os("linux")
 fn process_bytes(): usize? {
-    let text = match std::fs::read_to_string("/proc/self/statm") {
+    let text = match fs::read_to_string("/proc/self/statm") {
         ok(t) => move t,
         err(_) => {
             return null;
