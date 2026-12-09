@@ -26634,6 +26634,49 @@ test "unannotated_always_checked" {{
         self.assertEqual(data['diagnostics'][0]['code'],'E0100',data)
         self.assertIn('@build::feature("vulkan")',data['diagnostics'][0]['message'],data)
 
+    def test_target_gated_closure_goes_with_its_body(self):
+        # A closure literal is lifted to a module fn `$closure<N>` with no conditions of its own;
+        # an inactive fn / block holding one must drop it too. Old code kept the orphan, whose
+        # `move` captures name locals of a body that no longer exists -> E9000 "missing local in
+        # borrow checking" at build (syn S5: a posix-only thread closure, built on windows).
+        # Both families are written, so one side is inactive on every host.
+        program = '''module main;
+            import std::string::String;
+            fn eat(s: String): i32 { return s.len() as i32; }
+            @target::family("posix")
+            fn gated(seed: &String): i32 {
+                let mine = String.from(seed.view());
+                let f = fn [move mine](): i32 {
+                    let g = fn (): i32 { return 1; };
+                    return eat(move mine) + g() - 1;
+                };
+                return f();
+            }
+            @target::family("windows")
+            fn gated(seed: &String): i32 {
+                let mine = String.from(seed.view());
+                let f = fn [move mine](): i32 { return eat(move mine); };
+                return f();
+            }
+            fn blocks(seed: &String): i32 {
+                var total: i32 = 0;
+                let mine = String.from(seed.view());
+                @target::family("posix") {
+                    let f = fn [move mine](): i32 { return eat(move mine) * 10; };
+                    total = f();
+                }
+                @target::family("windows") {
+                    let f = fn [move mine](): i32 { return eat(move mine) * 10; };
+                    total = f();
+                }
+                return total;
+            }
+            fn main(): i32 {
+                let seed = String.from("abc");
+                return gated(&seed) + blocks(&seed);
+            }'''
+        self.native(program, 33)
+
     def test_target_condition_blocks(self):
         # H5.4: an inactive block is emptied before resolution: its gated import's module is
         # never opened, its embed never read; nested blocks select on their own.

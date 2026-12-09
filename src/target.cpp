@@ -994,6 +994,17 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
         return false;
     });
     filter(module.static_asserts);
+    // A closure literal is lifted to a module fn (`$closure<N>`) with no conditions of its own;
+    // it goes with the inactive fn or block that holds it (its captures are that body's locals).
+    if (!removed.empty()) {
+        std::erase_if(module.functions, [&](const Function& function) {
+            return function.closure &&
+                   std::any_of(removed.begin(), removed.end(), [&](Span span) {
+                       return function.span.start >= span.start &&
+                              function.span.start < span.end;
+                   });
+        });
+    }
     // H5.4b: an inactive variant keeps its place (discriminant, D-H5.10) without a payload
     // (its types may be inactive too); uses of it fail to resolve (checker, D-H5.11).
     for (auto& enumeration : module.enumerations) {
