@@ -2,6 +2,9 @@
 /// `Headers`, `Uri`, `Request`, `Response`, `HttpReader`, `Server`, `Exchange`, `App`,
 /// `RequestContext`, `ServerLimits`, `ShutdownToken`, `ChunkProducer`).
 ///
+/// Conditional-request and safe-path helpers (`etag_from_stat`, `if_none_match_matches`,
+/// `parse_range_header`, `parse_safe_path`, `safe_join`) come from `std::http::conditional`.
+///
 /// For HTTP response compression (`CompressConfig`, `compress_response`), import `std::http::compress`.
 /// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
 /// For HTTP/3 (`h3` over QUIC) and QPACK, import `std::http::h3` and `std::http::qpack`.
@@ -14,6 +17,20 @@ pub import std::http::client::ClientConfig;
 pub import std::http::client::ClientRequest;
 pub import std::http::client::ClientResponse;
 pub import std::http::client::RedirectPolicy;
+pub import std::http::conditional::ByteRange;
+pub import std::http::conditional::SafePath;
+pub import std::http::conditional::content_range_span;
+pub import std::http::conditional::content_range_unsatisfied;
+pub import std::http::conditional::etag_from_bytes;
+pub import std::http::conditional::etag_from_stat;
+pub import std::http::conditional::if_none_match_matches;
+pub import std::http::conditional::is_strictly_inside;
+pub import std::http::conditional::not_modified_response;
+pub import std::http::conditional::parse_range_header;
+pub import std::http::conditional::parse_safe_path;
+pub import std::http::conditional::range_not_satisfiable_response;
+pub import std::http::conditional::safe_join;
+pub import std::http::conditional::validate_relative_name;
 pub import std::http::cookie::Cookie;
 pub import std::http::cookie::SameSite;
 pub import std::http::cookie::SetCookie;

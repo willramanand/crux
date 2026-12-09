@@ -65,9 +65,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (64 items, `stdlib/std/http.cx`)
+- `std::http` (78 items, `stdlib/std/http.cx`)
 - `std::http::client` (25 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
+- `std::http::conditional` (14 items, `stdlib/std/http/conditional.cx`)
 - `std::http::controller` (91 items, `stdlib/std/http/controller.cx`)
 - `std::http::cookie` (14 items, `stdlib/std/http/cookie.cx`)
 - `std::http::events` (6 items, `stdlib/std/http/events.cx`)
@@ -1761,6 +1762,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ClientRequest` | re-export | `pub import std::http::client::ClientRequest` |  |
 | `ClientResponse` | re-export | `pub import std::http::client::ClientResponse` |  |
 | `RedirectPolicy` | re-export | `pub import std::http::client::RedirectPolicy` |  |
+| `ByteRange` | re-export | `pub import std::http::conditional::ByteRange` |  |
+| `SafePath` | re-export | `pub import std::http::conditional::SafePath` |  |
+| `content_range_span` | re-export | `pub import std::http::conditional::content_range_span` |  |
+| `content_range_unsatisfied` | re-export | `pub import std::http::conditional::content_range_unsatisfied` |  |
+| `etag_from_bytes` | re-export | `pub import std::http::conditional::etag_from_bytes` |  |
+| `etag_from_stat` | re-export | `pub import std::http::conditional::etag_from_stat` |  |
+| `if_none_match_matches` | re-export | `pub import std::http::conditional::if_none_match_matches` |  |
+| `is_strictly_inside` | re-export | `pub import std::http::conditional::is_strictly_inside` |  |
+| `not_modified_response` | re-export | `pub import std::http::conditional::not_modified_response` |  |
+| `parse_range_header` | re-export | `pub import std::http::conditional::parse_range_header` |  |
+| `parse_safe_path` | re-export | `pub import std::http::conditional::parse_safe_path` |  |
+| `range_not_satisfiable_response` | re-export | `pub import std::http::conditional::range_not_satisfiable_response` |  |
+| `safe_join` | re-export | `pub import std::http::conditional::safe_join` |  |
+| `validate_relative_name` | re-export | `pub import std::http::conditional::validate_relative_name` |  |
 | `Cookie` | re-export | `pub import std::http::cookie::Cookie` |  |
 | `SameSite` | re-export | `pub import std::http::cookie::SameSite` |  |
 | `SetCookie` | re-export | `pub import std::http::cookie::SetCookie` |  |
@@ -1858,6 +1873,25 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `CompressConfig` | struct | `pub struct CompressConfig` | Configuration for `compress_response`. |
 | `CompressConfig.default` | fn | `pub fn CompressConfig.default(): Self` | Returns the default `CompressConfig` (`min_bytes = 256`, `zstd = 3`, `gzip = 6`, all codecs enabled). |
 | `compress_response` | fn | `pub fn compress_response(req: &Request, resp: &mut Response, cfg: &CompressConfig)` | Negotiates `Accept-Encoding` and compresses eligible in-memory `Response` bodies using `zstd`, `gzip`, or `deflate`, adding `Vary: Accept-Encoding` and weakening strong `ETag`s. |
+
+## `std::http::conditional`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `etag_from_stat` | fn | `pub fn etag_from_stat(size: u64, sec: i64, nsec: u32): String` | Returns a strong quoted `ETag` built from file size and modification time (`"<size hex>-<sec hex>-<nsec hex>"`). |
+| `etag_from_bytes` | fn | `pub fn etag_from_bytes(bytes: Slice<u8>): String` | Returns a strong quoted `ETag` built from content length and an FNV-1a 64 hash of `bytes`. |
+| `SafePath` | struct | `pub struct SafePath` | Request path split into decoded segments that are safe to join under a root directory. |
+| `parse_safe_path` | fn | `pub fn parse_safe_path(req: &Request): SafePath?` | Parses and validates the path of `req` for filesystem lookup. |
+| `safe_join` | fn | `pub fn safe_join(root: StringView, path: &SafePath): Path` | Joins the validated segments of `path` under `root`. |
+| `if_none_match_matches` | fn | `pub fn if_none_match_matches(req: &Request, server_etag: StringView): bool` | Returns true when any `If-None-Match` header of `req` lists `*` or a tag that weakly matches `server_etag` (RFC 9110 weak comparison). |
+| `ByteRange` | enum | `pub enum ByteRange` | Result of parsing a `Range` request header against a representation of known length. |
+| `parse_range_header` | fn | `pub fn parse_range_header(req: &Request, total: u64): ByteRange` | Parses a single `bytes=` range of `req` against `total` bytes. |
+| `content_range_span` | fn | `pub fn content_range_span(start: u64, end: u64, total: u64): String` | Formats a `Content-Range` value `bytes <start>-<end>/<total>` for a `206` response. |
+| `content_range_unsatisfied` | fn | `pub fn content_range_unsatisfied(total: u64): String` | Formats a `Content-Range` value `bytes */<total>` for a `416` response. |
+| `not_modified_response` | fn | `pub fn not_modified_response(etag: StringView, cache_control: StringView, enable_etag: bool): Response` | Builds an empty `304 Not Modified` carrying `ETag` (when `enable_etag` and non-empty) and `Cache-Control` (when non-empty). |
+| `range_not_satisfiable_response` | fn | `pub fn range_not_satisfiable_response(total: u64): Response` | Builds an empty `416 Range Not Satisfiable` with `Content-Range: bytes */<total>` and `Accept-Ranges: bytes`. |
+| `is_strictly_inside` | fn | `pub fn is_strictly_inside(canon_file: Slice<u8>, canon_root: Slice<u8>): bool` | Returns true when canonical path `canon_file` lies strictly below canonical directory `canon_root` (component boundary checked; case-insensitive and `/` == `\` on Windows). |
+| `validate_relative_name` | fn | `pub fn validate_relative_name(name: StringView): bool` | Returns true when `name` is a non-empty `/`-separated relative name with no empty or `..` segment and no NUL, backslash or colon byte. |
 
 ## `std::http::controller`
 

@@ -3,7 +3,8 @@
 // via `ex.read_body()`, chunked body via `ex.body_stream()`, `Expect: 100-continue` sent lazily on
 // the first body read, transport events reach `on_server_event`; plus in-memory
 // `Server.dispatch` reading `req.body_buf` through the exchange, and HTTP/3 through both the
-// closure API (`h3::serve_handler_endpoint_with_drain`) and the `Service` one (a `Server`).
+// closure API (`h3::serve_handler_endpoint_with_drain`) and the `Service` one (a `Server`), and
+// the `std::http::conditional` helpers through the facade.
 // Exit = bitmask.
 module test_server_raw;
 
@@ -270,7 +271,97 @@ fn main(): i32 {
     bad = bad | h3_case(false);
     // Case 8: HTTP/3 serving a raw `Server` through the `Service` interface.
     bad = bad | h3_case(true);
+    // Case 9: `std::http::conditional` helpers reached through the facade.
+    bad = bad | conditional_case();
     return bad;
+}
+
+fn req_with(target: StringView, name: StringView, value: StringView): http::Request? {
+    return match http::Request.new(.get, target) {
+        ok(r) => match (move r).with_header(name, value) {
+            ok(r2) => move r2,
+            err(_) => null,
+        },
+        err(_) => null,
+    };
+}
+
+// ETag / If-None-Match, Range span + 416, safe path parse + join + containment. 512 on failure.
+fn conditional_case(): i32 {
+    let tag = http::etag_from_bytes("abc".bytes());
+    var weak = String.from("W/");
+    weak.push_str(tag.view());
+    if let r = req_with("/", "If-None-Match", weak.view()) {
+        if (!http::if_none_match_matches(&r, tag.view())) {
+            return 512;
+        }
+    } else {
+        return 512;
+    }
+    if let r = req_with("/", "If-None-Match", "\"zz\"") {
+        if (http::if_none_match_matches(&r, tag.view())) {
+            return 512;
+        }
+    } else {
+        return 512;
+    }
+    if let r = req_with("/", "Range", "bytes=2-") {
+        match http::parse_range_header(&r, 10) {
+            .span { start, end } => {
+                let cr = http::content_range_span(start, end, 10);
+                if (start != 2 || end != 9 || !sv_eq(cr.view(), "bytes 2-9/10")) {
+                    return 512;
+                }
+            },
+            _ => {
+                return 512;
+            },
+        }
+    } else {
+        return 512;
+    }
+    if let r = req_with("/", "Range", "bytes=20-") {
+        match http::parse_range_header(&r, 10) {
+            .unsatisfiable => {},
+            _ => {
+                return 512;
+            },
+        }
+    } else {
+        return 512;
+    }
+    if (http::range_not_satisfiable_response(10).status.code != 416) {
+        return 512;
+    }
+    if let r = req_with("/a/%2e%2e/b", "X", "y") {
+        if (http::parse_safe_path(&r) != null) {
+            return 512;
+        }
+    } else {
+        return 512;
+    }
+    if let r = req_with("/a/b/", "X", "y") {
+        if let p = http::parse_safe_path(&r) {
+            if (p.segments.len() != 2 || !p.trailing_slash || !sv_eq(p.clean_url.view(), "/a/b/")) {
+                return 512;
+            }
+            let joined = http::safe_join("root", &p);
+            if (!http::is_strictly_inside(joined.as_bytes(), "root".bytes())) {
+                return 512;
+            }
+        } else {
+            return 512;
+        }
+    } else {
+        return 512;
+    }
+    if (http::is_strictly_inside("/ra".bytes(), "/r".bytes())) {
+        return 512;
+    }
+    if (http::validate_relative_name("../x") || !http::validate_relative_name("index.html")) {
+        return 512;
+    }
+    return 0;
 }
 
 // One HTTP/3 POST /echo round trip; `via_service` picks the `Service` entry point (a `Server`)
