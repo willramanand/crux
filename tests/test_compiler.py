@@ -65208,7 +65208,7 @@ fn main(): i32 {
         self.run_std_os_http_program("h3_trailers.cx")
 
     def test_net_wait_interrupt_deadline_and_connect_fallthrough(self):
-        """std::net::wait: cross-thread interrupt < 50 ms, deadline, readable / writable, pending interrupt kept; connect_addrs / host_timeout fall through + overall timeout (sql-native-drivers N0.5)."""
+        """std::net::wait over &Context: cross-thread cancel < 50 ms, deadline, readable / writable, cancel before the wait kept, child scope, foreign wake datagrams ignored; connect_addrs / host_timeout fall through + overall timeout (sql-native-drivers N0.5, std-context 1.2)."""
         self.run_std_os_program("net", "wait.cx", "net_wait")
 
     def test_net_wait_only_links_alone(self):
@@ -65218,6 +65218,10 @@ fn main(): i32 {
     def test_std_context_cancel_wait(self):
         """std::context: deadline math, 3-level child cascade, source drop cancels + unlinks (200k children, no growth), cross-thread cancel wakes wait(null) < 10 ms x 100, Done skeleton (std-context G1.1)."""
         self.run_std_os_program("context", "cancel_wait.cx", "context_cancel_wait")
+
+    def test_std_context_net_wait(self):
+        """std::context wake objects + net::wait::wait(sock, interest, &ctx): cross-thread cancel wakes a socket wait < 10 ms x 100, one cancel wakes 4 waiters, deadline -> timed_out, foreign datagram does not end the wait, lazy (no OS object until a wait; closed with the scope) (std-context 1.2)."""
+        self.run_std_os_program("context", "net_wait.cx", "context_net_wait")
 
     def test_std_context_hooks(self):
         """std::context DoneHook: fires once, drop deregisters (slot reuse), drop waits for a callback running on thread B (50 ms), self-dropping hook (no deadlock), detach, child hooks, drop / cancel race (std-context G1.1)."""

@@ -1,0 +1,356 @@
+// std::context wake objects + std::net::wait::wait(sock, interest, &ctx) (std-context step
+// 1.2): a cross-thread cancel wakes a blocked socket wait within 10 ms x host load scale (100
+// runs), one cancel wakes every waiter on the scope, the ctx deadline ends the wait with
+// timed_out, a foreign datagram (Windows) does not end it, a scope never waited on makes no OS
+// object, and the wake object is closed with its scope (no handle / fd growth).
+// Exit = bitmask of failed cases.
+module test_context_net_wait;
+
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::Reason;
+import std::env;
+@target::os("linux")
+import std::fs;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::udp;
+import std::net::wait;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn wait_on(sock: usize, ctx: &Context): wait::WaitOutcome? {
+    match wait::wait(sock, .readable, ctx) {
+        ok(o) => {
+            return o;
+        },
+        err(_) => {
+            return null;
+        },
+    }
+}
+
+fn is_outcome(r: wait::WaitOutcome?, want: wait::WaitOutcome): bool {
+    if let o = r {
+        return o == want;
+    }
+    return false;
+}
+
+// Host load scale x 100 (tests/host_timing.py SCALE, passed in by test_compiler.py), 100 when
+// unset or unreadable.
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+// Bit 1: a cancel from another thread wakes a socket wait (nothing ready) within
+// 10 ms, 100 runs, each on a fresh scope (its wake object made by that wait).
+fn check_cancel_wakes(sock: usize): bool {
+    let bound_us = 10000 * scale_pct() / 100;
+    var worst: u64 = 0;
+    var total: u64 = 0;
+    var late: u32 = 0;
+    for (var run: u32 = 0; run < 100; run += 1) {
+        let src = CancelSource.new();
+        // The deadline only bounds a broken wake (fails as timed_out instead of hanging).
+        let ctx = src.context().with_timeout(ms(1000));
+        let c = src.canceller();
+        let h = thread::start(
+            fn [move c](): Instant {
+                thread::sleep(ms(2));
+                let fired = Instant.now();
+                c.cancel();
+                return fired;
+            }
+        );
+        let r = wait_on(sock, &ctx);
+        let woke = Instant.now();
+        let fired = (move h).join();
+        let us = woke.duration_since(fired).as_micros();
+        total += us;
+        if (us > worst) {
+            worst = us;
+        }
+        if (!is_outcome(r, .cancelled) || us >= bound_us) {
+            late += 1;
+            if (late >= 3) {
+                // Broken, not noise: stop instead of spending a second per run.
+                break;
+            }
+        }
+    }
+    discard io::println(
+        $"cross-thread cancel -> net wait: mean {total / 100} us, worst {worst} us, {late} late of 100 (bound {bound_us} us)"
+    );
+    return late == 0;
+}
+
+// Bit 2: one cancel wakes every thread blocked on the same scope (the wake object stays
+// readable: nobody consumes it).
+fn check_many_waiters(sock: usize): bool {
+    let src = CancelSource.new();
+    var hs = ArrayList<thread::JoinHandle<bool>>.new();
+    for (_ in 0..4) {
+        let ctx = src.context().with_timeout(ms(5000));
+        hs.push(
+            thread::start(
+                fn [move ctx, move sock](): bool {
+                    return is_outcome(wait_on(sock, &ctx), .cancelled);
+                }
+            )
+        );
+    }
+    thread::sleep(ms(50));
+    let t0 = Instant.now();
+    src.cancel();
+    var good = true;
+    while (true) {
+        if let h = hs.pop() {
+            good = (move h).join() && good;
+        } else {
+            break;
+        }
+    }
+    let took = t0.elapsed().as_millis();
+    discard io::println($"4 waiters, one cancel: all woke in {took} ms");
+    return good && took < 1000;
+}
+
+// Bit 4: the context's deadline ends the wait with timed_out (cancellable and plain), not
+// early.
+fn check_deadline(sock: usize): bool {
+    let src = CancelSource.new();
+    var good = true;
+    for (i in 0..2) {
+        var ctx = Context.timeout(ms(100));
+        if (i == 1) {
+            ctx = src.context().with_timeout(ms(100));
+        }
+        let t0 = Instant.now();
+        let r = wait_on(sock, &ctx);
+        let took = t0.elapsed().as_millis();
+        discard io::println($"deadline 100 ms -> {took} ms");
+        good = good && is_outcome(r, .timed_out) && took >= 100 && took < 100 + 400 * scale_pct() / 100;
+    }
+    return good;
+}
+
+// Bit 8: datagrams from a foreign socket to the wake port, sent while a wait is blocked, do not
+// end it (it runs to its deadline); a real cancel still ends the next wait. Windows only (the
+// other wake objects have no address).
+fn check_foreign(sock: usize): bool {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    if (!is_outcome(wait_on(sock, &ctx.with_timeout(ms(5))), .timed_out)) {
+        return false;
+    }
+    let port = wait::diagnostic_wake_port(&ctx);
+    if (port == 0) {
+        discard io::println("skip foreign datagram: no wake port on this platform");
+        return true;
+    }
+    let h = thread::start(
+        fn [move port](): bool {
+            let other = match udp::UdpSocket.bind(
+                addr::SocketAddr.v4(127, 0, 0, 1, 0),
+                udp::UdpOptions.default()
+            ) {
+                ok(s) => move s,
+                err(_) => {
+                    return false;
+                },
+            };
+            let target = addr::SocketAddr.v4(127, 0, 0, 1, port);
+            let one: u8[1] = [1];
+            let big: u8[512] = [7; 512];
+            for (_ in 0..20) {
+                thread::sleep(ms(5));
+                discard other.send_to(one[0..0], target);
+                discard other.send_to(one[..], target);
+                discard other.send_to(big[..], target);
+            }
+            return true;
+        }
+    );
+    let t0 = Instant.now();
+    let r = wait_on(sock, &ctx.with_timeout(ms(300)));
+    let took = t0.elapsed().as_millis();
+    let sent = (move h).join();
+    discard io::println($"foreign datagrams during a 300 ms wait -> ended after {took} ms");
+    if (!sent || !is_outcome(r, .timed_out) || took < 300) {
+        return false;
+    }
+    src.cancel();
+    return is_outcome(wait_on(sock, &ctx.with_timeout(ms(2000))), .cancelled);
+}
+
+@target::os("windows")
+extern C fn GetCurrentProcess(): usize;
+@target::os("windows")
+extern C fn GetProcessHandleCount(process: usize, count: u32*): i32;
+
+// Open handles (Windows) / descriptors (Linux) of this process; null when unknown.
+@target::os("windows")
+fn open_handles(): u64? {
+    var n: u32 = 0;
+    unsafe {
+        if (GetProcessHandleCount(GetCurrentProcess(), &raw mut n) == 0) {
+            return null;
+        }
+    }
+    return n as u64;
+}
+
+@target::os("linux")
+fn open_handles(): u64? {
+    match fs::read_dir("/proc/self/fd") {
+        ok(list) => {
+            return list.len() as u64;
+        },
+        err(_) => {
+            return null;
+        },
+    }
+}
+
+@target::os("macos")
+fn open_handles(): u64? {
+    return null;
+}
+
+fn growth(before: u64?, after: u64?): u64? {
+    if let b = before {
+        if let a = after {
+            if (a > b) {
+                return a - b;
+            }
+            return 0;
+        }
+    }
+    return null;
+}
+
+// A count for the log (-1 = unknown).
+fn shown(n: u64?): i64 {
+    if let v = n {
+        return v as i64;
+    }
+    return -1;
+}
+
+// Bit 16: lazy: 1000 scopes made, cancelled, given hooks and deadlines but never waited on hold
+// no wake object (diagnostic) and open no OS handle; the same 1000 scopes kept alive after one
+// wait each do hold one (the probe sees them), and dropping them closes every one.
+fn check_lazy(sock: usize): bool {
+    var good = true;
+    let before = open_handles();
+    var keep = ArrayList<CancelSource>.new();
+    for (_ in 0..1000) {
+        let s = CancelSource.new();
+        let ctx = s.context().with_timeout(ms(1000));
+        discard ctx.is_done();
+        let hook = ctx.on_done(fn (r: Reason) {});
+        if (wait::diagnostic_has_wake(&ctx)) {
+            good = false;
+        }
+        if (keep.len() % 2 == 0) {
+            s.cancel();
+        }
+        discard move hook;
+        keep.push(move s);
+    }
+    let idle = growth(before, open_handles());
+    for (i in 0..keep.len()) {
+        let ctx = keep[i].context();
+        if (wait::diagnostic_has_wake(&ctx)) {
+            good = false;
+        }
+        // Cancelled scopes return before any poll, so these make no object either.
+        discard wait_on(sock, &ctx.with_timeout(ms(0)));
+    }
+    let still_idle = growth(before, open_handles());
+    var made: u32 = 0;
+    keep.clear();
+    for (_ in 0..1000) {
+        let s = CancelSource.new();
+        discard wait_on(sock, &s.context().with_timeout(ms(1)));
+        if (wait::diagnostic_has_wake(&s.context())) {
+            made += 1;
+        }
+        keep.push(move s);
+    }
+    let waited = growth(before, open_handles());
+    keep.clear();
+    let dropped = growth(before, open_handles());
+    discard io::println(
+        $"lazy: {made} wake objects after 1000 waits; handle growth idle {shown(idle)}, idle+done waits {shown(still_idle)}, waited {shown(waited)}, dropped {shown(dropped)}"
+    );
+    // A wait on a live scope with time left polls, so it makes the object.
+    if (made != 1000) {
+        good = false;
+    }
+    if let i = idle {
+        if let s = still_idle {
+            if let w = waited {
+                if let d = dropped {
+                    // Idle: nothing per scope (allow unrelated runtime noise); waited: >= 1 per
+                    // scope; dropped: all closed again.
+                    good = good && i < 50 && s < 50 && w >= 1000 && d < 50;
+                }
+            }
+        }
+    } else {
+        discard io::println("handle count unknown: OS-level lazy check skipped");
+    }
+    return good;
+}
+
+fn main(): i32 {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 255;
+        },
+    };
+    // The listener never gets a connection: only a cancel / deadline ends a wait on it.
+    let sock = l.raw_socket();
+    var bad: i32 = 0;
+    if (!check_cancel_wakes(sock)) {
+        bad = bad | 1;
+    }
+    if (!check_many_waiters(sock)) {
+        bad = bad | 2;
+    }
+    if (!check_deadline(sock)) {
+        bad = bad | 4;
+    }
+    if (!check_foreign(sock)) {
+        bad = bad | 8;
+    }
+    if (!check_lazy(sock)) {
+        bad = bad | 16;
+    }
+    return bad;
+}
