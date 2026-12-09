@@ -222,7 +222,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
 - `std::task` (22 items, `stdlib/std/task.cx`)
 - `std::task::local` (14 items, `stdlib/std/task/local.cx`)
-- `std::task::poll` (15 items, `stdlib/std/task/poll.cx`)
+- `std::task::poll` (16 items, `stdlib/std/task/poll.cx`)
 - `std::task::reactor` (9 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
@@ -8221,6 +8221,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PollEvent` | struct | `pub struct PollEvent` | One readiness report from `Poller.wait`. |
 | `PollWaker` | struct | `pub struct PollWaker impl unsafe Share, unsafe Transfer` | Interrupts a `Poller.wait` from any thread (cheap to clone; keeps the wake source alive). |
 | `PollWaker.wake` | fn | `pub fn PollWaker.wake(self: &Self)` | Wakes the poller's current or next `wait` (any thread; several wakes may merge into one). |
+| `PollWaker.to_waker` | fn | `pub fn PollWaker.to_waker(self: &Self): task::Waker` | A `task::Waker` for the same poller: waking it ends the poller's current or next `wait` (several wakes merge). |
 | `PollWaker.clone` | fn | `pub fn PollWaker.clone(self: &Self): PollWaker` | Another waker for the same poller. |
 | `Poller` | struct | `pub struct Poller impl unsafe Transfer` | A readiness poller (see module doc). |
 | `Poller.new` | fn | `pub fn Poller.new(): Poller fails io::Error` | A poller with no registrations. |

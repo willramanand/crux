@@ -13,6 +13,7 @@ import std::collection::ArrayList;
 import std::io;
 import std::memory;
 import std::sync::AtomicShared;
+import std::task;
 import std::time::Duration;
 
 /// Interest bit: report when the socket can be read (data, an incoming connection, EOF / reset).
@@ -199,15 +200,73 @@ pub struct PollWaker impl unsafe Share, unsafe Transfer {
 
 /// Wakes the poller's current or next `wait` (any thread; several wakes may merge into one).
 pub fn PollWaker.wake(self: &Self) {
-    let h = self.source.get().handle;
+    signal_source(self.source.get().handle);
+}
+
+// Signals the wake source `h` (the IOCP / eventfd of a live `WakeSource`).
+fn signal_source(h: usize) {
     @target::os("windows") {
-        // SAFETY: `h` is the live IOCP (kept open by `source`); a packet with no overlapped.
+        // SAFETY: `h` is the live IOCP (kept open by its `WakeSource`); a packet with no overlapped.
         unsafe {
             discard PostQueuedCompletionStatus(h, 0, 1, 0);
         }
     }
     @target::family("posix") {
         sys::eventfd_signal(h);
+    }
+}
+
+/// A `task::Waker` for the same poller: waking it ends the poller's current or next `wait`
+/// (several wakes merge). Keeps the wake source alive, like the `PollWaker` it came from; cheap
+/// to clone, any thread. Register it once per loop (an executor's `wait` loop, a server shard),
+/// not per connection.
+pub fn PollWaker.to_waker(self: &Self): task::Waker {
+    // SAFETY: `source_into_raw` moves one strong `AtomicShared` ref into the data word, balanced
+    // by `clone_source_wake` (one more ref per clone) and `release_source_wake` (one per drop);
+    // `signal_source_wake` only reads it. The entry points are thread-safe (see `WakeSource`).
+    unsafe {
+        return task::Waker.from_raw(
+            source_into_raw(self.source.clone()),
+            task::WakerVtable {
+                wake: signal_source_wake,
+                clone: clone_source_wake,
+                release: release_source_wake,
+            }
+        );
+    }
+}
+
+type SourcePtr = const AtomicShared<WakeSource>*;
+
+fn source_into_raw(s: AtomicShared<WakeSource>): usize {
+    var slot = memory::Uninit<AtomicShared<WakeSource>>.new();
+    // SAFETY: `AtomicShared` is a single pointer word; ownership moves into the raw word.
+    unsafe {
+        slot.write(move s);
+        return (&raw slot).cast<usize>().read();
+    }
+}
+
+fn signal_source_wake(data: usize) {
+    // SAFETY: `data` encodes a live `AtomicShared<WakeSource>` until `release_source_wake`.
+    unsafe {
+        let ptr = memory::transmute<SourcePtr>(&raw data);
+        signal_source((*ptr).get().handle);
+    }
+}
+
+fn clone_source_wake(data: usize): usize {
+    // SAFETY: `data` encodes a live `AtomicShared<WakeSource>`.
+    unsafe {
+        let ptr = memory::transmute<SourcePtr>(&raw data);
+        return source_into_raw((*ptr).clone());
+    }
+}
+
+fn release_source_wake(data: usize) {
+    // SAFETY: consumes the strong ref `source_into_raw` created.
+    unsafe {
+        let _owned = (&raw data).cast<AtomicShared<WakeSource>>().read();
     }
 }
 

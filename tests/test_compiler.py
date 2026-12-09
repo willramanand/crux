@@ -65231,6 +65231,10 @@ fn main(): i32 {
         """std::context DoneHook: fires once, drop deregisters (slot reuse), drop waits for a callback running on thread B (50 ms), self-dropping hook (no deadlock), detach, child hooks, drop / cancel race (std-context G1.1)."""
         self.run_std_os_program("context", "hooks.cx", "context_hooks")
 
+    def test_std_context_async_done(self):
+        """std::context async leaf: PollWaker.to_waker wakes a poller from another thread (std-context 1.3)."""
+        self.run_std_os_program("context", "async_done.cx", "context_async_done")
+
     def test_http_poller_readiness_and_waker(self):
         """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
         self.run_std_os_http_program("poller.cx")
