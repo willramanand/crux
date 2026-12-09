@@ -294,7 +294,9 @@ static int crux_sig_pipe[2] = {-1, -1};
 static struct sigaction crux_old_int;
 static struct sigaction crux_old_term;
 static struct sigaction crux_old_hup;
-// Bits of the signals whose handlers are installed: 1 = SIGINT, 2 = SIGTERM, 4 = SIGHUP.
+// Bits of the signals the current install takes: 1 = SIGINT, 2 = SIGTERM, 4 = SIGHUP. Atomic:
+// the handler skips a signal outside it (a stale handler call from an earlier install never
+// writes into a later install's pipe).
 static int crux_sig_mask = 0;
 // Handlers inside their write: uninstall closes the pipe only once this is 0, so a handler
 // still running on another thread never writes to a closed (possibly reused) fd.
@@ -302,16 +304,21 @@ static int crux_sig_busy = 0;
 
 static void crux_sig_handler(int signo) {
     unsigned char code = 0;
+    int bit = 0;
     if (signo == SIGINT) {
         code = 1;
+        bit = 1;
     } else if (signo == SIGTERM) {
         code = 2;
+        bit = 2;
     } else if (signo == SIGHUP) {
         code = 3;
+        bit = 4;
     }
     __atomic_fetch_add(&crux_sig_busy, 1, __ATOMIC_SEQ_CST);
     int fd = __atomic_load_n(&crux_sig_pipe[1], __ATOMIC_SEQ_CST);
-    if (code != 0 && fd >= 0) {
+    int mask = __atomic_load_n(&crux_sig_mask, __ATOMIC_SEQ_CST);
+    if (code != 0 && (mask & bit) != 0 && fd >= 0) {
         int saved = errno;
         ssize_t ignored = write(fd, &code, 1);
         (void)ignored;
@@ -356,6 +363,8 @@ int crux_rt_signal_install(int mask, int* read_fd_out) {
         }
     }
     crux_sig_pipe[0] = fds[0];
+    // The mask goes in before the handlers: a signal right after its sigaction is not dropped.
+    __atomic_store_n(&crux_sig_mask, mask, __ATOMIC_SEQ_CST);
     __atomic_store_n(&crux_sig_pipe[1], fds[1], __ATOMIC_SEQ_CST);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
@@ -386,12 +395,11 @@ int crux_rt_signal_install(int mask, int* read_fd_out) {
         }
     }
     if (err != 0) {
-        crux_sig_mask = done;
+        __atomic_store_n(&crux_sig_mask, done, __ATOMIC_SEQ_CST);
         crux_rt_signal_uninstall();
         close(fds[0]);
         return -err;
     }
-    crux_sig_mask = mask;
     *read_fd_out = fds[0];
     return 0;
 }
@@ -427,8 +435,7 @@ int crux_rt_signal_read(int read_fd) {
 // Restores the previous dispositions, then closes the write end once no handler is inside its
 // write. The read end belongs to the caller (its WaitHandle closes it).
 void crux_rt_signal_uninstall(void) {
-    crux_sig_restore(crux_sig_mask);
-    crux_sig_mask = 0;
+    crux_sig_restore(__atomic_exchange_n(&crux_sig_mask, 0, __ATOMIC_SEQ_CST));
     int w = __atomic_exchange_n(&crux_sig_pipe[1], -1, __ATOMIC_SEQ_CST);
     crux_sig_pipe[0] = -1;
     while (__atomic_load_n(&crux_sig_busy, __ATOMIC_SEQ_CST) != 0) {
