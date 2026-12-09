@@ -3,7 +3,7 @@
 ///
 /// Implements `std::sql::wire::driver::{WireDriver, WireConnect}` behind `Connection` / `Pool`:
 /// - `SSLRequest` and direct TLS (`sslnegotiation=direct`, ALPN `postgresql`), `sslmode`, mTLS
-///   (`tls::Identity`), `connect_timeout` (`TcpStream.connect_host_timeout`).
+///   (`tls::Identity`), `connect_timeout` (`TcpStream.connect_host` with `Context.timeout`).
 /// - SASL (`SCRAM-SHA-256` / `SCRAM-SHA-256-PLUS`), `md5`, `cleartext` (TLS-only), `trust`.
 /// - Simple `Query` for parameterless uncached SQL/DDL/scripts; Extended Query (`Parse` /
 ///   `Describe` / `Bind` / `Execute` / `Sync` / `Close`) with `?` -> `$n` rewrite, binary
@@ -15,6 +15,7 @@
 module std::sql::pg::conn;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::fs;
 import std::io;
 import std::memory::core as memory;
@@ -750,7 +751,7 @@ fn open_transport(cfg: &PgConfig): (Transport, usize, bool, ArrayList<u8>?) fail
         if (mode != .disable && mode != .prefer) {
             return err(io_err("TLS is not supported on PostgreSQL Unix domain sockets", 0));
         }
-        var unix = match UnixStream.connect_timeout(sock_path.view(), cfg.connect_timeout) {
+        var unix = match UnixStream.connect(&Context.timeout(cfg.connect_timeout), sock_path.view()) {
             ok(s) => move s,
             err(e) => {
                 return err(io_err("failed to connect to PostgreSQL Unix socket", e.code));
@@ -768,10 +769,10 @@ fn open_transport(cfg: &PgConfig): (Transport, usize, bool, ArrayList<u8>?) fail
         return ok((Transport.of_unix(move unix), raw_sock, false, null));
     }
 
-    var tcp = match TcpStream.connect_host_timeout(
+    var tcp = match TcpStream.connect_host(
+        &Context.timeout(cfg.connect_timeout),
         cfg.host.view(),
-        cfg.port,
-        cfg.connect_timeout
+        cfg.port
     ) {
         ok(s) => move s,
         err(e) => {
@@ -2184,9 +2185,9 @@ fn PgConn.send_cancel_packet(self: &Self) {
     var cancel_cfg = self.cfg.clone();
     cancel_cfg.connect_timeout = Duration.from_millis(CANCEL_CONNECT_MS);
     if let sock_path = cancel_cfg.unix_socket_path() {
-        var unix = match UnixStream.connect_timeout(
-            sock_path.view(),
-            cancel_cfg.connect_timeout
+        var unix = match UnixStream.connect(
+            &Context.timeout(cancel_cfg.connect_timeout),
+            sock_path.view()
         ) {
             ok(s) => move s,
             err(_) => {
@@ -2201,10 +2202,10 @@ fn PgConn.send_cancel_packet(self: &Self) {
         return;
     }
 
-    var tcp = match TcpStream.connect_host_timeout(
+    var tcp = match TcpStream.connect_host(
+        &Context.timeout(cancel_cfg.connect_timeout),
         cancel_cfg.host.view(),
-        cancel_cfg.port,
-        cancel_cfg.connect_timeout
+        cancel_cfg.port
     ) {
         ok(s) => move s,
         err(_) => {

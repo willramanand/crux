@@ -6,6 +6,7 @@
 module std::http::client;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::http::types::Headers;
 import std::http::types::HttpError;
 import std::http::types::HttpErrorKind;
@@ -2449,10 +2450,10 @@ fn Client.checkin_transport(self: &Self, key: PoolKey, transport: PooledTranspor
 
 fn Client.open_transport(self: &Self, parsed: &ParsedUrl, deadline: Instant?): PooledTransport fails HttpError {
     let conn_to = try min_timeout(self.config.connect_timeout, deadline);
-    var tcp = match TcpStream.connect_host_timeout(
+    var tcp = match TcpStream.connect_host(
+        &Context.timeout(conn_to),
         (*parsed).host.view(),
-        (*parsed).port,
-        conn_to
+        (*parsed).port
     ) {
         ok(s) => move s,
         err(e) => {

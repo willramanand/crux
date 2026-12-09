@@ -118,10 +118,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::engine` (33 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
-- `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
+- `std::net::tcp` (38 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (80 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
-- `std::net::unix` (36 items, `stdlib/std/net/unix.cx`)
+- `std::net::unix` (34 items, `stdlib/std/net/unix.cx`)
 - `std::net::url` (25 items, `stdlib/std/net/url.cx`)
 - `std::net::wait` (14 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (37 items, `stdlib/std/ops.cx`)
@@ -4406,11 +4406,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpListenerReadable.poll` | fn | `pub fn TcpListenerReadable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls listener readiness; registers the underlying wait handle with `cx`'s reactor if pending. |
 | `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
 | `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
-| `TcpStream.connect` | fn | `pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error` | Opens a TCP connection to `addr` without a custom connect timeout. |
-| `TcpStream.connect_timeout` | fn | `pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fails io::Error` | Opens a TCP connection to `addr`, failing with `ErrorKind.timed_out` if the handshake does not complete within `timeout`. |
-| `TcpStream.connect_addrs_timeout` | fn | `pub fn TcpStream.connect_addrs_timeout(addrs: Slice<SocketAddr>, timeout: Duration): Self fails io::Error` | Connects to the first address of `addrs` that accepts, in order, within `timeout` overall. |
-| `TcpStream.connect_host_timeout` | fn | `pub fn TcpStream.connect_host_timeout(host: StringView, port: u16, timeout: Duration): Self fails io::Error` | Resolves `host` and connects like `connect_addrs_timeout` to the resolved addresses on `port`. |
-| `TcpStream.connect_host` | fn | `pub fn TcpStream.connect_host(host: StringView, port: u16): Self fails io::Error` | Resolves `host` and connects to the first reachable address on `port`. |
+| `TcpStream.connect` | fn | `pub fn TcpStream.connect(ctx: &Context, addr: SocketAddr): Self fails io::Error` | Opens a TCP connection to `addr`, bounded by `ctx`: a cancel from any thread ends the handshake with `ErrorKind.cancelled`, the deadline with `.timed_out`. |
+| `TcpStream.connect_addrs` | fn | `pub fn TcpStream.connect_addrs(ctx: &Context, addrs: Slice<SocketAddr>): Self fails io::Error` | Connects to the first address of `addrs` that accepts, in order, all under `ctx`. |
+| `TcpStream.connect_host` | fn | `pub fn TcpStream.connect_host(ctx: &Context, host: StringView, port: u16): Self fails io::Error` | Resolves `host` and connects like `connect_addrs` to the resolved addresses on `port`. |
 | `TcpStream.raw_socket` | fn | `pub fn TcpStream.raw_socket(self: &Self): usize` | The OS socket (Windows `SOCKET` / POSIX fd), e.g. |
 | `TcpStream.local_addr` | fn | `pub fn TcpStream.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local socket address bound to this connection. |
 | `TcpStream.peer_addr` | fn | `pub fn TcpStream.peer_addr(self: &Self): SocketAddr fails io::Error` | Returns the remote peer's `SocketAddr`. |
@@ -4568,10 +4566,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UnixListener.raw_socket` | fn | `pub fn UnixListener.raw_socket(self: &Self): usize` | Returns the underlying OS socket handle / fd. |
 | `UnixStream` | struct | `pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected Unix domain stream socket supporting blocking/non-blocking I/O, timeouts, and `std::io::{Read, Write, Flush}`. |
 | `UnixStream` | struct | `pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected Unix domain stream socket supporting blocking/non-blocking I/O, timeouts, and `std::io::{Read, Write, Flush}`. |
-| `UnixStream.connect` | fn | `pub fn UnixStream.connect(path: StringView): Self fails io::Error` | Connects to a Unix domain stream socket at `path`. |
-| `UnixStream.connect_addr` | fn | `pub fn UnixStream.connect_addr(addr: &UnixAddr): Self fails io::Error` | Connects to a Unix domain stream socket at `addr`. |
-| `UnixStream.connect_timeout` | fn | `pub fn UnixStream.connect_timeout(path: StringView, timeout: Duration): Self fails io::Error` | Connects to a Unix domain stream socket at `path` within `timeout`. |
-| `UnixStream.connect_addr_timeout` | fn | `pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self fails io::Error` | Connects to a Unix domain stream socket at `addr` within `timeout`. |
+| `UnixStream.connect` | fn | `pub fn UnixStream.connect(ctx: &Context, path: StringView): Self fails io::Error` | Connects to a Unix domain stream socket at `path`, bounded by `ctx` like `connect_addr`. |
+| `UnixStream.connect_addr` | fn | `pub fn UnixStream.connect_addr(ctx: &Context, addr: &UnixAddr): Self fails io::Error` | Connects to a Unix domain stream socket at `addr`, bounded by `ctx`: a cancel from any thread ends the wait with `ErrorKind.cancelled`, the deadline with `.timed_out`; a full listener backlog is re... |
 | `UnixStream.raw_socket` | fn | `pub fn UnixStream.raw_socket(self: &Self): usize` | Returns the underlying OS socket handle / fd (valid while `self` lives). |
 | `UnixStream.local_addr` | fn | `pub fn UnixStream.local_addr(self: &Self): UnixAddr fails io::Error` | Returns the local bound `UnixAddr` of this stream. |
 | `UnixStream.peer_addr` | fn | `pub fn UnixStream.peer_addr(self: &Self): UnixAddr fails io::Error` | Returns the remote peer's `UnixAddr`. |

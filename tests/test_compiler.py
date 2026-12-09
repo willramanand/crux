@@ -45711,6 +45711,7 @@ fn main(): i32 {
         code = r"""
 module t::n04_tls_from_session;
 import std::collection::ArrayList;
+import std::context::Context;
 import std::io;
 import std::net;
 import std::net::tls;
@@ -45889,7 +45890,7 @@ fn check_from_session_tcp(): i32 {
             match st.shutdown() { ok() => {}, err(_) => { return 106; } }
             return 0;
         });
-        let tcp = match net::TcpStream.connect(addr) { ok(t) => move t, err(_) => { return 4; } };
+        let tcp = match net::TcpStream.connect(&Context.none(), addr) { ok(t) => move t, err(_) => { return 4; } };
         var ct = match tls::TlsStream<net::TcpStream>.from_session(move tcp, move cli_sess) { ok(v) => move v, err(_) => { return 5; } };
         let data = pattern(ECHO, 3);
         match io::write_all(&mut ct, data.as_slice()) { ok() => {}, err(_) => { return 6; } }
@@ -56025,6 +56026,7 @@ fn main(): i32 {
         code = (
             "module t::sql_m2;\n"
             "import std::collection::ArrayList;\n"
+            "import std::context::Context;\n"
             "import std::http;\n"
             "import std::io;\n"
             "import std::net::addr as addr;\n"
@@ -56070,7 +56072,7 @@ fn main(): i32 {
             "\n"
             "fn tcp_roundtrip(port: u16, req_bytes: Slice<u8>): String {\n"
             "    let ip = match addr::IpAddr.parse(\"127.0.0.1\") { ok(a) => a, err(_) => { return String.new(); } };\n"
-            "    var s = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "        ok(c) => move c,\n"
             "        err(_) => { return String.new(); },\n"
             "    };\n"
@@ -60398,6 +60400,7 @@ fn main(): i32 {
         code = (
             "module t::net_tcp;\n"
             "import std::collection::ArrayList;\n"
+            "import std::context::Context;\n"
             "import std::io;\n"
             "import std::net::addr;\n"
             "import std::net::tcp;\n"
@@ -60418,7 +60421,7 @@ fn main(): i32 {
             "        let tmp_l = match tcp::TcpListener.bind(loop4) { ok(l) => move l, err(_) => { return 4; } };\n"
             "        closed_addr = match tmp_l.local_addr() { ok(a) => a, err(_) => { return 5; } };\n"
             "    }\n"
-            "    match tcp::TcpStream.connect(closed_addr) {\n"
+            "    match tcp::TcpStream.connect(&Context.none(), closed_addr) {\n"
             "        ok(_) => { return 6; },\n"
             "        err(e) => {\n"
             "            match e.kind {\n"
@@ -60471,7 +60474,7 @@ fn main(): i32 {
             "        return 0;\n"
             "    });\n"
             "\n"
-            "    var cli = match tcp::TcpStream.connect_timeout(srv_addr, Duration.from_secs(5)) {\n"
+            "    var cli = match tcp::TcpStream.connect(&Context.timeout(Duration.from_secs(5)), srv_addr) {\n"
             "        ok(s) => move s,\n"
             "        err(_) => { return 16; },\n"
             "    };\n"
@@ -60543,7 +60546,7 @@ fn main(): i32 {
             "\n"
             "    let cli_wake = thread::start(fn [move addr2] (): i32 {\n"
             "        thread::sleep(Duration.from_millis(20));\n"
-            "        var c = match tcp::TcpStream.connect(addr2) { ok(s) => move s, err(_) => { return 1; } };\n"
+            "        var c = match tcp::TcpStream.connect(&Context.none(), addr2) { ok(s) => move s, err(_) => { return 1; } };\n"
             "        match io::write_all(&mut c, \"PING\".bytes()) { ok() => {}, err(_) => { return 2; } }\n"
             "        thread::sleep(Duration.from_millis(80));\n"
             "        return 0;\n"
@@ -60587,7 +60590,7 @@ fn main(): i32 {
             "                match io::write_all(&mut s6, \"6OK\".bytes()) { ok() => {}, err(_) => { return 2; } }\n"
             "                return 0;\n"
             "            });\n"
-            "            var c6 = match tcp::TcpStream.connect(a6) { ok(s) => move s, err(_) => { return 52; } };\n"
+            "            var c6 = match tcp::TcpStream.connect(&Context.none(), a6) { ok(s) => move s, err(_) => { return 52; } };\n"
             "            var b6: u8[4] = [0; 4];\n"
             "            let n6 = match c6.read(&mut b6[..]) { ok(n) => n, err(_) => { return 53; } };\n"
             "            if (n6 != 3 || b6[0] != 54 || b6[2] != 75) { return 54; }\n"
@@ -60614,6 +60617,7 @@ fn main(): i32 {
         code = (
             "module t::net_tls;\n"
             "import std::collection::ArrayList;\n"
+            "import std::context::Context;\n"
             "import std::io;\n"
             "import std::net;\n"
             "import std::string::StringView;\n"
@@ -60810,7 +60814,7 @@ fn main(): i32 {
             "    let r2 = match s2.read(&mut b2[..]) { ok(n) => n, err(_) => { return 48; } };\n"
             "    if (r2 != 2) { return 49; }\n"
             "\n"
-            "    let wrong_tcp = match net::TcpStream.connect(ca_addr) { ok(s) => move s, err(_) => { return 50; } };\n"
+            "    let wrong_tcp = match net::TcpStream.connect(&Context.none(), ca_addr) { ok(s) => move s, err(_) => { return 50; } };\n"
             "    match ca_cli_ctx.connect(\"wrong.example\", move wrong_tcp) {\n"
             "        ok(_) => { return 51; },\n"
             "        err(e) => { if (e.kind != .hostname_mismatch) { return 52; } },\n"
@@ -60850,6 +60854,7 @@ fn main(): i32 {
         code = (
             "module t::net_unix;\n"
             "import std::collection::ArrayList;\n"
+            "import std::context::Context;\n"
             "import std::io;\n"
             "import std::net::unix;\n"
             "import std::string::String;\n"
@@ -60888,7 +60893,7 @@ fn main(): i32 {
             "    let a_dup = match unix::UnixAddr.new(s107.view()) { ok(a) => move a, err(_) => { return 9; } };\n"
             "    if (a107 != a_dup || a107.description() != s107.view()) { return 10; }\n"
             "\n"
-            "    // 2. UnixListener + UnixStream bind/connect_timeout/read/write/shutdown/timeouts\n"
+            "    // 2. UnixListener + UnixStream bind/connect(ctx)/read/write/shutdown/timeouts\n"
             f"    let spath: StringView = \"{sock_str}\";\n"
             "    let listener = match unix::UnixListener.bind(spath) {\n"
             "        ok(l) => move l,\n"
@@ -60909,7 +60914,7 @@ fn main(): i32 {
             "        match srv.shutdown(.write) { ok() => {}, err(_) => { return 107; } }\n"
             "        return 0;\n"
             "    });\n"
-            "    var cli = match unix::UnixStream.connect_timeout(spath, Duration.from_secs(5)) {\n"
+            "    var cli = match unix::UnixStream.connect(&Context.timeout(Duration.from_secs(5)), spath) {\n"
             "        ok(s) => move s,\n"
             "        err(_) => { return 14; },\n"
             "    };\n"
@@ -61402,6 +61407,7 @@ fn main(): i32 {
         code = (
             "module test_std_http_and_controller;\n"
             "import std::collection::ArrayList;\n"
+            "import std::context::Context;\n"
             "import std::fs;\n"
             "import std::http;\n"
             "import std::http::controller as ctrl;\n"
@@ -61622,7 +61628,7 @@ fn main(): i32 {
             "\n"
             "fn tcp_roundtrip(port: u16, raw_req: Slice<u8>): String {\n"
             "    let a = match addr::IpAddr.parse(\"127.0.0.1\") { ok(ip) => ip, err(_) => { return String.new(); } };\n"
-            "    var s = match tcp::TcpStream.connect(addr::SocketAddr.new(a, port)) {\n"
+            "    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(a, port)) {\n"
             "        ok(c) => move c,\n"
             "        err(_) => { return String.new(); },\n"
             "    };\n"
@@ -61934,7 +61940,7 @@ fn main(): i32 {
             "\n"
             "    // Conn 4: >128 KiB streamed Response.file download exact length & bytes\n"
             "    {\n"
-            "        var ds = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, tcp_port)) {\n"
+            "        var ds = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, tcp_port)) {\n"
             "            ok(c) => move c, err(_) => { return 76; }\n"
             "        };\n"
             "        discard ds.set_read_timeout(Duration.from_secs(5));\n"
@@ -62039,6 +62045,7 @@ fn main(): i32 {
         code = (
             "module test_http_conc;\n"
             "import std::collection::ArrayList;\n"
+            "import std::context::Context;\n"
             "import std::http;\n"
             "import std::http::controller as ctrl;\n"
             "import std::io;\n"
@@ -62064,7 +62071,7 @@ fn main(): i32 {
             "\n"
             "fn tcp_roundtrip(port: u16, req_bytes: Slice<u8>): String {\n"
             "    let ip = match addr::IpAddr.parse(\"127.0.0.1\") { ok(a) => a, err(_) => { return String.new(); } };\n"
-            "    var s = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "        ok(c) => move c,\n"
             "        err(_) => { return String.new(); },\n"
             "    };\n"
@@ -62183,7 +62190,7 @@ fn main(): i32 {
             "    });\n"
             "\n"
             "    // Client A opens a persistent keep-alive socket and leaves it idle.\n"
-            "    var ka = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "    var ka = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "        ok(c) => move c, err(_) => { return 9; }\n"
             "    };\n"
             "    discard ka.set_read_timeout(Duration.from_secs(5));\n"
@@ -62236,7 +62243,7 @@ fn main(): i32 {
             "        if (http::App.serve_with_drain(&cap_srv, &cap_l, &cap_tok_srv, Duration.from_secs(5))) { return 0; }\n"
             "        return 1;\n"
             "    });\n"
-            "    var cap_c1 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, cap_port)) {\n"
+            "    var cap_c1 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, cap_port)) {\n"
             "        ok(c) => move c, err(_) => { return 19; }\n"
             "    };\n"
             "    discard cap_c1.set_read_timeout(Duration.from_secs(5));\n"
@@ -65217,7 +65224,7 @@ fn main(): i32 {
         self.run_std_os_http_program("h3_trailers.cx")
 
     def test_net_wait_interrupt_deadline_and_connect_fallthrough(self):
-        """std::net::wait over &Context: cross-thread cancel < 50 ms, deadline, readable / writable, cancel before the wait kept, child scope, foreign wake datagrams ignored; connect_addrs / host_timeout fall through + overall timeout (sql-native-drivers N0.5, std-context 1.2)."""
+        """std::net::wait over &Context: cross-thread cancel < 50 ms, deadline, readable / writable, cancel before the wait kept, child scope, foreign wake datagrams ignored; connect_addrs / connect_host under a ctx deadline fall through + overall timeout (sql-native-drivers N0.5, std-context 1.2 / 2.1)."""
         self.run_std_os_program("net", "wait.cx", "net_wait")
 
     def test_net_wait_only_links_alone(self):
@@ -67200,6 +67207,7 @@ fn main(): i32 {{
         code = (
             "module test_std_http_obs;\n"
             "import std::collection::ArrayList;\n"
+            "import std::context::Context;\n"
             "import std::fs;\n"
             "import std::http;\n"
             "import std::io;\n"
@@ -67358,7 +67366,7 @@ fn main(): i32 {{
             "        });\n"
             "\n"
             "        // Partial request -> 408 header_timeout.\n"
-            "        var c_hdr = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "        var c_hdr = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "            ok(c) => move c, err(_) => { return 4; }\n"
             "        };\n"
             "        discard io::write_all(&mut c_hdr, \"GET /ping \".bytes());\n"
@@ -67366,7 +67374,7 @@ fn main(): i32 {{
             "        if (resp_408.view().find(\"408\") == null) { return 5; }\n"
             "\n"
             "        // Silent socket -> idle_timeout.\n"
-            "        var c_idle = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "        var c_idle = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "            ok(c) => move c, err(_) => { return 6; }\n"
             "        };\n"
             "        discard read_all_str(&mut c_idle);\n"
@@ -67406,7 +67414,7 @@ fn main(): i32 {{
             "            return 0;\n"
             "        });\n"
             "\n"
-            "        var c1 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "        var c1 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "            ok(c) => move c, err(_) => { return 13; }\n"
             "        };\n"
             "        var spins: i32 = 0;\n"
@@ -67414,7 +67422,7 @@ fn main(): i32 {{
             "            thread::sleep(Duration.from_millis(10));\n"
             "            spins += 1;\n"
             "        }\n"
-            "        var c2 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "        var c2 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "            ok(c) => move c, err(_) => { return 14; }\n"
             "        };\n"
             "        let r503 = read_all_str(&mut c2);\n"
@@ -67454,7 +67462,7 @@ fn main(): i32 {{
             "            http::App.serve_tls(&srv_app, &tls_l, &srv_ctx, &srv_tok);\n"
             "            return 0;\n"
             "        });\n"
-            "        var bad_cli = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, tls_port)) {\n"
+            "        var bad_cli = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, tls_port)) {\n"
             "            ok(c) => move c, err(_) => { return 21; }\n"
             "        };\n"
             "        discard io::write_all(&mut bad_cli, \"NOT_TLS_HELLO\\r\\n\\r\\n\".bytes());\n"
@@ -67490,7 +67498,7 @@ fn main(): i32 {{
             "            }\n"
             "            return 0;\n"
             "        });\n"
-            "        var cli = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {\n"
+            "        var cli = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {\n"
             "            ok(c) => move c, err(_) => { return 25; }\n"
             "        };\n"
             "        discard io::write_all(&mut cli, \"BAD_H2_PREFACE_1234567890\\r\\n\\r\\n\".bytes());\n"

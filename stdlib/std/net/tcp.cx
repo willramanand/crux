@@ -6,12 +6,14 @@ module std::net::tcp;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::Context;
 import std::io;
 import std::memory;
 import std::net::addr::IpAddr;
 import std::net::addr::Ipv4Addr;
 import std::net::addr::Ipv6Addr;
 import std::net::addr::SocketAddr;
+import std::net::wait as net_wait;
 import std::ops::Eq;
 import std::os::wait;
 
@@ -323,8 +325,6 @@ const WIN_INVALID_SOCKET: usize = 0xFFFFFFFFFFFFFFFF;
 @target::os("windows")
 const WIN_WSAEWOULDBLOCK: i32 = 10035;
 @target::os("windows")
-const WIN_WSAETIMEDOUT: i32 = 10060;
-@target::os("windows")
 const WIN_POLLRDNORM: i16 = 256;
 @target::os("windows")
 const WIN_POLLWRNORM: i16 = 16;
@@ -612,11 +612,7 @@ const POSIX_O_NONBLOCK: c_int = 0x4;
 @target::family("posix")
 const POSIX_EINTR: i32 = 4;
 @target::os("linux")
-const POSIX_ETIMEDOUT: i32 = 110;
-@target::os("linux")
 const POSIX_EINPROGRESS: i32 = 115;
-@target::os("macos")
-const POSIX_ETIMEDOUT: i32 = 60;
 @target::os("macos")
 const POSIX_EINPROGRESS: i32 = 36;
 @target::family("posix")
@@ -1483,10 +1479,87 @@ drop fn TcpStream(self: &mut TcpStream) {
     }
 }
 
-/// Opens a TCP connection to `addr` without a custom connect timeout.
+/// Opens a TCP connection to `addr`, bounded by `ctx`: a cancel from any thread ends the
+/// handshake with `ErrorKind.cancelled`, the deadline with `.timed_out`. A context that is
+/// already done fails before any socket exists. `&Context.none()` is a plain blocking connect
+/// (the OS handshake timeout applies); a timeout alone is `&Context.timeout(d)`.
 ///
-/// @fails Returns `io::Error` if the connection fails.
-pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error {
+/// ```crux
+/// let s = try TcpStream.connect(&Context.timeout(Duration.from_secs(5)), addr);
+/// ```
+///
+/// @fails Returns `io::Error` if the connection fails, `cancelled` / `timed_out` when `ctx` ends
+/// it first.
+pub fn TcpStream.connect(ctx: &Context, addr: SocketAddr): Self fails io::Error {
+    try ctx.check();
+    if (ctx.never_done()) {
+        return connect_blocking(addr);
+    }
+    return connect_ctx(ctx, addr);
+}
+
+// Go's floor for one address's share of a multi-address connect deadline (net.Dialer: 2 s).
+const MIN_ATTEMPT_MS: u64 = 2000;
+
+/// Connects to the first address of `addrs` that accepts, in order, all under `ctx`. When `ctx`
+/// has a deadline each attempt gets an even share of the time left (at least 2 s, never past the
+/// deadline), so an unreachable address cannot eat the whole budget; a refused / failed / timed
+/// out attempt falls through to the next address. A cancel ends the whole call at once.
+///
+/// @fails Returns the last attempt's `io::Error`; `cancelled` / `timed_out` once `ctx` is done;
+/// `invalid_input` if `addrs` is empty.
+pub fn TcpStream.connect_addrs(ctx: &Context, addrs: Slice<SocketAddr>): Self fails io::Error {
+    if (addrs.len() == 0) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    try ctx.check();
+    var last_err = io::Error { kind: .not_found, code: 0 };
+    var i: usize = 0;
+    while (i < addrs.len()) {
+        var attempt = ctx.clone();
+        if let left = ctx.remaining() {
+            let left_ms = left.as_millis();
+            var share_ms = left_ms / ((addrs.len() - i) as u64);
+            if (share_ms < MIN_ATTEMPT_MS) {
+                share_ms = MIN_ATTEMPT_MS;
+            }
+            if (share_ms < left_ms) {
+                if let at = Instant.now().checked_add(Duration.from_millis(share_ms)) {
+                    attempt = ctx.with_deadline(at);
+                }
+            }
+        }
+        match TcpStream.connect(&attempt, addrs[i]) {
+            ok(s) => {
+                return ok(move s);
+            },
+            err(e) => {
+                last_err = e;
+            },
+        }
+        // The caller's scope ended (not just this attempt's share): stop here.
+        try ctx.check();
+        i += 1;
+    }
+    return err(last_err);
+}
+
+/// Resolves `host` and connects like `connect_addrs` to the resolved addresses on `port`. `ctx`
+/// is checked before and after the DNS lookup; the lookup itself (blocking `getaddrinfo`) cannot
+/// be interrupted, so a cancel or deadline during it takes effect once it returns. The time it
+/// takes counts against `ctx`'s deadline.
+///
+/// @fails Returns `io::Error` if DNS resolution fails or every address fails; `cancelled` /
+/// `timed_out` once `ctx` is done.
+pub fn TcpStream.connect_host(ctx: &Context, host: StringView, port: u16): Self fails io::Error {
+    try ctx.check();
+    let addrs = try resolve_host(host, port);
+    try ctx.check();
+    return TcpStream.connect_addrs(ctx, addrs.as_slice());
+}
+
+// connect with a context that can never end: one blocking connect.
+fn connect_blocking(addr: SocketAddr): TcpStream fails io::Error {
     let is_v6 = addr.ip.is_v6();
     var sa = memory::c_zeroed<SockAddrRaw>();
     let salen = fill_sockaddr(addr, is_v6, &mut sa);
@@ -1571,82 +1644,18 @@ pub fn TcpStream.connect(addr: SocketAddr): Self fails io::Error {
     }
 }
 
-/// Opens a TCP connection to `addr`, failing with `ErrorKind.timed_out` if the handshake does
-/// not complete within `timeout`.
-///
-/// @fails Returns `io::Error` if the connection fails or times out.
-pub fn TcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): Self fails io::Error {
-    return connect_within(addr, Instant.now(), clamp_timeout_ms(timeout));
+// The handshake wait as an io error: null = ready (check SO_ERROR next).
+fn wait_error(o: wait::WaitOutcome): io::Error? {
+    return match o {
+        .ready => null,
+        .timed_out => io::Error { kind: .timed_out, code: 0 },
+        .cancelled => io::Error { kind: .cancelled, code: 0 },
+    };
 }
 
-// Go's floor for one address's share of a multi-address connect budget (net.Dialer: 2 s).
-const MIN_ATTEMPT_MS: u64 = 2000;
-
-/// Connects to the first address of `addrs` that accepts, in order, within `timeout` overall.
-/// Each attempt gets an even share of the time left (at least 2 s, never past the overall
-/// deadline), so an unreachable address cannot eat the whole budget; a refused / failed / timed
-/// out attempt falls through to the next address.
-///
-/// @fails Returns the last attempt's `io::Error` (`timed_out` once the overall deadline passes);
-/// `invalid_input` if `addrs` is empty.
-pub fn TcpStream.connect_addrs_timeout(addrs: Slice<SocketAddr>, timeout: Duration): Self fails io::Error {
-    return connect_addrs_within(addrs, Instant.now(), clamp_timeout_ms(timeout));
-}
-
-/// Resolves `host` and connects like `connect_addrs_timeout` to the resolved addresses on
-/// `port`. The DNS lookup itself (blocking `getaddrinfo`) is not bounded by `timeout`; the
-/// time it takes is subtracted from what the connects get. (A bounded resolver is a later step.)
-///
-/// @fails Returns `io::Error` if DNS resolution fails or every address fails / the overall
-/// deadline passes (`timed_out`).
-pub fn TcpStream.connect_host_timeout(host: StringView, port: u16, timeout: Duration): Self fails io::Error {
-    let start = Instant.now();
-    let total_ms = clamp_timeout_ms(timeout);
-    let addrs = try resolve_host(host, port);
-    return connect_addrs_within(addrs.as_slice(), start, total_ms);
-}
-
-fn timed_out_error(): io::Error {
-    return io::Error { kind: .timed_out, code: 0 };
-}
-
-fn connect_addrs_within(addrs: Slice<SocketAddr>, start: Instant, total_ms: u64): TcpStream fails io::Error {
-    if (addrs.len() == 0) {
-        return err(io::Error { kind: .invalid_input, code: 0 });
-    }
-    var last_err = timed_out_error();
-    var i: usize = 0;
-    while (i < addrs.len()) {
-        let elapsed_ms = start.elapsed().as_millis();
-        if (elapsed_ms >= total_ms) {
-            return err(timed_out_error());
-        }
-        let left_ms = total_ms - elapsed_ms;
-        var share_ms = left_ms / ((addrs.len() - i) as u64);
-        if (share_ms < MIN_ATTEMPT_MS) {
-            share_ms = MIN_ATTEMPT_MS;
-        }
-        if (share_ms > left_ms) {
-            share_ms = left_ms;
-        }
-        match connect_within(addrs[i], Instant.now(), share_ms) {
-            ok(s) => {
-                return ok(move s);
-            },
-            err(e) => {
-                last_err = e;
-            },
-        }
-        i += 1;
-    }
-    if (start.elapsed().as_millis() >= total_ms) {
-        return err(timed_out_error());
-    }
-    return err(last_err);
-}
-
-// connect_timeout's body: the handshake must finish within `total_ms` of `start`.
-fn connect_within(addr: SocketAddr, start: Instant, total_ms: u64): TcpStream fails io::Error {
+// connect with a context that can end: a non-blocking connect, then `net::wait` for writable
+// (woken by a cancel from any thread, bounded by the deadline), then SO_ERROR.
+fn connect_ctx(ctx: &Context, addr: SocketAddr): TcpStream fails io::Error {
     let is_v6 = addr.ip.is_v6();
     var sa = memory::c_zeroed<SockAddrRaw>();
     let salen = fill_sockaddr(addr, is_v6, &mut sa);
@@ -1697,31 +1706,21 @@ fn connect_within(addr: SocketAddr, start: Instant, total_ms: u64): TcpStream fa
             }
         }
         if (!imm) {
-            let elapsed_ms = start.elapsed().as_millis();
-            var rem_ms: u64 = 0;
-            if (total_ms > elapsed_ms) {
-                rem_ms = total_ms - elapsed_ms;
+            let waited = net_wait::wait(sock, .writable, ctx);
+            var fail: io::Error? = null;
+            match waited {
+                ok(o) => {
+                    fail = wait_error(o);
+                },
+                err(e) => {
+                    fail = e;
+                },
             }
-            var pfd = WsaPollFd { fd: sock, events: WIN_POLLWRNORM, revents: 0 };
-            var rc: c_int = 0;
-            var poll_err: i32 = 0;
-            unsafe {
-                rc = wsa_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
-                if (rc < 0) {
-                    poll_err = wsa_get_last_error();
-                }
-            }
-            if (rc < 0) {
+            if let e = fail {
                 unsafe {
                     discard wsa_closesocket(sock);
                 }
-                return err(io::Error.from_os(poll_err));
-            }
-            if (rc == 0) {
-                unsafe {
-                    discard wsa_closesocket(sock);
-                }
-                return err(io::Error.from_os(WIN_WSAETIMEDOUT));
+                return err(e);
             }
             let so_err = win_get_so_error(sock);
             if (so_err != 0) {
@@ -1780,58 +1779,19 @@ fn connect_within(addr: SocketAddr, start: Instant, total_ms: u64): TcpStream fa
             }
         }
         if (!imm) {
-            while (true) {
-                let elapsed_ms = start.elapsed().as_millis();
-                var rem_ms: u64 = 0;
-                if (total_ms > elapsed_ms) {
-                    rem_ms = total_ms - elapsed_ms;
-                }
-                var pfd = PosixPollFd { fd: fd, events: POSIX_POLLOUT, revents: 0 };
-                var rc: c_int = 0;
-                unsafe {
-                    rc = sys_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
-                }
-                if (rc > 0) {
-                    let so_err = posix_get_so_error(fd);
-                    if (so_err != 0) {
-                        return err(io::Error.from_os(so_err));
-                    }
-                    break;
-                }
-                if (rc == 0) {
-                    return err(io::Error.from_os(POSIX_ETIMEDOUT));
-                }
-                let code = posix_errno();
-                if (code != POSIX_EINTR) {
-                    return err(io::Error.from_os(code));
-                }
+            // `handle` closes the fd on every return below.
+            if let e = wait_error(try net_wait::wait(fd as usize, .writable, ctx)) { // ffi: range checked for C ABI / wire boundary
+                return err(e);
+            }
+            let so_err = posix_get_so_error(fd);
+            if (so_err != 0) {
+                return err(io::Error.from_os(so_err));
             }
         }
         try posix_set_nonblocking_fd(fd, false);
         discard posix_set_sockopt_i32(fd, POSIX_IPPROTO_TCP, POSIX_TCP_NODELAY, 1);
         return ok(TcpStream { fd_handle: move handle, is_v6: is_v6, dual_stack: false, });
     }
-}
-
-/// Resolves `host` and connects to the first reachable address on `port`.
-///
-/// @fails Returns `io::Error` if DNS resolution fails or all candidate addresses refuse/fail.
-pub fn TcpStream.connect_host(host: StringView, port: u16): Self fails io::Error {
-    let addrs = try resolve_host(host, port);
-    var last_err = io::Error { kind: .not_found, code: 0 };
-    var i: usize = 0;
-    while (i < addrs.len()) {
-        match TcpStream.connect(addrs[i]) {
-            ok(s) => {
-                return ok(move s);
-            },
-            err(e) => {
-                last_err = e;
-            },
-        }
-        i += 1;
-    }
-    return err(last_err);
 }
 
 /// The OS socket (Windows `SOCKET` / POSIX fd), e.g. for `std::task::poll::Poller.register`.

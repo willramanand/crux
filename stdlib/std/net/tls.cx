@@ -5,6 +5,7 @@
 module std::net::tls;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto;
 import std::crypto::sha2;
 import std::fmt;
@@ -1763,7 +1764,7 @@ pub(std) fn ClientContext.new_session_sql(
 /// @fails Returns `TlsError` if TCP connection or TLS handshake fails.
 pub fn ClientContext.connect_tcp(self: &Self, host: StringView, port: u16): TlsStream<TcpStream> fails TlsError {
     var tcp_opt: TcpStream? = null;
-    match TcpStream.connect_host(host, port) {
+    match TcpStream.connect_host(&Context.none(), host, port) {
         ok(s) => {
             tcp_opt = move s;
         },

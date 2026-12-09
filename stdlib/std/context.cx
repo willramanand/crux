@@ -561,6 +561,12 @@ pub(std) fn Context.has_wake(self: &Self): bool {
     return false;
 }
 
+/// Std-internal: true for a context that can never be done (no deadline and no cancel state,
+/// like `none()`), so a blocking op may take its plain blocking path (std-context section 4.4).
+pub(std) fn Context.never_done(self: &Self): bool {
+    return self.state == null && self.due == null;
+}
+
 /// An async wait for this context (`task::Operation`, output = the reason).
 pub fn Context.done(self: &Self): Done {
     return Done { ctx: self.clone(), timer: null, hook: null, waker: null, wake_watch: null };

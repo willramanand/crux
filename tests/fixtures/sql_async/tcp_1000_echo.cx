@@ -4,6 +4,7 @@
 module main;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::io;
 import std::memory;
 import std::net::addr::SocketAddr;
@@ -455,7 +456,7 @@ fn test_simultaneous_200_and_cancel(reactor: &mut OsReactor): i32 {
 
     var i: usize = 0;
     while (i < SIMUL_SOCKS) {
-        let c = match tcp::TcpStream.connect(addr) {
+        let c = match tcp::TcpStream.connect(&Context.none(), addr) {
             ok(s) => move s,
             err(_) => {
                 return 22;

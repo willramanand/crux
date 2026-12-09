@@ -4,6 +4,7 @@
 module t::sql_wire_unix_url;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::env;
 import std::fs;
 import std::io::stdio;
@@ -309,7 +310,7 @@ fn main(): i32 {
         },
     }
 
-    // 11. Deterministic UnixListener full-backlog connect_timeout test
+    // 11. Deterministic UnixListener full-backlog connect-under-deadline test
     var sock_dir = match env::temp_dir() {
         ok(d) => d.to_string_lossy(),
         err(_) => String.from("/tmp"),
@@ -344,12 +345,12 @@ fn main(): i32 {
     var qi: i32 = 0;
     var timed_out_or_queued = false;
     while (qi < 32) {
-        match UnixStream.connect_timeout(sock_path.view(), Duration.from_millis(25)) {
+        match UnixStream.connect(&Context.timeout(Duration.from_millis(25)), sock_path.view()) {
             ok(s) => {
                 queued.push(move s);
             },
             err(_) => {
-                // Full backlog hit (timeout or would_block/eagain handled cleanly inside connect_timeout).
+                // Full backlog hit (timeout or would_block/eagain handled cleanly inside the ctx connect).
                 timed_out_or_queued = true;
                 break;
             },
@@ -363,13 +364,13 @@ fn main(): i32 {
                 discard move pair;
             },
             err(_) => {
-                t.ok(false, "backlog accept after connect_timeout");
+                t.ok(false, "backlog accept after deadline connect");
             },
         }
     }
     t.ok(
         queued.len() > 0 || timed_out_or_queued,
-        "backlog saturation connect_timeout ran cleanly"
+        "backlog saturation deadline connect ran cleanly"
     );
     discard move listener;
     discard move queued;

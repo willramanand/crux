@@ -6,6 +6,7 @@
 module test_poller;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::io;
 import std::net::addr as addr;
 import std::net::tcp;
@@ -61,7 +62,7 @@ fn check_tcp(): i32 {
         ok(id) => id,
         err(_) => { return 63; },
     };
-    var client = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var client = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => { return 63; },
     };
@@ -220,7 +221,7 @@ fn check_mute_close(): bool {
         ok(a) => a.port,
         err(_) => { return false; },
     };
-    var client = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var client = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => { return false; },
     };

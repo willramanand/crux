@@ -6,6 +6,7 @@ module test_stream_pending;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::Context;
 import std::http;
 import std::http::h2;
 import std::http::h3;
@@ -126,7 +127,7 @@ fn check_h1(): bool {
             err(_) => false,
         };
     });
-    var s = match tcp::TcpStream.connect(loopback(port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), loopback(port)) {
         ok(c) => move c,
         err(_) => { return false; },
     };
@@ -227,7 +228,7 @@ fn check_h2(): bool {
         );
         return true;
     });
-    var s = match tcp::TcpStream.connect(loopback(port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), loopback(port)) {
         ok(c) => move c,
         err(_) => { return false; },
     };

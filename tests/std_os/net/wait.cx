@@ -1,4 +1,4 @@
-// std::net::wait + TcpStream.connect_addrs_timeout / connect_host_timeout (sql-native-drivers
+// std::net::wait + TcpStream.connect_addrs / connect_host under a ctx deadline (sql-native-drivers
 // N0.5; std-context step 1.2: the wait is bounded by a `context::Context`). Covers a
 // cross-thread cancel waking a blocked wait promptly, deadline -> timed_out, readable on data, a
 // cancel fired before the wait (not lost, permanent), writable, connect falling through a
@@ -131,6 +131,7 @@ fn check_readable_writable(): i32 {
         },
     };
     var client = match tcp::TcpStream.connect(
+        &Context.none(),
         addr::SocketAddr.v4(127, 0, 0, 1, pair.1)
     ) {
         ok(c) => move c,
@@ -252,7 +253,7 @@ fn check_fallthrough_refused(): bool {
         addr::SocketAddr.v4(127, 0, 0, 1, pair.1),
     ];
     let t0 = Instant.now();
-    let c = match tcp::TcpStream.connect_addrs_timeout(addrs[..], Duration.from_secs(10)) {
+    let c = match tcp::TcpStream.connect_addrs(&Context.timeout(Duration.from_secs(10)), addrs[..]) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -282,7 +283,7 @@ fn check_fallthrough_unreachable(): bool {
         addr::SocketAddr.v4(127, 0, 0, 1, pair.1),
     ];
     let t0 = Instant.now();
-    let c = match tcp::TcpStream.connect_addrs_timeout(addrs[..], Duration.from_secs(4)) {
+    let c = match tcp::TcpStream.connect_addrs(&Context.timeout(Duration.from_secs(4)), addrs[..]) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -306,7 +307,7 @@ fn check_overall_timeout(): bool {
     let t0 = Instant.now();
     // 0 = connected, 1 = timed out, 2 = another error.
     var how = 2;
-    match tcp::TcpStream.connect_addrs_timeout(addrs[..], Duration.from_millis(300)) {
+    match tcp::TcpStream.connect_addrs(&Context.timeout(Duration.from_millis(300)), addrs[..]) {
         ok(_) => {
             how = 0;
         },
@@ -332,7 +333,7 @@ fn check_overall_timeout(): bool {
     return ms >= 290 && ms < 1000;
 }
 
-// Bit 512: connect_host_timeout resolves localhost and reaches a 127.0.0.1 listener (a ::1
+// Bit 512: connect_host resolves localhost and reaches a 127.0.0.1 listener (a ::1
 // answer first falls through); an empty address list is invalid input.
 fn check_host(): bool {
     let pair = match listen_local() {
@@ -341,10 +342,10 @@ fn check_host(): bool {
             return false;
         },
     };
-    let c = match tcp::TcpStream.connect_host_timeout(
+    let c = match tcp::TcpStream.connect_host(
+        &Context.timeout(Duration.from_secs(10)),
         "localhost",
-        pair.1,
-        Duration.from_secs(10)
+        pair.1
     ) {
         ok(c) => move c,
         err(_) => {
@@ -353,7 +354,7 @@ fn check_host(): bool {
     };
     let none: addr::SocketAddr[1] = [addr::SocketAddr.v4(127, 0, 0, 1, 1)];
     var empty_ok = false;
-    match tcp::TcpStream.connect_addrs_timeout(none[0..0], Duration.from_secs(1)) {
+    match tcp::TcpStream.connect_addrs(&Context.timeout(Duration.from_secs(1)), none[0..0]) {
         ok(_) => {},
         err(e) => {
             match e.kind {

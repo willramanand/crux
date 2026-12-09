@@ -5,17 +5,18 @@
 module std::net::unix;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::fmt;
 import std::io;
 import std::memory;
 import std::net::tcp::Shutdown;
+import std::net::wait as net_wait;
 import std::ops::Eq;
 import std::os::wait;
 import std::string::String;
 import std::string::StringView;
 import std::sync::Once;
 import std::time::Duration;
-import std::time::Instant;
 @target::family("posix")
 import std::sys::posix;
 
@@ -161,11 +162,7 @@ const WIN_WSAEALREADY: i32 = 10037;
 @target::os("windows")
 const WIN_WSAEISCONN: i32 = 10056;
 @target::os("windows")
-const WIN_WSAETIMEDOUT: i32 = 10060;
-@target::os("windows")
 const WIN_POLLRDNORM: i16 = 256;
-@target::os("windows")
-const WIN_POLLWRNORM: i16 = 16;
 @target::os("windows")
 const WIN_WSA_SOCKET_FLAGS: u32 = 0x81; // WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT
 
@@ -602,14 +599,33 @@ drop fn UnixStream(self: &mut UnixStream) {
     }
 }
 
-/// Connects to a Unix domain stream socket at `path`.
-pub fn UnixStream.connect(path: StringView): Self fails io::Error {
+/// Connects to a Unix domain stream socket at `path`, bounded by `ctx` like `connect_addr`.
+///
+/// @fails Returns `io::Error` for an invalid path or a failed connect; `cancelled` / `timed_out`
+/// when `ctx` ends it first.
+pub fn UnixStream.connect(ctx: &Context, path: StringView): Self fails io::Error {
+    try ctx.check();
     let addr = try UnixAddr.from_path(path);
-    return UnixStream.connect_addr(&addr);
+    return UnixStream.connect_addr(ctx, &addr);
 }
 
-/// Connects to a Unix domain stream socket at `addr`.
-pub fn UnixStream.connect_addr(addr: &UnixAddr): Self fails io::Error {
+/// Connects to a Unix domain stream socket at `addr`, bounded by `ctx`: a cancel from any thread
+/// ends the wait with `ErrorKind.cancelled`, the deadline with `.timed_out`; a full listener
+/// backlog is retried every 2 ms until then. A context that is already done fails before any
+/// socket exists. `&Context.none()` is a plain blocking connect.
+///
+/// @fails Returns `io::Error` if the connect fails; `cancelled` / `timed_out` when `ctx` ends it
+/// first.
+pub fn UnixStream.connect_addr(ctx: &Context, addr: &UnixAddr): Self fails io::Error {
+    try ctx.check();
+    if (ctx.never_done()) {
+        return connect_blocking(addr);
+    }
+    return connect_ctx(ctx, addr);
+}
+
+// connect with a context that can never end: one blocking connect.
+fn connect_blocking(addr: &UnixAddr): UnixStream fails io::Error {
     @target::os("windows") {
         try ensure_wsa();
         var sa = memory::c_zeroed<WinSockAddrUn>();
@@ -648,15 +664,42 @@ pub fn UnixStream.connect_addr(addr: &UnixAddr): Self fails io::Error {
     }
 }
 
-/// Connects to a Unix domain stream socket at `path` within `timeout`.
-pub fn UnixStream.connect_timeout(path: StringView, timeout: Duration): Self fails io::Error {
-    let addr = try UnixAddr.from_path(path);
-    return UnixStream.connect_addr_timeout(&addr, timeout);
+// The connect wait as an io error: null = ready (check SO_ERROR next).
+fn wait_error(o: wait::WaitOutcome): io::Error? {
+    return match o {
+        .ready => null,
+        .timed_out => io::Error { kind: .timed_out, code: 0 },
+        .cancelled => io::Error { kind: .cancelled, code: 0 },
+    };
 }
 
-/// Connects to a Unix domain stream socket at `addr` within `timeout`.
-pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self fails io::Error {
-    let total_ms = clamp_timeout_ms(timeout);
+// Backlog-full retry pause: 2 ms, never past `ctx`'s deadline (the caller checks `ctx` next).
+fn retry_pause(ctx: &Context) {
+    var ns: u64 = 2000000;
+    if let left = ctx.remaining() {
+        if let l = left.as_nanos() {
+            if (l < ns) {
+                ns = l;
+            }
+        }
+    }
+    if (ns == 0) {
+        return;
+    }
+    @target::os("windows") {
+        unsafe {
+            win_sleep(((ns + 999999) / 1000000) as u32); // bounded: <= 2
+        }
+    }
+    @target::family("posix") {
+        posix::thread_sleep(0, ns as u32); // bounded: <= 2_000_000 ns
+    }
+}
+
+// connect with a context that can end: non-blocking connects (retried while the backlog is
+// full), each in-progress one waited for writable through `net::wait` (woken by a cancel from
+// any thread, bounded by the deadline), then SO_ERROR.
+fn connect_ctx(ctx: &Context, addr: &UnixAddr): UnixStream fails io::Error {
     @target::os("windows") {
         try ensure_wsa();
         var sa = memory::c_zeroed<WinSockAddrUn>();
@@ -675,18 +718,12 @@ pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self
                 return err(io::Error.from_os(wsa_get_last_error()));
             }
         }
-        match win_set_nonblocking(sock, true) {
-            ok() => {},
-            err(e) => {
-                unsafe {
-                    discard wsa_closesocket(sock);
-                }
-                return err(e);
-            },
-        }
-        let start = Instant.now();
+        // Owns the socket from here: every error return closes it.
+        let s = UnixStream { sock: sock };
+        try win_set_nonblocking(sock, true);
         var connected = false;
         while (!connected) {
+            try ctx.check();
             var code: i32 = 0;
             unsafe {
                 if (wsa_connect(sock, &raw sa.data[0], salen) == 0) {
@@ -700,97 +737,81 @@ pub fn UnixStream.connect_addr_timeout(addr: &UnixAddr, timeout: Duration): Self
                 break;
             }
             if (code != WIN_WSAEWOULDBLOCK && code != WIN_WSAEINPROGRESS && code != WIN_WSAEALREADY) {
-                unsafe {
-                    discard wsa_closesocket(sock);
-                }
                 return err(io::Error.from_os(code));
             }
-            // Wait via WSAPoll until writable or deadline; retry transient EWOULDBLOCK/EINPROGRESS/EALREADY.
-            while (true) {
-                let elapsed_ms = start.elapsed().as_millis();
-                if (elapsed_ms >= total_ms) {
-                    unsafe {
-                        discard wsa_closesocket(sock);
-                    }
-                    return err(io::Error.from_os(WIN_WSAETIMEDOUT));
-                }
-                var rem_ms = total_ms - elapsed_ms;
-                if (rem_ms > 60000) {
-                    rem_ms = 60000;
-                }
-                var pfd = WinPollFd { fd: sock, events: WIN_POLLWRNORM, revents: 0 };
-                var rc: c_int = 0;
-                var poll_err: i32 = 0;
-                unsafe {
-                    rc = wsa_poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
-                    if (rc < 0) {
-                        poll_err = wsa_get_last_error();
-                    }
-                }
-                if (rc < 0) {
-                    unsafe {
-                        discard wsa_closesocket(sock);
-                    }
-                    return err(io::Error.from_os(poll_err));
-                }
-                if (rc == 0) {
-                    if (rem_ms == 60000 && start.elapsed().as_millis() < total_ms) {
-                        continue;
-                    }
-                    unsafe {
-                        discard wsa_closesocket(sock);
-                    }
-                    return err(io::Error.from_os(WIN_WSAETIMEDOUT));
-                }
-                let so_err = win_get_so_error(sock);
-                if (so_err == WIN_WSAEWOULDBLOCK || so_err == WIN_WSAEINPROGRESS || so_err == WIN_WSAEALREADY) {
-                    let rem_after = if (total_ms > start.elapsed().as_millis()) {
-                        total_ms - start.elapsed().as_millis()
-                    } else {
-                        0
-                    };
-                    if (rem_after == 0) {
-                        unsafe {
-                            discard wsa_closesocket(sock);
-                        }
-                        return err(io::Error.from_os(WIN_WSAETIMEDOUT));
-                    }
-                    let sleep_ms = if (rem_after < 2) { rem_after as u32 } else { 2 };
-                    unsafe {
-                        win_sleep(sleep_ms);
-                    }
-                    break; // Retry wsa_connect if backlog cleared before deadline.
-                }
-                if (so_err != 0) {
-                    unsafe {
-                        discard wsa_closesocket(sock);
-                    }
-                    return err(io::Error.from_os(so_err));
-                }
-                connected = true;
-                break;
-            }
-        }
-        match win_set_nonblocking(sock, false) {
-            ok() => {},
-            err(e) => {
-                unsafe {
-                    discard wsa_closesocket(sock);
-                }
+            if let e = wait_error(try net_wait::wait(sock, .writable, ctx)) {
                 return err(e);
-            },
+            }
+            let so_err = win_get_so_error(sock);
+            if (so_err == WIN_WSAEWOULDBLOCK || so_err == WIN_WSAEINPROGRESS || so_err == WIN_WSAEALREADY) {
+                // Backlog full: pause, then connect again.
+                retry_pause(ctx);
+                continue;
+            }
+            if (so_err != 0) {
+                return err(io::Error.from_os(so_err));
+            }
+            connected = true;
         }
-        return ok(UnixStream { sock: sock });
+        try win_set_nonblocking(sock, false);
+        return ok(move s);
     }
     @target::family("posix") {
         let verified = try UnixAddr.from_path(addr.path());
-        let fd = match posix::unix_connect_timeout(verified.path().bytes(), total_ms) {
+        let fd = match posix::unix_socket_nonblocking() {
             ok(f) => f,
             err(code) => {
                 return err(io::Error.from_os(code));
             },
         };
+        // Owns the fd from here: every error return closes it.
         var handle = posix_adopt(fd);
+        var connected = false;
+        while (!connected) {
+            try ctx.check();
+            var step = posix::UnixConnectStep.retry;
+            match posix::unix_connect_step(fd, verified.path().bytes()) {
+                ok(st) => {
+                    step = st;
+                },
+                err(code) => {
+                    return err(io::Error.from_os(code));
+                },
+            }
+            match step {
+                .connected => {
+                    connected = true;
+                },
+                .retry => {
+                    retry_pause(ctx);
+                },
+                .wait => {
+                    var waiting = true;
+                    while (waiting) {
+                        if let e = wait_error(try net_wait::wait(fd as usize, .writable, ctx)) { // ffi: range checked for C ABI / wire boundary
+                            return err(e);
+                        }
+                        match posix::unix_connect_result(fd) {
+                            ok(done) => {
+                                if (done) {
+                                    connected = true;
+                                    waiting = false;
+                                }
+                            },
+                            err(code) => {
+                                return err(io::Error.from_os(code));
+                            },
+                        }
+                    }
+                },
+            }
+        }
+        match posix::unix_set_nonblocking(fd, false) {
+            ok() => {},
+            err(code) => {
+                return err(io::Error.from_os(code));
+            },
+        }
         return ok(UnixStream { fd_handle: move handle });
     }
 }

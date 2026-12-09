@@ -4,6 +4,7 @@
 module test_streaming_multipart;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto::sha2;
 import std::env;
 import std::fs;
@@ -555,7 +556,7 @@ fn check_expect_100_and_417(): bool {
 
     // 1. Expect: 100-continue on /private -> 403, NO 100 Continue, Connection: close, EOF.
     {
-        var c1 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        var c1 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
             ok(c) => move c,
             err(_) => {
                 shutdown.shutdown();
@@ -580,7 +581,7 @@ fn check_expect_100_and_417(): bool {
     // 2. Expect: 100-continue (with whitespace/mixed case) on /upload-expect -> sends 100 Continue,
     // then client sends body, gets 200 + body, then keep-alive GET /ping succeeds!
     {
-        var c2 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        var c2 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
             ok(c) => move c,
             err(_) => {
                 shutdown.shutdown();
@@ -619,7 +620,7 @@ fn check_expect_100_and_417(): bool {
 
     // 3. Expect: unknown and Expect: 100-continue, foo -> immediate 417 + Connection: close.
     {
-        var c3 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        var c3 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
             ok(c) => move c,
             err(_) => {
                 shutdown.shutdown();
@@ -641,7 +642,7 @@ fn check_expect_100_and_417(): bool {
         }
     }
     {
-        var c4 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        var c4 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
             ok(c) => move c,
             err(_) => {
                 shutdown.shutdown();
@@ -665,7 +666,7 @@ fn check_expect_100_and_417(): bool {
 
     // 4. HTTP/1.0 with Expect: 100-continue must NOT emit 100 Continue.
     {
-        var c5 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        var c5 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
             ok(c) => move c,
             err(_) => {
                 shutdown.shutdown();
@@ -689,7 +690,7 @@ fn check_expect_100_and_417(): bool {
 
     // 5. H1Conn shard Content-Length > limits.max_body_bytes (512) with ctx.read_body() -> 413 Payload Too Large.
     {
-        var c6 = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+        var c6 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
             ok(c) => move c,
             err(_) => {
                 shutdown.shutdown();
@@ -885,7 +886,7 @@ fn check_50mib_streaming_multipart(): bool {
     let total_payload: usize = 52428800; // 50 MiB
     let total_len: u64 = (prefix.byte_len() + total_payload + suffix.byte_len()) as u64;
 
-    var cli = match tcp::TcpStream.connect(addr::SocketAddr.new(ip, port)) {
+    var cli = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
         ok(c) => move c,
         err(_) => {
             shutdown.shutdown();

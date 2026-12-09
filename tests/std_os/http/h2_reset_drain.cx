@@ -26,6 +26,7 @@ module test_h2_reset_drain;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::Context;
 import std::http;
 import std::http::h2;
 import std::io;
@@ -356,7 +357,7 @@ fn check_blocking_batch_fans_out(): bool {
             return serve_one_shared(move listener);
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -483,7 +484,7 @@ fn check_reset_not_dispatched(): bool {
             return serve_one(move listener);
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -544,7 +545,7 @@ fn check_shutdown_drains(): bool {
             return serve_one(move listener);
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -623,7 +624,7 @@ fn check_shutdown_ends_pending_stream(): bool {
             return r;
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -688,7 +689,7 @@ fn check_aged_conn_drains(): bool {
             return serve_one_with(move listener, fast_limits());
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -772,7 +773,7 @@ fn check_silent_peer_trickle_drains(): bool {
             return serve_one_with(move listener, fast_limits());
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -881,7 +882,7 @@ fn check_ping_flood_hits_deadline(): bool {
             return r;
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -949,7 +950,7 @@ fn check_firehose_hits_deadline(): bool {
             return r;
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -1083,7 +1084,7 @@ fn check_windows_and_body_bound(): bool {
             return serve_one_with(move listener, limits);
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -1191,7 +1192,7 @@ fn check_reset_mid_bulk_send(): bool {
             return serve_one(move listener);
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;
@@ -1362,7 +1363,7 @@ fn check_pending_output_not_idle_cut(): bool {
             return serve_one_probe_true(move listener);
         }
     );
-    var s = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var s = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return false;

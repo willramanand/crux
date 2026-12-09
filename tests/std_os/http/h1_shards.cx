@@ -7,6 +7,7 @@
 module test_h1_shards;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::http;
 import std::io;
 import std::net::addr as addr;
@@ -74,7 +75,7 @@ fn read_until(s: &mut tcp::TcpStream, needle: StringView, want: usize, limit_ms:
 }
 
 fn connect(port: u16): tcp::TcpStream? {
-    return match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    return match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => null,
     };

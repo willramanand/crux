@@ -2924,7 +2924,6 @@ const SOCK_F_GETFL: c_int = 3;
 const SOCK_F_SETFL: c_int = 4;
 const SOCK_FD_CLOEXEC: c_int = 1;
 const SOCK_CLOEXEC_LINUX: c_int = 524288;
-const SOCK_POLLOUT: i16 = 4;
 const SOCK_EINVAL: i32 = 22;
 
 @target::os("linux")
@@ -3069,19 +3068,6 @@ fn sock_eisconn(): i32 {
 @target::os("windows")
 fn sock_eisconn(): i32 {
     return 106;
-}
-
-@target::os("linux")
-fn sock_etimedout(): i32 {
-    return 110;
-}
-@target::os("macos")
-fn sock_etimedout(): i32 {
-    return 60;
-}
-@target::os("windows")
-fn sock_etimedout(): i32 {
-    return 110;
 }
 
 @target::os("linux")
@@ -3387,14 +3373,18 @@ pub(std) fn unix_connect(path: Slice<u8>): i32 fails i32 {
     return ok(fd);
 }
 
-/// Connects an `AF_UNIX` `SOCK_STREAM` socket to `path` with a timeout in milliseconds.
-///
-/// Retries `EAGAIN` (returned by Linux non-blocking `AF_UNIX` `connect()` when the listener
-/// backlog is full) and `EINTR` against the monotonic deadline before falling back to
-/// `poll(POLLOUT)` on `EINPROGRESS` / `EALREADY`.
-pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i32 {
-    var sa = PosixSockAddrUn { data: [0; 110] };
-    let salen = try fill_sockaddr_un(path, &mut sa);
+/// What one non-blocking `AF_UNIX` connect step left to do (`unix_connect_step`).
+pub(std) enum UnixConnectStep {
+    /// Connected (also `EISCONN`: an earlier step finished it).
+    connected,
+    /// `EINTR`, or `EAGAIN` (Linux: the listener backlog is full): call the step again shortly.
+    retry,
+    /// `EINPROGRESS` / `EALREADY`: wait for writable, then read `unix_connect_result`.
+    wait,
+}
+
+/// Opens a non-blocking `AF_UNIX` `SOCK_STREAM` socket (close-on-exec) for `unix_connect_step`.
+pub(std) fn unix_socket_nonblocking(): i32 fails i32 {
     var fd: c_int = -1;
     unsafe {
         fd = socket(AF_UNIX, SOCK_STREAM | sock_type_cloexec(), 0);
@@ -3412,116 +3402,55 @@ pub(std) fn unix_connect_timeout(path: Slice<u8>, timeout_ms: u64): i32 fails i3
             return err(e);
         },
     }
-    let start_ns = monotonic_nanos();
-    while (true) {
-        var rc: c_int = 0;
-        var code: i32 = 0;
-        unsafe {
-            rc = connect(fd, &raw sa.data[0], salen);
-            if (rc != 0) {
-                code = errno();
-            }
-        }
-        if (rc == 0 || code == sock_eisconn()) {
-            break;
-        }
-        if (code == EINTR || code == sock_eagain()) {
-            let elapsed_ms = (monotonic_nanos() - start_ns) / 1000000;
-            if (elapsed_ms >= timeout_ms) {
-                unsafe {
-                    discard close(fd);
-                }
-                return err(sock_etimedout());
-            }
-            if (code == sock_eagain()) {
-                var rem_ms = timeout_ms - elapsed_ms;
-                var sleep_ms: u64 = 2;
-                if (rem_ms < sleep_ms) {
-                    sleep_ms = rem_ms;
-                }
-                if (sleep_ms > 0) {
-                    thread_sleep(0, (sleep_ms * 1000000) as u32); // bounded: <= 2_000_000 ns
-                }
-            }
-            continue;
-        }
-        if (code != sock_einprogress() && code != sock_ealready()) {
-            unsafe {
-                discard close(fd);
-            }
-            return err(code);
-        }
-        while (true) {
-            let elapsed_ms = (monotonic_nanos() - start_ns) / 1000000;
-            if (elapsed_ms >= timeout_ms) {
-                unsafe {
-                    discard close(fd);
-                }
-                return err(sock_etimedout());
-            }
-            var rem_ms = timeout_ms - elapsed_ms;
-            if (rem_ms > MAX_POLL_MILLIS) {
-                rem_ms = MAX_POLL_MILLIS;
-            }
-            var pfd = PollFd { fd: fd, events: SOCK_POLLOUT, revents: 0 };
-            var prc: c_int = 0;
-            unsafe {
-                prc = poll(&raw mut pfd, 1, rem_ms as c_int); // ffi: range checked for C ABI / wire boundary
-            }
-            if (prc > 0) {
-                var so_err: i32 = 0;
-                var slen: u32 = 4;
-                unsafe {
-                    if (getsockopt(
-                        fd,
-                        sock_sol_socket(),
-                        sock_so_error(),
-                        (&raw mut so_err).cast<u8>(),
-                        &raw mut slen
-                    ) != 0) {
-                        so_err = errno();
-                    }
-                }
-                if (so_err == sock_eagain() || so_err == sock_einprogress() || so_err == sock_ealready()) {
-                    continue;
-                }
-                if (so_err != 0) {
-                    unsafe {
-                        discard close(fd);
-                    }
-                    return err(so_err);
-                }
-                break;
-            }
-            if (prc == 0) {
-                if (rem_ms == MAX_POLL_MILLIS) {
-                    continue;
-                }
-                unsafe {
-                    discard close(fd);
-                }
-                return err(sock_etimedout());
-            }
-            let pcode = errno();
-            if (pcode != EINTR) {
-                unsafe {
-                    discard close(fd);
-                }
-                return err(pcode);
-            }
-        }
-        break;
-    }
-    match unix_set_nonblocking(fd, false) {
-        ok() => {},
-        err(e) => {
-            unsafe {
-                discard close(fd);
-            }
-            return err(e);
-        },
-    }
     return ok(fd);
+}
+
+/// One `connect(2)` of the non-blocking `AF_UNIX` socket `fd` to `path`; the caller owns `fd`
+/// (closes it on error).
+///
+/// @fails Returns the errno of a failed connect or an invalid path.
+pub(std) fn unix_connect_step(fd: i32, path: Slice<u8>): UnixConnectStep fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    let salen = try fill_sockaddr_un(path, &mut sa);
+    var rc: c_int = 0;
+    var code: i32 = 0;
+    unsafe {
+        rc = connect(fd, &raw sa.data[0], salen);
+        if (rc != 0) {
+            code = errno();
+        }
+    }
+    if (rc == 0 || code == sock_eisconn()) {
+        return ok(UnixConnectStep.connected);
+    }
+    if (code == EINTR || code == sock_eagain()) {
+        return ok(UnixConnectStep.retry);
+    }
+    if (code == sock_einprogress() || code == sock_ealready()) {
+        return ok(UnixConnectStep.wait);
+    }
+    return err(code);
+}
+
+/// After `fd` polled writable following `UnixConnectStep.wait`: true = connected, false = still
+/// in progress (wait again).
+///
+/// @fails Returns the connect's `SO_ERROR`.
+pub(std) fn unix_connect_result(fd: i32): bool fails i32 {
+    var so_err: i32 = 0;
+    var slen: u32 = 4;
+    unsafe {
+        if (getsockopt(fd, sock_sol_socket(), sock_so_error(), (&raw mut so_err).cast<u8>(), &raw mut slen) != 0) {
+            so_err = errno();
+        }
+    }
+    if (so_err == sock_eagain() || so_err == sock_einprogress() || so_err == sock_ealready()) {
+        return ok(false);
+    }
+    if (so_err != 0) {
+        return err(so_err);
+    }
+    return ok(true);
 }
 
 /// Receives up to `buf.len()` bytes from an `AF_UNIX` socket fd (retrying `EINTR`).

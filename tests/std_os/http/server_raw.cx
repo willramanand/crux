@@ -11,6 +11,7 @@ module test_server_raw;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::Context;
 import std::http;
 import std::http::h3;
 import std::io;
@@ -211,7 +212,7 @@ fn main(): i32 {
         }
     );
 
-    var conn = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var conn = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return 102;
@@ -260,7 +261,7 @@ fn main(): i32 {
 
     // Case 10: `Expect: 100-continue` + Content-Length to a handler that never reads the body:
     // the final response comes with no interim `100 Continue` (laziness).
-    var c10 = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var c10 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return 103;
@@ -336,7 +337,7 @@ fn saturation_case(): i32 {
     );
     var bad: i32 = 0;
     // The first connection holds the only slot (keep-alive, served once to be sure it is open).
-    var c1 = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var c1 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return 2048;
@@ -347,7 +348,7 @@ fn saturation_case(): i32 {
     if (!contains(&r1, "hello /one")) {
         bad = 2048;
     }
-    var c2 = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var c2 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => {
             return 2048;

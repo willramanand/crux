@@ -11,6 +11,7 @@
 module std::sql::mysql::conn;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto;
 import std::fmt;
 import std::fs;
@@ -1079,7 +1080,7 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
                 )
             );
         }
-        var unix = match UnixStream.connect_timeout(sock_path, connect_to) {
+        var unix = match UnixStream.connect(&Context.timeout(connect_to), sock_path) {
             ok(s) => move s,
             err(e) => {
                 return err(io_err_from(e, "MySQL Unix socket connect failed"));
@@ -1140,7 +1141,7 @@ pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError {
         return ok(move conn);
     }
 
-    var tcp = match TcpStream.connect_host_timeout(cfg.host.view(), cfg.port, connect_to) {
+    var tcp = match TcpStream.connect_host(&Context.timeout(connect_to), cfg.host.view(), cfg.port) {
         ok(s) => move s,
         err(e) => {
             return err(io_err_from(e, "MySQL TCP connect failed"));

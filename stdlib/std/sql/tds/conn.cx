@@ -21,6 +21,7 @@
 module std::sql::tds::conn;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto;
 import std::io;
 import std::memory::core as memory;
@@ -918,10 +919,10 @@ pub fn TdsConn.connect(cfg: &TdsConfig): TdsConn fails SqlError {
     var hops: usize = 0;
     while (true) {
         let hop_timeout = try remaining_timeout(total_deadline);
-        var tcp = match TcpStream.connect_host_timeout(
+        var tcp = match TcpStream.connect_host(
+            &Context.timeout(hop_timeout),
             cur_cfg.host.view(),
-            cur_cfg.port,
-            hop_timeout
+            cur_cfg.port
         ) {
             ok(s) => move s,
             err(e) => {

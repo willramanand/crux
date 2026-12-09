@@ -5,6 +5,7 @@
 module test_slowloris;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::http;
 import std::io;
 import std::net::addr as addr;
@@ -76,7 +77,7 @@ fn main(): i32 {
     var bad: i32 = 0;
 
     // Case 1: trickle (one byte / 150 ms, never finishing the head) for up to 6 s.
-    var slow = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var slow = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => { return 102; },
     };
@@ -123,7 +124,7 @@ fn main(): i32 {
     discard move slow;
 
     // Case 2: a whole request on a new connection is still served.
-    var fast = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var fast = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
         ok(c) => move c,
         err(_) => { return 104; },
     };
