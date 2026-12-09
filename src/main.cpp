@@ -754,9 +754,16 @@ static int run_compiler(int argc, char** argv) {
                 }
             } else if (arg.starts_with("--link-archive=")) {
                 const auto archive = arg.substr(15);
-                // CI.2: an absolute path only (crux passes canonical ones), so the linker never
-                // reads it as an option (`-x`, COFF `/x`) or a response file (`@x`).
-                if (archive.empty() || !fs::path(archive).is_absolute()) {
+                // CI.2: an absolute path only (crux passes canonical ones), so the linker does not
+                // read it as an option (`-x`) or a response file (`@x`). On a Windows host a
+                // `//server/share` path is absolute too, yet lld-link reads a leading `/` as an
+                // option: refused there (crux passes the `\\server\share` form). A cross-host
+                // COFF link of a POSIX `/path` relies on lld-link's own file fallback.
+                bool option_like = false;
+#ifdef _WIN32
+                option_like = archive.starts_with('/');
+#endif
+                if (archive.empty() || option_like || !fs::path(archive).is_absolute()) {
                     source.fail("E0005", "--link-archive requires an absolute file path", {0, 0});
                 }
                 if (std::find(link_archives.begin(), link_archives.end(), archive) ==

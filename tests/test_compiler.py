@@ -13017,6 +13017,21 @@ fn main(): i32 {
         data = self.envelope(self.invoke("check", source, "--link-lib=user32", "--format", "json"))
         self.assertEqual(data["diagnostics"][0]["code"], "E0005", data)
 
+    def test_link_archive_absolute_only(self):
+        # CI.2: cruxc `--link-archive=` takes an absolute path only, so the linker never reads it
+        # as an option (`-x`; on a Windows host also `/x`, though `//srv/x` is absolute there) or
+        # a response file (`@x`). E0005 before any work.
+        source = self.fixture("module main;\nfn main(): i32 { return 0; }\n")
+        flags = ["--link-archive=rel.lib", "--link-archive=sub/rel.a", "--link-archive=@x",
+                 "--link-archive=-x", "--link-archive=-lfoo", "--link-archive="]
+        if os.name == "nt":
+            flags += ["--link-archive=//srv/share/x.lib", "--link-archive=/DEFAULTLIB:x"]
+        for flag in flags:
+            with self.subTest(flag=flag):
+                data = self.envelope(self.invoke("build", source, flag, "--format", "json"))
+                self.assertEqual(data["diagnostics"][0]["code"], "E0005", data)
+                self.assertIn("absolute file path", data["diagnostics"][0]["message"], data)
+
     def test_c_enum_compound_flags_and_constant_raw(self):
         # R6a.7 slice 3 review: `flags |= X` / `&=` / `^=` on a c enum (the compound desugar hung
         # the borrow checker on the wrapped Binary), `E.a.raw()` on a constant (was E0110), and a

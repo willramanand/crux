@@ -2847,11 +2847,11 @@ int run_project(int argc, char** argv) {
             project_links = cp::resolve_link_inputs(*report.graph, *selected);
             cp::record_link_library_lock(root, *report.graph, selected->name, project_links.files,
                                          report.locked);
-            for (const auto& library : project_links.files) {
-                if (library.dynamic_crt) {
+            for (const auto& linked : project_links.files) {
+                if (linked.dynamic_crt) {
                     // D-CI2-5: lld-link takes both CRTs without an error; say so, once.
                     std::cerr << "warning: [target." << selected->name << "] libraries "
-                              << library.name
+                              << linked.name
                               << " was built for the dynamic C runtime (/MD, msvcrt) but "
                                  "programs link the static one (/MT, libcmt); the executable "
                                  "would carry both. Rebuild it /MT (Rust: -C "
@@ -3015,7 +3015,7 @@ int run_project(int argc, char** argv) {
                     sanitize_key += ":" + crux::fingerprint(joined).substr(0, 16);
                 }
             }
-            // R6a.8 (D988): every package's `[target.<selected>] libraries`, first use wins, go
+            // R6a.8 (D988): every package's `[target.<selected>] libraries`, each name once, go
             // to cruxc as `--link-lib=`; the list keys objects, no-op manifest and link (as cruxc
             // keys it), so editing it rebuilds. `check` links nothing.
             // CI.2: project_links (resolved once below the graph, before any cruxc) splits them

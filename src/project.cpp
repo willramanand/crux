@@ -2876,10 +2876,31 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
     LinkInputs out;
     const bool windows = std::string_view(target.os) == "windows";
     const std::string target_name(target.name);
-    const auto taken = [&](const std::string& name) {
-        return std::find(out.system.begin(), out.system.end(), name) != out.system.end() ||
-               std::any_of(out.files.begin(), out.files.end(),
-                           [&](const ProjectLibrary& file) { return file.name == name; });
+    // A name used by several packages must resolve the same way in each (one system library, or
+    // one canonical file): the linker sees one `name`, and the lock keys rows by (target, name).
+    // A conflict is refused, naming both uses by package and index, never the value.
+    struct Use {
+        std::string at;
+        std::optional<fs::path> file; // nullopt: a system library
+    };
+    std::map<std::string, Use> uses;
+    // True: `name` already resolved the same way (skip); fails on a different resolution.
+    const auto seen = [&](const std::string& name, const std::string& at,
+                          const std::optional<fs::path>& file) {
+        const auto found = uses.find(name);
+        if (found == uses.end()) {
+            uses.emplace(name, Use{at, file});
+            return false;
+        }
+        if (found->second.file != file) {
+            fail("PKG0001", at + " and " + found->second.at +
+                                " name the same library but resolve it differently (" +
+                                (file && found->second.file ? "two different files"
+                                                            : "a library-dirs file and a system "
+                                                              "library") +
+                                "); rename one of them");
+        }
+        return true;
     };
     for (const auto& [id, package] : graph.packages) {
         (void)id;
@@ -2916,9 +2937,6 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
             }
             for (size_t n = 0; n < names->second.size(); ++n) {
                 const auto& name = names->second[n];
-                if (taken(name)) {
-                    continue; // R6a.8: first use wins
-                }
                 const std::string at = where + " libraries[" + std::to_string(n) + "]";
                 std::optional<fs::path> found;
                 for (const auto& dir : dirs) {
@@ -2940,13 +2958,22 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
                     }
                 }
                 if (!found) {
-                    out.system.push_back(name);
+                    if (!seen(name, at, std::nullopt)) {
+                        out.system.push_back(name);
+                    }
                     continue;
                 }
                 const auto file = fs::canonical(*found, error);
-                if (error || !inside_root(root, file)) {
+                if (error) {
+                    fail("PKG0001", at + " cannot be resolved (a dangling link or unreadable "
+                                         "path)");
+                }
+                if (!inside_root(root, file)) {
                     fail("PKG0001", at + " resolves outside the package root (a link or "
                                          "junction leaves it)");
+                }
+                if (seen(name, at, file)) {
+                    continue; // the same file, already digested
                 }
                 const auto status = fs::status(file, error);
                 if (error || !fs::is_regular_file(status)) {
@@ -2970,8 +2997,9 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
             }
             continue;
         }
-        for (const auto& name : names->second) {
-            if (!taken(name)) {
+        for (size_t n = 0; n < names->second.size(); ++n) {
+            const auto& name = names->second[n];
+            if (!seen(name, where + " libraries[" + std::to_string(n) + "]", std::nullopt)) {
                 out.system.push_back(name);
             }
         }
@@ -2984,7 +3012,8 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
 }
 void record_link_library_lock(const fs::path& root, const Graph& graph, const std::string& target,
                               const std::vector<ProjectLibrary>& current, bool locked) {
-    const auto lock = lock_path(lock_scope(root).root); // D-B20: the workspace lock
+    const auto scope = lock_scope(root);
+    const auto lock = lock_path(scope.root); // D-B20: the workspace lock
     if (!fs::is_regular_file(lock)) {
         if (locked && !current.empty()) {
             fail("PKG0007", "missing " + lock.filename().string() + "; run " +
@@ -3011,20 +3040,21 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
         }
         return;
     }
-    // Other targets' rows stay while some package of the graph still names them.
+    // The graph owns the (target, name) pairs its packages name. Owned rows of this target are
+    // replaced by `current`; owned rows of other targets stay. An unowned row is stale in a single
+    // package, but in a workspace (one shared lock, D-B20) it may belong to another member, whose
+    // graph this build does not hold: kept.
+    const bool workspace = scope.workspace.has_value();
     std::vector<LinkLibraryLock> rows;
     for (const auto& row : old) {
-        if (row.target == target) {
-            continue;
-        }
-        const bool named =
+        const bool owned =
             std::any_of(graph.packages.begin(), graph.packages.end(), [&](const auto& entry) {
                 const auto& libs = entry.second.libraries;
                 const auto found = libs.find(row.target);
                 return found != libs.end() && std::find(found->second.begin(), found->second.end(),
                                                         row.name) != found->second.end();
             });
-        if (named) {
+        if (owned ? row.target != target : workspace) {
             rows.push_back(row);
         }
     }

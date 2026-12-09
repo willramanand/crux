@@ -2666,6 +2666,124 @@ class ProjectTests(unittest.TestCase):
         exe=app/'.crux/build/dev'/('proj-dep-app'+('.exe' if windows else ''))
         self.assertEqual(subprocess.run([str(exe)]).returncode,13)
 
+    def test_project_link_libraries_conflict(self):
+        """CI.2 review: two packages naming one library must resolve it the same way; a different
+        file, or a file in one and a system library in the other, is PKG0001 naming both uses
+        (package + index), never the library name. The same system name in both links."""
+        windows=os.name=='nt'
+        alias='windows-x64' if windows else 'linux-x64'
+        dep=self.new('proj-conf-dep',True)
+        (dep/'src/lib.cx').write_text('module lib;\nextern C fn thoth_value(): c_int;\n'
+                                      'pub fn value(): i32 { var r: c_int = 0; unsafe { r = thoth_value(); } return r as i32; }\n')
+        (dep/'crux.toml').write_text((dep/'crux.toml').read_text()+'\n[target.'+alias+']\n'
+                                     'library-dirs = ["native/out"]\nlibraries = ["zzconf"]\n')
+        self.project_archive(dep/'native/out','zzconf',13)
+        app=self.new('proj-conf-app')
+        self.invoke('add','proj_conf_dep','--path',dep,'--manifest-path',app/'crux.toml','--offline')
+        (app/'src/main.cx').write_text('module main;\nimport proj_conf_dep;\nfn main(): i32 { return proj_conf_dep::value(); }\n')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        def failing(text):
+            failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+            message=failed['diagnostics'][0]['message']
+            self.assertIn(text,message)
+            self.assertIn('package proj-conf-app [target.'+alias+'] libraries[0]',message)
+            self.assertIn('package proj-conf-dep [target.'+alias+'] libraries[0]',message)
+            self.assertNotIn('zzconf',message)
+            self.assertNotIn('compiler_report_json',failed)
+        manifest.write_text(base+'\n[target.'+alias+']\nlibrary-dirs = ["native/out"]\nlibraries = ["zzconf"]\n')
+        self.project_archive(app/'native/out','zzconf',7) # the app's own file of the same name
+        with self.subTest('two files'):
+            failing('two different files')
+        (app/'native/out'/((('zzconf.lib') if windows else 'libzzconf.a'))).unlink()
+        with self.subTest('file vs system'):
+            failing('a library-dirs file and a system library')
+        manifest.write_text(base+'\n[target.'+alias+']\nlibraries = ["zzconf"]\n') # no dirs: system
+        with self.subTest('file vs system, no dirs'):
+            failing('a library-dirs file and a system library')
+        # The same system library in both packages is one use: it links.
+        system='user32' if windows else 'm'
+        (dep/'crux.toml').write_text((dep/'crux.toml').read_text().replace('libraries = ["zzconf"]',
+                                                                           'libraries = ["zzconf", "'+system+'"]'))
+        manifest.write_text(base+'\n[target.'+alias+']\nlibraries = ["'+system+'"]\n')
+        self.invoke('build','--manifest-path',manifest,'--offline')
+        exe=app/'.crux/build/dev'/('proj-conf-app'+('.exe' if windows else ''))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,13)
+
+    def test_project_link_libraries_workspace_lock(self):
+        """CI.2 review: one shared crux.lock (D-B20). Building member A keeps member B's
+        `[[link_library]]` rows (A's graph does not hold B), so `--locked` passes for both
+        after A, B, A builds. (A single package drops a row nothing names:
+        test_project_link_library_lock_rows_validated.)"""
+        windows=os.name=='nt'
+        alias='windows-x64' if windows else 'linux-x64'
+        apps={}
+        for member,value in (('wa',3),('wb',5)):
+            app=self.project_lib_app(member)
+            (app/'crux.lock').unlink(missing_ok=True) # crux new writes one
+            manifest=app/'crux.toml'
+            manifest.write_text(manifest.read_text()+'\n[target.'+alias+']\nlibrary-dirs = ["native/out"]\n'
+                                'libraries = ["nat_'+member+'"]\n')
+            self.project_archive(app/'native/out','nat_'+member,value)
+            apps[member]=(manifest,value)
+        (self.root/'crux.toml').write_text('[workspace]\nmembers = ["wa", "wb"]\n')
+        self.invoke('fetch','--manifest-path',self.root/'crux.toml','--offline')
+        rows=lambda:sorted(r['name'] for r in tomllib.loads((self.root/'crux.lock').read_text()).get('link_library',[]))
+        for member in ('wa','wb','wa'):
+            self.invoke('build','--manifest-path',apps[member][0],'--offline')
+        self.assertEqual(rows(),['nat_wa','nat_wb'])
+        for member,(manifest,value) in apps.items():
+            with self.subTest(member=member):
+                self.invoke('build','--manifest-path',manifest,'--offline','--locked')
+                exe=self.root/member/'.crux/build/dev'/(member+('.exe' if windows else ''))
+                self.assertEqual(subprocess.run([str(exe)]).returncode,value)
+
+    def test_project_link_library_lock_rows_validated(self):
+        """CI.2 review: `[[link_library]]` lock rows are untrusted: count cap, exactly target /
+        name / digest, a known target, a bare name, 64 lower-case hex, no repeated (target,
+        name). Each tampered row is PKG0007 naming the row index, the value never echoed, and
+        nothing is written."""
+        app=self.new('proj-lock-rows')
+        manifest=app/'crux.toml'
+        self.invoke('fetch','--manifest-path',manifest,'--offline')
+        original=(app/'crux.lock').read_text()
+        digest='a'*64
+        def row(target='linux-x64',name='zzname',dig=digest,extra=''):
+            return "\n[[link_library]]\ndigest = '%s'\nname = '%s'\ntarget = '%s'\n%s"%(dig,name,target,extra)
+        cases=[
+            ('bad digest',row(dig='Z'*64),'ZZZZ','digest must be 64'),
+            ('short digest',row(dig='ab'),None,'digest must be 64'),
+            ('unknown target',row(target='zzplat-x99'),'zzplat','target must be a known target'),
+            ('flag name',row(name='-lzz'),'-lzz','name must be a bare library name'),
+            ('path name',row(name='../zz'),'../zz','name must be a bare library name'),
+            ('extra key',row(extra="zzextra = 'v'\n"),'zzextra','must be a table of target, name and digest'),
+            ('missing key',"\n[[link_library]]\nname = 'zzname'\ntarget = 'linux-x64'\n",None,'must be a table'),
+            ('non-string',"\n[[link_library]]\ndigest = 1\nname = 'zzname'\ntarget = 'linux-x64'\n",None,'must be strings'),
+            ('duplicate',row()+row(),'zzname','repeats a target and name'),
+            ('too many',''.join(row(name='n%d'%i) for i in range(257)),None,'at most 256'),
+            ('not an array',"link_library = 'zz'\n",None,'must be an array'), # top level: first
+        ]
+        for name,extra,raw,message in cases:
+            with self.subTest(name):
+                text=extra+original if extra.startswith('link_library') else original+extra
+                (app/'crux.lock').write_text(text,newline='\n') # the bytes crux writes
+                before=(app/'crux.lock').read_bytes()
+                for locked in (('--locked',),()):
+                    failed=self.invoke('build','--manifest-path',manifest,'--offline',*locked,expected=1)
+                    self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+                    self.assertIn(message,failed['diagnostics'][0]['message'],failed)
+                    if raw:
+                        self.assertNotIn(raw,failed['diagnostics'][0]['message'])
+                    self.assertNotIn('compiler_report_json',failed)
+                    if locked: # unlocked, the graph lock may re-serialize first (same rows)
+                        self.assertEqual((app/'crux.lock').read_bytes(),before)
+        # A well-formed row nothing names is accepted (and pruned by an unlocked build).
+        (app/'crux.lock').write_text(original+row())
+        self.invoke('build','--manifest-path',manifest,'--offline','--locked')
+        self.invoke('build','--manifest-path',manifest,'--offline')
+        self.assertNotIn('link_library',tomllib.loads((app/'crux.lock').read_text()))
+
     def test_target_cpu_manifest(self):
         """H5.2: root `[target.<alias>] cpu` / `features` reach cruxc (@target::feature picks the
         avx2 branch) and key the build (edit -> miss, same -> hit, revert -> rebuilt); a dependency
