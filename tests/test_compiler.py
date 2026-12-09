@@ -55905,7 +55905,7 @@ fn main(): i32 {
     def test_std_sql_mysql_compress_link_size(self):
         # M2.5 A6 pay-for-what-you-use: SQLite, ODBC, PG, and plain MySQL builds (including
         # Connection.connect("mysql://...") and MySqlConn.connect) must NOT link std::compress::zstd /
-        # std::compress::gzip / ZSTD_* / zng_* symbols, whereas opt-in with_zstd()/with_zlib() links them.
+        # std::compress::gzip / ZSTD_* / zng_* symbols, whereas opt-in compress::enable_zstd/enable_zlib links them.
         EXE = ".exe" if os.name == "nt" else ""
         forbidden = (
             "std.compress.zstd",
@@ -55977,13 +55977,14 @@ fn main(): i32 {
         pos_src = self.fixture(
             "module t::a6_cmp_pos;\n"
             "import std::sql;\n"
+            "import std::sql::mysql::compress;\n"
             "import std::sql::mysql::conn::MySqlConfig;\n"
             "fn main(): i32 {\n"
             "    var cfg1 = MySqlConfig.default();\n"
-            "    cfg1.with_zstd(3);\n"
+            "    compress::enable_zstd(&mut cfg1, 3);\n"
             "    discard sql::Connection.connect_mysql(&cfg1);\n"
             "    var cfg2 = MySqlConfig.default();\n"
-            "    cfg2.with_zlib();\n"
+            "    compress::enable_zlib(&mut cfg2);\n"
             "    discard sql::Connection.connect_mysql(&cfg2);\n"
             "    return 0;\n"
             "}\n",

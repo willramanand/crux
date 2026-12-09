@@ -45,7 +45,6 @@ import std::sql::mysql::auth::AuthPolicy;
 import std::sql::mysql::codec;
 import std::sql::mysql::codec::DecodedCell;
 import std::sql::mysql::codec::MySqlParamSink;
-import std::sql::mysql::compress;
 import std::sql::mysql::packet;
 import std::sql::mysql::packet::CompressCodecBox;
 import std::sql::mysql::packet::PacketError;
@@ -145,10 +144,10 @@ pub fn MySqlSslMode.eq(self: &Self, other: &Self): bool {
 /// side-channels (CRIME-style); avoid sending attacker-controlled inputs together with secrets
 /// over a compressed TLS connection.
 ///
-/// Negotiation note: Only the selected mode (`zstd` via `with_zstd`, or `zlib` via `with_zlib`)
-/// is advertised; if the server lacks that capability bit, the connection falls back to
-/// uncompressed wire framing. To keep A6 pay-for-what-you-use isolation, `with_zlib()` or
-/// `with_zstd(level)` must be called on `MySqlConfig` to attach the boxed codec.
+/// Negotiation note: Only the selected mode (`zstd` via `compress::enable_zstd`, or `zlib` via
+/// `compress::enable_zlib`) is advertised; if the server lacks that capability bit, the connection
+/// falls back to uncompressed wire framing. To keep A6 pay-for-what-you-use isolation, callers
+/// must opt into `std::sql::mysql::compress` (`enable_zlib`/`enable_zstd`) to attach the codec.
 pub enum MySqlCompressMode impl Eq {
     /// No wire compression (default).
     off,
@@ -240,22 +239,17 @@ pub fn MySqlConfig.default(): MySqlConfig {
     };
 }
 
-/// Installs the RFC 1950 zlib wire compression codec on `self` (opt-in for A6 isolation).
-pub fn MySqlConfig.with_zlib(self: &mut Self) {
-    self.compress = MySqlCompressMode.zlib;
-    self.compress_codec = compress::make_zlib_codec(self.max_packet + 1024);
-}
-
-/// Installs the Zstandard wire compression codec at `level` (`1..=22`) on `self` (opt-in for A6 isolation).
-pub fn MySqlConfig.with_zstd(self: &mut Self, level: i32) {
-    self.compress = MySqlCompressMode.zstd;
-    if (level < 1 || level > 22) {
-        self.zstd_compression_level = if (level < 1) { 0 } else { 23 };
-        self.compress_codec = null;
-        return;
-    }
-    self.zstd_compression_level = level as u8; // bounded: 1..=22
-    self.compress_codec = compress::make_zstd_codec(level, self.max_packet + 1024);
+/// Attaches a boxed wire compression codec to `self` (used by `std::sql::mysql::compress` so
+/// callers that never import `compress` pull zero zlib/zstd code or notices).
+pub(std) fn MySqlConfig.set_compress_codec(
+    self: &mut Self,
+    mode: MySqlCompressMode,
+    zstd_level: u8,
+    codec: CompressCodecBox?
+) {
+    self.compress = mode;
+    self.zstd_compression_level = zstd_level;
+    self.compress_codec = move codec;
 }
 
 /// Deep copy of `MySqlConfig` (cloning secrets).
@@ -1049,7 +1043,7 @@ fn require_compress_codec(cfg: &MySqlConfig) fails SqlError {
             SqlError.with_detail(
                 .invalid_argument,
                 0,
-                "MySQL compression requires MySqlConfig.with_zlib() / with_zstd()"
+                "MySQL compression requires std::sql::mysql::compress::enable_zlib() / enable_zstd()"
             )
         );
     }

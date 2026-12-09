@@ -8,6 +8,7 @@ import std::env;
 import std::io::stdio;
 import std::sql;
 import std::sql::error::SqlErrorKind;
+import std::sql::mysql::compress;
 import std::sql::mysql::conn::MySqlCompressMode;
 import std::sql::mysql::conn::MySqlConfig;
 import std::string::String;
@@ -69,9 +70,9 @@ fn verify_mode(
         },
     }
     if (want_mode == MySqlCompressMode.zlib) {
-        cfg.with_zlib();
+        compress::enable_zlib(&mut cfg);
     } else if (want_mode == MySqlCompressMode.zstd) {
-        cfg.with_zstd(zstd_lvl);
+        compress::enable_zstd(&mut cfg, zstd_lvl);
     }
 
     match sql::Connection.connect_mysql(&cfg) {
@@ -190,7 +191,7 @@ fn verify_conn(
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     let port = env_or("CRUX_MYSQL_PORT", "53306");
-    // URL ?compress=... without opt-in with_zlib()/with_zstd() fails closed cleanly (A6 guard).
+    // URL ?compress=... without opt-in compress::enable_zlib/enable_zstd fails closed cleanly (A6 guard).
     var bad_url = String.from("mysql://crux:crux_test_pw_1@127.0.0.1:");
     bad_url.push_str(port.view());
     bad_url.push_str("/crux?compress=zlib");

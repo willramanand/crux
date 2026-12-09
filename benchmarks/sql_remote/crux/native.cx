@@ -12,6 +12,7 @@ import std::fmt::Buffer;
 import std::io;
 import std::slice;
 import std::sql;
+import std::sql::mysql::compress;
 import std::sql::mysql::conn::MySqlConfig;
 import std::string::String;
 import std::string::StringView;
@@ -246,9 +247,9 @@ fn mysql_compress_mode(args: &ArrayList<OsString>): u8 {
 fn mysql_cfg_for(url: StringView, comp_mode: u8): MySqlConfig fails sql::SqlError {
     var cfg = try MySqlConfig.from_url(url);
     if (comp_mode == 1) {
-        cfg.with_zlib();
+        compress::enable_zlib(&mut cfg);
     } else if (comp_mode == 2) {
-        cfg.with_zstd(3);
+        compress::enable_zstd(&mut cfg, 3);
     }
     return ok(move cfg);
 }

@@ -526,15 +526,15 @@ fn test_multi_packet_split_and_kill_frame(t: &mut T) {
         },
     }
 
-    // 4. Opt-in with_zlib / with_zstd configuration
+    // 4. Opt-in enable_zlib / enable_zstd configuration
     var cz = MySqlConfig.default();
-    cz.with_zlib();
-    t.ok(cz.compress == MySqlCompressMode.zlib, "with_zlib sets mode");
+    compress::enable_zlib(&mut cz);
+    t.ok(cz.compress == MySqlCompressMode.zlib, "enable_zlib sets mode");
     var cz2 = MySqlConfig.default();
-    cz2.with_zstd(7);
+    compress::enable_zstd(&mut cz2, 7);
     t.ok(
         cz2.compress == MySqlCompressMode.zstd && cz2.zstd_compression_level == 7,
-        "with_zstd sets mode and level"
+        "enable_zstd sets mode and level"
     );
 }
 

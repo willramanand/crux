@@ -17,6 +17,8 @@ import std::compress::error::Limits;
 import std::compress::gzip;
 import std::compress::zstd;
 import std::ops::Eq;
+import std::sql::mysql::conn::MySqlCompressMode;
+import std::sql::mysql::conn::MySqlConfig;
 import std::sql::mysql::packet;
 import std::sql::mysql::packet::CompressCodecBox;
 import std::sql::mysql::packet::CompressHeader;
@@ -531,5 +533,28 @@ pub(std) fn make_zstd_codec(level: i32, max_packet: usize): CompressCodecBox {
             next_seq: 0,
             scratch: ArrayList<u8>.new(),
         }
+    );
+}
+
+/// Installs the RFC 1950 zlib wire compression codec on `cfg` (opt-in for A6 isolation).
+pub fn enable_zlib(cfg: &mut MySqlConfig) {
+    cfg.set_compress_codec(
+        MySqlCompressMode.zlib,
+        cfg.zstd_compression_level,
+        make_zlib_codec(cfg.max_packet + 1024)
+    );
+}
+
+/// Installs the Zstandard wire compression codec at `level` (`1..=22`) on `cfg` (opt-in for A6 isolation).
+pub fn enable_zstd(cfg: &mut MySqlConfig, level: i32) {
+    if (level < 1 || level > 22) {
+        let clamped: u8 = if (level < 1) { 0 } else { 23 };
+        cfg.set_compress_codec(MySqlCompressMode.zstd, clamped, null);
+        return;
+    }
+    cfg.set_compress_codec(
+        MySqlCompressMode.zstd,
+        level as u8, // bounded: 1..=22
+        make_zstd_codec(level, cfg.max_packet + 1024)
     );
 }

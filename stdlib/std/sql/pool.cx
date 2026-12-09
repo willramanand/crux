@@ -432,8 +432,8 @@ pub fn Pool.connect(url: StringView, cfg: PoolConfig): Pool fails SqlError {
     return build_pool(PoolBackend.wire { connector: move connector }, cfg, max_conns);
 }
 
-/// Opens a synchronous connection pool to MySQL using `mysql_cfg` (supporting `with_zlib()` /
-/// `with_zstd()` while preserving A6 link isolation for callers that do not use compression).
+/// Opens a synchronous connection pool to MySQL using `mysql_cfg` (supporting `compress::enable_zlib` /
+/// `compress::enable_zstd` while preserving A6 link isolation for callers that do not use compression).
 /// @fails SqlError as `Connection.connect_mysql`.
 pub fn Pool.connect_mysql(mysql_cfg: &MySqlConfig, cfg: PoolConfig): Pool fails SqlError {
     let connector = WireConnector.new(mysql_conn::MySqlConnector.of(mysql_cfg.clone()));
