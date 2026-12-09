@@ -34,7 +34,7 @@
 namespace crux {
 
 inline constexpr char std_snapshot_magic[8] = {'C', 'X', 'M', 'D', '0', '1', '\0', '\0'};
-inline constexpr uint32_t std_snapshot_version = 2;
+inline constexpr uint32_t std_snapshot_version = 3; // 3: closure env struct refs
 inline constexpr size_t std_snapshot_header_bytes = 48; // 8 magic + 4 ver + 4 flags + 32 MAC
 inline constexpr size_t std_snapshot_max_bytes = size_t{64} << 20; // 64 MiB
 inline constexpr size_t std_snapshot_max_units = 4096;
@@ -82,6 +82,10 @@ struct SnapFnRef {
 struct SnapStructRef {
     std::string module_name; // empty = null
     uint32_t struct_idx = 0;
+    // Non-empty = a `shipped_std` closure env template (`program.closure_environments`, not in
+    // any `module.structures`) named by its type name; a generic closure's env instance
+    // (`$closure0$env<R, F>`) points at one through `instance_of`.
+    std::string env_name;
 };
 struct SnapEnumRef {
     std::string module_name; // empty = null
