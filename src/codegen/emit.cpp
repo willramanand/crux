@@ -362,6 +362,16 @@ void initialize_fuzzer_coverage() {
                                                nullptr);
     });
 }
+void initialize_coff_asan_options(const LlvmApi& api) {
+    static std::once_flag once;
+    std::call_once(once, [&api] {
+        // COFF has no weak non-COMDAT symbols for ASan's `__odr_asan_gen_*` indicators, so
+        // multi-CGU `linkonce_odr` COMDAT vtables (`crux_vt$*`) would fail linking with duplicate
+        // ODR indicator symbols unless ODR indicators are disabled for COFF ASan builds.
+        static const char* const arguments[] = {"cruxc", "-asan-use-odr-indicator=0"};
+        api.LLVMParseCommandLineOptions(static_cast<int>(std::size(arguments)), arguments, nullptr);
+    });
+}
 OptRecipe opt_recipe(const EmitOptions& options) {
     if (!options.optimize) {
         return {"default<O0>"};
@@ -559,6 +569,9 @@ EmitResult emit_object(LLVMModuleRef module, const EmitOptions& options) {
         pipeline += ",sancov-module";
     }
     if (options.address_sanitizer) {
+        if (object_format(options.triple) == ObjectFormat::coff) {
+            initialize_coff_asan_options(api);
+        }
         pipeline += ",asan";
     }
     if (options.thread_sanitizer) {
