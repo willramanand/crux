@@ -9,9 +9,10 @@
 #   C++ gate  the range touches anything that feeds the compiler build, the smoke set or the gate
 #             itself (cpp_gate_path below): src/, include/, cmake/, any CMakeLists.txt or *.cmake,
 #             runtime/, third_party/, compiler/ (Crux frontend linked into cruxc), tools/ (fmt-cx),
-#             C/C++ files under tests/, smoke inputs (examples/ + tests/fuzz/ = fuzz-replay corpora,
-#             tests/doc/, docs/manual/13-diagnostics.md, the smoke drivers), .clang-format / .clang-tidy,
-#             this hook, the build / check / perf-gate scripts and benchmarks/perf-gate/.
+#             stdlib/ (compiler/ and tools/fmt-cx import std: the cxfront lib and fmt-cx depend on
+#             every stdlib/*.cx, so std reaches cruxc, crux and the perf gate), C/C++ files under
+#             tests/, smoke inputs (per test in cpp_gate_path), .clang-format / .clang-tidy, this
+#             hook, the build / check / perf-gate scripts and benchmarks/perf-gate/.
 #             Steps: configure + incremental build (generates build_id.hpp and refreshes
 #             compile_commands.json, which clang-tidy needs); check-cpp (clang-format on every file,
 #             clang-tidy on the C++ sources changed in the range plus includers of changed headers,
@@ -23,10 +24,11 @@
 #             on the generated 10k project vs benchmarks/perf-gate/expected.json, ~15 s).
 #             --no-tests=error fails the push if a renamed test or missing build dir would otherwise
 #             select nothing and pass.
-#   cheap     everything else (stdlib/, other docs/, editors/, tests/*.cx, other test drivers, other
-#             scripts): scripts/gen_std_index.py --check when stdlib/, docs/std-index.md or the
-#             generator changed (< 1 s), nothing otherwise. std semantics are covered by the full
-#             suite (scripts/gates.ps1, nightly); the perf counters do not depend on std.
+#   cheap     everything else (other docs/, editors/, tests/*.cx, other test drivers, other scripts):
+#             scripts/gen_std_index.py --check when docs/std-index.md or the generator changed
+#             (< 1 s), nothing otherwise. A stdlib/ push runs the C++ gate plus the std index check
+#             (no C++ changed -> clang-tidy scope 0 sources; the incremental build reruns cxfront,
+#             the relink and fmt-cx). std semantics beyond that: full suite (scripts/gates.ps1).
 #
 # Every check runs against the pushed commit, never uncommitted edits: in place only when HEAD is the
 # pushed sha and the tree is clean (no tracked changes, no untracked files under build inputs); else in
@@ -53,21 +55,38 @@ progress() {
 # Paths whose change runs the C++ gate (see the header).
 cpp_gate_path() {
   case "$1" in
-    src/*|include/*|cmake/*|runtime/*|third_party/*|compiler/*|tools/*|examples/*) return 0 ;;
+    # Build inputs (stdlib/: CRUX_CXFRONT_STD + CRUX_FMT_CX_STD in CMakeLists.txt).
+    src/*|include/*|cmake/*|runtime/*|third_party/*|compiler/*|tools/*|stdlib/*) return 0 ;;
     CMakeLists.txt|*/CMakeLists.txt|*.cmake) return 0 ;;
-    .clang-format|.clang-tidy|.githooks/pre-push|benchmarks/perf-gate/*) return 0 ;;
+    .clang-format|.clang-tidy|.githooks/pre-push) return 0 ;;
     scripts/build.ps1|scripts/build-linux.sh|scripts/check_cpp.py|scripts/check-cpp.ps1) return 0 ;;
-    scripts/perf_gate.py|scripts/gen_project.py) return 0 ;;
+    # C++ test executables (type-parser .. llvm-smoke, crux-hash-tests, fuzz harnesses).
     tests/*.c|tests/*.cc|tests/*.cpp|tests/*.cxx|tests/*.h|tests/*.hh|tests/*.hpp|tests/*.hxx|tests/*.in|tests/*.def) return 0 ;;
-    tests/fuzz/*|tests/doc/*|docs/manual/13-diagnostics.md) return 0 ;;
-    tests/test_explain.py|tests/test_borrow_model.py|tests/test_fmt_cx.py|tests/test_formatter.py|tests/test_hash.py) return 0 ;;
+    # Non-C++ inputs of the smoke set, per test (audit when PRE_PUSH_TESTS or a driver changes):
+    # fuzz-replay-*: examples/ + tests/fuzz/ corpora; doc-comment, doc-markdown: tests/doc/.
+    examples/*|tests/fuzz/*|tests/doc/*) return 0 ;;
+    # hash: test_hash.py, third_party/blake3 (above), scripts/gen_project.py.
+    tests/test_hash.py|scripts/gen_project.py) return 0 ;;
+    # diagnostic-index: test_explain.py, docs/manual/ (chapters + 13-diagnostics table),
+    # scripts/gen_diagnostic_index.py (run as --check).
+    tests/test_explain.py|docs/manual/*|scripts/gen_diagnostic_index.py) return 0 ;;
+    # formatter: test_formatter.py + work_dir.py, tests/formatter/*.input.cx.
+    tests/test_formatter.py|tests/work_dir.py|tests/formatter/*) return 0 ;;
+    # fmt-cx-cli: test_fmt_cx.py + job_guard.py + git_files.py (fmt-cx itself: tools/ + stdlib/).
+    tests/test_fmt_cx.py|tests/job_guard.py|tests/git_files.py) return 0 ;;
+    # borrow-model: test_borrow_model.py + tests/borrow_model/ (gen, model, seeds).
+    tests/test_borrow_model.py|tests/borrow_model/*) return 0 ;;
+    # perf-gate: scripts/perf_gate.py and its imports (benchmark_builds -> bench_baselines,
+    # gen_project (above), gen_vortex, host_lease), benchmarks/perf-gate/.
+    scripts/perf_gate.py|scripts/benchmark_builds.py|scripts/bench_baselines.py) return 0 ;;
+    scripts/gen_vortex.py|scripts/host_lease.py|benchmarks/perf-gate/*) return 0 ;;
   esac
   return 1
 }
 
 std_index_path() {
   case "$1" in
-    stdlib/*|docs/std-index.md|scripts/gen_std_index.py) return 0 ;;
+    stdlib/*|docs/std-index.md|scripts/gen_std_index.py) return 0 ;;   # stdlib/ also -> C++ gate
   esac
   return 1
 }
@@ -183,15 +202,19 @@ while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_sha:-}"
     continue
   fi
   cpp="" std=0 count=0
-  files=$(git diff --name-only --no-renames "$base" "$sha")   # a move out of src/ lists both sides
+  # --no-renames: a move out of src/ lists both sides; quotePath=false: non-ASCII paths stay raw
+  # ("src/é.cpp", not "\"src/\\303\\251.cpp\""), so the patterns match; set -f: no globbing of [*?.
+  files=$(git -c core.quotePath=false diff --name-only --no-renames "$base" "$sha")
   old_ifs=$IFS
   IFS='
 '
+  set -f
   for path in $files; do
     count=$((count + 1))
     if [ -z "$cpp" ] && cpp_gate_path "$path"; then cpp=$path; fi
     if std_index_path "$path"; then std=1; fi
   done
+  set +f
   IFS=$old_ifs
   range="$remote_ref: $count file(s) $(short "$base")..$(short "$sha")"
   if [ -n "$cpp" ] && [ "$std" = 1 ]; then
