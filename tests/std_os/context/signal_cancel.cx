@@ -35,6 +35,8 @@ extern C fn SetConsoleCtrlHandler(handler: (extern C fn(u32): c_int)?, add: c_in
 @target::family("posix")
 const SIGHUP: c_int = 1;
 @target::family("posix")
+const SIGINT: c_int = 2;
+@target::family("posix")
 const SIGTERM: c_int = 15;
 @target::family("posix")
 const SIG_IGN: usize = 1;
@@ -216,16 +218,22 @@ fn check_latency(): bool {
             worst = us;
         }
     }
-    discard io::println($"signal -> cancel: mean {total / runs} us, worst {worst} us (bound {bound_us} us)");
+    discard io::println(
+        $"signal -> cancel: mean {total / runs} us, worst {worst} us (bound {bound_us} us)"
+    );
     return worst <= bound_us;
 }
 
 // Bit 8: drop restores the previous disposition. POSIX: SIGHUP set to SIG_IGN, cancel_on(hangup)
 // cancels on SIGHUP, then after drop a SIGHUP is ignored again (the process lives) and a new
-// scope is not cancelled. Windows: a hangup-only set installs nothing (no hangup there).
+// scope is not cancelled; while it is active an ignored SIGINT (outside the set) stays ignored.
+// Windows: a hangup-only set installs nothing (no hangup there).
 fn check_restore(): bool {
     @target::family("posix") {
-        unsafe { discard signal(SIGHUP, SIG_IGN); }
+        unsafe {
+            discard signal(SIGHUP, SIG_IGN);
+            discard signal(SIGINT, SIG_IGN);
+        }
         let src = CancelSource.new();
         let ctx = src.context();
         let set: Signal[1] = [.hangup];
@@ -235,6 +243,24 @@ fn check_restore(): bool {
                 return false;
             },
         };
+        // A signal outside the set keeps its disposition while the cancel_on is active: SIGINT
+        // stays ignored (the process lives, the scope is not cancelled) and is still SIG_IGN.
+        var int_prev: usize = 0;
+        unsafe {
+            discard raise(SIGINT);
+        }
+        thread::sleep(Duration.from_millis(100));
+        unsafe {
+            int_prev = signal(SIGINT, SIG_IGN);
+        }
+        if (ctx.is_done()) {
+            discard io::println("SIGINT outside the set cancelled the scope");
+            return false;
+        }
+        if (int_prev != SIG_IGN) {
+            discard io::println($"SIGINT disposition changed while hangup-only: {int_prev}");
+            return false;
+        }
         unsafe {
             discard raise(SIGHUP);
         }
@@ -254,8 +280,6 @@ fn check_restore(): bool {
             return false;
         }
         thread::sleep(Duration.from_millis(20));
-        // A SIGTERM outside the set while a hangup-only cancel_on is active keeps its default:
-        // not checked here (it would end the process); the default mode covers the restore.
         return true;
     }
     @target::os("windows") {
