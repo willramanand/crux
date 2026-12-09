@@ -4,7 +4,7 @@ Crux calls C and C calls Crux through plain C functions. This chapter covers wha
 accepts today (R6a.1 + R6a.6 slice 1, capability M3a "partial"): C function declarations and
 definitions with C scalars, raw pointers, 128-bit integers and, on x86_64 Windows, `c struct` /
 `c union` by value, C callbacks, `c enum` / `c opaque` and imported C globals. Link inputs,
-exported C storage and the `crux bind-c` header importer follow (spec section 14 is the full
+exported C storage and the `clynx bind-c` header importer follow (spec section 14 is the full
 surface).
 
 ## Calling C: `extern C fn`
@@ -101,8 +101,11 @@ fn main(): i32 {
 }
 ```
 
-Both programs link against the C runtime, so `abs` and `strlen` resolve there. Libraries of your own reach
-the link line with `crux.toml` `libraries` (R6a.8, not landed yet).
+Both programs link against the C runtime, so `abs` and `strlen` resolve there. A system library
+joins the link line through `[target.<name>] libraries` in `clynx.toml` (bare names, see
+[Symbol names and system libraries](#symbol-names-and-system-libraries)). A library of your own
+built inside the project (a path, a `.lib` / `.a` you ship) cannot be linked that way yet: load it
+at run time with [`std::dylib`](#loading-libraries-at-run-time-stddylib) for now.
 
 ```crux expect-error=E0830
 module interop::needs_unsafe;
@@ -140,7 +143,7 @@ A panic ends the whole process, the C host included. A library can prove its C e
 reach one:
 
 ```text
-cruxc check lib.cx --deny-panic-from=api_version,api_hash --panic-allowlist=panics.txt
+clynxc check lib.cx --deny-panic-from=api_version,api_hash --panic-allowlist=panics.txt
 ```
 
 The check (also on `build` and `run`) follows every call from each named `export C fn` through
@@ -172,12 +175,12 @@ kind = "shared"   # or "static"
 name = "cmath"    # optional; default: the package name
 ```
 
-`crux build` writes `.crux/build/<profile>/` `cmath.dll` + import library `cmath.lib` on Windows,
+`clynx build` writes `.clynx/build/<profile>/` `cmath.dll` + import library `cmath.lib` on Windows,
 `libcmath.so` on Linux (`kind = "shared"`), or the archive `cmath.lib` / `libcmath.a`
 (`kind = "static"`). A shared library exports exactly the `export C fn`s; everything else stays
 local. The dev profile adds debug info (a PDB beside the DLL; DWARF inside the `.so`, and inside the
 archive's objects). An unchanged rebuild is a no-op; deleting the import library relinks it.
-Single files build the same with `cruxc build lib.cx --lib shared|static`.
+Single files build the same with `clynxc build lib.cx --lib shared|static`.
 
 Things a host must know:
 
@@ -185,11 +188,11 @@ Things a host must know:
   `--deny-panic-from` above).
 - `std::env::args` is empty: the host owns the command line.
 - A static library carries the Crux runtime: link at most one Crux static library into one host.
-- `crux run` refuses a `[lib]` package; test it with `crux test` or a C host.
+- `clynx run` refuses a `[lib]` package; test it with `clynx test` or a C host.
 
 ### The generated C header
 
-`[lib] header = "include/cmath.h"` (or `cruxc build --lib .. --emit-header include/cmath.h`)
+`[lib] header = "include/cmath.h"` (or `clynxc build --lib .. --emit-header include/cmath.h`)
 writes one C11 header for the library, next to each build; never edit it by hand. It holds:
 
 - one prototype per `export C fn`, with its `///` doc comment as `//` lines and its parameter
@@ -211,7 +214,7 @@ The header compiles as C11 and C++17 (`extern "C"`). It is written for the build
 (`c_long`, sizes). An export the header cannot spell is `E0614`: bitfield and packed records
 (for now), a type with no C form, or two types that would share one C name.
 
-The header round-trips: `crux bind-c` over it gives back the library's declarations (same
+The header round-trips: `clynx bind-c` over it gives back the library's declarations (same
 signatures, record layouts and enum values; a `c enum` / `distinct` comes back as its integer
 type, since C keeps no more). So a second Crux package can bind a Crux library like any C one.
 The `_Static_assert`s are the guard against drift: a host compiled with `-fpack-struct`, or a
@@ -340,7 +343,7 @@ calling it unsafe (its address is still an `extern <abi> fn(..)` pointer). The c
 registers (`E0102`). An unknown name, a 32-bit-only convention (`stdcall`, `fastcall`,
 `thiscall`, `cdecl`: write `C` on x86-64), or a name the target lacks is `E0608`; `...` needs
 `extern C` (`E0871`). Generic body-form functions are not implemented yet (`E0901`).
-`crux bind-c` binds `ms_abi` / `sysv_abi` / `__vectorcall` declarations and pointers under
+`clynx bind-c` binds `ms_abi` / `sysv_abi` / `__vectorcall` declarations and pointers under
 these names.
 
 ## C variadics: `...`
@@ -568,7 +571,7 @@ not starting with `-` or `.`, at most 256 per target, no repeats. The compiler l
 on Windows and `-lm` elsewhere, found on the SDK / toolchain search paths only; a linker flag or a
 path is refused (`PKG0001`), so a manifest cannot smuggle options onto the link line. Only the
 selected target's list is used, every package in the graph contributes, and an edit rebuilds.
-Only a package that names libraries changes its `crux.lock` digest. `cruxc build` takes the same
+Only a package that names libraries changes its `clynx.lock` digest. `clynxc build` takes the same
 names as `--link-lib=NAME` (`E0005` otherwise).
 
 ## Loading libraries at run time: `std::dylib`
@@ -611,6 +614,12 @@ Where a library is found is fixed, so a planted file cannot be picked up by acci
   with `unsafe_search_path` while `LD_LIBRARY_PATH` holds an empty or relative element (glibc reads
   those as the current directory); macOS `/usr/lib` and the system frameworks.
 - `Library.open_beside_exe("plugin.dll")` loads a library shipped next to the executable.
+
+On Windows a library's own dependencies also load only from its directory and System32. A DLL
+built against the dynamic MSVC runtime (`vcruntime140.dll`, `msvcp140.dll`) therefore fails to
+load on a machine without the Visual C++ redistributable, and the `missing` error names the DLL
+you opened, not the runtime it could not find. Build such a library with the static C runtime
+(Rust `-C target-feature=+crt-static`, MSVC `/MT`) or ship its dependencies beside it.
 
 A failure is a `DylibError`: its `kind` (`relative_path`, `unsafe_search_path`, `invalid_name` for an
 empty name or one holding a NUL, `missing`, `out_of_memory`), the `name` asked for and, for
@@ -655,12 +664,113 @@ fn add_with(path: PathView): i32 fails DylibError {
 (`fn(name: const c_char*): void*?`), such as Vulkan's `vkGetInstanceProcAddr`; keeping whatever
 owns those addresses alive is the caller's obligation.
 
-## Binding a C header: `crux bind-c`
+### Calling a runtime-loaded library safely
 
-`crux bind-c` reads a C header through libclang and writes a Crux module of bindings:
+`std::dylib` finds symbols by name only: it checks no types, no sizes and no layouts. Everything
+past the lookup is a contract between the two sides that the compiler cannot see, so write it
+down and keep it narrow:
+
+- **Allocate and free on the same side.** Memory the library allocates is freed by the library,
+  through a function it exports for that (`buf_free`); memory the caller allocates is passed in
+  and freed by the caller. The two sides may use different allocators (a Rust DLL its own, Crux
+  its own), so freeing across them corrupts the heap.
+- **Bound every length on both sides.** Before reading `len` bytes the library handed back, check
+  `len <= cap` and `len` against a limit you chose; the library checks the lengths you pass in the
+  same way. A wrong length is an out-of-bounds read, not an error.
+- **No unwinding across the boundary.** A Rust export wraps its body in
+  `std::panic::catch_unwind` and returns a status code; a C++ export catches every exception. A
+  panic or exception that crosses into Crux is undefined behaviour.
+- **A native abort still ends the process.** Out of memory, a segfault or `abort()` inside the
+  library kill the whole program; run untrusted or crash-prone code in a separate process.
+- **Handshake first.** The library exports an ABI version function and the caller checks it before
+  any other call, so a stale DLL is refused instead of misread. (A std helper for this is planned.)
+
+A worked example: a library renders into a buffer it owns, `ThothBuf { ptr, len, cap }`, and
+exports `thoth_buf_free` to release it.
+
+```crux
+module interop::thoth;
+
+import std::dylib::DylibError;
+import std::dylib::Library;
+import std::path::PathView;
+
+/// A byte buffer the library allocated; only `thoth_buf_free` releases it.
+c struct ThothBuf {
+    ptr: u8*?;
+    len: usize;
+    cap: usize;
+}
+
+reflect c struct Thoth {
+    pub thoth_abi_version: extern C fn(): u32;
+    pub thoth_render: extern C fn(u32, ThothBuf*): c_int;
+    pub thoth_buf_free: extern C fn(ThothBuf*): void;
+}
+
+const THOTH_ABI: u32 = 3;
+const MAX_LEN: usize = 16 * 1024 * 1024;
+
+/// Sums the bytes the library renders for `page`; 0 when it refuses.
+fn checksum(path: PathView, page: u32): u64 fails DylibError {
+    var sum: u64 = 0;
+    // SAFETY: the library exports these symbols with exactly these C types and ThothBuf's
+    // layout, and no export unwinds or panics across the boundary (each returns a status).
+    unsafe {
+        let lib = try Library.open(path);
+        let loaded = try (move lib).load_table<Thoth>();
+        let abi_version = loaded.fns().thoth_abi_version;
+        if (abi_version() != THOTH_ABI) {
+            return ok(0);
+        }
+        let render = loaded.fns().thoth_render;
+        let buf_free = loaded.fns().thoth_buf_free;
+        var buf = ThothBuf { ptr: null, len: 0, cap: 0 };
+        if (render(page, &raw mut buf) != 0) {
+            return ok(0);
+        }
+        if let p = buf.ptr {
+            if (buf.len <= buf.cap && buf.len <= MAX_LEN) {
+                var i: usize = 0;
+                while (i < buf.len) {
+                    sum = sum + (p.add(i).read() as u64);
+                    i = i + 1;
+                }
+            }
+        }
+        buf_free(&raw mut buf);
+    }
+    return ok(sum);
+}
+```
+
+Each function pointer is copied to a local before the call: calling a table field directly,
+`loaded.fns().thoth_render(..)`, is `E0102` ("field is not callable") today. `loaded` stays in
+scope until the last call, so the library stays loaded; the buffer is freed by the library
+whether or not its contents passed the bounds check.
+
+On the Rust side the matching exports look like this (sketch):
 
 ```text
-crux bind-c --header include/shapes.h --module shapes --target windows-x64 --out src/shapes.cx
+#[repr(C)] pub struct ThothBuf { ptr: *mut u8, len: usize, cap: usize }
+
+#[no_mangle] pub extern "C" fn thoth_abi_version() -> u32 { 3 }
+
+#[no_mangle] pub extern "C" fn thoth_render(page: u32, out: *mut ThothBuf) -> c_int {
+    std::panic::catch_unwind(|| { /* fill a Vec<u8>, leak it into *out */ 0 }).unwrap_or(-1)
+}
+
+#[no_mangle] pub extern "C" fn thoth_buf_free(buf: *mut ThothBuf) {
+    /* rebuild the Vec from ptr / len / cap and drop it; null ptr = nothing to do */
+}
+```
+
+## Binding a C header: `clynx bind-c`
+
+`clynx bind-c` reads a C header through libclang and writes a Crux module of bindings:
+
+```text
+clynx bind-c --header include/shapes.h --module shapes --target windows-x64 --out src/shapes.cx
 ```
 
 Functions become `pub extern C fn`, structs `pub c struct` (fields `pub`), typedefs `pub type`, and
@@ -695,8 +805,9 @@ The header is untrusted input. No default include path is searched: every file i
 under the header's own directory, an `--include DIR` or the `--sysroot DIR`, else nothing is
 written. `--define NAME[=VALUE]` sets macros. Two C names that land on one Crux name (a
 `struct stat` beside a function `stat`) are `E0611`. The file named by `--out` and its manifest are
-the only writes. libclang is loaded only by this command (`CRUX_LIBCLANG` overrides the path the
-build found); every other `crux` command runs without it.
+the only writes. libclang is loaded only by this command (`CLYNX_LIBCLANG` overrides the path the
+build found; the older `CRUX_LIBCLANG` is read when `CLYNX_LIBCLANG` is unset); every other
+`clynx` command runs without it.
 
 ### Manifest, skip report and cache
 
@@ -726,10 +837,10 @@ bind-c runs clang with `-nostdinc`, so clang's own headers (`<stddef.h>`, `<stdi
 `clang -print-resource-dir`. Without it the bind fails with a file-not-found error.
 
 ```text
-crux bind-c --header "%VULKAN_SDK%/Include/vulkan/vulkan_core.h" --module vk ^
+clynx bind-c --header "%VULKAN_SDK%/Include/vulkan/vulkan_core.h" --module vk ^
     --include "%VULKAN_SDK%/Include" ^
     --system-include "<clang resource dir>/include" --target windows-x64 --out src/vk.cx
-crux bind-c --header "<Windows Kits>/Include/<ver>/um/Windows.h" --module win ^
+clynx bind-c --header "<Windows Kits>/Include/<ver>/um/Windows.h" --module win ^
     --define WIN32_LEAN_AND_MEAN --define UNICODE ^
     --include "<Windows Kits>/Include/<ver>/um" --include "<Windows Kits>/Include/<ver>/shared" ^
     --system-include "<Windows Kits>/Include/<ver>/ucrt" --system-include "<MSVC>/include" ^
@@ -747,9 +858,9 @@ unnamed record type (`struct { .. } inner;`) a record `Outer_inner`; a record bi
 byte (a hidden aligned member, a packed union) is skipped, never bound with a wrong layout. Each binding module owns its copy of a
 shared C type: `vk::HWND__` and `win::HWND__` are different Crux types.
 
-### From `crux.toml`: `[c-import.<name>]`
+### From `clynx.toml`: `[c-import.<name>]`
 
-A project can name its headers in `crux.toml` instead of committing bind-c output:
+A project can name its headers in `clynx.toml` instead of committing bind-c output:
 
 ```toml
 [c-import.vk]
@@ -760,22 +871,33 @@ define = ["VK_NO_PROTOTYPES"]
 clang_builtins = true                  # libclang's own stddef.h / stdint.h
 ```
 
-Source imports it as `import c::vk;` (`module = "vk::raw"` picks another path). `crux build` /
-`run` / `test` run bind-c into `.crux/c-import/` when an input changed and leave libclang unloaded
-otherwise; `crux check` and the editor only read that cache and report `run crux build` when it is
-empty. An `include` or `system_include` entry is a package path, `${NAME}` or `${NAME}/sub`: the
+Source imports it as `import c::vk;` (`module = "vk::raw"` picks another path). `clynx build` /
+`run` / `test` run bind-c into `.clynx/c-import/` when an input changed and leave libclang unloaded
+otherwise; `clynx check` and the editor only read that cache and report `PKG0002` (run a build)
+when it is empty. An `include` or `system_include` entry is a package path, `${NAME}` or `${NAME}/sub`: the
 environment variable must hold an absolute path, `sub` may not contain `..`, and the resolved
 directory (links followed) must stay inside the variable's value.
 
-Each build records the table in `crux.lock` (`[[c_import]]`: generator version, digest of the
-package's own headers, digest of the generated `.cx`, per target). `crux build --locked` fails
-with `PKG0007 [c-import.vk] drifted from crux.lock (headers)` (or `generator` / `output`) instead of
-updating it, so CI catches a header edit nobody rebuilt.
+Each build records the table in `clynx.lock` (`[[c_import]]`: generator version, digest of the
+package's own headers, digest of the generated `.cx`, per target). `clynx build --locked` fails
+with `PKG0007 [c-import.vk] drifted from clynx.lock (headers)` (or `generator` / `output`) instead of
+updating it, so CI catches a header edit nobody rebuilt. Any byte change counts, a comment too
+(line ends do not: CRLF and LF checkouts digest the same). `clynx check --locked` holds the cache
+to the same rows without running bind-c.
 
-`crux bind-c --vendor` generates every table and copies each `.cx` and its manifest under
+`clynx bind-c --vendor` generates every table and copies each `.cx` and its manifest under
 `vendor/c-import/`. From then on that module root is read from `vendor/`: builds, checks and the
-editor never run bind-c and need no libclang. Re-run `crux bind-c --vendor` after a header change;
-`--locked` reports an edited vendored file as drifted output.
+editor never run bind-c and need no libclang. Re-run `clynx bind-c --vendor` after a header change.
+The headers are still compared with the digests the vendored manifest recorded: after an edit,
+`clynx build --locked` and `clynx check --locked` fail with
+`PKG0007 [c-import.vk] drifted from clynx.lock (headers): a header changed since it was vendored`,
+and a build without `--locked` warns and keeps using the vendored output as it is. `--locked`
+reports an edited vendored `.cx` as drifted output.
+
+Names: a project whose manifest is `clynx.toml` uses `clynx.lock` and the `.clynx/` state
+directory (`.clynx/c-import/`, `.clynx/build/`). A project still on `crux.toml` keeps `crux.lock`
+and `.crux/` until `clynx migrate`; a directory holding both manifests is `PKG0001`. Environment
+variables are read as `CLYNX_<NAME>` first, then the older `CRUX_<NAME>`.
 
 bind-c gives libclang 600 s per header (`--timeout SECONDS` on the command line); a header that
 never finishes parsing is an error, not a hang.
