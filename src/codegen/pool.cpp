@@ -134,11 +134,11 @@ size_t compute_physical_cpus() {
                 val.remove_prefix(1);
             }
             if (key == "physical id") {
-                if (const auto n = parse_count(val)) {
+                if (const auto n = parse_count(std::string(val))) {
                     phys_id = static_cast<int>(*n);
                 }
             } else if (key == "core id") {
-                if (const auto n = parse_count(val)) {
+                if (const auto n = parse_count(std::string(val))) {
                     core_id = static_cast<int>(*n);
                 }
             }
