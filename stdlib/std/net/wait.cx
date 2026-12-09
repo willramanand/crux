@@ -80,6 +80,8 @@ extern C fn sys_poll(fds: PollFd*?, nfds: c_ulong, timeout: c_int): c_int;
 
 @target::os("linux")
 extern C fn __errno_location(): i32*?;
+@target::os("macos")
+extern C fn __error(): i32*?;
 
 @target::family("posix")
 fn posix_errno(): i32 {
@@ -87,6 +89,14 @@ fn posix_errno(): i32 {
         // SAFETY: libc's thread-local errno slot.
         unsafe {
             if let p = __errno_location() {
+                return *p;
+            }
+        }
+    }
+    @target::os("macos") {
+        // SAFETY: libSystem's thread-local errno slot.
+        unsafe {
+            if let p = __error() {
                 return *p;
             }
         }
