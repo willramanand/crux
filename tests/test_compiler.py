@@ -33234,8 +33234,61 @@ fn kind_is(e: io::Error, want: io::ErrorKind): bool {
         .not_found => match (want) { .not_found => true, _ => false, },
         .is_a_directory => match (want) { .is_a_directory => true, _ => false, },
         .invalid_input => match (want) { .invalid_input => true, _ => false, },
+        .already_exists => match (want) { .already_exists => true, _ => false, },
         _ => false,
     };
+}
+
+// Linux (SP_FDINFO set): every descriptor naming `target` has O_NONBLOCK (octal 04000) clear in
+// /proc/self/fdinfo, i.e. a regular_only open cleared it again. 0 = fine.
+fn nonblock_cleared(target: &Path): i32 {
+    let entries = match fs::read_dir("/proc/self/fd") {
+        ok(l) => move l,
+        err(_) => { return 61; },
+    };
+    var seen = false;
+    for (var i: usize = 0; i < entries.len(); i += 1) {
+        var link = Path.from("/proc/self/fd");
+        link.push(&entries[i].name);
+        let names = match fs::read_link(&link) {
+            ok(p) => same_path(&p, target),
+            err(_) => false, // fallback: the read_dir descriptor itself is gone by now
+        };
+        if (!names) {
+            continue;
+        }
+        seen = true;
+        var info = Path.from("/proc/self/fdinfo");
+        info.push(&entries[i].name);
+        let text = match fs::read_to_string(&info) {
+            ok(t) => move t,
+            err(_) => { return 62; },
+        };
+        let found = text.view().find("flags:");
+        var at: usize = 0;
+        if let n = found {
+            at = n;
+        } else {
+            return 63;
+        }
+        let b = text.as_bytes();
+        var j = at + 6;
+        while (j < b.len() && (b[j] == 9 || b[j] == 32)) {
+            j += 1;
+        }
+        var flags: u64 = 0;
+        while (j < b.len() && b[j] >= 48 && b[j] <= 55) {
+            flags = flags * 8 + (b[j] - 48) as u64;
+            j += 1;
+        }
+        if ((flags & 2048) != 0) {
+            return 64;
+        }
+    }
+    if (!seen) {
+        return 65;
+    }
+    return 0;
 }
 
 fn regular(): fs::OpenOptions {
@@ -33299,9 +33352,59 @@ fn main(): i32 {
                         if (!kind_is(e, .invalid_input) || e.code != 0) { return 19; }
                     },
                 }
+                // Write-only too (POSIX FIFO without a reader: the OS says ENXIO).
+                var wo = fs::OpenOptions.new();
+                wo.write = true;
+                wo.regular_only = true;
+                match fs::File.open_with(special.view(), &wo) {
+                    ok(_f) => { return 25; },
+                    err(e) => {
+                        if (!kind_is(e, .invalid_input) || e.code != 0) { return 26; }
+                    },
+                }
             }
         },
         err(_) => { return 9; },
+    }
+    // A bound Unix socket named by the harness (POSIX; ENXIO / EOPNOTSUPP from the OS).
+    match env::var_str("SP_SOCKET") {
+        ok(found) => {
+            if let sock = &found {
+                match fs::File.open_with(sock.view(), &options) {
+                    ok(_f) => { return 27; },
+                    err(e) => {
+                        if (!kind_is(e, .invalid_input) || e.code != 0) { return 28; }
+                    },
+                }
+            }
+        },
+        err(_) => { return 9; },
+    }
+    // A character device opened plainly (Windows NUL): final_path names nothing = not_found.
+    match env::var_str("SP_DEVICE") {
+        ok(found) => {
+            if let dev = &found {
+                match fs::File.open(dev.view()) {
+                    ok(f) => {
+                        match f.final_path() {
+                            ok(_p) => { return 37; },
+                            err(e) => { if (!kind_is(e, .not_found)) { return 38; } },
+                        }
+                    },
+                    err(_) => { return 39; },
+                }
+            }
+        },
+        err(_) => { return 9; },
+    }
+    // create_new on an existing directory: already_exists stays (no is_a_directory remap).
+    var fresh = fs::OpenOptions.new();
+    fresh.write = true;
+    fresh.create_new = true;
+    fresh.regular_only = true;
+    match fs::File.open_with("sub", &fresh) {
+        ok(_f) => { return 29; },
+        err(e) => { if (!kind_is(e, .already_exists)) { return 57; } },
     }
 
     // S-P4: metadata from the handle = file length, kind file.
@@ -33330,6 +33433,36 @@ fn main(): i32 {
         ok(p) => move p,
         err(_) => { return 30; },
     };
+    // A regular_only descriptor is blocking again (Linux: fdinfo flags) and reads to the end.
+    match fs::File.open_with("data.txt", &options) {
+        ok(f) => {
+            var file = move f;
+            match env::var_str("SP_FDINFO") {
+                ok(found) => {
+                    if let _on = &found {
+                        let r = nonblock_cleared(&canon);
+                        if (r != 0) { return r; }
+                    }
+                },
+                err(_) => { return 9; },
+            }
+            var total: usize = 0;
+            var buf: u8[8] = [0; 8];
+            var reads = 0;
+            while (reads < 100) {
+                reads += 1;
+                match file.read(&mut buf) {
+                    ok(n) => {
+                        if (n == 0) { break; }
+                        total += n;
+                    },
+                    err(_) => { return 58; },
+                }
+            }
+            if (total != body.len()) { return 59; }
+        },
+        err(_) => { return 60; },
+    }
     match fs::File.open("data.txt") {
         ok(f) => {
             match f.final_path() {
@@ -33417,9 +33550,12 @@ fn main(): i32 {
     def test_std_fs_handle_primitives(self):
         # Syn S-P2..S-P4: OpenOptions.regular_only (file + symlink to file open; directory and
         # symlink to it fail is_a_directory; a device (Windows NUL) / FIFO (POSIX) fails
-        # invalid_input without blocking), File.final_path (= fs::canonical, through `..` and a
+        # invalid_input without blocking, read or write-only; POSIX: a bound Unix socket too;
+        # create_new on a directory stays already_exists; a regular_only descriptor is blocking
+        # again (Linux fdinfo) and reads to the end), File.final_path (= fs::canonical, through `..` and a
         # symlink; a file deleted while open is not_found) and File.metadata (size, kind and
         # mtime from the handle), debug + release; linux / macOS targets type-check.
+        import socket
         source = self.fixture(self.FS_HANDLE_PROGRAM, name="fs_handle")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
@@ -33433,13 +33569,30 @@ fn main(): i32 {
                 shutil.rmtree(home, ignore_errors=True)
                 home.mkdir(parents=True)
                 env = dict(os.environ)
+                for name in ("SP_SPECIAL", "SP_SOCKET", "SP_FDINFO", "SP_DEVICE"):
+                    env.pop(name, None)
+                sock = None
+                sock_dir = None
                 if os.name == "nt":
                     env["SP_SPECIAL"] = "NUL"
+                    env["SP_DEVICE"] = "NUL"
                 else:
                     os.mkfifo(home / "fifo")
                     env["SP_SPECIAL"] = "fifo"
-                run = subprocess.run([str(executable)], capture_output=True, cwd=home,
-                                     env=env, timeout=30 * SCALE)
+                    # Short dir: sun_path holds ~104 bytes.
+                    sock_dir = tempfile.mkdtemp(prefix="sp")
+                    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    sock.bind(os.path.join(sock_dir, "s"))
+                    env["SP_SOCKET"] = os.path.join(sock_dir, "s")
+                    if sys.platform.startswith("linux"):
+                        env["SP_FDINFO"] = "1"
+                try:
+                    run = subprocess.run([str(executable)], capture_output=True, cwd=home,
+                                         env=env, timeout=30 * SCALE)
+                finally:
+                    if sock is not None:
+                        sock.close()
+                        shutil.rmtree(sock_dir, ignore_errors=True)
                 self.assertEqual(run.returncode, 42, f"mode={mode} out={run.stdout} err={run.stderr}")
                 shutil.rmtree(home, ignore_errors=True)
         for target in ("linux-x64", "linux-arm64", "macos-arm64", "macos-x64"):

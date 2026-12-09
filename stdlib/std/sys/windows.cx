@@ -943,6 +943,12 @@ pub(std) fn stat_handle(handle: usize): FileStat fails i32 {
     return stat_open(handle, true);
 }
 
+/// True when an `open_file` failure may mean the path is no regular file (`regular_only`):
+/// Windows refuses to open a directory as a file with ERROR_ACCESS_DENIED.
+pub(std) fn open_kind_code(code: i32): bool {
+    return code == win32_code(ERROR_ACCESS_DENIED);
+}
+
 /// Nothing to undo on Windows (`open_file` never sets a non-blocking mode).
 pub(std) fn set_blocking(handle: usize) fails i32 {
     discard handle;
@@ -1105,6 +1111,15 @@ pub(std) fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
 /// opened (FileStandardInfo: delete pending or no links left; POSIX-semantics delete names it
 /// `\$Extend\$Deleted\..`) fails ERROR_FILE_NOT_FOUND.
 pub(std) fn handle_path(handle: usize, out: &mut ArrayList<u8>) fails i32 {
+    // A pipe / console / character device names nothing in the file tree.
+    var kind: u32 = 0;
+    // SAFETY: the caller's handle is open.
+    unsafe {
+        kind = GetFileType(handle);
+    }
+    if (kind != 1) { // FILE_TYPE_DISK
+        return err(win32_code(ERROR_FILE_NOT_FOUND));
+    }
     var found = ArrayList<u8>.new();
     try final_name(handle, &mut found);
     var info = Info24 { bytes: [0; 24] };

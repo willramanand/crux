@@ -51,7 +51,9 @@ pub struct OpenOptions {
     pub create_new: bool;
     /// Open only a regular file (symlinks are followed): a directory fails `is_a_directory`,
     /// a FIFO, socket or device fails `invalid_input` (both with `code` 0) and is closed again.
-    /// Opening never blocks on a FIFO (POSIX: O_NONBLOCK until the check, then cleared).
+    /// Opening never blocks on a FIFO (POSIX: O_NONBLOCK until the check, then cleared; a
+    /// FIFO opened write-only with no reader fails `invalid_input` too). Other open failures
+    /// (`already_exists` for `create_new`, too many open files, ..) are reported as they are.
     /// `create` / `truncate` act before the check, as the OS applies them at open.
     pub regular_only: bool;
 }
@@ -168,9 +170,32 @@ fn open_with_view(path: PathView, options: &OpenOptions): File fails io::Error {
             return ok(move file);
         },
         err(code) => {
-            // Windows refuses to open a directory as a file (access denied): name the reason.
-            if (options.regular_only && code != sys::NO_MEMORY && is_dir_now(path)) {
-                return err(io::Error { kind: io::ErrorKind.is_a_directory, code: 0 });
+            // The OS can refuse a non-regular path before the handle check runs (Windows:
+            // directory = access denied; POSIX: EISDIR, socket = ENXIO / EOPNOTSUPP, FIFO
+            // write-only with no reader = ENXIO): name the reason. Other codes (EEXIST, EMFILE,
+            // out of memory, ..) stay as they are. Windows `create_new` on a directory also
+            // says access denied: anything at the path = already_exists, as documented.
+            let kind_code = sys::open_kind_code(code);
+            if (options.create_new && kind_code) {
+                match stat_of(path, false) {
+                    ok(_m) => {
+                        return err(io::Error { kind: io::ErrorKind.already_exists, code: 0 });
+                    },
+                    err(_e) => {}, // fallback: keep the open error
+                }
+            }
+            if (options.regular_only && kind_code) {
+                match stat_of(path, true) {
+                    ok(m) => {
+                        if (m.is_dir()) {
+                            return err(io::Error { kind: io::ErrorKind.is_a_directory, code: 0 });
+                        }
+                        if (!m.is_file()) {
+                            return err(invalid());
+                        }
+                    },
+                    err(_e) => {}, // fallback: keep the open error
+                }
             }
             return err(fail_of(code));
         },

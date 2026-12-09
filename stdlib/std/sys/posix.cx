@@ -880,6 +880,26 @@ pub(std) fn set_blocking(handle: usize) fails i32 {
     return unix_set_nonblocking(handle as i32, false); // ffi: range checked for C ABI / wire boundary
 }
 
+/// True when an `open_file` failure may mean the path is no regular file (`regular_only`):
+/// EISDIR (directory opened for writing), ENXIO (socket on Linux; FIFO opened write-only and
+/// non-blocking with no reader), EOPNOTSUPP (socket on macOS).
+pub(std) fn open_kind_code(code: i32): bool {
+    return code == 21 || code == 6 || code == eopnotsupp();
+}
+
+@target::os("linux")
+fn eopnotsupp(): i32 {
+    return 95;
+}
+@target::os("macos")
+fn eopnotsupp(): i32 {
+    return 102;
+}
+@target::os("windows")
+fn eopnotsupp(): i32 {
+    return 95;
+}
+
 //// Appends the absolute, symlink-free path of the open descriptor `handle` to `out` (Linux:
 /// readlink of `/proc/self/fd/N`; macOS: fcntl F_GETPATH). The path must name this very file
 /// now (same device + inode), else ENOENT: a file unlinked since it was opened (Linux: the
