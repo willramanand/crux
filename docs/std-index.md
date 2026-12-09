@@ -65,7 +65,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (62 items, `stdlib/std/http.cx`)
+- `std::http` (64 items, `stdlib/std/http.cx`)
 - `std::http::client` (25 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
 - `std::http::controller` (91 items, `stdlib/std/http/controller.cx`)
@@ -81,7 +81,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::router` (80 items, `stdlib/std/http/router.cx`)
 - `std::http::server` (51 items, `stdlib/std/http/server.cx`)
 - `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
-- `std::http::types` (51 items, `stdlib/std/http/types.cx`)
+- `std::http::types` (53 items, `stdlib/std/http/types.cx`)
 - `std::io` (30 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
@@ -1816,6 +1816,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Status` | re-export | `pub import std::http::types::Status` |  |
 | `Uri` | re-export | `pub import std::http::types::Uri` |  |
 | `form_urlencode` | re-export | `pub import std::http::types::form_urlencode` |  |
+| `is_valid_header_name` | re-export | `pub import std::http::types::is_valid_header_name` |  |
+| `is_valid_header_value` | re-export | `pub import std::http::types::is_valid_header_value` |  |
 | `percent_decode` | re-export | `pub import std::http::types::percent_decode` |  |
 | `percent_encode` | re-export | `pub import std::http::types::percent_encode` |  |
 
@@ -2331,6 +2333,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `HttpError.with_detail` | fn | `pub fn HttpError.with_detail(kind: HttpErrorKind, detail: StringView): Self` | Constructs an `HttpError` with a custom diagnostic `detail`. |
 | `HttpError.from_io` | fn | `pub fn HttpError.from_io(err_val: io::Error): Self` | Converts a transport `std::io::Error` into an `HttpError`. |
 | `HttpError.description` | fn | `pub fn HttpError.description(self: &Self): StringView` | Human-readable description for `fmt::Describe`. |
+| `is_valid_header_name` | fn | `pub fn is_valid_header_name(name: StringView): bool` | Returns `true` if `name` is a valid non-empty RFC 9110 header token. |
+| `is_valid_header_value` | fn | `pub fn is_valid_header_value(val: StringView): bool` | Returns `true` if `val` contains no NUL, CR, LF, or disallowed control bytes. |
 | `Header` | struct | `pub struct Header` | A validated HTTP header name/value pair. |
 | `Headers` | struct | `pub struct Headers` | Case-preserving, ASCII case-insensitive HTTP header collection. |
 | `Headers.new` | fn | `pub fn Headers.new(): Self` | Creates an empty `Headers` collection. |

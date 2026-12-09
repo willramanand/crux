@@ -279,7 +279,7 @@ fn is_token_char(b: u8): bool {
 }
 
 /// Returns `true` if `name` is a valid non-empty RFC 9110 header token.
-pub(std) fn is_valid_header_name(name: StringView): bool {
+pub fn is_valid_header_name(name: StringView): bool {
     let raw = name.bytes();
     if (raw.len() == 0) {
         return false;
@@ -295,7 +295,7 @@ pub(std) fn is_valid_header_name(name: StringView): bool {
 }
 
 /// Returns `true` if `val` contains no NUL, CR, LF, or disallowed control bytes.
-pub(std) fn is_valid_header_value(val: StringView): bool {
+pub fn is_valid_header_value(val: StringView): bool {
     let raw = val.bytes();
     var i: usize = 0;
     while (i < raw.len()) {
