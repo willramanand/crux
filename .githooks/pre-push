@@ -159,6 +159,11 @@ cpp_gate() {
     fi
   else
     build="$dir/build-linux"
+    # check_cpp.py looks for LLVM tools under <its repo>/build-linux-tools (scripts/setup-linux-quality.sh,
+    # ignored): a temp worktree borrows the checkout's copy (the link goes with the worktree).
+    if [ "$dir" != "$root" ] && [ -d "$root/build-linux-tools" ] && [ ! -e "$dir/build-linux-tools" ]; then
+      ln -s "$root/build-linux-tools" "$dir/build-linux-tools"
+    fi
     progress "build $build"
     bash "$dir/scripts/build-linux.sh" --skip-tests
     progress "check-cpp${tidy_since:+ (clang-tidy: sources changed since $(short "$tidy_since") + includers)}"
