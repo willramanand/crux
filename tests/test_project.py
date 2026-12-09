@@ -2464,6 +2464,208 @@ class ProjectTests(unittest.TestCase):
         self.invoke('fetch','--manifest-path',manifest,'--offline') # check never rewrites a lock
         self.invoke('check','--manifest-path',manifest,'--offline')
 
+    # CI.2 (project-link-inputs.md): a package's own prebuilt libraries, `[target.<alias>]
+    # library-dirs` + `libraries`. The archive is built here with the configured clang + llvm-ar.
+    def project_archive(self,directory,name,value,symbol='thoth_value',extra=()):
+        import vendor_c
+        windows=os.name=='nt'
+        directory.mkdir(parents=True,exist_ok=True)
+        source=directory/(name+'.c')
+        source.write_text('int %s(void) { return %d; }\n'%(symbol,value))
+        obj=directory/(name+'.o')
+        clang=str(vendor_c.find_tool(None,['clang']))
+        triple='x86_64-pc-windows-msvc' if windows else 'x86_64-unknown-linux-gnu'
+        subprocess.run([clang,'-c','-O1',*([] if windows else ['-fPIC']),*extra,'-target',triple,str(source),'-o',str(obj)],check=True,capture_output=True,timeout=120*SLOW)
+        archive=directory/((name+'.lib') if windows else ('lib'+name+'.a'))
+        archive.unlink(missing_ok=True)
+        subprocess.run([str(vendor_c.find_tool(None,['llvm-ar'])),'rcsD',str(archive),str(obj)],check=True,capture_output=True,timeout=120*SLOW)
+        obj.unlink()
+        return archive
+
+    def project_lib_app(self,name):
+        app=self.new(name)
+        (app/'src/main.cx').write_text('module main;\nextern C fn thoth_value(): c_int;\n'
+                                      'fn main(): i32 { var r: c_int = 0; unsafe { r = thoth_value(); } return r as i32; }\n')
+        return app
+
+    def test_project_link_libraries(self):
+        """CI.2: a static archive under the package, found by name in `library-dirs`, links and
+        runs; `check` ignores link inputs; its digest keys the link (rebuilt -> relink from cached
+        objects, revert -> the old program, then a no-op hit) and the lock (`--locked` -> PKG0007)."""
+        windows=os.name=='nt'
+        alias='windows-x64' if windows else 'linux-x64'
+        app=self.project_lib_app('proj-libs')
+        manifest=app/'crux.toml'
+        manifest.write_text(manifest.read_text()+'\n[target.'+alias+']\nlibrary-dirs = ["native/out"]\n'
+                            'libraries = ["thoth_native"]\n')
+        exe=app/'.crux/build/dev'/('proj-libs'+('.exe' if windows else ''))
+        hit=lambda report:any(p['name']=='input_manifest' and p.get('cache_hit') for p in report['phases'])
+        build=lambda *extra,expected=0:self.invoke('build','--manifest-path',manifest,'--offline',*extra,expected=expected)
+        self.invoke('fetch','--manifest-path',manifest,'--offline') # check never rewrites a lock
+        self.invoke('check','--manifest-path',manifest,'--offline') # not built yet: check links nothing
+        failed=build(expected=1) # the directory does not exist yet: before cruxc
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+        self.assertIn('library-dirs[0] is not an existing directory',failed['diagnostics'][0]['message'])
+        self.assertNotIn('compiler_report_json',failed)
+        archive=self.project_archive(app/'native/out','thoth_native',7)
+        first_bytes=archive.read_bytes()
+        self.assertFalse(hit(build()))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,7)
+        rows=lambda:tomllib.loads((app/'crux.lock').read_text()).get('link_library')
+        first=rows()
+        self.assertEqual([(r['target'],r['name']) for r in first],[(alias,'thoth_native')])
+        self.assertRegex(first[0]['digest'],'^[0-9a-f]{64}$')
+        self.assertTrue(hit(build()))
+        objects=lambda:{str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/objects').glob('*.o')}
+        built_objects=objects()
+        # (5) a rebuilt archive under --locked: PKG0007 naming the library, nothing written.
+        self.project_archive(app/'native/out','thoth_native',9)
+        lock_bytes=(app/'crux.lock').read_bytes()
+        failed=build('--locked',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+        self.assertIn('thoth_native drifted',failed['diagnostics'][0]['message'])
+        self.assertNotIn('compiler_report_json',failed)
+        self.assertEqual((app/'crux.lock').read_bytes(),lock_bytes)
+        # (4) the digest keys the link: relinked from the cached objects, the lock row moves.
+        self.assertFalse(hit(build()))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,9)
+        self.assertEqual(objects(),built_objects,'a rebuilt library relinks only')
+        self.assertNotEqual(rows()[0]['digest'],first[0]['digest'])
+        self.assertTrue(hit(build('--locked')))
+        archive.write_bytes(first_bytes) # revert: the first bytes again
+        self.assertFalse(hit(build()))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,7)
+        self.assertEqual(rows(),first)
+        self.assertTrue(hit(build('--locked')))
+        # A name that no dir holds stays a system library (R6a.8), found by the linker.
+        system='user32' if windows else 'm'
+        manifest.write_text(manifest.read_text().replace('libraries = ["thoth_native"]',
+                                                         'libraries = ["thoth_native", "'+system+'"]'))
+        self.assertFalse(hit(build()))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,7)
+        self.assertEqual(rows(),first)
+        if windows:
+            # D-CI2-5: an archive built for the dynamic CRT (`/DEFAULTLIB:msvcrt`, as /MD) links
+            # (lld-link takes both CRTs) and the build warns; the plain one above never did.
+            self.project_archive(app/'native/out','thoth_native',3,extra=('-Xclang','--dependent-lib=msvcrt'))
+            run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                               capture_output=True,text=True,timeout=120*SLOW)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            self.assertIn('libraries thoth_native was built for the dynamic C runtime',run.stderr)
+            self.assertEqual(subprocess.run([str(exe)]).returncode,3)
+            archive.write_bytes(first_bytes)
+            run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                               capture_output=True,text=True,timeout=120*SLOW)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            self.assertNotIn('dynamic C runtime',run.stderr)
+        # Linux / macOS: a shared library alone in the dir is refused (D-CI2-2).
+        if not windows:
+            archive.rename(archive.with_suffix('.so'))
+            failed=build(expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+            self.assertIn('only a shared library',failed['diagnostics'][0]['message'])
+
+    def test_project_link_libraries_rejected(self):
+        """CI.2 trust boundary: `library-dirs` is package-relative and confined after links /
+        junctions resolve (dir and file); bad shapes, counts and lengths are PKG0001 before cruxc,
+        the value never echoed."""
+        windows=os.name=='nt'
+        alias='windows-x64' if windows else 'linux-x64'
+        app=self.project_lib_app('proj-libs-bad')
+        manifest=app/'crux.toml'
+        base=manifest.read_text()
+        outside=self.root/'outside-lib'
+        archive=self.project_archive(outside,'thoth_native',5)
+        self.project_archive(app/'native/ok','other',1)
+        def failing(dirs,raw=None,text=None,libs='["thoth_native"]'):
+            manifest.write_text(base+'\n[target.'+alias+']\nlibrary-dirs = '+dirs+'\nlibraries = '+libs+'\n')
+            failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+            self.assertEqual(failed['diagnostics'][0]['code'],'PKG0001',failed)
+            self.assertNotIn('compiler_report_json',failed)
+            if raw:
+                self.assertNotIn(raw,failed['diagnostics'][0]['message'])
+            if text:
+                self.assertIn(text,failed['diagnostics'][0]['message'])
+        escape=os.path.relpath(outside,app).replace('\\','/') # ../outside-lib
+        table=[('["'+outside.as_posix()+'"]',outside.as_posix()),('["/etc"]','/etc'),
+               ('["C:/Windows"]','C:/Windows'),('["C:x"]','C:x'),('["//srv/share"]','//srv/share'),
+               ('["\\\\\\\\srv\\\\share"]','srv'),('["'+escape+'"]',escape),('["native/../../x"]','native/../../x'),
+               ('["./native"]','./native'),('["native//ok"]','native//ok'),('["native/"]','native/'),
+               ('["-L/usr/lib"]','-L/usr/lib'),('["@rsp"]','@rsp'),('["/LIBPATH:x"]','LIBPATH'),
+               ('["native\\\\ok"]','native\\ok'),('["a b"]','a b'),('["a\\"b"]','a"b'),('["n:ads"]','n:ads'),
+               ('["a\\u0000b"]','\0'),('[""]',None),('["'+'d'*257+'"]','d'*257),
+               ('['+','.join('"d%d"'%i for i in range(17))+']',None),('["native/ok","native/ok"]',None),
+               ('[3]',None),('"native/ok"',None)]
+        for value,raw in table:
+            with self.subTest(value=value[:40]):
+                failing(value,raw)
+        # Links: a junction (Windows) / symlink to a directory outside, and a linked archive
+        # file pointing outside, are refused once resolved.
+        def plant(link,target,directory):
+            if windows and directory:
+                subprocess.run(['cmd','/d','/c','mklink','/J',str(link),str(target)],check=True,capture_output=True)
+                return True
+            try:
+                os.symlink(target,link,target_is_directory=directory)
+                return True
+            except OSError:
+                if not windows:
+                    raise
+                return False # no symlink privilege: the junction row above still ran
+        plant(app/'native/esc',outside,True)
+        with self.subTest(link='dir'):
+            failing('["native/esc"]',str(outside),'resolves outside the package root')
+        (app/'native/filelink').mkdir()
+        if plant(app/'native/filelink'/archive.name,archive,False):
+            with self.subTest(link='file'):
+                failing('["native/filelink"]',str(outside),'resolves outside the package root')
+        with self.subTest(missing=True):
+            failing('["native/none"]','native/none','is not an existing directory')
+        # The longest accepted spelling parses (check: no directory needed).
+        manifest.write_text(base+'\n[target.'+alias+']\nlibrary-dirs = ["'+('n/'*127)+'x"]\nlibraries = ["thoth_native"]\n')
+        self.invoke('fetch','--manifest-path',manifest,'--offline')
+        self.invoke('check','--manifest-path',manifest,'--offline')
+
+    @unittest.skipUnless(os.name=='nt','a DLL import library is COFF only')
+    def test_project_link_libraries_import_lib(self):
+        """CI.2: a DLL's import library in `library-dirs` links by name; the DLL beside the
+        executable runs."""
+        import vendor_c
+        app=self.project_lib_app('proj-dll')
+        native=app/'native/dll'
+        native.mkdir(parents=True)
+        (native/'thothdyn.c').write_text('__declspec(dllexport) int thoth_value(void) { return 11; }\n')
+        clang=str(vendor_c.find_tool(None,['clang']))
+        subprocess.run([clang,'-shared','-nostdlib','-fuse-ld=lld','-Wl,/NOENTRY','-target','x86_64-pc-windows-msvc',
+                        str(native/'thothdyn.c'),'-o',str(native/'thothdyn.dll')],check=True,capture_output=True,timeout=120*SLOW)
+        self.assertTrue((native/'thothdyn.lib').is_file())
+        manifest=app/'crux.toml'
+        manifest.write_text(manifest.read_text()+'\n[target.windows-x64]\nlibrary-dirs = ["native/dll"]\n'
+                            'libraries = ["thothdyn"]\n')
+        self.invoke('build','--manifest-path',manifest,'--offline')
+        exe=app/'.crux/build/dev/proj-dll.exe'
+        shutil.copy2(native/'thothdyn.dll',exe.parent/'thothdyn.dll')
+        self.assertEqual(subprocess.run([str(exe)]).returncode,11)
+
+    def test_project_link_libraries_dependency(self):
+        """CI.2: a dependency's `library-dirs` resolve against its own root; the application
+        names none and links the dependency's archive."""
+        windows=os.name=='nt'
+        alias='windows-x64' if windows else 'linux-x64'
+        dep=self.new('proj-dep',True)
+        (dep/'src/lib.cx').write_text('module lib;\nextern C fn dep_native(): c_int;\n'
+                                      'pub fn value(): i32 { var r: c_int = 0; unsafe { r = dep_native(); } return r as i32; }\n')
+        (dep/'crux.toml').write_text((dep/'crux.toml').read_text()+'\n[target.'+alias+']\n'
+                                     'library-dirs = ["native/out"]\nlibraries = ["depnative"]\n')
+        self.project_archive(dep/'native/out','depnative',13,'dep_native')
+        app=self.new('proj-dep-app')
+        self.invoke('add','proj_dep','--path',dep,'--manifest-path',app/'crux.toml','--offline')
+        (app/'src/main.cx').write_text('module main;\nimport proj_dep;\nfn main(): i32 { return proj_dep::value(); }\n')
+        (app/'native/out').mkdir(parents=True) # the app's own same-named dir holds nothing
+        self.invoke('build','--manifest-path',app/'crux.toml','--offline')
+        exe=app/'.crux/build/dev'/('proj-dep-app'+('.exe' if windows else ''))
+        self.assertEqual(subprocess.run([str(exe)]).returncode,13)
+
     def test_target_cpu_manifest(self):
         """H5.2: root `[target.<alias>] cpu` / `features` reach cruxc (@target::feature picks the
         avx2 branch) and key the build (edit -> miss, same -> hit, revert -> rebuilt); a dependency

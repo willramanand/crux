@@ -135,6 +135,10 @@ struct Package {
     // R6a.8 (D988): `[target.<alias>] libraries = [..]`: target name -> system libraries, in
     // manifest order. A resolution input only when present (other locks keep their digest).
     std::map<std::string, std::vector<std::string>> libraries;
+    // CI.2 (project-link-inputs.md): `[target.<alias>] library-dirs = [..]`: target name ->
+    // package-relative directories (syntax checked at parse; confined + resolved at build by
+    // resolve_link_inputs). A resolution input only when present.
+    std::map<std::string, std::vector<std::string>> library_dirs;
     // H5.2: `[target.<alias>] cpu = ".."` / `features = ["+a", "-b"]` (root package only,
     // D-H5.3; checked against the target's table). Build inputs, not resolution inputs.
     std::map<std::string, std::string> cpus;
@@ -223,6 +227,33 @@ void record_c_import_lock(const fs::path& root, const Package& package, const st
 std::vector<CSourceLock> read_c_source_lock(const fs::path& root);
 void record_c_source_lock(const fs::path& root, const std::vector<CSourceLock>& current,
                           bool locked);
+// CI.2 (project-link-inputs.md): a `libraries` name found in its package's `library-dirs`
+// (`file` canonical, inside the package root, at most max_project_library_bytes; `digest` =
+// BLAKE3 hex of its bytes). `system`: the other names (R6a.8 `--link-lib`), first use wins.
+inline constexpr size_t max_library_dirs = 16, max_library_dir_bytes = 256;
+inline constexpr uintmax_t max_project_library_bytes = uintmax_t{1} << 30;
+inline constexpr size_t max_link_library_lock_entries = 256;
+struct ProjectLibrary {
+    std::string name;
+    fs::path file;
+    std::string digest;
+    // Windows: the library asks for the dynamic CRT (`/DEFAULTLIB:msvcrt`, built /MD) while
+    // programs link the static one: the build warns (D-CI2-5), the link would hold both.
+    bool dynamic_crt = false;
+};
+struct LinkInputs {
+    std::vector<std::string> system;
+    std::vector<ProjectLibrary> files;
+};
+// Untrusted manifests: each dir is canonicalized and must lie inside its package root, as must
+// each resolved file (regular, size bounded); any violation -> PKG0001 naming package, target
+// and index, never the value. Reads only the selected target's lists.
+LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& target);
+// `[[link_library]]` rows `{ target, name, digest }` of the workspace lock. `locked`: nothing
+// written; a missing row or another digest -> PKG0007. Else this target's rows are replaced and
+// other targets' rows kept while some graph package still names them.
+void record_link_library_lock(const fs::path& root, const Graph& graph, const std::string& target,
+                              const std::vector<ProjectLibrary>& current, bool locked);
 // R6a.9e: adds one synthetic package per distinct first module segment of the entry package's
 // c-imports (source root = its cache directory) and the alias to the entry package. A missing
 // generated module -> PKG0002 "run crux build" (check / LSP never run libclang).

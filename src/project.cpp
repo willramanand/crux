@@ -25,6 +25,32 @@ std::string shown_key(std::string_view key) {
     }
     return std::string(key);
 }
+// CI.2: a `library-dirs` entry (untrusted): `/`-separated segments of `[A-Za-z0-9_.+-]`, none
+// empty, `.` / `..` or starting with `-`, at most max_library_dir_bytes in all. So never
+// absolute, a drive (`C:`), UNC / `\` form, an alternate data stream or an escape by `..`.
+bool valid_library_dir(std::string_view text) {
+    if (text.empty() || text.size() > max_library_dir_bytes) {
+        return false;
+    }
+    size_t start = 0;
+    while (start <= text.size()) {
+        const auto slash = text.find('/', start);
+        const auto segment = text.substr(
+            start, slash == std::string_view::npos ? std::string_view::npos : slash - start);
+        if (segment.empty() || segment == "." || segment == ".." || segment.front() == '-' ||
+            !std::all_of(segment.begin(), segment.end(), [](char c) {
+                return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                       c == '_' || c == '.' || c == '+' || c == '-';
+            })) {
+            return false;
+        }
+        if (slash == std::string_view::npos) {
+            break;
+        }
+        start = slash + 1;
+    }
+    return true;
+}
 // RF2.c PK.1: whether resolve may fetch a git dependency missing from the cache (set per resolve).
 GitFetch git_fetch = GitFetch::unprepared;
 // H5.3a slice 2: crux.lock format 2 adds per-package `features`. VG G3a (PK.2): format 3 adds
@@ -816,8 +842,40 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                     package.target_features[std::string(name.str())] = std::move(changes);
                     continue;
                 }
+                if (field.str() == "library-dirs") {
+                    // CI.2: package-relative directories, syntax only here (`check` passes
+                    // before the library is built); resolve_link_inputs confines them.
+                    const auto* list = value.as_array();
+                    if (!list || list->size() > max_library_dirs) {
+                        fail("PKG0001", where + " library-dirs must be an array of at most " +
+                                            std::to_string(max_library_dirs) +
+                                            " package-relative directories");
+                    }
+                    if (list->empty()) {
+                        continue;
+                    }
+                    auto& dirs = package.library_dirs[std::string(name.str())];
+                    for (size_t i = 0; i < list->size(); ++i) {
+                        const auto* entry = (*list)[i].as_string();
+                        const std::string at = where + " library-dirs[" + std::to_string(i) + "]";
+                        if (!entry || !valid_library_dir(entry->get())) {
+                            fail("PKG0001",
+                                 at +
+                                     " must be a package-relative directory: '/'-separated "
+                                     "segments of ASCII letters, digits, '_', '.', '+' or '-', "
+                                     "no '.' or '..' segment, not starting with '-', 1 to " +
+                                     std::to_string(max_library_dir_bytes) + " bytes");
+                        }
+                        if (std::find(dirs.begin(), dirs.end(), entry->get()) != dirs.end()) {
+                            fail("PKG0001", at + " repeats an earlier directory");
+                        }
+                        dirs.push_back(entry->get());
+                    }
+                    continue;
+                }
                 if (field.str() != "libraries") {
-                    fail("PKG0001", where + " supports only the libraries, cpu and features keys");
+                    fail("PKG0001", where + " supports only the libraries, library-dirs, cpu and "
+                                            "features keys");
                 }
                 const auto* list = value.as_array();
                 if (!list) {
@@ -1206,15 +1264,24 @@ Package package_at(const fs::path& root, const fs::path& workspace,
     }
     resolution.insert("dependencies", std::move(requirements));
     // R6a.8: only a package that names libraries changes its lock digest.
-    if (!package.libraries.empty()) {
+    // CI.2: and only a package that names library-dirs (keys absent otherwise, digests kept).
+    if (!package.libraries.empty() || !package.library_dirs.empty()) {
         toml::table targets;
-        for (const auto& [name, names] : package.libraries) {
-            toml::array list;
-            for (const auto& library : names) {
-                list.push_back(library);
+        const auto add = [&](const std::map<std::string, std::vector<std::string>>& by_target,
+                             const char* key) {
+            for (const auto& [name, entries] : by_target) {
+                toml::array list;
+                for (const auto& entry : entries) {
+                    list.push_back(entry);
+                }
+                if (!targets.contains(name)) {
+                    targets.insert(name, toml::table{});
+                }
+                targets[name].as_table()->insert(key, std::move(list));
             }
-            targets.insert(name, toml::table{{"libraries", std::move(list)}});
-        }
+        };
+        add(package.libraries, "libraries");
+        add(package.library_dirs, "library-dirs");
         resolution.insert("target", std::move(targets));
     }
     // Persisted in crux.lock: keep the legacy spelling so existing locks stay valid.
@@ -1294,6 +1361,9 @@ toml::table with_c_import_rows(toml::table fresh, const toml::table& old) {
     }
     if (const auto* rows = old.get("c_source")) {
         fresh.insert("c_source", *rows);
+    }
+    if (const auto* rows = old.get("link_library")) {
+        fresh.insert("link_library", *rows); // CI.2
     }
     return fresh;
 }
@@ -1625,7 +1695,8 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     for (const auto& [key, unused] : data) {
         (void)unused;
         if (key.str() != "format_version" && key.str() != "root" && key.str() != "members" &&
-            key.str() != "packages" && key.str() != "c_import" && key.str() != "c_source") {
+            key.str() != "packages" && key.str() != "c_import" && key.str() != "c_source" &&
+            key.str() != "link_library") {
             fail("PKG0007", "unsupported lock metadata: " + shown_key(key.str()));
         }
     }
@@ -1863,6 +1934,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     auto selections = data;
     selections.erase("c_import");
     selections.erase("c_source");
+    selections.erase("link_library"); // CI.2
     if (selections != locked_graph(graph)) {
         fail("PKG0007", "locked metadata is inconsistent with its declared selections");
     }
@@ -2698,6 +2770,287 @@ void record_c_source_lock(const fs::path& root, const std::vector<CSourceLock>& 
         data.insert("c_source", std::move(list));
     }
     write_metadata(lock, text(data));
+}
+namespace {
+// CI.2: `path` lies at or below `root` component-wise (both canonical: same spelling, links,
+// junctions and 8.3 short names already resolved by the OS final-path query).
+bool inside_root(const fs::path& root, const fs::path& path) {
+    auto at = path.begin();
+    for (const auto& part : root) {
+        if (at == path.end() || *at++ != part) {
+            return false;
+        }
+    }
+    return true;
+}
+// BLAKE3 of at most `limit` bytes; nullopt when unreadable or longer (it may grow while read).
+// `dynamic_crt` (COFF): the bytes hold a `/DEFAULTLIB:msvcrt[d]` directive (an object built
+// /MD), matched ASCII case-insensitively across read chunks.
+std::optional<std::string> bounded_file_digest(const fs::path& file, uintmax_t limit,
+                                               bool* dynamic_crt = nullptr) {
+    std::ifstream in(file, std::ios::binary);
+    if (!in) {
+        return std::nullopt;
+    }
+    Hasher hasher;
+    std::vector<char> buffer(size_t{1} << 16);
+    uintmax_t total = 0;
+    std::string window; // the previous chunk's tail + this chunk, lower-cased
+    constexpr size_t carry = 32;
+    while (in) {
+        in.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
+        const auto got = static_cast<size_t>(in.gcount());
+        total += got;
+        if (total > limit) {
+            return std::nullopt;
+        }
+        hasher.update(buffer.data(), got);
+        if (dynamic_crt && !*dynamic_crt) {
+            window.append(buffer.data(), got);
+            std::transform(window.begin(), window.end(), window.begin(), [](char c) {
+                return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+            });
+            *dynamic_crt = window.find("defaultlib:msvcrt") != std::string::npos ||
+                           window.find("defaultlib:\"msvcrt") != std::string::npos;
+            window.erase(0, window.size() > carry ? window.size() - carry : 0);
+        }
+    }
+    if (in.bad()) {
+        return std::nullopt;
+    }
+    return hasher.hex_digest();
+}
+constexpr std::string_view link_library_lock_key = "link_library";
+struct LinkLibraryLock {
+    std::string target, name, digest;
+};
+// Untrusted lock rows: bounded count, exactly three keys, validated spellings; PKG0007 names the
+// row index, never its bytes.
+std::vector<LinkLibraryLock> link_library_rows(const toml::table& data) {
+    std::vector<LinkLibraryLock> rows;
+    const auto* node = data.get(link_library_lock_key);
+    if (!node) {
+        return rows;
+    }
+    const auto* list = node->as_array();
+    if (!list || list->size() > max_link_library_lock_entries) {
+        fail("PKG0007", "crux.lock link_library must be an array of at most " +
+                            std::to_string(max_link_library_lock_entries) + " tables");
+    }
+    std::set<std::pair<std::string, std::string>> seen;
+    for (size_t i = 0; i < list->size(); ++i) {
+        const auto bad = [&](const char* what) {
+            fail("PKG0007", "crux.lock link_library row " + std::to_string(i + 1) + ": " + what);
+        };
+        const auto* row = list->get(i)->as_table();
+        if (!row || row->size() != 3) {
+            bad("must be a table of target, name and digest");
+        }
+        const auto text = [&](const char* key) {
+            const auto* value = row->get(key);
+            const auto* string = value ? value->as_string() : nullptr;
+            if (!string) {
+                bad("target, name and digest must be strings");
+            }
+            return string->get();
+        };
+        LinkLibraryLock entry{text("target"), text("name"), text("digest")};
+        if (!find_target(entry.target)) {
+            bad("target must be a known target name");
+        }
+        if (!valid_link_library(entry.name)) {
+            bad("name must be a bare library name");
+        }
+        if (!lower_hex64(entry.digest)) {
+            bad("digest must be 64 lower-case hex digits");
+        }
+        if (!seen.emplace(entry.target, entry.name).second) {
+            bad("repeats a target and name");
+        }
+        rows.push_back(std::move(entry));
+    }
+    return rows;
+}
+} // namespace
+LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& target) {
+    LinkInputs out;
+    const bool windows = std::string_view(target.os) == "windows";
+    const std::string target_name(target.name);
+    const auto taken = [&](const std::string& name) {
+        return std::find(out.system.begin(), out.system.end(), name) != out.system.end() ||
+               std::any_of(out.files.begin(), out.files.end(),
+                           [&](const ProjectLibrary& file) { return file.name == name; });
+    };
+    for (const auto& [id, package] : graph.packages) {
+        (void)id;
+        const auto names = package.libraries.find(target_name);
+        if (names == package.libraries.end()) {
+            continue;
+        }
+        const std::string where = "package " + package.name + " [target." + target_name + "]";
+        // Confined directories, in manifest order (none: every name is a system library).
+        std::vector<fs::path> dirs;
+        if (const auto listed = package.library_dirs.find(target_name);
+            listed != package.library_dirs.end()) {
+            std::error_code error;
+            const auto root = fs::canonical(package.root, error);
+            if (error) {
+                fail("PKG0001", where + " package root cannot be resolved");
+            }
+            for (size_t i = 0; i < listed->second.size(); ++i) {
+                const std::string at = where + " library-dirs[" + std::to_string(i) + "]";
+                const auto& relative = listed->second[i];
+                if (!valid_library_dir(relative)) { // re-checked: the parse is the only producer
+                    fail("PKG0001", at + " is not a package-relative directory");
+                }
+                const auto dir = fs::canonical(root / fs::path(relative), error);
+                if (error || !fs::is_directory(dir, error)) {
+                    fail("PKG0001", at + " is not an existing directory (build the library "
+                                         "first, or fix the path)");
+                }
+                if (!inside_root(root, dir)) {
+                    fail("PKG0001", at + " resolves outside the package root (a link or "
+                                         "junction leaves it)");
+                }
+                dirs.push_back(dir);
+            }
+            for (size_t n = 0; n < names->second.size(); ++n) {
+                const auto& name = names->second[n];
+                if (taken(name)) {
+                    continue; // R6a.8: first use wins
+                }
+                const std::string at = where + " libraries[" + std::to_string(n) + "]";
+                std::optional<fs::path> found;
+                for (const auto& dir : dirs) {
+                    const auto candidate = dir / (windows ? name + ".lib" : "lib" + name + ".a");
+                    if (fs::exists(fs::symlink_status(candidate, error))) {
+                        found = candidate;
+                        break;
+                    }
+                    if (!windows) {
+                        // D-CI2-2: a shared library linked by path records that path as its
+                        // run-time name; only static archives come from library-dirs here.
+                        for (const char* suffix : {".so", ".dylib"}) {
+                            if (fs::exists(dir / ("lib" + name + suffix), error)) {
+                                fail("PKG0001", at + " finds only a shared library in "
+                                                     "library-dirs; link a static archive "
+                                                     "(lib<name>.a) or load it with std::dylib");
+                            }
+                        }
+                    }
+                }
+                if (!found) {
+                    out.system.push_back(name);
+                    continue;
+                }
+                const auto file = fs::canonical(*found, error);
+                if (error || !inside_root(root, file)) {
+                    fail("PKG0001", at + " resolves outside the package root (a link or "
+                                         "junction leaves it)");
+                }
+                const auto status = fs::status(file, error);
+                if (error || !fs::is_regular_file(status)) {
+                    fail("PKG0001", at + " is not a regular file");
+                }
+                const auto size = fs::file_size(file, error);
+                if (error || size > max_project_library_bytes) {
+                    fail("PKG0001", at + " exceeds " +
+                                        std::to_string(max_project_library_bytes >> 20) +
+                                        " MiB or cannot be read");
+                }
+                bool dynamic_crt = false;
+                const auto digest = bounded_file_digest(file, max_project_library_bytes,
+                                                        windows ? &dynamic_crt : nullptr);
+                if (!digest) {
+                    fail("PKG0001", at + " exceeds " +
+                                        std::to_string(max_project_library_bytes >> 20) +
+                                        " MiB or cannot be read");
+                }
+                out.files.push_back({name, file, *digest, dynamic_crt});
+            }
+            continue;
+        }
+        for (const auto& name : names->second) {
+            if (!taken(name)) {
+                out.system.push_back(name);
+            }
+        }
+    }
+    if (out.system.size() + out.files.size() > max_link_libraries) {
+        fail("PKG0001", "the package graph names more than " + std::to_string(max_link_libraries) +
+                            " libraries for target " + target_name);
+    }
+    return out;
+}
+void record_link_library_lock(const fs::path& root, const Graph& graph, const std::string& target,
+                              const std::vector<ProjectLibrary>& current, bool locked) {
+    const auto lock = lock_path(lock_scope(root).root); // D-B20: the workspace lock
+    if (!fs::is_regular_file(lock)) {
+        if (locked && !current.empty()) {
+            fail("PKG0007", "missing " + lock.filename().string() + "; run " +
+                                std::string(invoked_brand_cli()) + " fetch before using --locked");
+        }
+        return;
+    }
+    auto data = document(lock);
+    const auto old = link_library_rows(data);
+    if (locked) {
+        for (const auto& row : current) {
+            const auto found = std::find_if(old.begin(), old.end(), [&](const LinkLibraryLock& o) {
+                return o.target == target && o.name == row.name;
+            });
+            if (found == old.end() || found->digest != row.digest) {
+                fail("PKG0007",
+                     "[target." + target + "] libraries " + row.name +
+                         (found == old.end() ? " has no " + lock.filename().string() + " row"
+                                             : " drifted from " + lock.filename().string() +
+                                                   " (digest): the library file changed") +
+                         "; run " + std::string(invoked_brand_cli()) +
+                         " build without --locked to update the lock");
+            }
+        }
+        return;
+    }
+    // Other targets' rows stay while some package of the graph still names them.
+    std::vector<LinkLibraryLock> rows;
+    for (const auto& row : old) {
+        if (row.target == target) {
+            continue;
+        }
+        const bool named =
+            std::any_of(graph.packages.begin(), graph.packages.end(), [&](const auto& entry) {
+                const auto& libs = entry.second.libraries;
+                const auto found = libs.find(row.target);
+                return found != libs.end() && std::find(found->second.begin(), found->second.end(),
+                                                        row.name) != found->second.end();
+            });
+        if (named) {
+            rows.push_back(row);
+        }
+    }
+    for (const auto& file : current) {
+        rows.push_back({target, file.name, file.digest});
+    }
+    std::sort(rows.begin(), rows.end(), [](const LinkLibraryLock& a, const LinkLibraryLock& b) {
+        return std::tie(a.target, a.name) < std::tie(b.target, b.name);
+    });
+    if (rows.size() > max_link_library_lock_entries) {
+        fail("PKG0001", "more than " + std::to_string(max_link_library_lock_entries) +
+                            " project libraries to lock");
+    }
+    toml::array list;
+    for (const auto& row : rows) {
+        list.push_back(
+            toml::table{{"target", row.target}, {"name", row.name}, {"digest", row.digest}});
+    }
+    auto updated = data;
+    updated.erase(link_library_lock_key);
+    if (!list.empty()) {
+        updated.insert(link_library_lock_key, std::move(list));
+    }
+    if (updated != data) {
+        write_metadata(lock, text(updated)); // unchanged rows: the lock file is not rewritten
+    }
 }
 void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
                     bool locked, bool offline, const fs::path& logical_root) {

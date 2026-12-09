@@ -2837,6 +2837,28 @@ int run_project(int argc, char** argv) {
             throw cp::Error("PKG0001", "a library package builds no executable (build checks it): "
                                        "-o / --timings / --copy-to do not apply");
         }
+        // CI.2 (project-link-inputs.md): every package's `[target.<selected>] libraries`, split
+        // into system names and project library files found in its own confined
+        // `library-dirs`; resolved once, before any cruxc starts (PKG0001 spawns none), and
+        // the files' digests recorded in / checked against the lock. Commands that link only:
+        // check / fetch / a library package's check never read link inputs.
+        cp::LinkInputs project_links;
+        if (prepare && report.command != "fetch" && !library_build) {
+            project_links = cp::resolve_link_inputs(*report.graph, *selected);
+            cp::record_link_library_lock(root, *report.graph, selected->name, project_links.files,
+                                         report.locked);
+            for (const auto& library : project_links.files) {
+                if (library.dynamic_crt) {
+                    // D-CI2-5: lld-link takes both CRTs without an error; say so, once.
+                    std::cerr << "warning: [target." << selected->name << "] libraries "
+                              << library.name
+                              << " was built for the dynamic C runtime (/MD, msvcrt) but "
+                                 "programs link the static one (/MT, libcmt); the executable "
+                                 "would carry both. Rebuild it /MT (Rust: -C "
+                                 "target-feature=+crt-static)\n";
+                }
+            }
+        }
         // L3 (D639): set while compile() builds or checks the `--test` or `--bench` binary.
         bool unit_tests = check_tests;
         bool bench_build = false;
@@ -2996,21 +3018,11 @@ int run_project(int argc, char** argv) {
             // R6a.8 (D988): every package's `[target.<selected>] libraries`, first use wins, go
             // to cruxc as `--link-lib=`; the list keys objects, no-op manifest and link (as cruxc
             // keys it), so editing it rebuilds. `check` links nothing.
+            // CI.2: project_links (resolved once below the graph, before any cruxc) splits them
+            // into system names and confined project library files.
             std::vector<std::string> link_libraries;
             if (!checking) {
-                for (const auto& [id, package] : report.graph->packages) {
-                    (void)id;
-                    const auto found = package.libraries.find(selected->name);
-                    if (found == package.libraries.end()) {
-                        continue;
-                    }
-                    for (const auto& library : found->second) {
-                        if (std::find(link_libraries.begin(), link_libraries.end(), library) ==
-                            link_libraries.end()) {
-                            link_libraries.push_back(library);
-                        }
-                    }
-                }
+                link_libraries = project_links.system;
                 for (const auto& library : cs_build.link_libraries) {
                     if (std::find(link_libraries.begin(), link_libraries.end(), library) ==
                         link_libraries.end()) {
@@ -3030,6 +3042,17 @@ int run_project(int argc, char** argv) {
             if (!checking) {
                 for (const auto& archive : cs_build.archives) {
                     link_archives.push_back(archive.string());
+                }
+                // CI.2 (D-CI2-1): a project library goes on the link line as its canonical
+                // path, the file resolve_link_inputs confined and digested; cruxc keys its
+                // bytes (link identity + no-op manifest), so a rebuilt library relinks.
+                for (const auto& library : project_links.files) {
+                    link_archives.push_back(library.file.string());
+                }
+                if (link_archives.size() > crux::max_link_archives) {
+                    throw cp::Error("PKG0001",
+                                    "more than " + std::to_string(crux::max_link_archives) +
+                                        " [c-source] archives and project libraries to link");
                 }
                 if (cs_build.used_cpp) {
                     sanitize_key += (sanitize_key.empty() ? "" : " ") + std::string("cpp=1");

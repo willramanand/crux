@@ -172,6 +172,8 @@ unsigned abi_call_conv(const TargetDescription& target, Abi abi);
 // `--link-lib=`: `[A-Za-z0-9_.+-]+`, at most `max_link_library_name` bytes, no leading `-` or
 // `.` (never a linker flag, a path or `..`). The list holds at most `max_link_libraries`.
 inline constexpr size_t max_link_library_name = 128, max_link_libraries = 256;
+// VG G3a / CI.2: cruxc `--link-archive=PATH` entries ([c-source] archives + project libraries).
+inline constexpr size_t max_link_archives = 64;
 bool valid_link_library(std::string_view name);
 // The linker argument for library `name` on `target`: `name.lib` (COFF) or `-lname`.
 std::string link_library_argument(const TargetDescription& target, std::string_view name);

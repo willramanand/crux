@@ -754,15 +754,20 @@ static int run_compiler(int argc, char** argv) {
                 }
             } else if (arg.starts_with("--link-archive=")) {
                 const auto archive = arg.substr(15);
-                if (archive.empty()) {
-                    source.fail("E0005", "--link-archive requires a file path", {0, 0});
+                // CI.2: an absolute path only (crux passes canonical ones), so the linker never
+                // reads it as an option (`-x`, COFF `/x`) or a response file (`@x`).
+                if (archive.empty() || !fs::path(archive).is_absolute()) {
+                    source.fail("E0005", "--link-archive requires an absolute file path", {0, 0});
                 }
                 if (std::find(link_archives.begin(), link_archives.end(), archive) ==
                     link_archives.end()) {
                     link_archives.push_back(archive);
                 }
-                if (link_archives.size() > 64) {
-                    source.fail("E0005", "at most 64 --link-archive entries", {0, 0});
+                if (link_archives.size() > max_link_archives) {
+                    source.fail("E0005",
+                                "at most " + std::to_string(max_link_archives) +
+                                    " --link-archive entries",
+                                {0, 0});
                 }
             } else if (arg == "--link-cpp") {
                 link_cpp = true;
