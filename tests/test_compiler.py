@@ -31370,6 +31370,19 @@ fn main(): i32 {
                 if (vunc.starts_with(PathView.windows("C:\\\\"))) { return 112; }
                 // `/` is a name byte in a verbatim server name, so verbatim server "s/x" is not plain server "s" share "x".
                 if (PathView.windows("\\\\\\\\?\\\\UNC\\\\s/x\\\\y").starts_with(PathView.windows("\\\\\\\\s\\\\x"))) { return 113; }
+                // `normalize` keeps verbatim paths as they are, so a verbatim `..` must not pass a
+                // plain-root check (Windows resolves it outside the root). Both directions.
+                let esc = PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\..\\\\b");
+                if (esc.starts_with(PathView.windows("C:\\\\a")) || esc.starts_with(PathView.windows("C:\\\\"))) { return 115; }
+                if let _r = esc.strip_prefix(PathView.windows("C:\\\\a")) { return 116; }
+                let plain_up = PathView.windows("C:\\\\a\\\\..\\\\b");
+                if (plain_up.starts_with(PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\.."))) { return 117; }
+                if let _r = plain_up.strip_prefix(PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\..")) { return 118; }
+                let unc_esc = PathView.windows("\\\\\\\\?\\\\UNC\\\\srv\\\\shr\\\\a\\\\..\\\\b");
+                if (unc_esc.starts_with(PathView.windows("\\\\\\\\srv\\\\shr\\\\a"))) { return 119; }
+                if let _r = unc_esc.strip_prefix(PathView.windows("\\\\\\\\srv\\\\shr")) { return 120; }
+                // Same-form verbatim compare keeps working (no plain form involved).
+                if (!esc.starts_with(PathView.windows("\\\\\\\\?\\\\C:\\\\a\\\\.."))) { return 121; }
                 return 0;
             }
 

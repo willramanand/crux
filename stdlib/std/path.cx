@@ -839,12 +839,28 @@ fn unc_start(kind: PrefixKind): usize {
     }
 }
 
+fn has_parent_dir(p: PathView): bool {
+    var c = p.cursor();
+    while (true) {
+        if let comp = p.next_component(&mut c) {
+            if (component_kind_eq(comp.kind, ComponentKind.parent_dir)) {
+                return true;
+            }
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
 // A verbatim drive / UNC prefix against its plain form: `\\?\C:` = `C:` (letter case ignored)
 // and `\\?\UNC\srv\shr` = `\\srv\shr`. Windows gives the verbatim form for long paths
 // (GetFinalPathNameByHandleW through `canonical` / `File.final_path`, which drop `\\?\` only
 // under 260 bytes), so a long path must still start with its short root. A verbatim drive
-// names the volume root, so a drive-relative `C:a` never matches it. 0 = not such a pair,
-// 1 = equal, 2 = different.
+// names the volume root, so a drive-relative `C:a` never matches it. A verbatim path with a
+// `..` component never matches the plain form: `normalize` keeps verbatim paths as they are,
+// so `\\?\C:\root\..\x` would otherwise pass a `C:\root` check while Windows resolves it
+// outside (canonical output never holds `..`). 0 = not such a pair, 1 = equal, 2 = different.
 fn mixed_prefix_eq(
     a_path: PathView,
     ak: PrefixKind,
@@ -855,6 +871,12 @@ fn mixed_prefix_eq(
 ): u8 {
     if (is_verbatim(ak) == is_verbatim(bk)) {
         return 0;
+    }
+    let is_pair = (disk_letter(ak, a) != 0 && disk_letter(bk, b) != 0) || (
+        unc_start(ak) != 0 && unc_start(bk) != 0
+    );
+    if (is_pair && has_parent_dir(if (is_verbatim(ak)) { a_path } else { b_path })) {
+        return 2;
     }
     let ad = disk_letter(ak, a);
     let bd = disk_letter(bk, b);
@@ -980,13 +1002,16 @@ fn starts_with_view(me: PathView, base: PathView): bool {
 /// True when `base` is a component-wise prefix of this path (separators and Windows drive
 /// letters in prefixes are normalized; normal components compare byte-for-byte). A Windows
 /// verbatim drive or UNC prefix matches its plain form (`\\?\C:\a\b` starts with `C:\a`,
-/// `\\?\UNC\srv\shr\x` with `\\srv\shr`), as Windows names long paths in the verbatim form.
+/// `\\?\UNC\srv\shr\x` with `\\srv\shr`), as Windows names long paths in the verbatim form;
+/// a verbatim path holding `..` never matches a plain one. The check is lexical: `..`, links
+/// and junctions are not resolved, so for containment compare `fs::canonical` of both paths.
 pub fn PathView.starts_with<ref P: PathLike>(self: &Self, base: P): bool {
     return starts_with_view(*self, base.as_path_view());
 }
 
 /// Returns the suffix after removing `base` component-wise, or `null` when `base` is not a
-/// prefix of this path.
+/// prefix of this path. Same matching as `starts_with`, so the check is lexical: for
+/// containment compare `fs::canonical` of both paths.
 pub fn PathView.strip_prefix<ref P: PathLike>(self: &Self, base: P): PathView? from self {
     return strip_prefix_view(*self, base.as_path_view());
 }
