@@ -52,6 +52,9 @@ pub enum ErrorKind {
     message_too_long,
     /// Operation timed out (ETIMEDOUT / WSAETIMEDOUT).
     timed_out,
+    /// The caller cancelled the operation (`std::context`: a `CancelSource` / `Canceller` fired).
+    /// Only std reports it; no OS error code maps here (an OS abort alone does not mean cancelled).
+    cancelled,
 }
 
 /// An I/O failure: a portable `kind` plus the OS error `code` (errno / Win32 error; 0 when
@@ -93,6 +96,7 @@ pub fn Error.description(self: &Self): StringView {
         .connection_reset => "connection reset by peer",
         .message_too_long => "message too long",
         .timed_out => "operation timed out",
+        .cancelled => "operation cancelled",
     };
 }
 
