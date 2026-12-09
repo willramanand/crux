@@ -1363,6 +1363,7 @@ pub(std) fn AsyncConnection.clean_and_reset_for_pool_sync(self: &mut Self): bool
         st.wire.driver().reset_controls();
         st.controls_dirty = false;
     }
+    st.wire.driver().mark_session_reset();
     return true;
 }
 
@@ -1404,6 +1405,7 @@ async fn reset_conn_box_async(conn: AtomicShared<AsyncConnBox>): bool {
     }
     st.wire.driver().reset_controls();
     st.controls_dirty = false;
+    st.wire.driver().mark_session_reset();
     return true;
 }
 

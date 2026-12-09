@@ -154,6 +154,7 @@ fn run_checks(t: &mut T) fails SqlError {
         },
     }
 
+    var pool_url = String.new();
     if let pin_hex = move discovered_pin {
         var pin_buf: u8[256] = [0; 256];
         var pin_fb = fmt::Buffer.over(&mut pin_buf);
@@ -161,6 +162,7 @@ fn run_checks(t: &mut T) fails SqlError {
             $"sqlserver://{user}:{pw}@{host}:{port_s}/tempdb?encrypt=mandatory&trust-cert-sha256={pin_hex}"
         );
         let pin_url = String.from_utf8_lossy(pin_fb.as_bytes());
+        pool_url = String.from(pin_url.view());
         var c_pin = try sql::Connection.connect(pin_url.view());
         let enc_opt = try c_pin.scalar<String>(
             "SELECT CAST(encrypt_option AS NVARCHAR(16)) FROM sys.dm_exec_connections WHERE session_id = @@SPID",
@@ -396,6 +398,94 @@ fn run_checks(t: &mut T) fails SqlError {
     let after_ab_cnt = try conn.scalar<i64>("SELECT COUNT(*) FROM dbo.crux_tds_bcp_ext", &empty);
     t.ok(after_ab_cnt == 1, "live bulk_copy_abort did not commit aborted row");
     discard try conn.exec("DROP TABLE IF EXISTS dbo.crux_tds_bcp_ext", &empty);
+
+    // 6. Pool reuse resets the server session (RESETCONNECTION on the next request): borrower B
+    //    on the same physical connection sees none of borrower A's SET options, #temp tables,
+    //    CONTEXT_INFO, SESSION_CONTEXT or USE; the isolation level is still restored after a
+    //    SNAPSHOT transaction (the reset does not touch it).
+    if (!pool_url.is_empty()) {
+        var pcfg = sql::PoolConfig.default();
+        pcfg.max_size = 1;
+        var pool = try sql::Pool.connect(pool_url.view(), pcfg);
+        var spid_a: i64 = 0;
+        {
+            var a = try pool.acquire();
+            let ac = a.conn();
+            spid_a = try ac.scalar<i64>("SELECT CAST(@@SPID AS BIGINT)", &empty);
+            discard try ac.exec(
+                "SET LOCK_TIMEOUT 1234; CREATE TABLE #crux_reset_t (x INT); SET CONTEXT_INFO 0x01",
+                &empty
+            );
+            discard try ac.exec("EXEC sys.sp_set_session_context @key = N'crux_reset', @value = 1", &empty);
+            discard try ac.exec("USE master", &empty);
+            let a_lock = try ac.scalar<i64>("SELECT CAST(@@LOCK_TIMEOUT AS BIGINT)", &empty);
+            let a_tmp = try ac.scalar<i64>(
+                "SELECT CASE WHEN OBJECT_ID('tempdb..#crux_reset_t') IS NULL THEN 0 ELSE 1 END",
+                &empty
+            );
+            let a_ctx = try ac.scalar<i64>("SELECT CASE WHEN CONTEXT_INFO() IS NULL THEN 0 ELSE 1 END", &empty);
+            let a_sess = try ac.scalar<i64>(
+                "SELECT CASE WHEN SESSION_CONTEXT(N'crux_reset') IS NULL THEN 0 ELSE 1 END",
+                &empty
+            );
+            t.ok(a_lock == 1234 && a_tmp == 1 && a_ctx == 1 && a_sess == 1, "reset: borrower A state set");
+        }
+        {
+            var b = try pool.acquire();
+            let bc = b.conn();
+            let spid_b = try bc.scalar<i64>("SELECT CAST(@@SPID AS BIGINT)", &empty);
+            t.ok(spid_b == spid_a, "reset: borrower B on the same session");
+            let b_lock = try bc.scalar<i64>("SELECT CAST(@@LOCK_TIMEOUT AS BIGINT)", &empty);
+            t.ok(b_lock == -1, "reset: @@LOCK_TIMEOUT back to -1");
+            let b_tmp = try bc.scalar<i64>(
+                "SELECT CASE WHEN OBJECT_ID('tempdb..#crux_reset_t') IS NULL THEN 0 ELSE 1 END",
+                &empty
+            );
+            t.ok(b_tmp == 0, "reset: #temp table dropped");
+            let b_ctx = try bc.scalar<i64>("SELECT CASE WHEN CONTEXT_INFO() IS NULL THEN 0 ELSE 1 END", &empty);
+            t.ok(b_ctx == 0, "reset: CONTEXT_INFO() IS NULL");
+            let b_sess = try bc.scalar<i64>(
+                "SELECT CASE WHEN SESSION_CONTEXT(N'crux_reset') IS NULL THEN 0 ELSE 1 END",
+                &empty
+            );
+            t.ok(b_sess == 0, "reset: SESSION_CONTEXT cleared");
+            let b_db = try bc.scalar<String>("SELECT DB_NAME()", &empty);
+            var b_mirror = String.new();
+            if let tc = bc.as_tds() {
+                b_mirror = String.from(tc.current_database());
+            }
+            t.ok(b_db.view() == "tempdb" && b_mirror.view() == "tempdb", "reset: database back to login db (server + client)");
+            discard try bc.exec(
+                "IF DB_ID('crux_tds_reset_db') IS NULL CREATE DATABASE crux_tds_reset_db",
+                &empty
+            );
+            discard try bc.exec("ALTER DATABASE crux_tds_reset_db SET ALLOW_SNAPSHOT_ISOLATION ON", &empty);
+            discard try bc.exec("USE crux_tds_reset_db", &empty);
+            var opts = TxOptions.default();
+            opts.isolation = IsolationLevel.snapshot;
+            var tx = try bc.begin_with(&opts);
+            discard try tx.scalar<i64>("SELECT CAST(1 AS BIGINT)", &empty);
+            try tx.commit();
+        }
+        {
+            var c = try pool.acquire();
+            let cc = c.conn();
+            let spid_c = try cc.scalar<i64>("SELECT CAST(@@SPID AS BIGINT)", &empty);
+            t.ok(spid_c == spid_a, "reset: borrower C on the same session");
+            let iso = try cc.scalar<i64>(
+                "SELECT CAST(transaction_isolation_level AS BIGINT) FROM sys.dm_exec_sessions WHERE session_id = @@SPID",
+                &empty
+            );
+            t.ok(iso == 2, "reset: isolation READ COMMITTED after SNAPSHOT tx");
+            discard try cc.exec("USE tempdb", &empty);
+            discard try cc.exec(
+                "ALTER DATABASE crux_tds_reset_db SET SINGLE_USER WITH ROLLBACK IMMEDIATE",
+                &empty
+            );
+            discard try cc.exec("DROP DATABASE IF EXISTS crux_tds_reset_db", &empty);
+        }
+        pool.close();
+    }
 
     return ok();
 }

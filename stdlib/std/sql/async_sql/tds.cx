@@ -1463,6 +1463,10 @@ pub struct AsyncTdsConn impl AsyncDriver, ColReader, unsafe Transfer {
     packet_size: usize;
     collation: TdsCollation;
     current_db: String;
+    login_db: String;
+    login_collation: TdsCollation;
+    needs_reset: bool;
+    reset_queued: bool;
     tx_desc: u8[8];
     in_tx: bool;
     restore_isolation: bool;
@@ -1649,7 +1653,11 @@ fn finish_login_state(var st: TdsLoginState): AsyncTdsConn {
         pending_row_consume: 0,
         packet_size: st.packet_size,
         collation: st.collation,
+        login_db: String.from(st.current_db.view()),
+        login_collation: st.collation,
         current_db: move st.current_db,
+        needs_reset: false,
+        reset_queued: false,
         tx_desc: st.tx_desc,
         in_tx: st.in_tx,
         restore_isolation: false,
@@ -2280,12 +2288,15 @@ fn AsyncTdsConn.queue_tds_payload(
     self.write_buf.clear();
     self.write_pos = 0;
     self.write_buf.reserve(cap_limit);
-    match packet::write_message_bytes(
+    // First request after a pool return: reset the server session on its first packet.
+    let reset = self.needs_reset && !self.in_tx && packet::accepts_reset_connection(pkt_type);
+    match packet::write_request_bytes(
         &mut self.write_buf,
         pkt_type,
         payload,
         self.packet_size,
-        cap_limit
+        cap_limit,
+        reset
     ) {
         ok() => {},
         err(e) => {
@@ -2294,14 +2305,40 @@ fn AsyncTdsConn.queue_tds_payload(
             return false;
         },
     }
+    if (reset) {
+        self.needs_reset = false;
+        self.reset_queued = true;
+    }
     self.resp_phase = RESP_NOT_SENT;
     self.phase = PH_WRITE_BYTES;
     self.next_phase = next_ph;
     return true;
 }
 
+/// A queued request leaves `write_buf` before its flush finished: when none of it was written,
+/// the reset it carried is still owed to the next request; otherwise the server got it.
+fn AsyncTdsConn.unqueue_reset(self: &mut Self) {
+    if (self.reset_queued) {
+        if (self.write_pos == 0) {
+            self.reset_queued = false;
+            self.needs_reset = true;
+        } else {
+            self.apply_session_reset();
+        }
+    }
+}
+
+/// The reset request is on the wire: the session is back at its login values; `ENVCHANGE`
+/// tokens in the reply apply on top, as usual.
+fn AsyncTdsConn.apply_session_reset(self: &mut Self) {
+    self.reset_queued = false;
+    self.current_db = String.from(self.login_db.view());
+    self.collation = self.login_collation;
+}
+
 fn AsyncTdsConn.queue_attention_packet(self: &mut Self) {
     self.release_pending_row();
+    self.unqueue_reset();
     self.write_buf.clear();
     self.write_pos = 0;
     var wb = WriteBuf.new(packet::HEADER_LEN);
@@ -2372,6 +2409,9 @@ fn AsyncTdsConn.flush_write_step(
             self.write_buf.clear();
             self.write_pos = 0;
             self.in_flight_unprepares.clear();
+            if (self.reset_queued) {
+                self.apply_session_reset();
+            }
             if (reset_stream) {
                 self.resp_phase = RESP_AWAITING_TOKENS;
                 self.begin_response_stream();
@@ -2886,6 +2926,7 @@ fn AsyncTdsConn.poll_cancel_step(self: &mut Self, cx: &mut task::Context, is_cur
             self.cancel_dispatched = true;
             if (!is_cursor && self.resp_phase == RESP_NOT_SENT && self.write_pos == 0) {
                 self.restore_in_flight_unprepares();
+                self.unqueue_reset();
                 self.write_buf.clear();
                 self.cursor_cols.clear();
                 self.op_err = make_interrupt_err(
@@ -4301,6 +4342,14 @@ pub fn AsyncTdsConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel {
 pub fn AsyncTdsConn.AsyncDriver.reset_controls(self: &mut Self) {
     self.ctl.get().end_wire_call();
     self.ctl = QueryControl.new();
+}
+
+pub fn AsyncTdsConn.AsyncDriver.mark_session_reset(self: &mut Self) {
+    self.needs_reset = true;
+    // RESETCONNECTION frees every prepared handle on the server: forget them (re-prepared on
+    // next use) and never `sp_unprepare` them.
+    discard self.stmt_cache.drain();
+    self.pending_unprepares.clear();
 }
 
 pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self) {

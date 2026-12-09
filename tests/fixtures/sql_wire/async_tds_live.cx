@@ -535,6 +535,66 @@ fn run_checks(t: &mut T, rx: &mut OsReactor) {
         }
     }
 
+    // 3b. Async pool reuse resets the server session (RESETCONNECTION on the next request):
+    //     borrower B on the same session sees none of borrower A's SET options / #temp tables.
+    {
+        var rcfg = sql::PoolConfig.default();
+        rcfg.max_size = 1;
+        match wait_op(rx, sql::Pool.connect_tds_async(&cfg, rcfg)) {
+            ok(p_val) => {
+                var p = move p_val;
+                var spid_a: i64 = -1;
+                var a_set = false;
+                match wait_op(rx, p.acquire_async()) {
+                    ok(l_val) => {
+                        var l = move l_val;
+                        spid_a = match wait_op(rx, l.scalar_sv<i64>("SELECT CAST(@@SPID AS BIGINT)")) {
+                            ok(v) => v,
+                            err(_) => -2,
+                        };
+                        discard wait_op(rx, l.exec_sv("SET LOCK_TIMEOUT 1234; CREATE TABLE #crux_reset_t (x INT)"));
+                        a_set = match wait_op(
+                            rx,
+                            l.scalar_sv<i64>(
+                                "SELECT CASE WHEN @@LOCK_TIMEOUT = 1234 AND OBJECT_ID('tempdb..#crux_reset_t') IS NOT NULL THEN 1 ELSE 0 END"
+                            )
+                        ) {
+                            ok(v) => v == 1,
+                            err(_) => false,
+                        };
+                        discard wait_op(rx, l.release());
+                    },
+                    err(e) => t.ok(false, e.detail.view()),
+                }
+                t.ok(a_set, "async reset: borrower A state set");
+                match wait_op(rx, p.acquire_async()) {
+                    ok(l_val) => {
+                        var l = move l_val;
+                        let spid_b = match wait_op(rx, l.scalar_sv<i64>("SELECT CAST(@@SPID AS BIGINT)")) {
+                            ok(v) => v,
+                            err(_) => -3,
+                        };
+                        t.ok(spid_b == spid_a, "async reset: borrower B on the same session");
+                        let clean = match wait_op(
+                            rx,
+                            l.scalar_sv<i64>(
+                                "SELECT CASE WHEN @@LOCK_TIMEOUT = -1 AND OBJECT_ID('tempdb..#crux_reset_t') IS NULL THEN 1 ELSE 0 END"
+                            )
+                        ) {
+                            ok(v) => v == 1,
+                            err(_) => false,
+                        };
+                        t.ok(clean, "async reset: LOCK_TIMEOUT and #temp table reset");
+                        discard wait_op(rx, l.release());
+                    },
+                    err(e) => t.ok(false, e.detail.view()),
+                }
+                p.close();
+            },
+            err(e) => t.ok(false, e.detail.view()),
+        }
+    }
+
     // 4. 1,000 concurrent async queries running on 1 OS thread via LocalExecutor + OsReactor + Pool.acquire_async
     var pcfg = sql::PoolConfig.default();
     pcfg.max_size = 24;

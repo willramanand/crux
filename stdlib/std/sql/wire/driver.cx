@@ -205,6 +205,12 @@ pub(std) interface WireDriver {
     fn cancel_handle(self: &mut Self): SqlCancel;
     /// Clears the timeout and detaches the handed-out `SqlCancel`s (pool return).
     fn reset_controls(self: &mut Self);
+    /// The connection goes to a new owner (pool return): the next request resets the server
+    /// session (SET options, temp tables, session context) where the protocol can do that
+    /// without an extra round trip. Default: nothing.
+    fn mark_session_reset(self: &mut Self) {
+        discard move self;
+    }
     /// Maximum single outbound packet size supported for batched `INSERT`s.
     fn max_bulk_packet_bytes(self: &Self): usize {
         discard self;

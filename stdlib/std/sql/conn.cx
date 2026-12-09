@@ -361,8 +361,10 @@ pub fn Connection.mark_broken(self: &mut Self) {
 }
 
 /// Prepares the connection for reuse by another owner (pool return): rolls back any open
-/// transaction. Returns `false` when the connection must be discarded instead (broken, or the
-/// transaction could not be closed).
+/// transaction, and on SQL Server makes the next request reset the server session
+/// (`RESETCONNECTION`: SET options, temp tables, `CONTEXT_INFO`, `SESSION_CONTEXT`; the
+/// isolation level is restored separately). Returns `false` when the connection must be
+/// discarded instead (broken, or the transaction could not be closed).
 pub fn Connection.reset_for_reuse(self: &mut Self): bool {
     // A pooled connection must not carry the last borrower's timeout, nor stay reachable by
     // the SqlCancel handles it handed out.
@@ -383,7 +385,19 @@ pub fn Connection.reset_for_reuse(self: &mut Self): bool {
     if (self.in_transaction()) {
         discard backend_rollback(self);
     }
-    return !self.is_broken() && !self.in_transaction();
+    if (self.is_broken() || self.in_transaction()) {
+        return false;
+    }
+    // The next owner must not inherit this owner's session state (SQL Server: the next
+    // request carries RESETCONNECTION).
+    match &mut self.backend {
+        .sqlite { conn: _ } => {},
+        .odbc { conn: _ } => {},
+        .wire { conn } => {
+            conn.driver().mark_session_reset();
+        },
+    }
+    return true;
 }
 
 /// Executes raw SQL (`exec_sv` conformance for `SqlExecutor`).

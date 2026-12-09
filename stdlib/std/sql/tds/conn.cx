@@ -855,6 +855,9 @@ pub struct TdsConn impl WireDriver, ColReader, unsafe Transfer {
     packet_size: usize;
     collation: TdsCollation;
     current_db: String;
+    login_db: String;
+    login_collation: TdsCollation;
+    needs_reset: bool;
     tx_desc: u8[8];
     in_tx: bool;
     restore_isolation: bool;
@@ -1148,6 +1151,9 @@ fn TdsConn.connect_internal(
         packet_size: init_pkt_size,
         collation: TdsCollation.default(),
         current_db: String.from(cfg.database.view()),
+        login_db: String.new(),
+        login_collation: TdsCollation.default(),
+        needs_reset: false,
         tx_desc: [0; 8],
         in_tx: false,
         restore_isolation: false,
@@ -1406,6 +1412,9 @@ fn TdsConn.connect_internal(
             )
         );
     }
+    // RESETCONNECTION returns the session to these login values.
+    conn.login_db = String.from(conn.current_db.view());
+    conn.login_collation = conn.collation;
     return ok(ConnectStep.connected { conn: move conn });
 }
 
@@ -1847,6 +1856,14 @@ fn TdsConn.apply_envchange(self: &mut Self, ev: EnvChange) {
     }
 }
 
+/// The reset request is on the wire: the server session is back at its login values. Any
+/// `ENVCHANGE` the server sends with the reply is applied on top, as usual.
+fn TdsConn.apply_session_reset(self: &mut Self) {
+    self.needs_reset = false;
+    self.current_db = String.from(self.login_db.view());
+    self.collation = self.login_collation;
+}
+
 fn TdsConn.update_tx_from_done(self: &mut Self, status: u16) {
     if ((status & token::DONE_INXACT) == 0) {
         // Keep `in_tx` aligned when top-level non-MORE DONE reports out-of-transaction.
@@ -2006,12 +2023,15 @@ fn TdsConn.send_tds_payload(
     var pkt = memory::replace(&mut self.tx_pkt_buf, ArrayList<u8>.new());
     pkt.clear();
     pkt.reserve(cap_limit);
-    match packet::write_message_bytes(
+    // First request after a pool return: reset the server session on its first packet.
+    let reset = self.needs_reset && !self.in_tx && packet::accepts_reset_connection(pkt_type);
+    match packet::write_request_bytes(
         &mut pkt,
         pkt_type,
         payload,
         self.packet_size,
-        cap_limit
+        cap_limit,
+        reset
     ) {
         ok() => {},
         err(e) => {
@@ -2031,6 +2051,9 @@ fn TdsConn.send_tds_payload(
         if let err(e) = move wres {
             self.tx_pkt_buf = move pkt;
             return err(move e);
+        }
+        if (reset && pkt_at == 0) {
+            self.apply_session_reset();
         }
         pkt_at += plen;
     }
@@ -3018,8 +3041,9 @@ pub fn TdsConn.ping(self: &mut Self) fails SqlError {
     return ok();
 }
 
-/// Public pool-return cleanup helper: closes any open cursor, clears controls, and rolls back
-/// any open transaction.
+/// Public pool-return cleanup helper: closes any open cursor, clears controls, rolls back
+/// any open transaction, and makes the next request reset the server session
+/// (`RESETCONNECTION`).
 pub fn TdsConn.reset_for_reuse(self: &mut Self) fails SqlError {
     self.close_cursor();
     self.reset_controls();
@@ -3029,7 +3053,13 @@ pub fn TdsConn.reset_for_reuse(self: &mut Self) fails SqlError {
     if (self.in_transaction()) {
         try self.rollback();
     }
+    self.mark_session_reset();
     return ok();
+}
+
+/// The database the session is using (login database, then `USE` / `ENVCHANGE` updates).
+pub fn TdsConn.current_database(self: &Self): StringView from self {
+    return self.current_db.view();
 }
 
 // ---- WireDriver Implementation ----
@@ -3324,6 +3354,14 @@ pub fn TdsConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel {
 
 pub fn TdsConn.WireDriver.reset_controls(self: &mut Self) {
     self.ctl = QueryControl.new();
+}
+
+pub fn TdsConn.WireDriver.mark_session_reset(self: &mut Self) {
+    self.needs_reset = true;
+    // RESETCONNECTION frees every prepared handle on the server: forget them (re-prepared on
+    // next use) and never `sp_unprepare` them.
+    discard self.stmt_cache.drain();
+    self.pending_unprepares.clear();
 }
 
 // ---- Streaming BulkLoadBCP (`0x07`) ----

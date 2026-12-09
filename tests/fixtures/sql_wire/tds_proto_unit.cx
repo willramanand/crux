@@ -164,6 +164,56 @@ fn check_packets(t: &mut T) {
         err(e) => e == PacketError.too_large,
     };
     t.ok(oom_err, "max_reassembly bound rejects > 600 bytes");
+
+    // RESETCONNECTION ([MS-TDS] 2.2.3.1.2): first packet only, request types only.
+    var reset_pkts = ArrayList<u8>.new();
+    let rq_ok = match packet::write_request_bytes(
+        &mut reset_pkts,
+        packet::PKT_SQL_BATCH,
+        payload.as_slice(),
+        512,
+        4096,
+        true
+    ) {
+        ok() => true,
+        err(_) => false,
+    };
+    let rs = reset_pkts.as_slice();
+    t.ok(
+        rq_ok && rs.len() == 1200 + 3 * 8 && rs[1] == packet::STATUS_RESETCONNECTION &&
+            rs[512 + 1] == packet::STATUS_NORMAL &&
+            rs[1024 + 1] == packet::STATUS_EOM,
+        "write_request_bytes: reset bit on the first packet only"
+    );
+    let req_types: u8[3] = [packet::PKT_SQL_BATCH, packet::PKT_RPC, packet::PKT_TX_MANAGER];
+    let other_types: u8[5] = [
+        packet::PKT_PRELOGIN,
+        packet::PKT_LOGIN7,
+        packet::PKT_ATTENTION,
+        packet::PKT_BULK_LOAD,
+        packet::PKT_SSPI,
+    ];
+    var ti: usize = 0;
+    var types_ok = true;
+    while (ti < 3) {
+        var one = ArrayList<u8>.new();
+        discard packet::write_request_bytes(&mut one, req_types[ti], payload.as_slice()[0..4], 512, 4096, true);
+        types_ok = types_ok && one[1] == (packet::STATUS_EOM | packet::STATUS_RESETCONNECTION);
+        ti += 1;
+    }
+    ti = 0;
+    while (ti < 5) {
+        var one = ArrayList<u8>.new();
+        discard packet::write_request_bytes(&mut one, other_types[ti], payload.as_slice()[0..4], 512, 4096, true);
+        types_ok = types_ok && one[1] == packet::STATUS_EOM;
+        ti += 1;
+    }
+    var plain = ArrayList<u8>.new();
+    discard packet::write_message_bytes(&mut plain, packet::PKT_SQL_BATCH, payload.as_slice()[0..4], 512, 4096);
+    t.ok(
+        types_ok && plain[1] == packet::STATUS_EOM,
+        "reset bit only on SQLBatch / RPC / TransactionManager, never by default"
+    );
 }
 
 fn check_prelogin(t: &mut T) {

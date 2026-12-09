@@ -1537,6 +1537,323 @@ fn check_cancel_exec_mid_split_row(t: &mut T) {
     t.ok(srv_rc == 0, "mid-split-row mock server rc==0");
 }
 
+fn exec_ok(conn: &mut sql::Connection, sql_text: StringView, params: Slice<SqlParam>): bool {
+    match conn.exec(sql_text, params) {
+        ok(_) => {
+            return true;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+struct RawMsg {
+    mtype: u8;
+    statuses: ArrayList<u8>;
+    payload: ArrayList<u8>;
+}
+
+fn read_exact<S: io::Read>(s: &mut S, buf: &mut ArrayList<u8>, len: usize): bool {
+    buf.clear();
+    buf.resize(len, 0);
+    var got: usize = 0;
+    while (got < len) {
+        match s.read(&mut buf.as_mut_slice()[got..len]) {
+            ok(n) => {
+                if (n == 0) {
+                    return false;
+                }
+                got += n;
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    return true;
+}
+
+/// Reads one client message packet by packet, keeping every packet's status byte.
+fn read_raw_msg<S: io::Read>(s: &mut S): RawMsg? {
+    var msg = RawMsg { mtype: 0, statuses: ArrayList<u8>.new(), payload: ArrayList<u8>.new() };
+    var hdr = ArrayList<u8>.new();
+    var body = ArrayList<u8>.new();
+    while (true) {
+        if (!read_exact(s, &mut hdr, packet::HEADER_LEN)) {
+            return null;
+        }
+        let plen = ((hdr[2] as usize) << 8) | (hdr[3] as usize);
+        if (plen < packet::HEADER_LEN) {
+            return null;
+        }
+        if (!read_exact(s, &mut body, plen - packet::HEADER_LEN)) {
+            return null;
+        }
+        msg.mtype = hdr[0];
+        msg.statuses.push(hdr[1]);
+        msg.payload.extend_from_slice(body.as_slice());
+        if ((hdr[1] & packet::STATUS_EOM) != 0) {
+            return move msg;
+        }
+    }
+    return null;
+}
+
+/// True when the first packet, and only the first, carries `RESETCONNECTION`.
+fn reset_on_first_only(m: &RawMsg): bool {
+    if (m.statuses.is_empty() || (m.statuses[0] & packet::STATUS_RESETCONNECTION) == 0) {
+        return false;
+    }
+    var i: usize = 1;
+    while (i < m.statuses.len()) {
+        if ((m.statuses[i] & packet::STATUS_RESETCONNECTION) != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn no_reset(m: &RawMsg): bool {
+    var i: usize = 0;
+    while (i < m.statuses.len()) {
+        if ((m.statuses[i] & packet::STATUS_RESETCONNECTION) != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn push_env_database(out: &mut ArrayList<u8>, new_db: StringView, old_db: StringView) {
+    out.push(token::TOK_ENVCHANGE);
+    push_u16_le(out, (1 + 1 + new_db.byte_len() * 2 + 1 + old_db.byte_len() * 2) as u16);
+    out.push(token::ENV_DATABASE);
+    out.push(new_db.byte_len() as u8);
+    push_utf16le_ascii(out, new_db);
+    out.push(old_db.byte_len() as u8);
+    push_utf16le_ascii(out, old_db);
+}
+
+fn build_tm_reply(env_type: u8, done_status: u16): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    out.push(token::TOK_ENVCHANGE);
+    push_u16_le(&mut out, 1 + 1 + 8 + 1);
+    out.push(env_type);
+    if (env_type == token::ENV_BEGIN_TRANS) {
+        out.push(8);
+        var i: usize = 0;
+        while (i < 8) {
+            out.push((i + 1) as u8);
+            i += 1;
+        }
+        out.push(0);
+    } else {
+        out.push(0);
+        out.push(8);
+        var i: usize = 0;
+        while (i < 8) {
+            out.push((i + 1) as u8);
+            i += 1;
+        }
+    }
+    out.push(token::TOK_DONE);
+    push_u16_le(&mut out, done_status);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 0);
+    return move out;
+}
+
+// Pool return (`reset_for_reuse`) -> the next request's first packet, and no other, carries
+// RESETCONNECTION ([MS-TDS] 2.2.3.1.2): SQLBatch (multi-packet), RPC, TransactionManager; never
+// the first request after a fresh login or a later request of the same owner. Prepared handles
+// are dropped (the reset frees them on the server), and the mirrored database returns to the
+// login value unless the reply's ENVCHANGE says otherwise.
+fn check_reset_connection_on_reuse(t: &mut T) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_r");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv_ctx = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "ctx_r");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_r");
+            return;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => 0,
+    };
+    let th = thread::start(
+        fn [move listener, move srv_ctx](): i32 {
+            var ts = if let s = accept_tds7(&listener, &srv_ctx) {
+                move s
+            } else {
+                return 1;
+            };
+            // 1. First request after login: no reset. Reply as `USE otherdb` would.
+            let m1 = if let x = read_raw_msg(&mut ts) { move x } else { return 2; };
+            if (m1.mtype != packet::PKT_SQL_BATCH || !no_reset(&m1)) {
+                return 3;
+            }
+            var r1 = ArrayList<u8>.new();
+            push_env_database(&mut r1, "otherdb", "appdb");
+            r1.extend_from_slice(build_done_ok(0).as_slice());
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r1.as_slice());
+            // 2. After reuse: multi-packet SQLBatch, reset on its first packet only.
+            let m2 = if let x = read_raw_msg(&mut ts) { move x } else { return 4; };
+            if (m2.mtype != packet::PKT_SQL_BATCH || m2.statuses.len() < 2 || !reset_on_first_only(&m2)) {
+                return 5;
+            }
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_done_ok(1).as_slice());
+            // 3. Same owner: no reset.
+            let m3 = if let x = read_raw_msg(&mut ts) { move x } else { return 6; };
+            if (m3.mtype != packet::PKT_SQL_BATCH || !no_reset(&m3)) {
+                return 7;
+            }
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_done_ok(1).as_slice());
+            // 4. After reuse: RPC sp_prepexec carries the reset; reply moves the database.
+            let m4 = if let x = read_raw_msg(&mut ts) { move x } else { return 8; };
+            if (m4.mtype != packet::PKT_RPC || read_rpc_proc_id(m4.payload.as_slice()) != 13 || !reset_on_first_only(&m4)) {
+                return 9;
+            }
+            var r4 = ArrayList<u8>.new();
+            push_env_database(&mut r4, "srvdb", "appdb");
+            r4.extend_from_slice(build_prepexec_ok(301).as_slice());
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r4.as_slice());
+            // 5. Same owner, same SQL: sp_execute on the cached handle, no reset.
+            let m5 = if let x = read_raw_msg(&mut ts) { move x } else { return 10; };
+            if (m5.mtype != packet::PKT_RPC || read_rpc_proc_id(m5.payload.as_slice()) != 12 || !no_reset(&m5)) {
+                return 11;
+            }
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_done_ok(1).as_slice());
+            // 6. After reuse: the reset freed handle 301 -> sp_prepexec again, no sp_unprepare.
+            let m6 = if let x = read_raw_msg(&mut ts) { move x } else { return 12; };
+            if (m6.mtype != packet::PKT_RPC || read_rpc_proc_id(m6.payload.as_slice()) != 13 || !reset_on_first_only(&m6)) {
+                return 13;
+            }
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_prepexec_ok(302).as_slice());
+            // 7. After TdsConn.reset_for_reuse: TransactionManager BEGIN carries the reset.
+            let m7 = if let x = read_raw_msg(&mut ts) { move x } else { return 14; };
+            if (m7.mtype != packet::PKT_TX_MANAGER || !reset_on_first_only(&m7)) {
+                return 15;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_tm_reply(token::ENV_BEGIN_TRANS, token::DONE_INXACT).as_slice()
+            );
+            // 8. COMMIT inside the transaction: no reset.
+            let m8 = if let x = read_raw_msg(&mut ts) { move x } else { return 16; };
+            if (m8.mtype != packet::PKT_TX_MANAGER || !no_reset(&m8)) {
+                return 17;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_tm_reply(token::ENV_COMMIT_TRANS, 0).as_slice()
+            );
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = port;
+    cfg.server_cert_sha256 = pin;
+    cfg.database = String.from("appdb");
+    cfg.packet_size = packet::MIN_PACKET_SIZE;
+    cfg.stmt_cache_capacity = 4;
+    var conn = match sql::Connection.connect_tds(&cfg) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "connect_r");
+            discard (move th).join();
+            return;
+        },
+    };
+    let empty_p: SqlParam[0] = [];
+    let p1: SqlParam[1] = [.i64_val { v: 5 }];
+
+    t.ok(exec_ok(&mut conn, "USE otherdb", &empty_p), "reset: fresh batch");
+    var db1 = String.new();
+    if let tc = conn.as_tds() {
+        db1 = String.from(tc.current_database());
+    }
+    t.ok(db1.view() == "otherdb", "reset: ENVCHANGE database mirrored");
+
+    t.ok(conn.reset_for_reuse(), "reset: reset_for_reuse true");
+    var big = String.from("SELECT 1 /* ");
+    var bi: usize = 0;
+    while (bi < 400) {
+        big.push_str("pad ");
+        bi += 1;
+    }
+    big.push_str("*/");
+    t.ok(exec_ok(&mut conn, big.view(), &empty_p), "reset: multi-packet batch after reuse");
+    var db2 = String.new();
+    if let tc = conn.as_tds() {
+        db2 = String.from(tc.current_database());
+    }
+    t.ok(db2.view() == "appdb", "reset: database back to login value");
+    t.ok(exec_ok(&mut conn, "SELECT 2", &empty_p), "reset: same owner batch");
+
+    t.ok(conn.reset_for_reuse(), "reset: reset_for_reuse true (rpc)");
+    t.ok(exec_ok(&mut conn, "SELECT ?", &p1), "reset: rpc after reuse");
+    var db3 = String.new();
+    if let tc = conn.as_tds() {
+        db3 = String.from(tc.current_database());
+    }
+    t.ok(db3.view() == "srvdb", "reset: reply ENVCHANGE wins over login value");
+    t.ok(exec_ok(&mut conn, "SELECT ?", &p1), "reset: cached rpc same owner");
+    t.ok(conn.reset_for_reuse(), "reset: reset_for_reuse true (reprepare)");
+    t.ok(exec_ok(&mut conn, "SELECT ?", &p1), "reset: re-prepare after reuse");
+
+    var tc_reset = false;
+    if let tc = conn.as_tds() {
+        match tc.reset_for_reuse() {
+            ok() => {
+                tc_reset = true;
+            },
+            err(_) => {},
+        }
+    }
+    t.ok(tc_reset, "reset: TdsConn.reset_for_reuse ok");
+    var tx_ok = false;
+    match conn.begin() {
+        ok(tx) => {
+            var txm = move tx;
+            match txm.commit() {
+                ok() => {
+                    tx_ok = true;
+                },
+                err(_) => {},
+            }
+        },
+        err(_) => {},
+    }
+    t.ok(tx_ok, "reset: TM begin/commit after reuse");
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        discard stdio::println($"reset srv_rc={srv_rc}");
+    }
+    t.ok(srv_rc == 0, "reset: server saw RESETCONNECTION exactly where expected");
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     check_batch_lru_cancel_bcp(&mut t);
@@ -1544,6 +1861,7 @@ fn main(): i32 {
     check_select_cache_early_close_bulk_abort(&mut t);
     check_rpc_bulk_and_config_units(&mut t);
     check_cancel_exec_mid_split_row(&mut t);
+    check_reset_connection_on_reuse(&mut t);
     if (t.first == 0) {
         discard stdio::println("tds_conn_unit PASS");
     }

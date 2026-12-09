@@ -172,7 +172,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::async_sql` (130 items, `stdlib/std/sql/async_sql.cx`)
 - `std::sql::async_sql::mysql` (47 items, `stdlib/std/sql/async_sql/mysql.cx`)
 - `std::sql::async_sql::pg` (37 items, `stdlib/std/sql/async_sql/pg.cx`)
-- `std::sql::async_sql::tds` (48 items, `stdlib/std/sql/async_sql/tds.cx`)
+- `std::sql::async_sql::tds` (49 items, `stdlib/std/sql/async_sql/tds.cx`)
 - `std::sql::conn` (164 items, `stdlib/std/sql/conn.cx`)
 - `std::sql::control` (3 items, `stdlib/std/sql/control.cx`)
 - `std::sql::dialect` (2 items, `stdlib/std/sql/dialect.cx`)
@@ -194,10 +194,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::tds::browser` (8 items, `stdlib/std/sql/tds/browser.cx`)
 - `std::sql::tds::bulk` (5 items, `stdlib/std/sql/tds/bulk.cx`)
 - `std::sql::tds::codec` (38 items, `stdlib/std/sql/tds/codec.cx`)
-- `std::sql::tds::conn` (40 items, `stdlib/std/sql/tds/conn.cx`)
+- `std::sql::tds::conn` (42 items, `stdlib/std/sql/tds/conn.cx`)
 - `std::sql::tds::login` (34 items, `stdlib/std/sql/tds/login.cx`)
 - `std::sql::tds::ntlm` (51 items, `stdlib/std/sql/tds/ntlm.cx`)
-- `std::sql::tds::packet` (43 items, `stdlib/std/sql/tds/packet.cx`)
+- `std::sql::tds::packet` (45 items, `stdlib/std/sql/tds/packet.cx`)
 - `std::sql::tds::prelogin` (22 items, `stdlib/std/sql/tds/prelogin.cx`)
 - `std::sql::tds::rpc` (47 items, `stdlib/std/sql/tds/rpc.cx`)
 - `std::sql::tds::token` (97 items, `stdlib/std/sql/tds/token.cx`)
@@ -6299,6 +6299,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AsyncTdsConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncTdsConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
 | `AsyncTdsConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncTdsConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
 | `AsyncTdsConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncTdsConn.AsyncDriver.reset_controls(self: &mut Self)` |  |
+| `AsyncTdsConn.AsyncDriver.mark_session_reset` | fn | `pub fn AsyncTdsConn.AsyncDriver.mark_session_reset(self: &mut Self)` |  |
 | `AsyncTdsConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self)` |  |
 
 ## `std::sql::conn`
@@ -6329,7 +6330,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Connection.in_transaction` | fn | `pub fn Connection.in_transaction(self: &Self): bool` | Returns `true` while the connection has an open transaction: SQLite asks the engine (`sqlite3_get_autocommit`, so raw `BEGIN` counts too); ODBC reports autocommit-off state set by `begin`. |
 | `Connection.is_broken` | fn | `pub fn Connection.is_broken(self: &Self): bool` | Returns `true` once the connection is broken (explicitly marked broken, connection lost, or ODBC rollback / autocommit restore failed). |
 | `Connection.mark_broken` | fn | `pub fn Connection.mark_broken(self: &mut Self)` | Marks this connection as broken so `reset_for_reuse()` returns `false` and pools discard it rather than returning it to the idle queue. |
-| `Connection.reset_for_reuse` | fn | `pub fn Connection.reset_for_reuse(self: &mut Self): bool` | Prepares the connection for reuse by another owner (pool return): rolls back any open transaction. |
+| `Connection.reset_for_reuse` | fn | `pub fn Connection.reset_for_reuse(self: &mut Self): bool` | Prepares the connection for reuse by another owner (pool return): rolls back any open transaction, and on SQL Server makes the next request reset the server session (`RESETCONNECTION`: SET options,... |
 | `Connection.exec_sv` | fn | `pub fn Connection.exec_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): u64 fails SqlError` | Executes raw SQL (`exec_sv` conformance for `SqlExecutor`). |
 | `Connection.query_rows_sv` | fn | `pub fn Connection.query_rows_sv(self: &mut Self, sql: StringView, params: Slice<SqlParam>): ArrayList<Row> fails SqlError` | Queries raw rows (`query_rows_sv` conformance for `SqlExecutor`). |
 | `Connection.exec` | fn | `pub fn Connection.exec<ref S: Text>(self: &mut Self, sql: S, params: Slice<SqlParam>): u64 fails SqlError` | Executes a parameterized SQL statement (`INSERT`, `UPDATE`, `DELETE`, DDL) and returns affected rows. |
@@ -7402,7 +7403,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TdsConn` | struct | `pub struct TdsConn impl WireDriver, ColReader, unsafe Transfer` | Native synchronous SQL Server connection (`WireDriver` + `ColReader`). |
 | `TdsConn.connect` | fn | `pub fn TdsConn.connect(cfg: &TdsConfig): TdsConn fails SqlError` | Opens and authenticates a native SQL Server connection from `cfg` (supporting up to 1 `ENV_ROUTING` redirect). |
 | `TdsConn.ping` | fn | `pub fn TdsConn.ping(self: &mut Self) fails SqlError` | Public ping helper for direct `as_tds()` inspection or pool health checks. |
-| `TdsConn.reset_for_reuse` | fn | `pub fn TdsConn.reset_for_reuse(self: &mut Self) fails SqlError` | Public pool-return cleanup helper: closes any open cursor, clears controls, and rolls back any open transaction. |
+| `TdsConn.reset_for_reuse` | fn | `pub fn TdsConn.reset_for_reuse(self: &mut Self) fails SqlError` | Public pool-return cleanup helper: closes any open cursor, clears controls, rolls back any open transaction, and makes the next request reset the server session (`RESETCONNECTION`). |
+| `TdsConn.current_database` | fn | `pub fn TdsConn.current_database(self: &Self): StringView from self` | The database the session is using (login database, then `USE` / `ENVCHANGE` updates). |
 | `TdsConn.WireDriver.driver_tag` | fn | `pub fn TdsConn.WireDriver.driver_tag(self: &Self): u32` |  |
 | `TdsConn.WireDriver.dialect` | fn | `pub fn TdsConn.WireDriver.dialect(self: &Self): Dialect` |  |
 | `TdsConn.WireDriver.prepare` | fn | `pub fn TdsConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` |  |
@@ -7421,6 +7423,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TdsConn.WireDriver.set_query_timeout` | fn | `pub fn TdsConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
 | `TdsConn.WireDriver.cancel_handle` | fn | `pub fn TdsConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
 | `TdsConn.WireDriver.reset_controls` | fn | `pub fn TdsConn.WireDriver.reset_controls(self: &mut Self)` |  |
+| `TdsConn.WireDriver.mark_session_reset` | fn | `pub fn TdsConn.WireDriver.mark_session_reset(self: &mut Self)` |  |
 | `TdsConn.WireDriver.supports_bulk_copy` | fn | `pub fn TdsConn.WireDriver.supports_bulk_copy(self: &Self): bool` |  |
 | `TdsConn.WireDriver.bulk_copy_begin` | fn | `pub fn TdsConn.WireDriver.bulk_copy_begin(self: &mut Self, quoted_table: StringView, cols: Slice<String> ) fails SqlError` |  |
 | `TdsConn.WireDriver.bulk_copy_row` | fn | `pub fn TdsConn.WireDriver.bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError` |  |
@@ -7569,6 +7572,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `write_header` | fn | `pub fn write_header(out: &mut WriteBuf, pkt_type: u8, status: u8, total_len: u16, spid: u16, packet_id: u8 ) fails BufError` | Writes a single 8-byte TDS packet header into `out`. |
 | `write_message` | fn | `pub fn write_message(out: &mut WriteBuf, pkt_type: u8, payload: Slice<u8>, packet_size: usize, reset_conn: bool ) fails BufError` | Frames `payload` into one or more TDS packets of at most `packet_size` bytes in `out`. |
 | `write_message_bytes` | fn | `pub fn write_message_bytes(out: &mut ArrayList<u8>, pkt_type: u8, payload: Slice<u8>, packet_size: usize, max_cap: usize ) fails BufError` | Frames `payload` into TDS packets appended to `out` (suitable for sensitive `LOGIN7` payloads that the caller immediately wipes with `crypto::cleanse`). |
+| `accepts_reset_connection` | fn | `pub fn accepts_reset_connection(pkt_type: u8): bool` | True for the request types whose first packet may carry `STATUS_RESETCONNECTION` (`SQLBatch`, `RPC`, `TransactionManager`; `[MS-TDS]` 2.2.3.1.2). |
+| `write_request_bytes` | fn | `pub fn write_request_bytes(out: &mut ArrayList<u8>, pkt_type: u8, payload: Slice<u8>, packet_size: usize, max_cap: usize, reset_conn: bool ) fails BufError` | `write_message_bytes` that sets `STATUS_RESETCONNECTION` on the first packet only, when `reset_conn` is true and `pkt_type` accepts it (`accepts_reset_connection`). |
 | `PacketReader` | struct | `pub struct PacketReader` | Incremental sans-IO TDS packet reader and multi-packet reassembler. |
 | `PacketReader.new` | fn | `pub fn PacketReader.new(max_reassembly: usize): Self` | Creates a `PacketReader` enforcing `max_reassembly` total payload bytes. |
 | `PacketReader.max_reassembly` | fn | `pub fn PacketReader.max_reassembly(self: &Self): usize` | Maximum reassembled payload size allowed. |

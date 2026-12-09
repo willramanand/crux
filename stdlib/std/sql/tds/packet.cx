@@ -202,6 +202,30 @@ pub fn write_message_bytes(
     packet_size: usize,
     max_cap: usize
 ) fails BufError {
+    return write_request_bytes(out, pkt_type, payload, packet_size, max_cap, false);
+}
+
+/// True for the request types whose first packet may carry `STATUS_RESETCONNECTION`
+/// (`SQLBatch`, `RPC`, `TransactionManager`; `[MS-TDS]` 2.2.3.1.2).
+pub fn accepts_reset_connection(pkt_type: u8): bool {
+    return pkt_type == PKT_SQL_BATCH || pkt_type == PKT_RPC || pkt_type == PKT_TX_MANAGER;
+}
+
+/// `write_message_bytes` that sets `STATUS_RESETCONNECTION` on the first packet only, when
+/// `reset_conn` is true and `pkt_type` accepts it (`accepts_reset_connection`).
+pub fn write_request_bytes(
+    out: &mut ArrayList<u8>,
+    pkt_type: u8,
+    payload: Slice<u8>,
+    packet_size: usize,
+    max_cap: usize,
+    reset_conn: bool
+) fails BufError {
+    let reset_bit: u8 = if (reset_conn && accepts_reset_connection(pkt_type)) {
+        STATUS_RESETCONNECTION
+    } else {
+        STATUS_NORMAL
+    };
     let ps = clamp_packet_size(packet_size);
     let max_chunk = ps - HEADER_LEN;
     var pkt_id: u8 = 1;
@@ -210,7 +234,7 @@ pub fn write_message_bytes(
             return err(BufError.too_large);
         }
         out.push(pkt_type);
-        out.push(STATUS_EOM);
+        out.push(STATUS_EOM | reset_bit);
         out.push(0);
         out.push(HEADER_LEN as u8);
         out.push(0);
@@ -229,7 +253,10 @@ pub fn write_message_bytes(
             return err(BufError.too_large);
         }
         let is_last = off + chunk == payload.len();
-        let st: u8 = if (is_last) { STATUS_EOM } else { STATUS_NORMAL };
+        var st: u8 = if (is_last) { STATUS_EOM } else { STATUS_NORMAL };
+        if (off == 0) {
+            st = st | reset_bit;
+        }
         let total = HEADER_LEN + chunk;
         out.push(pkt_type);
         out.push(st);

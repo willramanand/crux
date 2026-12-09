@@ -430,6 +430,11 @@ pub(std) interface AsyncDriver {
     fn set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError;
     fn cancel_handle(self: &mut Self): SqlCancel;
     fn reset_controls(self: &mut Self);
+    /// The connection goes to a new owner (pool return): the next request resets the server
+    /// session where the protocol can do that without an extra round trip. Default: nothing.
+    fn mark_session_reset(self: &mut Self) {
+        discard move self;
+    }
     fn abort_inflight(self: &mut Self);
 }
 
