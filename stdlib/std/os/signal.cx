@@ -1,13 +1,25 @@
-/// OS termination / console signal listener (`docs/architecture/vortex-mid-gaps.md`, RO.5).
+/// OS termination / console signal listener (`docs/architecture/vortex-mid-gaps.md`, RO.5) and
+/// `cancel_on`, which cancels a `context` scope on a signal (std-context step 1.4).
+///
+/// ```crux
+/// let src = CancelSource.new();
+/// let signals: Signal[2] = [.interrupt, .terminate];
+/// let hook = try signal::cancel_on(&signals, src.canceller());
+/// run(&src.context()); // Ctrl-C / SIGTERM cancels it
+/// discard move hook; // the default (or previous) behaviour is back
+/// ```
 ///
 /// Layer: os.
 module std::os::signal;
 
 import std::atomic::Atomic;
+import std::context::Canceller;
 import std::io;
+import std::memory;
 import std::os::wait::WaitHandle;
-
+import std::sync::AtomicShared;
 import std::task;
+import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
@@ -36,11 +48,18 @@ extern C fn CloseHandle(h: c_size): c_int;
 extern C fn GetLastError(): u32;
 
 @target::family("posix")
-extern C fn crux_rt_signal_install(read_fd_out: i32*): c_int;
+extern C fn crux_rt_signal_install(mask: c_int, read_fd_out: i32*): c_int;
 @target::family("posix")
 extern C fn crux_rt_signal_read(read_fd: i32): c_int;
 @target::family("posix")
+extern C fn crux_rt_signal_wake();
+@target::family("posix")
 extern C fn crux_rt_signal_uninstall();
+
+// Signal set bits (shared with the POSIX runtime): 1 = interrupt, 2 = terminate, 4 = hangup.
+const BIT_INTERRUPT: u64 = 1;
+const BIT_TERMINATE: u64 = 2;
+const BIT_HANGUP: u64 = 4;
 
 static LISTENER_ACTIVE: Atomic<u64> = Atomic<u64>.new(0);
 @target::os("windows")
@@ -49,10 +68,28 @@ static WIN_EVENT: Atomic<u64> = Atomic<u64>.new(0);
 static WIN_CLOSE_ACK: Atomic<u64> = Atomic<u64>.new(0);
 @target::os("windows")
 static WIN_PENDING_MASK: Atomic<u64> = Atomic<u64>.new(0);
+// The console events the active listener takes (BIT_INTERRUPT / BIT_TERMINATE); others go on to
+// the next handler (the default one ends the process).
+@target::os("windows")
+static WIN_ENABLED_MASK: Atomic<u64> = Atomic<u64>.new(0);
+
+// Handler calls in flight: the listener's drop closes the event handles only once this is 0, so
+// a handler on the console's thread never signals or waits on a closed (reusable) handle.
+@target::os("windows")
+static WIN_BUSY: Atomic<u64> = Atomic<u64>.new(0);
 
 @target::os("windows")
 extern C fn win32_ctrl_handler(ctrl_type: u32): c_int {
-    if (ctrl_type == 0 || ctrl_type == 1) {
+    discard WIN_BUSY.fetch_add_wrapping(1 as u64);
+    let taken = win32_ctrl_take(ctrl_type);
+    discard WIN_BUSY.fetch_sub_wrapping(1 as u64);
+    return taken;
+}
+
+@target::os("windows")
+fn win32_ctrl_take(ctrl_type: u32): c_int {
+    let enabled = WIN_ENABLED_MASK.load();
+    if ((ctrl_type == 0 || ctrl_type == 1) && (enabled & BIT_INTERRUPT) != 0) {
         let prev = WIN_PENDING_MASK.fetch_or(1 as u64);
         if ((prev & (1 as u64)) != 0) {
             return 0;
@@ -65,7 +102,7 @@ extern C fn win32_ctrl_handler(ctrl_type: u32): c_int {
         }
         return 1;
     }
-    if (ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6) {
+    if ((ctrl_type == 2 || ctrl_type == 5 || ctrl_type == 6) && (enabled & BIT_TERMINATE) != 0) {
         discard WIN_PENDING_MASK.fetch_or(2 as u64);
         let ev = WIN_EVENT.load();
         if (ev != 0) {
@@ -93,6 +130,12 @@ pub struct SignalListener {
 /// Installs the process-wide signal listener. Fails if not running in an executable or if another
 /// `SignalListener` is already active.
 pub fn SignalListener.listen(): Self fails io::Error {
+    return listen_mask(BIT_INTERRUPT | BIT_TERMINATE | BIT_HANGUP);
+}
+
+/// The listener for the signals in `mask` (BIT_* above, not 0 on POSIX); the others keep their
+/// disposition. Windows has no hangup.
+fn listen_mask(mask: u64): SignalListener fails io::Error {
     unsafe {
         if (crux_rt_is_executable() == 0) {
             return err(io::Error { kind: .other, code: 0 });
@@ -122,10 +165,12 @@ pub fn SignalListener.listen(): Self fails io::Error {
                 return err(io::Error.from_os(code));
             }
             WIN_PENDING_MASK.store(0 as u64);
+            WIN_ENABLED_MASK.store(mask);
             WIN_EVENT.store(ev as u64);
             WIN_CLOSE_ACK.store(ack as u64);
             if (SetConsoleCtrlHandler(win32_ctrl_handler, 1) == 0) {
                 let code = GetLastError() as i32; // ffi: range checked for C ABI / wire boundary
+                WIN_ENABLED_MASK.store(0 as u64);
                 WIN_EVENT.store(0 as u64);
                 WIN_CLOSE_ACK.store(0 as u64);
                 discard CloseHandle(ev);
@@ -142,7 +187,7 @@ pub fn SignalListener.listen(): Self fails io::Error {
         var rfd: i32 = -1;
         var rc: c_int = 0;
         unsafe {
-            rc = crux_rt_signal_install(&raw mut rfd);
+            rc = crux_rt_signal_install(mask as c_int, &raw mut rfd);
         }
         if (rc < 0) {
             LISTENER_ACTIVE.store(0 as u64);
@@ -244,6 +289,7 @@ pub fn SignalListener.wait(self: &mut Self): Signal fails io::Error {
 
 drop fn SignalListener(self: &mut SignalListener) {
     @target::os("windows") {
+        WIN_ENABLED_MASK.store(0 as u64);
         WIN_EVENT.store(0 as u64);
         WIN_PENDING_MASK.store(0 as u64);
         unsafe {
@@ -253,6 +299,15 @@ drop fn SignalListener(self: &mut SignalListener) {
             WIN_CLOSE_ACK.store(0 as u64);
             unsafe {
                 discard SetEvent(self.close_ack);
+            }
+        }
+        // A handler call that loaded a handle before the stores above still uses it: wait it
+        // out (a close-event call returns at once now the ack is set), then close.
+        while (WIN_BUSY.load() != 0) {
+            thread::yield_now();
+        }
+        if (self.close_ack != 0) {
+            unsafe {
                 discard CloseHandle(self.close_ack);
             }
             self.close_ack = 0;
@@ -307,4 +362,120 @@ pub fn SignalNext.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Sign
 /// Returns an async `task::Operation` resolving to the next signal.
 pub fn SignalListener.next(self: &mut Self): SignalNext from self {
     return SignalNext { listener: move self, reg: null };
+}
+
+// ---------------------------------------------------------------- cancel_on (std-context 1.4)
+
+/// Cancels a `context` scope when a signal from a set arrives (`cancel_on`). Drop stops the
+/// watch and puts back the disposition each signal had before (the default one, or whatever
+/// handler was installed): no cancel after drop.
+///
+/// Holds the process-wide signal slot, like `SignalListener`: one of the two at a time.
+pub struct SignalCancel {
+    stop: AtomicShared<Atomic<bool>>;
+    // The watcher thread; it hands the listener back on join (null: nothing installed).
+    watcher: thread::JoinHandle<SignalListener>?;
+    // Windows: the listener's event (alive until the join returns the listener).
+    wake_raw: usize;
+}
+
+/// Cancels `canceller`'s scope when a signal in `signals` arrives; the other signals keep
+/// their behaviour. A thread waits for the signals and runs the cancel (with its hooks), so
+/// nothing beyond an atomic + one pipe write runs inside a POSIX signal handler. Later signals
+/// from the set are taken and ignored until the `SignalCancel` is dropped.
+///
+/// POSIX: `interrupt` = SIGINT, `terminate` = SIGTERM, `hangup` = SIGHUP. Windows (console
+/// control events, as `SignalListener`): `interrupt` = Ctrl-C / Ctrl-Break; `terminate` =
+/// console close / logoff / shutdown, and the process then has about 4.5 s, until this value
+/// is dropped, to finish (Windows ends it once the handler returns); `hangup` never arrives
+/// (a set of only `hangup` installs nothing). After drop the default handler is back: a
+/// Ctrl-C ends the process again.
+/// @fails io::Error `.invalid_input` for an empty set, `.already_exists` while a
+/// `SignalListener` or another `SignalCancel` is active, `.other` outside an executable, the OS
+/// error when the handler or the watcher thread cannot start.
+pub fn cancel_on(signals: Slice<Signal>, canceller: Canceller): SignalCancel fails io::Error {
+    var mask: u64 = 0;
+    var i: usize = 0;
+    while (i < signals.len()) {
+        match signals[i] {
+            .interrupt => {
+                mask = mask | BIT_INTERRUPT;
+            },
+            .terminate => {
+                mask = mask | BIT_TERMINATE;
+            },
+            .hangup => {
+                mask = mask | BIT_HANGUP;
+            },
+        }
+        i += 1;
+    }
+    if (mask == 0) {
+        return err(io::Error { kind: .invalid_input, code: 0 });
+    }
+    let stop = AtomicShared.new(Atomic<bool>.new(false));
+    var wake_raw: usize = 0;
+    @target::os("windows") {
+        mask = mask & (BIT_INTERRUPT | BIT_TERMINATE);
+        if (mask == 0) {
+            return ok(SignalCancel { stop: move stop, watcher: null, wake_raw: 0 });
+        }
+    }
+    let listener = try listen_mask(mask);
+    @target::os("windows") {
+        wake_raw = listener.wait_obj.as_raw();
+    }
+    let seen = stop.clone();
+    // A failed start drops the closure, so the listener and its handlers go with it.
+    let watcher = try thread::Builder.new().name("signal-cancel").start(
+        fn [move listener, move seen, move canceller](): SignalListener {
+            return watch_signals(move listener, &seen, &canceller);
+        }
+    );
+    return ok(SignalCancel { stop: move stop, watcher: move watcher, wake_raw: wake_raw });
+}
+
+/// The watcher thread: each signal the listener takes cancels the scope, until `stop`.
+fn watch_signals(
+    var listener: SignalListener,
+    stop: &AtomicShared<Atomic<bool>>,
+    canceller: &Canceller,
+): SignalListener {
+    while (!stop.get().load_explicit(.acquire)) {
+        if let _sig = listener.try_next() {
+            canceller.cancel();
+        } else {
+            if (stop.get().load_explicit(.acquire)) {
+                break;
+            }
+            match listener.wait_obj.wait_forever() {
+                ok() => {},
+                err(_) => {
+                    // The wait itself failed (no such case known): stop watching; the
+                    // handlers stay until drop so the signals are not acted on twice.
+                    break;
+                },
+            }
+        }
+    }
+    return move listener;
+}
+
+drop fn SignalCancel(self: &mut SignalCancel) {
+    if let h = memory::replace(&mut self.watcher, null) {
+        self.stop.get().store_explicit(true, .release);
+        @target::os("windows") {
+            unsafe {
+                discard SetEvent(self.wake_raw);
+            }
+        }
+        @target::family("posix") {
+            unsafe {
+                crux_rt_signal_wake();
+            }
+        }
+        // The listener's drop restores the handlers and frees the slot.
+        let listener = (move h).join();
+        discard move listener;
+    }
 }

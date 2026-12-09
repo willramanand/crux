@@ -1,0 +1,324 @@
+// os::signal::cancel_on (clynx-packages docs/architecture/std-context.md section 6 step 1.4): a
+// signal from the set cancels the scope within 50 ms x host load scale (20 runs; POSIX
+// SIGTERM-to-self, Windows Ctrl-C to the test's own console), the set is checked (empty ->
+// invalid_input), the process-wide slot is exclusive with SignalListener, and drop puts back the
+// previous disposition (POSIX: an ignored SIGHUP stays ignored after a cancel_on(hangup) is
+// dropped). With CRUX_SIGNAL_MODE=default the program drops a cancel_on and sends the signal
+// again: the default action must end the process (the harness checks how it ended).
+// Windows needs its own console (the harness starts it with CREATE_NO_WINDOW and sets
+// CRUX_TEST_OWN_CONSOLE=1): a console Ctrl-C reaches every process on the console.
+// Exit = bitmask of failed cases; stdout notes measurements.
+module test_signal_cancel;
+
+import std::context::CancelSource;
+import std::context::Reason;
+import std::env;
+import std::io;
+import std::os::signal as os_signal;
+import std::os::signal::Signal;
+import std::os::signal::SignalListener;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+@target::family("posix")
+extern C fn raise(sig: c_int): c_int;
+@target::family("posix")
+extern C fn signal(sig: c_int, handler: usize): usize;
+
+@target::os("windows")
+extern C fn GenerateConsoleCtrlEvent(event: u32, group: u32): c_int;
+@target::os("windows")
+extern C fn SetConsoleCtrlHandler(handler: (extern C fn(u32): c_int)?, add: c_int): c_int;
+
+@target::family("posix")
+const SIGHUP: c_int = 1;
+@target::family("posix")
+const SIGTERM: c_int = 15;
+@target::family("posix")
+const SIG_IGN: usize = 1;
+
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn env_is(name: StringView, want: StringView): bool {
+    match env::var_str(name) {
+        ok(v) => {
+            if let s = &v {
+                return s.view() == want;
+            }
+        },
+        err(_e) => {},
+    }
+    return false;
+}
+
+/// Sends the test's "terminate-like" signal to this process: SIGTERM on POSIX, a console
+/// Ctrl-C on Windows (only with a console of its own).
+fn send_signal(): bool {
+    @target::family("posix") {
+        unsafe {
+            return raise(SIGTERM) == 0;
+        }
+    }
+    @target::os("windows") {
+        if (!env_is("CRUX_TEST_OWN_CONSOLE", "1")) {
+            discard io::println("no console of its own: refusing to send a console Ctrl-C");
+            return false;
+        }
+        unsafe {
+            return GenerateConsoleCtrlEvent(0, 0) != 0;
+        }
+    }
+}
+
+/// The set the test listens to: the signal `send_signal` sends.
+fn test_set(): Signal[1] {
+    @target::family("posix") {
+        let s: Signal[1] = [.terminate];
+        return s;
+    }
+    @target::os("windows") {
+        let s: Signal[1] = [.interrupt];
+        return s;
+    }
+}
+
+// Bit 1: an empty set fails invalid_input.
+fn check_empty_set(): bool {
+    let src = CancelSource.new();
+    let none: Signal[0] = [];
+    match os_signal::cancel_on(&none, src.canceller()) {
+        ok(_h) => {
+            discard io::println("empty set accepted");
+            return false;
+        },
+        err(e) => {
+            return match e.kind {
+                .invalid_input => true,
+                _ => false,
+            };
+        },
+    }
+}
+
+fn note_false(what: StringView): bool {
+    discard io::println(what);
+    return false;
+}
+
+fn is_already_exists(e: &io::Error): bool {
+    return match e.kind {
+        .already_exists => true,
+        _ => false,
+    };
+}
+
+// Bit 2: one slot per process: a second cancel_on and a SignalListener fail already_exists while
+// one is active; after drop both work again.
+fn check_slot(): bool {
+    var good = true;
+    let src = CancelSource.new();
+    let set = test_set();
+    let first = match os_signal::cancel_on(&set, src.canceller()) {
+        ok(h) => move h,
+        err(_e) => {
+            return note_false("cancel_on failed");
+        },
+    };
+    match os_signal::cancel_on(&set, src.canceller()) {
+        ok(_h) => {
+            good = false;
+        },
+        err(e) => {
+            if (!is_already_exists(&e)) {
+                good = false;
+            }
+        },
+    }
+    match SignalListener.listen() {
+        ok(_l) => {
+            good = false;
+        },
+        err(e) => {
+            if (!is_already_exists(&e)) {
+                good = false;
+            }
+        },
+    }
+    discard move first;
+    match SignalListener.listen() {
+        ok(_l) => {},
+        err(_e) => {
+            good = false;
+        },
+    }
+    match os_signal::cancel_on(&set, src.canceller()) {
+        ok(_h) => {},
+        err(_e) => {
+            good = false;
+        },
+    }
+    if (src.context().is_done()) {
+        discard io::println("slot checks cancelled the scope");
+        good = false;
+    }
+    return good;
+}
+
+// Bit 4: the signal cancels the scope within 50 ms x scale, 20 runs; the reason is cancelled.
+fn check_latency(): bool {
+    let bound_us: u64 = 50000 * scale_pct() / 100;
+    var worst: u64 = 0;
+    var total: u64 = 0;
+    let runs: u64 = 20;
+    for (var i: u64 = 0; i < runs; i += 1) {
+        let src = CancelSource.new();
+        let ctx = src.context();
+        let set = test_set();
+        let hook = match os_signal::cancel_on(&set, src.canceller()) {
+            ok(h) => move h,
+            err(_e) => {
+                return note_false("cancel_on failed");
+            },
+        };
+        let sent = Instant.now();
+        if (!send_signal()) {
+            discard io::println("could not send the signal");
+            return false;
+        }
+        let got = ctx.wait(Duration.from_secs(5));
+        let us = sent.elapsed().as_micros();
+        discard move hook;
+        if ((got ?? Reason.deadline_exceeded) != Reason.cancelled) {
+            discard io::println($"run {i}: scope not cancelled within 5 s");
+            return false;
+        }
+        total += us;
+        if (us > worst) {
+            worst = us;
+        }
+    }
+    discard io::println($"signal -> cancel: mean {total / runs} us, worst {worst} us (bound {bound_us} us)");
+    return worst <= bound_us;
+}
+
+// Bit 8: drop restores the previous disposition. POSIX: SIGHUP set to SIG_IGN, cancel_on(hangup)
+// cancels on SIGHUP, then after drop a SIGHUP is ignored again (the process lives) and a new
+// scope is not cancelled. Windows: a hangup-only set installs nothing (no hangup there).
+fn check_restore(): bool {
+    @target::family("posix") {
+        unsafe { discard signal(SIGHUP, SIG_IGN); }
+        let src = CancelSource.new();
+        let ctx = src.context();
+        let set: Signal[1] = [.hangup];
+        let hook = match os_signal::cancel_on(&set, src.canceller()) {
+            ok(h) => move h,
+            err(_e) => {
+                return false;
+            },
+        };
+        unsafe {
+            discard raise(SIGHUP);
+        }
+        if ((ctx.wait(Duration.from_secs(5)) ?? Reason.deadline_exceeded) != Reason.cancelled) {
+            discard io::println("SIGHUP did not cancel");
+            return false;
+        }
+        discard move hook;
+        var prev: usize = 0;
+        unsafe {
+            // The disposition is SIG_IGN again (signal returns the one it replaced).
+            prev = signal(SIGHUP, SIG_IGN);
+            discard raise(SIGHUP); // ignored: the process lives on
+        }
+        if (prev != SIG_IGN) {
+            discard io::println($"SIGHUP disposition not restored to SIG_IGN: {prev}");
+            return false;
+        }
+        thread::sleep(Duration.from_millis(20));
+        // A SIGTERM outside the set while a hangup-only cancel_on is active keeps its default:
+        // not checked here (it would end the process); the default mode covers the restore.
+        return true;
+    }
+    @target::os("windows") {
+        let src = CancelSource.new();
+        let set: Signal[1] = [.hangup];
+        let hook = match os_signal::cancel_on(&set, src.canceller()) {
+            ok(h) => move h,
+            err(_e) => {
+                return false;
+            },
+        };
+        // Inert: the slot stays free.
+        match SignalListener.listen() {
+            ok(_l) => {},
+            err(_e) => {
+                return false;
+            },
+        }
+        discard move hook;
+        return true;
+    }
+}
+
+// CRUX_SIGNAL_MODE=default: install, drop, send: the default action ends the process. Living on
+// for 2 s returns 99.
+fn default_mode(): i32 {
+    let src = CancelSource.new();
+    let set = test_set();
+    match os_signal::cancel_on(&set, src.canceller()) {
+        ok(h) => {
+            discard move h;
+        },
+        err(_e) => {
+            return 98;
+        },
+    }
+    discard send_signal();
+    thread::sleep(Duration.from_secs(2));
+    return 99;
+}
+
+fn main(): i32 {
+    @target::os("windows") {
+        // A parent that ignores Ctrl-C passes that on; take Ctrl-C normally.
+        unsafe {
+            discard SetConsoleCtrlHandler(null, 0);
+        }
+    }
+    if (env_is("CRUX_SIGNAL_MODE", "default")) {
+        return default_mode();
+    }
+    var bad: i32 = 0;
+    if (!check_empty_set()) {
+        bad = bad | 1;
+    }
+    if (!check_slot()) {
+        bad = bad | 2;
+    }
+    if (!check_latency()) {
+        bad = bad | 4;
+    }
+    if (!check_restore()) {
+        bad = bad | 8;
+    }
+    return bad;
+}

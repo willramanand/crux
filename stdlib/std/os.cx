@@ -1,5 +1,5 @@
 /// OS objects a program waits on (r6a-os-interop.md `### R6a-3 os::WaitHandle`, D891-D893),
-/// process/console signals (`SignalListener`), and Windows-specific interop modules under
+/// process/console signals (`SignalListener`; `signal::cancel_on` cancels a `context` scope), and Windows-specific interop modules under
 /// `std::os::windows::*` (including `std::os::windows::service` for native Win32 SCM hosting,
 /// `std::os::windows::eventlog` for Windows Event Log reporting via `advapi32`, `com`, `ole`, and
 /// `bstr`; imported directly so only callers pay for their OS libraries).
@@ -35,3 +35,4 @@ pub import std::os::signal::Signal;
 pub import std::os::signal::SignalOutcome;
 pub import std::os::signal::SignalNext;
 pub import std::os::signal::SignalListener;
+pub import std::os::signal::SignalCancel;

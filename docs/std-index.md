@@ -126,8 +126,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::wait` (14 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (37 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
-- `std::os` (7 items, `stdlib/std/os.cx`)
-- `std::os::signal` (10 items, `stdlib/std/os/signal.cx`)
+- `std::os` (8 items, `stdlib/std/os.cx`)
+- `std::os::signal` (12 items, `stdlib/std/os/signal.cx`)
 - `std::os::wait` (12 items, `stdlib/std/os/wait.cx`)
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
@@ -4701,6 +4701,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SignalOutcome` | re-export | `pub import std::os::signal::SignalOutcome` |  |
 | `SignalNext` | re-export | `pub import std::os::signal::SignalNext` |  |
 | `SignalListener` | re-export | `pub import std::os::signal::SignalListener` |  |
+| `SignalCancel` | re-export | `pub import std::os::signal::SignalCancel` |  |
 
 ## `std::os::signal`
 
@@ -4716,6 +4717,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SignalNext` | ref struct | `pub ref struct SignalNext impl task::Operation` | Async wait operation returned by `SignalListener.next()`. |
 | `SignalNext.poll` | fn | `pub fn SignalNext.poll(self: &mut Self, cx: &mut task::Context): task::Poll<SignalOutcome>` | Polls until a signal arrives or registers with the reactor. |
 | `SignalListener.next` | fn | `pub fn SignalListener.next(self: &mut Self): SignalNext from self` | Returns an async `task::Operation` resolving to the next signal. |
+| `SignalCancel` | struct | `pub struct SignalCancel` | Cancels a `context` scope when a signal from a set arrives (`cancel_on`). |
+| `cancel_on` | fn | `pub fn cancel_on(signals: Slice<Signal>, canceller: Canceller): SignalCancel fails io::Error` | Cancels `canceller`'s scope when a signal in `signals` arrives; the other signals keep their behaviour. |
 
 ## `std::os::wait`
 

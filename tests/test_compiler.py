@@ -65235,6 +65235,30 @@ fn main(): i32 {
         """std::context Done under OsReactor + LocalExecutor: cross-thread cancel readies it, the deadline readies it (OS timer, deadline_exceeded, never early), dropping a pending Done wakes nothing + releases its timer, a different waker moves the cancel hook + timer; PollWaker.to_waker wakes a poller (std-context 1.3)."""
         self.run_std_os_program("context", "async_done.cx", "context_async_done")
 
+    def test_std_context_signal_cancel(self):
+        """os::signal::cancel_on: a signal from the set cancels the scope < 50 ms x 20 (POSIX SIGTERM-to-self, Windows Ctrl-C to its own console), empty set rejected, one slot shared with SignalListener, drop restores the previous disposition (ignored SIGHUP stays ignored) and the default action (process ends) (std-context 1.4)."""
+        import signal as pysignal
+        fixture = self.fixture((ROOT / "tests/std_os/context/signal_cancel.cx").read_text(encoding="utf-8"))
+        exe = RUN / ("context_signal_cancel" + (".exe" if os.name == "nt" else ""))
+        r = self.invoke("build", fixture, "--debug=full", "-o", exe, "--format", "json", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        env = dict(os.environ, CRUX_TEST_SCALE_PCT=str(round(SCALE * 100)))
+        env.pop("CRUX_SIGNAL_MODE", None)
+        flags = 0
+        if os.name == "nt":
+            # A console of its own (no window): its Ctrl-C reaches only the test program.
+            flags = subprocess.CREATE_NO_WINDOW
+            env["CRUX_TEST_OWN_CONSOLE"] = "1"
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
+                             env=env, creationflags=flags)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+        # Drop, then the signal again: the default action ends the process.
+        env["CRUX_SIGNAL_MODE"] = "default"
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
+                             env=env, creationflags=flags)
+        want = 0xC000013A if os.name == "nt" else -pysignal.SIGTERM  # STATUS_CONTROL_C_EXIT
+        self.assertEqual(run.returncode, want, (run.returncode, run.stdout, run.stderr))
+
     def test_http_poller_readiness_and_waker(self):
         """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
         self.run_std_os_http_program("poller.cx")
