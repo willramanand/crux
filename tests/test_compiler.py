@@ -5403,6 +5403,58 @@ fn main():i32{
                 with self.subTest(reject=name, dense=env is dense):
                     self.reject(decls + body + "\nfn main() {}", "E0202", env=env)
 
+    def test_borrow_lost_loan_guard_fault(self):
+        # F4 review: CRUX_INTERNAL_BORROW_SPARSE_FAULT=lost drops every borrowed call result's
+        # loans, so the lost-loan guard is shown firing (E9000) for a whole result and for a
+        # variant (`T?`'s value, `Result`'s ok, a ref enum's) it would prune and leave unchecked.
+        # An input with no loan (`pass(o)` of a null `o`) is the precise case and stays accepted.
+        decls = (
+            "module main;\nenum Bad { bad, }\n"
+            "struct Plain { ptr: i32*; count: usize; }\n"
+            "fn Plain.at(self: &mut Self, i: usize): &mut i32 from self {"
+            " unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.try_at(self: &mut Self, i: usize): &mut i32? from self {"
+            " if (i < self.count) { unsafe { return &mut *self.ptr.add(i); } } return null; }\n"
+            "fn Plain.res_at(self: &mut Self, i: usize): Result<&mut i32, Bad> from self {"
+            " if (i < self.count) { unsafe { return ok(&mut *self.ptr.add(i)); } }"
+            " return err(Bad.bad); }\n"
+            "ref enum Got { none, one { r: &mut i32 } }\n"
+            "fn Plain.got(self: &mut Self): Got from self {"
+            " unsafe { return Got.one { r: &mut *self.ptr.add(0) }; } }\n"
+            "fn pass(o: &i32?): &i32? from o { return o; }\n"
+            "fn unwrap(o: &i32?): &i32 from o { if let r = o { return r; } while (true) {} }\n")
+        cases = {
+            "whole": ("fn lost(p: &mut Plain) { let r = p.at(0); *r = 1; }", ""),
+            "optional": ("fn lost(p: &mut Plain) { if let r = p.try_at(0) { *r = 1; } }",
+                         " in one of its variants"),
+            "result": ("fn lost(p: &mut Plain) { match p.res_at(0) { ok(r) => { *r = 1; }"
+                       " err(_) => {} } }", " in one of its variants"),
+            "ref enum": ("fn lost(p: &mut Plain) { match p.got() { .one { r } => { *r = 1; }"
+                         " .none => {} } }", " in one of its variants"),
+        }
+        for engine in ("sparse", "dense"):
+            env = dict(os.environ, CRUX_INTERNAL_BORROW_SPARSE_FAULT="lost")
+            if engine == "dense":
+                env["CRUX_INTERNAL_BORROW_DENSE"] = "1"
+            for name, (body, variant) in cases.items():
+                with self.subTest(name=name, engine=engine):
+                    self.accept(decls + body + "\nfn main() {}")
+                    data = self.reject(decls + body + "\nfn main() {}", "E9000", env=env)
+                    want = ("internal error: borrowed result of a call through 'p' has no loan" +
+                            variant + " in 'lost' ")
+                    self.assertTrue(any(d["message"].startswith(want)
+                                        for d in data["diagnostics"]), data)
+            with self.subTest(name="no input loan", engine=engine):
+                self.accept(decls + (
+                    "fn f() { let o: &i32? = null; let q = pass(o); if let r = q { let s = *r; }"
+                    " let w = unwrap(o); let t = *w; }\nfn main() {}"), env=env)
+        # No fault: a `&mut` payload with no `&mut` input (std::task `Context.from_waker`'s
+        # `hook`) is pruned precisely, not lost.
+        self.accept(decls + (
+            "ref struct Ctx { cur: &i32; hook: (&mut i32)?; }\n"
+            "fn Ctx.from(w: &i32): Ctx from w { return Ctx { cur: w, hook: null }; }\n"
+            "fn f(): i32 { let z = 1; let c = Ctx.from(&z); return *c.cur; }\nfn main() {}"))
+
     def test_l1_counting_for_lint(self):
         # L1 slice 3 (D-C219, D-C266): `cruxc check --lint` reports W0920 on a counting C-style
         # `for` the range form says the same way, naming the rewrite of its head; loops whose

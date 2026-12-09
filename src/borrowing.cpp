@@ -2137,6 +2137,9 @@ Engine borrow_engine() {
 // oracle (HX1.2, D1002): oracle_verify treats the first live local it compares as differing from
 // the dense oracle (a seeded mismatch), so a test shows the D410 compare raises E9000; no forced
 // E9000 otherwise (CROSSCHECK only: without it no oracle pass runs).
+// lost (F4 review): every borrowed call result drops its loans before availability is judged, so
+// a test shows the lost-loan guard (E9000) firing, for a whole result and for a pruned variant;
+// no forced E9000 otherwise. Both engines.
 enum class Fault {
     off,
     on,
@@ -2147,7 +2150,8 @@ enum class Fault {
     edges,
     static_m,
     permit_fold,
-    oracle
+    oracle,
+    lost
 };
 Fault sparse_fault() {
     static const Fault fault = [] {
@@ -2161,6 +2165,7 @@ Fault sparse_fault() {
                : value == "static_m"    ? Fault::static_m
                : value == "permit_fold" ? Fault::permit_fold
                : value == "oracle"      ? Fault::oracle
+               : value == "lost"        ? Fault::lost
                                         : Fault::off;
     }();
     return fault;
@@ -2188,6 +2193,8 @@ const char* fault_name(Fault fault) {
         return "permit_fold";
     case Fault::oracle:
         return "oracle";
+    case Fault::lost:
+        return "lost";
     }
     return "?";
 }
@@ -3377,18 +3384,28 @@ class BorrowChecker {
         }
         return root;
     }
-    bool available(const Type& type, Value& value, Projection prefix = {}) const {
+    // `missing` (F4 review): the kinds of reference with no loan (missing_mut / missing_shared),
+    // so a caller sees a possible tag dropped for a lost loan (its branch would go unchecked).
+    static constexpr unsigned missing_mut = 1, missing_shared = 2;
+    bool available(const Type& type, Value& value, Projection prefix = {},
+                   unsigned* missing = nullptr) const {
         if (!type.contains_borrow()) {
             return true;
         }
         if (type.form == Type::Array) {
-            return available(*type.element, value, std::move(prefix)); // PF1.b: transparent
+            // PF1.b: transparent
+            return available(*type.element, value, std::move(prefix), missing);
         }
         if (type.reference() || type.borrow_parameter()) {
             // DF.3a: a `ref T` value's one opaque loan sits at its own path, like a reference.
             const LoanSet refs = value.references.def();
-            return std::any_of(refs.begin(), refs.end(),
-                               [&](const Reference& reference) { return reference.at == prefix; });
+            const bool found =
+                std::any_of(refs.begin(), refs.end(),
+                            [&](const Reference& reference) { return reference.at == prefix; });
+            if (!found && missing) {
+                *missing |= type.form == Type::MutableReference ? missing_mut : missing_shared;
+            }
+            return found;
         }
         if (type.form == Type::Optional) {
             Facts<size_t> possible;
@@ -3397,7 +3414,8 @@ class BorrowChecker {
             }
             auto payload = prefix;
             payload.push_back(optional_payload);
-            if (may_tag(value, prefix, 1) && available(*type.element, value, std::move(payload))) {
+            if (may_tag(value, prefix, 1) &&
+                available(*type.element, value, std::move(payload), missing)) {
                 possible.insert(1);
             }
             const bool exists = !possible.empty();
@@ -3410,8 +3428,8 @@ class BorrowChecker {
                 auto payload = prefix;
                 payload.insert(payload.end(), {variant, 0});
                 if (may_tag(value, prefix, variant) &&
-                    available(variant == 0 ? *type.element : *type.error, value,
-                              std::move(payload))) {
+                    available(variant == 0 ? *type.element : *type.error, value, std::move(payload),
+                              missing)) {
                     possible.insert(variant);
                 }
             }
@@ -3433,7 +3451,8 @@ class BorrowChecker {
                     auto field = prefix;
                     field.insert(field.end(), {v, f});
                     exists =
-                        available(variants[v].fields[f].type, value, std::move(field)) && exists;
+                        available(variants[v].fields[f].type, value, std::move(field), missing) &&
+                        exists;
                 }
                 if (exists) {
                     possible.insert(v);
@@ -3450,7 +3469,7 @@ class BorrowChecker {
             for (size_t f = 0; f < fields.size(); ++f) {
                 auto field = prefix;
                 field.push_back(f);
-                exists = available(fields[f].type, value, std::move(field)) && exists;
+                exists = available(fields[f].type, value, std::move(field), missing) && exists;
             }
             return exists;
         }
@@ -6848,18 +6867,39 @@ class BorrowChecker {
                         }
                     }
                 }
+                if (sparse_fault() == Fault::lost) {
+                    result.references = {}; // test hook: the result's loans are lost
+                }
                 const bool was_reachable = state.reachable();
-                const bool exists = available(e.type, result);
+                unsigned missing = 0;
+                const bool exists = available(e.type, result, {}, &missing);
                 // F3: a borrowed result with no loan is an impossible value, so the path ends.
                 // Reached from a live local (a borrow-carrying one, or `&x`), that means its
                 // loans were lost (a missed referent, a wrong prune, a receiver view too narrow
                 // for the result, F4): ending the path here would silently stop checking the
-                // rest of the body, so it is an internal error instead.
-                if (!exists && was_reachable) {
+                // rest of the body, so it is an internal error instead. F4 review: a variant
+                // whose borrowed payload lost its loans (`Optional<&T>`'s some, a ref enum's)
+                // is pruned the same way, leaving its branch unchecked. An input with no loan
+                // at all (`pass(o)` of a null `o`), or a `&mut` payload with no `&mut` input
+                // (`Context.from_waker(&w)`'s `hook`), is the precise case, not a loss.
+                const auto input_mut = [&] {
+                    const auto mut_loan = [&](const Reference& reference) {
+                        return referent_mut(loans.at(static_cast<size_t>(reference.loan)));
+                    };
+                    const LoanSet input_refs = returned_input.references.def();
+                    return std::any_of(input_refs.begin(), input_refs.end(), mut_loan) ||
+                           std::any_of(more_input_refs.begin(), more_input_refs.end(), mut_loan);
+                };
+                const bool lost_variant = (missing & missing_shared) != 0 ||
+                                          ((missing & missing_mut) != 0 && input_mut());
+                if ((!exists || lost_variant) && was_reachable &&
+                    (!returned_input.references.empty() || !more_input_refs.empty())) {
                     if (const Expr* root = borrow_source_local(e)) {
                         source.fail("E9000",
                                     "internal error: borrowed result of a call through '" +
-                                        root->text + "' has no loan in '" + function.name +
+                                        root->text + "' has no loan" +
+                                        (exists ? " in one of its variants" : "") + " in '" +
+                                        function.name +
                                         "' (the rest of the body would go unchecked)",
                                     e.span);
                     }
@@ -8230,7 +8270,7 @@ class BorrowChecker {
         // the E0210 destructor pass indexes [0] (hardening-debt.md, sp6b).
         if (engine == Engine::sparse && sparse_fault() != Fault::off &&
             sparse_fault() != Fault::addressed && sparse_fault() != Fault::close &&
-            sparse_fault() != Fault::oracle) {
+            sparse_fault() != Fault::oracle && sparse_fault() != Fault::lost) {
             source.fail("E9000",
                         "internal error: forced sparse borrow-engine fault in '" + function.name +
                             "' (CRUX_INTERNAL_BORROW_SPARSE_FAULT=" + fault_name(sparse_fault()) +

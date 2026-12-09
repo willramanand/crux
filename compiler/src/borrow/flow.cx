@@ -135,6 +135,8 @@ pub const r_place: u32 = 7;
 pub const r_param: u32 = 8;
 pub const r_conflict: u32 = 9;
 pub const r_return: u32 = 10;
+/// F4: a call's borrowed result lost its loans (the C++ checker's E9000 guard).
+pub const r_lost: u32 = 11;
 
 /// Diagnostics (`message_text`); `m_moved` is E0201 or E0203 by status.
 pub const m_none: u32 = 0;
@@ -315,6 +317,8 @@ pub struct F {
     fn_end: u32;
     // Reachability and expression state within transfer().
     reachable: bool;
+    // F4 review: the kinds of reference available() found no loan for (1 `&mut`, 2 shared).
+    av_missing: u32;
     held_results: u32;
     consume_next: bool;
     // E0208 linear hint / partial-move diagnostic formatting state.
@@ -557,6 +561,7 @@ pub fn F.new(): F {
         fn_start: 0,
         fn_end: 0,
         reachable: true,
+        av_missing: 0,
         held_results: 0,
         consume_next: false,
         hint_text: ArrayList<u8>.new(),
@@ -4446,6 +4451,11 @@ fn available(f: &mut F, bt: u32, val: &mut Val, prefix: &mut ArrayList<u32>): bo
                 return true;
             }
         }
+        if ((f.bt_flags[idx] & 1) != 0) {
+            f.av_missing = f.av_missing | 1;
+        } else {
+            f.av_missing = f.av_missing | 2;
+        }
         return false;
     }
     if (kind == 3) {
@@ -6045,8 +6055,8 @@ fn borrow_source_local(v: &View, arg: u32): u32 {
     var borrowed = false;
     while (true) {
         let k = v.subs[root as usize];
-        if (k != e_borrow && k != e_member && k != e_index && k != e_subslice &&
-            k != e_dereference && k != e_move) {
+        let step = k == e_borrow || k == e_member || k == e_index || k == e_subslice;
+        if (!step && k != e_dereference && k != e_move) {
             break;
         }
         let next = first_arg(v, root);
@@ -6059,8 +6069,10 @@ fn borrow_source_local(v: &View, arg: u32): u32 {
         borrowed = borrowed || k == e_borrow || k == e_subslice;
         root = next;
     }
-    if (v.subs[root as usize] != e_name || flag(v, root, CxfTag.link_name) ||
-        symbol(v, root) < 0 || (!borrowed && (bits(v, root) & tb_borrow) == 0)) {
+    if (v.subs[root as usize] != e_name || flag(v, root, CxfTag.link_name) || symbol(v, root) < 0) {
+        return 0;
+    }
+    if (!borrowed && (bits(v, root) & tb_borrow) == 0) {
         return 0;
     }
     return root;
@@ -7524,13 +7536,25 @@ fn returned(
     }
     var av_pref = ArrayList<u32>.new();
     let was_reachable = f.reachable;
-    if (!available(f, bt, &mut out, &mut av_pref)) {
-        // borrowing.cpp F3 / F4 guard: a lost loan from a live local would end the path and
-        // leave the rest of the body unchecked; C++ raises E9000, the shadow punts.
-        if (was_reachable && borrow_source_local(v, input_arg) != 0) {
-            f.reason = r_call;
-            return empty_val();
+    f.av_missing = 0;
+    let exists = available(f, bt, &mut out, &mut av_pref);
+    // borrowing.cpp F3 / F4 guard: a lost loan from a live local would end the path (or a
+    // variant's branch) and leave it unchecked; C++ raises E9000, the shadow punts. An input
+    // with no loan at all (`pass(o)` of a null `o`), or a `&mut` payload with no `&mut` input,
+    // is the precise case, not a loss.
+    var input_mut = false;
+    for (var id = next_ref(f, refs_in, no_ref); id != no_ref; id = next_ref(f, refs_in, id)) {
+        if (f.ln_mut[f.rf_loan[id] as usize] != 0) {
+            input_mut = true;
         }
+    }
+    let lost_variant = (f.av_missing & 2) != 0 || ((f.av_missing & 1) != 0 && input_mut);
+    let lost = (!exists || lost_variant) && was_reachable && (input.refs != 0 || more_refs != 0);
+    if (lost && borrow_source_local(v, input_arg) != 0) {
+        f.reason = r_lost;
+        return empty_val();
+    }
+    if (!exists) {
         f.reachable = false;
     }
     refresh_presence(f, &mut out, opt_of(v, e));
@@ -10177,6 +10201,8 @@ pub fn reason_text(out: &mut ArrayList<u8>, r: u32) {
         out.extend_from_slice("conflict".bytes());
     } else if (r == r_return) {
         out.extend_from_slice("return".bytes());
+    } else if (r == r_lost) {
+        out.extend_from_slice("lost".bytes());
     } else {
         out.extend_from_slice("param".bytes());
     }
