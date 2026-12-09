@@ -1353,6 +1353,21 @@ toml::table locked_graph(const Graph& graph) {
                        {"root", graph.entry},
                        {"packages", std::move(nodes)}};
 }
+// The `id` of each `[[packages]]` row of a lock (untrusted: non-strings skipped; the lock is
+// bounded by metadata_size_limit()).
+std::set<std::string> lock_package_ids(const toml::table& data) {
+    std::set<std::string> ids;
+    if (const auto* nodes = data["packages"].as_array()) {
+        for (const auto& node : *nodes) {
+            const auto* row = node.as_table();
+            const auto* id = row ? row->get("id") : nullptr;
+            if (id && id->as_string()) {
+                ids.insert(id->as_string()->get());
+            }
+        }
+    }
+    return ids;
+}
 // D791: a rewritten lock keeps the build-recorded `[[c_import]]` rows of the old one (checked
 // again when the next build reads them).
 toml::table with_c_import_rows(toml::table fresh, const toml::table& old) {
@@ -1363,7 +1378,29 @@ toml::table with_c_import_rows(toml::table fresh, const toml::table& old) {
         fresh.insert("c_source", *rows);
     }
     if (const auto* rows = old.get("link_library")) {
-        fresh.insert("link_library", *rows); // CI.2
+        // CI.2 D-CI2-7: a row belongs to one package; a package the new lock no longer holds (a
+        // removed member or dependency, a new version) takes its rows along. Malformed rows are
+        // carried unchanged so the build's reader still reports them.
+        const auto* list = rows->as_array();
+        const bool tables = list && std::all_of(list->begin(), list->end(),
+                                                [](const auto& node) { return node.is_table(); });
+        if (!tables) {
+            fresh.insert("link_library", *rows);
+        } else {
+            const auto ids = lock_package_ids(fresh);
+            toml::array kept;
+            for (const auto& node : *list) {
+                const auto& row = *node.as_table();
+                const auto* package = row.get("package");
+                if (!package || !package->as_string() ||
+                    ids.contains(package->as_string()->get())) {
+                    kept.push_back(row);
+                }
+            }
+            if (!kept.empty()) {
+                fresh.insert("link_library", std::move(kept));
+            }
+        }
     }
     return fresh;
 }
@@ -2854,11 +2891,12 @@ void write_link_crt(const fs::path& file, const std::vector<std::pair<std::strin
     }
 }
 constexpr std::string_view link_library_lock_key = "link_library";
+// D-CI2-7: one row per (target, owning package, name).
 struct LinkLibraryLock {
-    std::string target, name, digest;
+    std::string target, package, name, digest;
 };
-// Untrusted lock rows: bounded count, exactly three keys, validated spellings; PKG0007 names the
-// row index, never its bytes.
+// Untrusted lock rows: bounded count, exactly four keys, validated spellings, `package` one of
+// the lock's own package ids; PKG0007 names the row index, never its bytes.
 std::vector<LinkLibraryLock> link_library_rows(const toml::table& data) {
     std::vector<LinkLibraryLock> rows;
     const auto* node = data.get(link_library_lock_key);
@@ -2870,26 +2908,31 @@ std::vector<LinkLibraryLock> link_library_rows(const toml::table& data) {
         fail("PKG0007", "crux.lock link_library must be an array of at most " +
                             std::to_string(max_link_library_lock_entries) + " tables");
     }
-    std::set<std::pair<std::string, std::string>> seen;
+    const auto packages = lock_package_ids(data);
+    std::set<std::tuple<std::string, std::string, std::string>> seen;
     for (size_t i = 0; i < list->size(); ++i) {
         const auto bad = [&](const char* what) {
             fail("PKG0007", "crux.lock link_library row " + std::to_string(i + 1) + ": " + what);
         };
         const auto* row = list->get(i)->as_table();
-        if (!row || row->size() != 3) {
-            bad("must be a table of target, name and digest");
+        if (!row || row->size() != 4) {
+            bad("must be a table of target, package, name and digest");
         }
         const auto text = [&](const char* key) {
             const auto* value = row->get(key);
             const auto* string = value ? value->as_string() : nullptr;
             if (!string) {
-                bad("target, name and digest must be strings");
+                bad("target, package, name and digest must be strings");
             }
             return string->get();
         };
-        LinkLibraryLock entry{text("target"), text("name"), text("digest")};
+        LinkLibraryLock entry{text("target"), text("package"), text("name"), text("digest")};
         if (!find_target(entry.target)) {
             bad("target must be a known target name");
+        }
+        // Package ids are `p_` + hex (lock_fingerprint); the bound comes before the lookup.
+        if (entry.package.size() > 64 || !packages.contains(entry.package)) {
+            bad("package must be the id of a package in the lock");
         }
         if (!valid_link_library(entry.name)) {
             bad("name must be a bare library name");
@@ -2897,8 +2940,8 @@ std::vector<LinkLibraryLock> link_library_rows(const toml::table& data) {
         if (!lower_hex64(entry.digest)) {
             bad("digest must be 64 lower-case hex digits");
         }
-        if (!seen.emplace(entry.target, entry.name).second) {
-            bad("repeats a target and name");
+        if (!seen.emplace(entry.target, entry.package, entry.name).second) {
+            bad("repeats a target, package and name");
         }
         rows.push_back(std::move(entry));
     }
@@ -2959,7 +3002,7 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
         return fs::exists(status);
     };
     // A name used by several packages must resolve the same way in each (one system library, or
-    // one canonical file): the linker sees one `name`, and the lock keys rows by (target, name).
+    // one canonical file): the linker sees one `name` per link.
     // A conflict is refused, naming both uses by package and index, never the value.
     struct Use {
         std::string at;
@@ -3110,24 +3153,41 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
     }
     auto data = document(lock);
     const auto old = link_library_rows(data);
-    // The graph owns the (target, name) pairs its packages name.
-    const auto owned = [&](const LinkLibraryLock& row) {
-        return std::any_of(graph.packages.begin(), graph.packages.end(), [&](const auto& entry) {
-            const auto& libs = entry.second.libraries;
-            const auto found = libs.find(row.target);
-            return found != libs.end() && std::find(found->second.begin(), found->second.end(),
-                                                    row.name) != found->second.end();
-        });
+    // D-CI2-7: rows are keyed by owning package. `package` of the graph names `name` in
+    // `[target.<t>] libraries`.
+    const auto names = [&](const std::string& package, const std::string& t,
+                           const std::string& name) {
+        const auto entry = graph.packages.find(package);
+        if (entry == graph.packages.end()) {
+            return false;
+        }
+        const auto& libs = entry->second.libraries;
+        const auto found = libs.find(t);
+        return found != libs.end() &&
+               std::find(found->second.begin(), found->second.end(), name) != found->second.end();
     };
     const auto resolved_to_file = [&](const LinkLibraryLock& row) {
         return std::any_of(current.begin(), current.end(),
                            [&](const ProjectLibrary& file) { return file.name == row.name; });
     };
+    // This build's rows: one per graph package naming a resolved file (resolve_link_inputs
+    // already refused a name two packages resolve differently, so each owner links this file).
+    std::vector<LinkLibraryLock> fresh;
+    for (const auto& file : current) {
+        for (const auto& [id, package] : graph.packages) {
+            (void)package;
+            if (names(id, target, file.name)) {
+                fresh.push_back({target, id, file.name, file.digest});
+            }
+        }
+    }
     if (locked) {
-        // A row of this target the graph names but no library-dirs holds now: the file vanished
-        // and the name would silently link a system library (or fail at the linker).
+        // A row of this target a graph package still names but no library-dirs holds now: the
+        // file vanished and the name would silently link a system library (or fail at the
+        // linker). An unlocked build drops such a row (the package now links a system library).
         for (const auto& row : old) {
-            if (row.target == target && owned(row) && !resolved_to_file(row)) {
+            if (row.target == target && names(row.package, target, row.name) &&
+                !resolved_to_file(row)) {
                 fail("PKG0007", "[target." + target + "] libraries " + row.name +
                                     " is locked to a library-dirs file (" +
                                     lock.filename().string() +
@@ -3137,9 +3197,9 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
                                     " build without --locked to update the lock");
             }
         }
-        for (const auto& row : current) {
+        for (const auto& row : fresh) {
             const auto found = std::find_if(old.begin(), old.end(), [&](const LinkLibraryLock& o) {
-                return o.target == target && o.name == row.name;
+                return o.target == target && o.package == row.package && o.name == row.name;
             });
             if (found == old.end() || found->digest != row.digest) {
                 fail("PKG0007",
@@ -3153,24 +3213,20 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
         }
         return;
     }
-    // Owned rows of this target are replaced by `current`; owned rows of other targets stay. An
-    // unowned row is stale in a single package, but in a workspace (one shared lock, D-B20) it
-    // may belong to another member, whose graph this build does not hold: kept. So is, in a
-    // workspace, an owned row this build resolved as a system library: another member may link
-    // a file of that name (known limit, project-link-inputs.md).
-    const bool workspace = scope.workspace.has_value();
+    // The build owns exactly the rows of its graph's packages: those of this target are replaced
+    // by `fresh`; those of other targets stay while the package still names the library there.
+    // Rows of packages outside the graph (another workspace member's, D-B20; the reader already
+    // refused ids the lock does not hold, and a lock rewrite prunes them) stay untouched.
     std::vector<LinkLibraryLock> rows;
     for (const auto& row : old) {
-        if (owned(row) ? row.target != target || (workspace && !resolved_to_file(row))
-                       : workspace) {
+        if (!graph.packages.contains(row.package) ||
+            (row.target != target && names(row.package, row.target, row.name))) {
             rows.push_back(row);
         }
     }
-    for (const auto& file : current) {
-        rows.push_back({target, file.name, file.digest});
-    }
+    rows.insert(rows.end(), fresh.begin(), fresh.end());
     std::sort(rows.begin(), rows.end(), [](const LinkLibraryLock& a, const LinkLibraryLock& b) {
-        return std::tie(a.target, a.name) < std::tie(b.target, b.name);
+        return std::tie(a.target, a.package, a.name) < std::tie(b.target, b.package, b.name);
     });
     if (rows.size() > max_link_library_lock_entries) {
         fail("PKG0001", "more than " + std::to_string(max_link_library_lock_entries) +
@@ -3178,8 +3234,10 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
     }
     toml::array list;
     for (const auto& row : rows) {
-        list.push_back(
-            toml::table{{"target", row.target}, {"name", row.name}, {"digest", row.digest}});
+        list.push_back(toml::table{{"target", row.target},
+                                   {"package", row.package},
+                                   {"name", row.name},
+                                   {"digest", row.digest}});
     }
     auto updated = data;
     updated.erase(link_library_lock_key);

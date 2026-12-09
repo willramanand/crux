@@ -2521,6 +2521,8 @@ class ProjectTests(unittest.TestCase):
         rows=lambda:tomllib.loads((app/'crux.lock').read_text()).get('link_library')
         first=rows()
         self.assertEqual([(r['target'],r['name']) for r in first],[(alias,'thoth_native')])
+        # D-CI2-7: the row names its owning package by lock id.
+        self.assertEqual(first[0]['package'],tomllib.loads((app/'crux.lock').read_text())['packages'][0]['id'])
         self.assertRegex(first[0]['digest'],'^[0-9a-f]{64}$')
         self.assertTrue(hit(build()))
         # CI.2 review (no-op cost): past the 2 s racily-clean window the archive's digest is
@@ -2566,6 +2568,17 @@ class ProjectTests(unittest.TestCase):
         self.assertFalse(hit(build()))
         self.assertEqual(subprocess.run([str(exe)]).returncode,7)
         self.assertEqual(rows(),first)
+        # Switch to the system library: a file of that name gets a row; once it is gone an
+        # unlocked build drops the row and --locked passes again (the package links the system one).
+        sysfile=self.project_archive(app/'native/out',system,1,'zz_unused')
+        build()
+        self.assertEqual(sorted(r['name'] for r in rows()),sorted(['thoth_native',system]))
+        sysfile.unlink()
+        failed=build('--locked',expected=1)
+        self.assertIn(system+' is locked to a library-dirs file',failed['diagnostics'][0]['message'])
+        build()
+        self.assertEqual(rows(),first)
+        self.assertTrue(hit(build('--locked')))
         if windows:
             # D-CI2-5: an archive built for the dynamic CRT (`/DEFAULTLIB:msvcrt`, as /MD) links
             # (lld-link takes both CRTs) and the build warns; the plain one above never did.
@@ -2761,10 +2774,11 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(subprocess.run([str(exe)]).returncode,13)
 
     def test_project_link_libraries_workspace_lock(self):
-        """CI.2 review: one shared crux.lock (D-B20). Building member A keeps member B's
-        `[[link_library]]` rows (A's graph does not hold B), so `--locked` passes for both
-        after A, B, A builds. (A single package drops a row nothing names:
-        test_project_link_library_lock_rows_validated.)"""
+        """CI.2 review: one shared crux.lock (D-B20), `[[link_library]]` rows keyed by owning
+        package (D-CI2-7). Building member A keeps member B's rows (A's graph does not hold B),
+        so `--locked` passes for both after A, B, A builds; a member's switch to a system library
+        drops its row; a removed member's rows are pruned. (A single package drops a row nothing
+        names: test_project_link_library_lock_rows_validated.)"""
         windows=os.name=='nt'
         alias='windows-x64' if windows else 'linux-x64'
         apps={}
@@ -2778,54 +2792,71 @@ class ProjectTests(unittest.TestCase):
             apps[member]=(manifest,value)
         (self.root/'crux.toml').write_text('[workspace]\nmembers = ["wa", "wb"]\n')
         self.invoke('fetch','--manifest-path',self.root/'crux.toml','--offline')
-        rows=lambda:sorted(r['name'] for r in tomllib.loads((self.root/'crux.lock').read_text()).get('link_library',[]))
+        def rows():
+            lock=tomllib.loads((self.root/'crux.lock').read_text())
+            owner={p['id']:p['name'] for p in lock['packages']}
+            return sorted((owner[r['package']],r['name']) for r in lock.get('link_library',[]))
+        def locked_all():
+            for member,(manifest,value) in apps.items():
+                with self.subTest(member=member):
+                    self.invoke('build','--manifest-path',manifest,'--offline','--locked')
+                    exe=self.root/member/'.crux/build/dev'/(member+('.exe' if windows else ''))
+                    self.assertEqual(subprocess.run([str(exe)]).returncode,value)
         for member in ('wa','wb','wa'):
             self.invoke('build','--manifest-path',apps[member][0],'--offline')
-        self.assertEqual(rows(),['nat_wa','nat_wb'])
-        for member,(manifest,value) in apps.items():
-            with self.subTest(member=member):
-                self.invoke('build','--manifest-path',manifest,'--offline','--locked')
-                exe=self.root/member/'.crux/build/dev'/(member+('.exe' if windows else ''))
-                self.assertEqual(subprocess.run([str(exe)]).returncode,value)
-        # One name, a file in wb and a system library in wa: wa's unlocked build keeps wb's row
-        # (wa's graph cannot tell it from its own vanished file), so wb's --locked still passes;
-        # wa's --locked reports the row (known limit, project-link-inputs.md: rename one).
+        self.assertEqual(rows(),[('wa','nat_wa'),('wb','nat_wb')])
+        locked_all()
+        # D-CI2-7: one name, a file in wb and a system library in wa: rows are per package, so
+        # each member's --locked sees only its own.
         system='user32' if windows else 'm'
-        self.project_archive(self.root/'wb/native/out',system,1,'zz_unused')
+        sysfile=self.project_archive(self.root/'wb/native/out',system,1,'zz_unused')
         for member in ('wa','wb'):
             manifest=apps[member][0]
             manifest.write_text(manifest.read_text().replace('libraries = ["nat_'+member+'"]',
                                                              'libraries = ["nat_'+member+'", "'+system+'"]'))
         for member in ('wb','wa'):
             self.invoke('build','--manifest-path',apps[member][0],'--offline')
-        self.assertEqual(rows(),sorted(['nat_wa','nat_wb',system]))
-        self.invoke('build','--manifest-path',apps['wb'][0],'--offline','--locked')
-        failed=self.invoke('build','--manifest-path',apps['wa'][0],'--offline','--locked',expected=1)
-        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
-        self.assertIn(system+' is locked to a library-dirs file',failed['diagnostics'][0]['message'])
+        self.assertEqual(rows(),[('wa','nat_wa'),('wb','nat_wb'),('wb',system)])
+        locked_all()
+        # wb switches its own file for the system library: its unlocked build drops its row and
+        # --locked passes again (before D-CI2-7 the row stuck: PKG0007 forever).
+        sysfile.unlink()
+        self.invoke('build','--manifest-path',apps['wb'][0],'--offline')
+        self.assertEqual(rows(),[('wa','nat_wa'),('wb','nat_wb')])
+        locked_all()
+        # A member removed from the workspace takes its rows along (the lock rewrite prunes).
+        (self.root/'crux.toml').write_text('[workspace]\nmembers = ["wa"]\n')
+        self.invoke('build','--manifest-path',apps['wa'][0],'--offline')
+        self.assertEqual(rows(),[('wa','nat_wa')])
+        self.invoke('build','--manifest-path',apps['wa'][0],'--offline','--locked')
 
     def test_project_link_library_lock_rows_validated(self):
         """CI.2 review: `[[link_library]]` lock rows are untrusted: count cap, exactly target /
-        name / digest, a known target, a bare name, 64 lower-case hex, no repeated (target,
-        name). Each tampered row is PKG0007 naming the row index, the value never echoed, and
-        nothing is written."""
+        package / name / digest, a known target, a package id of the lock (bounded), a bare
+        name, 64 lower-case hex, no repeated (target, package, name). Each tampered row is
+        PKG0007 naming the row index, the value never echoed, and nothing is written."""
         app=self.new('proj-lock-rows')
         manifest=app/'crux.toml'
         self.invoke('fetch','--manifest-path',manifest,'--offline')
         original=(app/'crux.lock').read_text()
+        own=tomllib.loads(original)['packages'][0]['id']
         digest='a'*64
-        def row(target='linux-x64',name='zzname',dig=digest,extra=''):
-            return "\n[[link_library]]\ndigest = '%s'\nname = '%s'\ntarget = '%s'\n%s"%(dig,name,target,extra)
+        def row(target='linux-x64',name='zzname',dig=digest,extra='',package=own):
+            return "\n[[link_library]]\ndigest = '%s'\nname = '%s'\npackage = '%s'\ntarget = '%s'\n%s"%(dig,name,package,target,extra)
         cases=[
             ('bad digest',row(dig='Z'*64),'ZZZZ','digest must be 64'),
             ('short digest',row(dig='ab'),None,'digest must be 64'),
             ('unknown target',row(target='zzplat-x99'),'zzplat','target must be a known target'),
             ('flag name',row(name='-lzz'),'-lzz','name must be a bare library name'),
             ('path name',row(name='../zz'),'../zz','name must be a bare library name'),
-            ('extra key',row(extra="zzextra = 'v'\n"),'zzextra','must be a table of target, name and digest'),
-            ('missing key',"\n[[link_library]]\nname = 'zzname'\ntarget = 'linux-x64'\n",None,'must be a table'),
-            ('non-string',"\n[[link_library]]\ndigest = 1\nname = 'zzname'\ntarget = 'linux-x64'\n",None,'must be strings'),
-            ('duplicate',row()+row(),'zzname','repeats a target and name'),
+            ('unknown package',row(package='p_zzfeed'),'p_zzfeed','package must be the id of a package in the lock'),
+            ('overlong package',row(package=own+'z'*200),'zzzz','package must be the id of a package in the lock'),
+            ('extra key',row(extra="zzextra = 'v'\n"),'zzextra','must be a table of target, package, name and digest'),
+            ('missing package',"\n[[link_library]]\ndigest = '%s'\nname = 'zzname'\ntarget = 'linux-x64'\n"%digest,None,'must be a table'),
+            ('missing key',"\n[[link_library]]\nname = 'zzname'\npackage = '%s'\ntarget = 'linux-x64'\n"%own,None,'must be a table'),
+            ('non-string',"\n[[link_library]]\ndigest = 1\nname = 'zzname'\npackage = '%s'\ntarget = 'linux-x64'\n"%own,None,'must be strings'),
+            ('non-string package',"\n[[link_library]]\ndigest = '%s'\nname = 'zzname'\npackage = 7\ntarget = 'linux-x64'\n"%digest,None,'must be strings'),
+            ('duplicate',row()+row(),'zzname','repeats a target, package and name'),
             ('too many',''.join(row(name='n%d'%i) for i in range(257)),None,'at most 256'),
             ('not an array',"link_library = 'zz'\n",None,'must be an array'), # top level: first
         ]

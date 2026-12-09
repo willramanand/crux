@@ -253,10 +253,11 @@ struct LinkInputs {
 // file metadata, so a no-op build reads no library bytes.
 LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& target,
                                const fs::path& cache_root = {});
-// `[[link_library]]` rows `{ target, name, digest }` of the workspace lock. `locked`: nothing
-// written; a missing row, another digest, or a row of this target the graph names that no
-// library-dirs file matches now -> PKG0007. Else this target's rows are replaced and other
-// targets' rows kept while some graph package still names them (workspace: see the doc).
+// `[[link_library]]` rows `{ target, package, name, digest }` of the workspace lock, one per
+// owning package (D-CI2-7). `locked`: nothing written; a missing row, another digest, or a row
+// of this target a graph package names that no library-dirs file matches now -> PKG0007. Else
+// the graph's packages' rows of this target are replaced, their other targets' rows kept while
+// still named, and rows of packages outside the graph (other workspace members) untouched.
 void record_link_library_lock(const fs::path& root, const Graph& graph, const std::string& target,
                               const std::vector<ProjectLibrary>& current, bool locked);
 // R6a.9e: adds one synthetic package per distinct first module segment of the entry package's
