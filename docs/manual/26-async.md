@@ -275,6 +275,11 @@ while pending); under any reactor executor (`run_local` included) a cancel from 
 also ends the reactor's wait. It holds its own handle on the scope, so it can be a task or move threads;
 dropping it before either event wakes nothing.
 
+Limit on Windows: an `OsReactor` waits on at most about 63 handles, and each pending deadline
+wait (a `Done` with a deadline, or a `timer::Sleep`) takes one. Beyond that the deadline wake is
+missing: only a cancel, or a polling executor, finishes the wait. A later pending poll tries
+again. Linux has no such cap (one timer descriptor each, bounded by the descriptor limit).
+
 ## Generators: `gen fn` and `yield`
 
 A `gen fn` is the same state machine without a waker: calling it returns a

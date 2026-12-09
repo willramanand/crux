@@ -4,7 +4,8 @@
 // `LocalExecutor` (`Task<Done>`); dropping a pending `Done` before either wakes nothing and
 // releases its timer; polling with a different waker moves the registrations to the new waker.
 // `PollWaker.to_waker` wakes a poller from another thread. Every wait loop is capped, so a
-// missing wake fails a case instead of hanging the test.
+// missing wake fails a case instead of hanging the test, except `drive_run_local` (its own
+// loop is the reactor's, uncapped): a lost wake hangs there and the harness timeout is the guard.
 // Exit = bitmask of failed cases; stdout notes measurements.
 module test_context_async_done;
 

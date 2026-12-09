@@ -711,8 +711,14 @@ pub fn Canceller.clone(self: &Self): Canceller {
 /// armed on the first pending poll under a reactor executor (`OsReactor`). Without a reactor
 /// no timer is armed (a sleep would block the executor, deaf to cancel): a deadline-only wait
 /// then progresses only under a busy-polling executor such as `task::block_on`. If the OS cannot
-/// create or arm that timer (descriptor exhaustion), the deadline wake is silently missing: a
-/// cancel still wakes the task, and a polling executor still sees the deadline through `reason()`.
+/// create or arm that timer, the deadline wake is silently missing: a cancel still wakes the
+/// task, and a polling executor still sees the deadline through `reason()`. On Windows this is a
+/// fixed limit, not only resource exhaustion: an `OsReactor` waits on at most 63 handles
+/// (`MAX_WAIT_HANDLES - 1`), and every pending deadline wait (a `Done` with a deadline or a
+/// `timer::Sleep`) takes one, so the 64th concurrent one gets no deadline wake and under
+/// `run_local` only a cancel (or a polling executor) finishes it. Each later pending poll tries
+/// the timer again (it may fit once another wait ends). The phase-5 timer wheel (C13) removes
+/// the limit.
 /// Dropping it deregisters the hook and releases the timer: no wake afterwards.
 ///
 /// Under a reactor executor it also watches the scope's wake object (`Context.wake_socket`) with
