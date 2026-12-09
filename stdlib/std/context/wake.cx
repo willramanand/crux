@@ -71,7 +71,10 @@ pub(std) fn Wake.signal(self: &Self) {
         var one: u8 = 1;
         // SAFETY: `one` is one live byte; `self.writer` stays open while `self` lives.
         // A one-byte datagram on a fresh socket with an empty send buffer does not fail short
-        // of the OS being out of memory; there the waiters still end at their deadline.
+        // of the OS being out of buffers (WSAENOBUFS). There the signal is lost (one-shot, no
+        // retry): waiters with a deadline still end at it, but a wait on a ctx with no deadline
+        // blocks until its socket is ready. Known gap, accepted: bounding it would need timed
+        // poll slices on every no-deadline wait.
         unsafe {
             discard wsa_send(self.writer, &raw one, 1, 0);
         }
@@ -139,6 +142,11 @@ const WSA_FLAGS: u32 = 0x81;
 const FIONBIO: u32 = 0x8004667E;
 @target::os("windows")
 const INVALID_SOCKET: usize = 0xFFFFFFFFFFFFFFFF;
+@target::os("windows")
+const SOL_SOCKET: c_int = 0xFFFF;
+// SO_EXCLUSIVEADDRUSE = ~SO_REUSEADDR (~4).
+@target::os("windows")
+const SO_EXCLUSIVEADDRUSE: c_int = -5;
 
 @target::os("windows")
 c struct WsaData {
@@ -172,6 +180,15 @@ extern C fn wsa_socket_w(
 @target::os("windows")
 @link::name("bind")
 extern C fn wsa_bind(sock: usize, name: (const u8*)?, namelen: c_int): c_int;
+@target::os("windows")
+@link::name("setsockopt")
+extern C fn wsa_setsockopt(
+    sock: usize,
+    level: c_int,
+    optname: c_int,
+    optval: (const u8*)?,
+    optlen: c_int
+): c_int;
 @target::os("windows")
 @link::name("connect")
 extern C fn wsa_connect(sock: usize, name: (const u8*)?, namelen: c_int): c_int;
@@ -256,9 +273,18 @@ fn wake_pair(): (usize, usize) fails io::Error {
     sa.addr = 0x0100007F; // 127.0.0.1 in network order: never reachable from another host
     var len: c_int = 16;
     var failed: io::Error? = null;
-    // SAFETY: `sa` / `len` are live for the calls; `sa` is a 16-byte sockaddr_in.
+    // Exclusive bind: no other socket (even one with SO_REUSEADDR, same user) can bind this
+    // port too and take the cancel datagram.
+    var excl: c_int = 1;
+    // SAFETY: `sa` / `len` / `excl` are live for the calls; `sa` is a 16-byte sockaddr_in.
     unsafe {
-        if (wsa_bind(recv, (&raw sa).cast<u8>(), 16) != 0 || wsa_getsockname(
+        if (wsa_setsockopt(
+            recv,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&raw excl).cast<u8>(),
+            4
+        ) != 0 || wsa_bind(recv, (&raw sa).cast<u8>(), 16) != 0 || wsa_getsockname(
             recv,
             (&raw mut sa).cast<u8>(),
             &raw mut len

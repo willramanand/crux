@@ -2,7 +2,8 @@
 // 1.2): a cross-thread cancel wakes a blocked socket wait within 10 ms x host load scale (100
 // runs), one cancel wakes every waiter on the scope, the ctx deadline ends the wait with
 // timed_out, a foreign datagram (Windows) does not end it, a scope never waited on makes no OS
-// object, and the wake object is closed with its scope (no handle / fd growth).
+// object, the wake object is closed with its scope (no handle / fd growth), and (Windows) no
+// SO_REUSEADDR socket can bind the wake port.
 // Exit = bitmask of failed cases.
 module test_context_net_wait;
 
@@ -207,6 +208,99 @@ fn check_foreign(sock: usize): bool {
 }
 
 @target::os("windows")
+c struct SockAddrIn {
+    pub family: u16;
+    pub port: u16;
+    pub addr: u32;
+    pub zero: u8[8];
+}
+@target::os("windows")
+@link::name("socket")
+extern C fn ws_socket(af: c_int, sock_type: c_int, proto: c_int): usize;
+@target::os("windows")
+@link::name("setsockopt")
+extern C fn ws_setsockopt(sock: usize, level: c_int, optname: c_int, optval: (const u8*)?, optlen: c_int): c_int;
+@target::os("windows")
+@link::name("bind")
+extern C fn ws_bind(sock: usize, name: (const u8*)?, namelen: c_int): c_int;
+@target::os("windows")
+@link::name("closesocket")
+extern C fn ws_closesocket(sock: usize): c_int;
+
+// A UDP socket with SO_REUSEADDR bound to `ip`:`port` (network order ip), left open; 0 when
+// the socket or the bind fails (closed again).
+@target::os("windows")
+fn reuse_bind(port: u16, ip: u32): usize {
+    var on: c_int = 1;
+    var sa = SockAddrIn { family: 2, port: (port >> 8) | (port << 8), addr: ip, zero: [0; 8] };
+    unsafe {
+        let s = ws_socket(2, 2, 17);
+        if (s == 0xFFFFFFFFFFFFFFFF) {
+            return 0;
+        }
+        // SOL_SOCKET, SO_REUSEADDR.
+        discard ws_setsockopt(s, 0xFFFF, 4, (&raw on).cast<u8>(), 4);
+        if (ws_bind(s, (&raw sa).cast<u8>(), 16) != 0) {
+            discard ws_closesocket(s);
+            return 0;
+        }
+        return s;
+    }
+}
+
+@target::os("windows")
+fn close_probe(s: usize) {
+    if (s != 0) {
+        unsafe {
+            discard ws_closesocket(s);
+        }
+    }
+}
+
+@target::family("posix")
+fn reuse_bind(port: u16, ip: u32): usize {
+    return 0;
+}
+
+@target::family("posix")
+fn close_probe(s: usize) {}
+
+// Bit 32: no other socket can take the cancel datagram (Windows; the other wake objects have
+// no address). A SO_REUSEADDR bind on 127.0.0.1:<wake port> is refused; one on 0.0.0.0:<wake
+// port> (the OS may allow it) is held open while a blocked wait is cancelled from another
+// thread, and the wait still wakes on the datagram (cancelled, well before its deadline).
+fn check_exclusive(sock: usize): bool {
+    let src = CancelSource.new();
+    let ctx = src.context().with_timeout(ms(2000));
+    discard wait_on(sock, &src.context().with_timeout(ms(1)));
+    let port = wait::diagnostic_wake_port(&ctx);
+    if (port == 0) {
+        discard io::println("skip wake-port squatting: no wake port on this platform");
+        return true;
+    }
+    let same = reuse_bind(port, 0x0100007F);
+    let wild = reuse_bind(port, 0);
+    let c = src.canceller();
+    let h = thread::start(
+        fn [move c](): bool {
+            thread::sleep(ms(50));
+            c.cancel();
+            return true;
+        }
+    );
+    let t0 = Instant.now();
+    let r = wait_on(sock, &ctx);
+    let took = t0.elapsed().as_millis();
+    discard (move h).join();
+    discard io::println(
+        $"wake port squatting: SO_REUSEADDR on 127.0.0.1 bound={same != 0}, on 0.0.0.0 bound={wild != 0}; cancel woke the wait after {took} ms"
+    );
+    close_probe(same);
+    close_probe(wild);
+    return same == 0 && is_outcome(r, .cancelled) && took < 1000;
+}
+
+@target::os("windows")
 extern C fn GetCurrentProcess(): usize;
 @target::os("windows")
 extern C fn GetProcessHandleCount(process: usize, count: u32*): i32;
@@ -351,6 +445,9 @@ fn main(): i32 {
     }
     if (!check_lazy(sock)) {
         bad = bad | 16;
+    }
+    if (!check_exclusive(sock)) {
+        bad = bad | 32;
     }
     return bad;
 }

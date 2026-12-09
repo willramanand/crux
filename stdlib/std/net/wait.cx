@@ -264,6 +264,11 @@ pub fn diagnostic_has_wake(ctx: &Context): bool {
 /// interrupt. Each interrupt cancels the current scope; the wait that sees it (or
 /// `take_interrupt`) swaps in a fresh scope, so the next wait blocks again. Interrupts fired
 /// before a wait are not lost and merge into one.
+///
+/// Cost: each consumed interrupt drops the old scope's wake object, and the next wait makes a
+/// new one (Windows: 2 sockets + bind / connect / getsockname, about 8 syscalls; can fail with
+/// `io::Error` under handle exhaustion). The old Waiter reused one pair. Accepted: interrupts
+/// are rare, and this wrapper goes away with the sql split (phase 4).
 pub(std) struct Waiter {
     cur: AtomicShared<Mutex<CancelSource>>;
 }
