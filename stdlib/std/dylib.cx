@@ -61,10 +61,14 @@ pub enum DylibErrorKind {
     missing,
     /// The allocator failed.
     out_of_memory,
+    /// `require_abi`: the library's ABI version is not the one the caller was built for
+    /// (`expected` / `found` hold both numbers).
+    abi_mismatch,
 }
 
-/// A failed `Library.open` / `open_beside_exe` / `symbol`: the kind, the name asked for and the
-/// OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing`.
+/// A failed `Library.open` / `open_beside_exe` / `symbol` / `require_abi`: the kind, the name
+/// asked for, the OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing` and the
+/// two versions for `abi_mismatch`.
 pub struct DylibError {
     /// What failed.
     pub kind: DylibErrorKind;
@@ -72,6 +76,10 @@ pub struct DylibError {
     pub name: String;
     /// The OS text for `missing`, empty otherwise.
     pub os_message: String;
+    /// `abi_mismatch`: the version the caller asked for; 0 otherwise.
+    pub expected: u32;
+    /// `abi_mismatch`: the version the library reported; 0 otherwise.
+    pub found: u32;
 }
 
 /// A loaded shared library; unloaded when dropped.
@@ -111,6 +119,8 @@ fn fail(kind: DylibErrorKind, name: Slice<u8>, os: Slice<u8>): DylibError {
         kind: kind,
         name: String.from_utf8_lossy(name),
         os_message: String.from_utf8_lossy(os),
+        expected: 0,
+        found: 0,
     };
 }
 
@@ -294,6 +304,25 @@ pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fai
         return ok(Symbol<F> { library: self, address: address });
     }
     return err(fail(DylibErrorKind.missing, bytes, message.as_slice()));
+}
+
+/// Checks the library's ABI handshake before any other call: calls the exported
+/// `symbol` as `extern C fn(): u32` and fails with `abi_mismatch` (`expected`, `found`) unless it
+/// returns `expected`; a missing symbol is `missing`. A plugin host refuses a stale or newer
+/// library this way instead of misreading its records. Unsafe: nothing checks that `symbol`
+/// really has that type, and the function runs now.
+pub unsafe fn Library.require_abi(self: &Library, symbol: StringView, expected: u32) fails DylibError {
+    unsafe {
+        let version = try self.symbol<extern C fn(): u32>(symbol);
+        let found = version.get()();
+        if (found != expected) {
+            var e = fail(DylibErrorKind.abi_mismatch, symbol.bytes(), "".bytes());
+            e.expected = expected;
+            e.found = found;
+            return err(move e);
+        }
+    }
+    return ok();
 }
 
 /// The symbol's value: the function pointer (or data pointer) itself. The copy no longer

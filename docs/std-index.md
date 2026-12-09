@@ -51,7 +51,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::sha2` (28 items, `stdlib/std/crypto/sha2.cx`)
 - `std::crypto::sha3` (28 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
-- `std::dylib` (13 items, `stdlib/std/dylib.cx`)
+- `std::dylib` (14 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
 - `std::encoding` (10 items, `stdlib/std/encoding.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
@@ -1469,13 +1469,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `DylibErrorKind` | enum | `pub enum DylibErrorKind` | Why a load or a lookup failed. |
-| `DylibError` | struct | `pub struct DylibError` | A failed `Library.open` / `open_beside_exe` / `symbol`: the kind, the name asked for and the OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing`. |
+| `DylibError` | struct | `pub struct DylibError` | A failed `Library.open` / `open_beside_exe` / `symbol` / `require_abi`: the kind, the name asked for, the OS text (`dlerror` / `FormatMessageW`, at most 1 KiB) for `missing` and the two versions fo... |
 | `Library` | struct | `pub struct Library` | A loaded shared library; unloaded when dropped. |
 | `Library.bind_host_runtime` | fn | `pub unsafe fn Library.bind_host_runtime(self: &Self)` | Binds this process's runtime allocator, stdout, and panic hooks into a reloadable library built with `--lib reloadable` (`crux_rt_bind_host`). |
 | `Symbol` | ref struct | `pub ref struct Symbol<F>` | A symbol of a `Library`, typed `F` (an `extern C fn` pointer type or a raw pointer, E0872). |
 | `Library.open` | fn | `pub unsafe fn Library.open<ref P: PathLike>(path: P): Library fails DylibError` | Loads the shared library at `path`: an absolute path, or a bare name searched in the system directories only (module doc, D-C68). |
 | `Library.open_beside_exe` | fn | `pub unsafe fn Library.open_beside_exe<ref T: Text>(name: T): Library fails DylibError` | Loads `name` (a file name, not a path) from the directory of the running executable: for libraries shipped with the program and plugins. |
 | `Library.symbol` | fn | `pub unsafe fn Library.symbol<F>(self: &Library, name: StringView): Symbol<F> fails DylibError from self` | The symbol `name` of this library, typed `F`: an `extern C fn(..)` pointer type or a raw pointer (E0872 otherwise). |
+| `Library.require_abi` | fn | `pub unsafe fn Library.require_abi(self: &Library, symbol: StringView, expected: u32) fails DylibError` | Checks the library's ABI handshake before any other call: calls the exported `symbol` as `extern C fn(): u32` and fails with `abi_mismatch` (`expected`, `found`) unless it returns `expected`; a mis... |
 | `Symbol.get` | fn | `pub fn Symbol.get(self: &Self): F` | The symbol's value: the function pointer (or data pointer) itself. |
 | `Loaded` | struct | `pub struct Loaded<T>` | A library and the symbol table `T` resolved from it (`Library.load_table`). |
 | `Library.load_table` | fn | `pub unsafe fn Library.load_table<T>(self: Library): Loaded<T> fails DylibError` | Resolves every field of the `reflect c struct` table `T` (each `pub` and an `extern C fn(..)` pointer, a raw pointer or an optional of either; E0872 names any other field) from this library and kee... |

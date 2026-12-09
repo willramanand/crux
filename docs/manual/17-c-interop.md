@@ -709,8 +709,9 @@ you opened, not the runtime it could not find. Build such a library with the sta
 (Rust `-C target-feature=+crt-static`, MSVC `/MT`) or ship its dependencies beside it.
 
 A failure is a `DylibError`: its `kind` (`relative_path`, `unsafe_search_path`, `invalid_name` for an
-empty name or one holding a NUL, `missing`, `out_of_memory`), the `name` asked for and, for
-`missing`, the OS text in `os_message`.
+empty name or one holding a NUL, `missing`, `out_of_memory`, `abi_mismatch`), the `name` asked
+for, for `missing` the OS text in `os_message` and for `abi_mismatch` the two versions in
+`expected` and `found`.
 
 ### Symbol tables
 
@@ -771,7 +772,10 @@ down and keep it narrow:
 - **A native abort still ends the process.** Out of memory, a segfault or `abort()` inside the
   library kill the whole program; run untrusted or crash-prone code in a separate process.
 - **Handshake first.** The library exports an ABI version function and the caller checks it before
-  any other call, so a stale DLL is refused instead of misread.
+  any other call, so a stale DLL is refused instead of misread. `lib.require_abi("x_abi_version",
+  3)` calls `x_abi_version` as `extern C fn(): u32` and fails with `abi_mismatch` (`expected` 3,
+  `found` what the library said) on any other number, or `missing` when the library has no such
+  function. Bump the number on every change to a signature or a shared record's layout.
 
 A worked example: a library renders into a buffer it owns, `ThothBuf { ptr, len, cap }`, and
 exports `thoth_buf_free` to release it.
@@ -791,7 +795,6 @@ c struct ThothBuf {
 }
 
 reflect c struct Thoth {
-    pub thoth_abi_version: extern C fn(): u32;
     pub thoth_render: extern C fn(u32, ThothBuf*): c_int;
     pub thoth_buf_free: extern C fn(ThothBuf*): void;
 }
@@ -806,15 +809,11 @@ fn checksum(path: PathView, page: u32): u64 fails DylibError {
     // layout, and no export unwinds or panics across the boundary (each returns a status).
     unsafe {
         let lib = try Library.open(path);
+        try lib.require_abi("thoth_abi_version", THOTH_ABI);
         let loaded = try (move lib).load_table<Thoth>();
-        let abi_version = loaded.fns().thoth_abi_version;
-        if (abi_version() != THOTH_ABI) {
-            return ok(0);
-        }
-        let render = loaded.fns().thoth_render;
-        let buf_free = loaded.fns().thoth_buf_free;
+        let thoth = loaded.fns();
         var buf = ThothBuf { ptr: null, len: 0, cap: 0 };
-        if (render(page, &raw mut buf) != 0) {
+        if (thoth.thoth_render(page, &raw mut buf) != 0) {
             return ok(0);
         }
         if let p = buf.ptr {
@@ -826,16 +825,17 @@ fn checksum(path: PathView, page: u32): u64 fails DylibError {
                 }
             }
         }
-        buf_free(&raw mut buf);
+        thoth.thoth_buf_free(&raw mut buf);
     }
     return ok(sum);
 }
 ```
 
-Each function pointer is copied to a local before the call: calling a table field directly,
-`loaded.fns().thoth_render(..)`, is `E0102` ("field is not callable") today. `loaded` stays in
-scope until the last call, so the library stays loaded; the buffer is freed by the library
-whether or not its contents passed the bounds check.
+`require_abi` runs before the table is loaded, so a library from another release fails with
+`abi_mismatch` (both numbers in the error) before any record crosses. Table fields are called in
+place (`thoth.thoth_render(..)`). `loaded` stays in scope until the last call, so the library
+stays loaded; the buffer is freed by the library whether or not its contents passed the bounds
+check.
 
 On the Rust side the matching exports look like this (sketch):
 
@@ -850,6 +850,92 @@ On the Rust side the matching exports look like this (sketch):
 
 #[no_mangle] pub extern "C" fn thoth_buf_free(buf: *mut ThothBuf) {
     /* rebuild the Vec from ptr / len / cap and drop it; null ptr = nothing to do */
+}
+```
+
+### Wrapping a C API behind a safe one
+
+The rules above hold for a linked C library (`extern C fn`, `library-dirs`, `[c-import]`) as much
+as for a loaded one. Keep every `unsafe` block inside one small wrapper module and give the rest
+of the program a safe API whose types carry the contract:
+
+- **One owner per C resource.** A struct holds the handle; its `drop fn` calls the library's free
+  function, so the resource is released exactly once and never used after. Do not hand the raw
+  handle out.
+- **Check inputs before the call, outputs after.** Pass a slice as its pointer and its own length,
+  never a length from elsewhere; check ranges the C side does not (`level` below). Treat every
+  length, count and index the library returns as untrusted: compare it with the buffer you gave
+  it before using it.
+- **Status codes become errors.** Turn each C status into a `fails E` result with a Crux error
+  type; never return a C status or a null pointer to safe code.
+- **Copy out what C owns.** A pointer into the library's memory is valid only as long as the
+  library says; copy the bytes into a Crux value (or return a view tied to the owner with
+  `from self`) before the owner can free them.
+- **No panic across the boundary.** An `export C fn` handed to C as a callback must not panic:
+  prove it with `--deny-panic-from` and return a status instead.
+- **Write the threading rule down.** Whether a handle may be used from two threads is the
+  library's rule, not the compiler's; state it on the wrapper type.
+
+```crux
+module interop::codec;
+
+/// The library's encoder state; only `codec_free` releases it.
+c opaque Codec;
+
+extern C fn codec_new(level: c_int): Codec*?;
+extern C fn codec_free(codec: Codec*);
+// Writes at most `cap` bytes to `out`; returns the count written, or < 0 on bad input.
+extern C fn codec_encode(codec: Codec*, input: const u8*, len: usize, out: u8*, cap: usize): isize;
+
+/// Why the codec failed.
+pub enum CodecError {
+    bad_level,
+    create_failed,
+    rejected,
+    broken_contract,
+}
+
+/// One C codec, freed exactly once when dropped. Not for use from two threads at once
+/// (the library's rule).
+pub struct Encoder {
+    raw: Codec*;
+}
+
+drop fn Encoder(self: &mut Encoder) {
+    // SAFETY: `raw` came from codec_new and is freed only here.
+    unsafe {
+        codec_free(self.raw);
+    }
+}
+
+/// A new encoder at `level` (0 to 9).
+pub fn Encoder.new(level: i32): Encoder fails CodecError {
+    if (level < 0 || level > 9) {
+        return err(CodecError.bad_level);
+    }
+    // SAFETY: codec_new takes any level in 0..=9 and returns null on failure.
+    unsafe {
+        if let raw = codec_new(level as c_int) {
+            return ok(Encoder { raw: raw });
+        }
+    }
+    return err(CodecError.create_failed);
+}
+
+/// Encodes `input` into `out`; returns how many bytes of `out` hold the result.
+pub fn Encoder.encode(self: &mut Self, input: Slice<u8>, out: SliceMut<u8>): usize fails CodecError {
+    var written: isize = 0;
+    // SAFETY: each pointer travels with its own slice's length; `raw` is live (owned by self).
+    unsafe {
+        written = codec_encode(self.raw, input.as_ptr(), input.len(), out.as_mut_ptr(), out.len());
+    }
+    if (written < 0) {
+        return err(CodecError.rejected);
+    }
+    if (written as usize > out.len()) {
+        return err(CodecError.broken_contract); // never trust a returned length
+    }
+    return ok(written as usize);
 }
 ```
 

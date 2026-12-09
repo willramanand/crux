@@ -15,6 +15,8 @@ Usage: python -I tests/interop_twins/test_dylib.py <cruxc> <work_dir>
   `$ORIGIN/x`) element makes a bare name `unsafe_search_path`; all-absolute stays `missing`.
 - N18: an interior NUL in a library or symbol name, an empty name, `open_beside_exe("../x")` are
   `invalid_name` (no truncated lookup).
+- CI.3: `require_abi` accepts the library's version, refuses another (`abi_mismatch` with both numbers)
+  and a missing version function (`missing`); table fields are called in place (`t.dl_add(..)`).
 Compile-time rows (E0872 N17, the loan N16) live in tests/test_compiler.py test_std_dylib.
 """
 import os
@@ -41,6 +43,8 @@ int _fltused = 0; /* no CRT: the marker MSVC float code references */
 #define EXPORT __attribute__((visibility("default")))
 #endif
 EXPORT int dl_add(int a, int b) { return a + b; }
+/* CI.3: the ABI handshake `require_abi` calls. */
+EXPORT unsigned dl_abi_version(void) { return 3; }
 EXPORT int dl_counter = 41;
 EXPORT double dl_scale(double x, int n) { return x * n; }
 /* H9.2b: a Vulkan-loader-shaped resolver (names -> addresses, null when unknown). */
@@ -78,7 +82,47 @@ fn kind(e: &DylibError): StringView {
         .invalid_name => "invalid_name",
         .missing => "missing",
         .out_of_memory => "out_of_memory",
+        .abi_mismatch => "abi_mismatch",
     };
+}
+
+// CI.3 (D-CI3-3): `require_abi` calls the version function and compares; a mismatch carries
+// both numbers, a missing symbol is `missing`.
+fn abi_mode(path: Slice<u8>) {
+    // SAFETY: the test library exports `unsigned dl_abi_version(void)`, no initializers.
+    unsafe {
+        match Library.open(PathView.from_bytes(path)) {
+            ok(lib) => {
+                match lib.require_abi("dl_abi_version", 3) {
+                    ok() => {
+                        discard io::println("abi ok");
+                    },
+                    err(e) => {
+                        discard io::println($"abi {kind(&e)}");
+                    },
+                }
+                match lib.require_abi("dl_abi_version", 4) {
+                    ok() => {
+                        discard io::println("abi-newer ok");
+                    },
+                    err(e) => {
+                        discard io::println($"abi-newer {kind(&e)} {e.name} expected={e.expected} found={e.found}");
+                    },
+                }
+                match lib.require_abi("dl_no_version", 3) {
+                    ok() => {
+                        discard io::println("abi-absent ok");
+                    },
+                    err(e) => {
+                        discard io::println($"abi-absent {kind(&e)} {e.name}");
+                    },
+                }
+            },
+            err(e) => {
+                discard io::println($"open {kind(&e)}");
+            },
+        }
+    }
 }
 
 // Opens `path`, prints `<label> <kind>` (or `<label> loaded`).
@@ -240,8 +284,8 @@ fn table_mode(path: Slice<u8>) {
                 match (move lib).load_table<Table>() {
                     ok(loaded) => {
                         let t = loaded.fns();
-                        let f = t.dl_add;
-                        let v = f(40, 2) + *t.counter;
+                        // CI.3 (D-CI3-2): a table field is called in place.
+                        let v = t.dl_add(20, 1) + loaded.fns().dl_add(20, 1) + *t.counter;
                         let absent = t.dl_absent == null;
                         discard io::println($"table {v} optional-null={absent}");
                     },
@@ -284,8 +328,7 @@ fn table_mode(path: Slice<u8>) {
                         match dylib::resolve_table<VkTable>(&mut lookup) {
                             ok(vk) => {
                                 let create = vk.create;
-                                let destroy = vk.vkDestroyThing;
-                                let v = create(20) + destroy(1);
+                                let v = create(20) + vk.vkDestroyThing(1);
                                 let absent = vk.vkOptional == null;
                                 discard io::println($"vk {v} optional-null={absent}");
                             },
@@ -319,6 +362,8 @@ fn main() {
     let mode = argv[1].as_bytes();
     if (mode[0] == 116) { // t
         table_mode(argv[2].as_bytes());
+    } else if (mode[0] == 97) { // a
+        abi_mode(argv[2].as_bytes());
     } else if (mode[0] == 109) { // m
         main_mode(argv[2].as_bytes(), argv[3].as_bytes());
     } else if (mode[0] == 100) { // d: a drive-relative Windows name
@@ -418,6 +463,16 @@ def main():
         ]
         expect(f"{level} load_table / resolve_table (N19)",
                code == 0 and out.split("\n")[:-1] == want, f"exit {code}\n{out}")
+        # CI.3 (D-CI3-3): require_abi accepts the library's version, refuses another with both
+        # numbers, and reports a library without the version function as `missing`.
+        code, out = run(["a", str(library)], work)
+        want = [
+            "abi ok",
+            "abi-newer abi_mismatch dl_abi_version expected=4 found=3",
+            "abi-absent missing dl_no_version",
+        ]
+        expect(f"{level} require_abi", code == 0 and out.split("\n")[:-1] == want,
+               f"exit {code}\n{out}")
         # N14: planted in the cwd (Windows: PATH too) under a bare name -> not loaded.
         env = dict(clean)
         env["PATH"] = str(plant) + os.pathsep + env.get("PATH", "")

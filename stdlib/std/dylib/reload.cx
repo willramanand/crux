@@ -143,6 +143,8 @@ fn dylib_missing(name: Slice<u8>, msg: StringView): DylibError {
         kind: DylibErrorKind.missing,
         name: String.from_utf8_lossy(name),
         os_message: String.from(msg),
+        expected: 0,
+        found: 0,
     };
 }
 
