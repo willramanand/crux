@@ -529,6 +529,9 @@ class ModuleBuilder {
     // signature of a function another CGU defines: it is registered and declared to the sink as
     // an external function (Sink::declare_external). Otherwise a miss throws.
     const Callee& callee(const std::string& name);
+    // Registers `callee` (a function another CGU defines) and declares it to the sink as an
+    // external function, once; registering a different one under the same name throws.
+    const Callee& external(const Callee& callee);
     std::function<std::optional<Callee>(const std::string&)> resolve;
     // Function attributes every definition of this module carries, entry points included,
     // after its own (H1.5 D81 `sanitize_address`): one path for both sinks (h2-6d D689).

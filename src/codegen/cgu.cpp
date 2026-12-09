@@ -220,9 +220,14 @@ Partition partition(const Program& program, int opt_level, const ReachabilityOpt
     result.cgus.reserve(program.order.size());
     if (cross_unit) {
         result.unit_buckets.assign(program.units.size(), 1);
-        result.std_units.resize(program.units.size(), false);
+        // G0.3 A3: a single-file build gives the root and its modules an empty package id, so
+        // only std is not the root there.
+        result.unit_origins.resize(program.units.size(), CopyOrigin::root);
         for (size_t index = 0; index < program.units.size(); ++index) {
-            result.std_units[index] = program.units[index]->shipped_std;
+            const auto& unit = *program.units[index];
+            result.unit_origins[index] = unit.shipped_std                        ? CopyOrigin::std
+                                         : same_package(unit, *program.units[0]) ? CopyOrigin::root
+                                                                                 : CopyOrigin::dep;
         }
     }
     for (size_t index : program.order) {

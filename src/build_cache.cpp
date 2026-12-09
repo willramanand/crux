@@ -641,6 +641,9 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                              const Program& program, const Partition& cgus,
                              UnitInputs& unit_input) {
     Hasher base(secret);
+    // 21: G0.3 A3 copy origin class (std / dep / root thresholds; CGUs keyed by their class).
+    // 20: G0.3 A3 C5 optional copies under their own `.copy` symbol (fn addresses name the
+    // original definition).
     // 19: G0.3 A2 fair cross-unit copy budget (tiny callees exempt, explicit-inline own pool).
     // 18: Phase 7B canonical pure-`shipped_std` `<std-instances>` shards & finer `-O2` user shards.
     // 17: Phase 5A fast_x64 non-LLVM O0 backend isolation (`backend=fast|llvm`).
@@ -652,7 +655,7 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
     // 11: entry CGU test/bench table & startup hooks (V-003), 10: user annotations (UA.1), 9:
     // owned instances (P2 b7), 8: O2 CGU strategy (P2 a3, on top of b5; a4: copies keyed by
     // copy_key), 7: early cutoff (P2 b5), 5: PF1.a layouts.
-    base.update("crux-cgu-19\n");
+    base.update("crux-cgu-21\n");
     field(base, context.build_id);
     field(base, context.llvm_identity);
     field(base, context.target_json);
@@ -735,6 +738,11 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
                 // `(module.name, package_id, source->path[, link_name])` rather than per-program
                 // unit indices so `CLYNX_STD_CACHE` keys are 100% independent of import order.
                 field(hasher, cgu.std_instances ? "std_instance_shard" : "instance_shard");
+                if (cgus.cross_unit_inline && !cgu.std_instances && !program.units.empty()) {
+                    // G0.3 A3: instances may call into any package; which one is the root
+                    // decides their callees' copy class. A pure-std shard only calls std.
+                    field(hasher, "root=" + program.units[0]->package_id);
+                }
                 field(hasher, "instances=" + std::to_string(cgu.fns.size()));
                 for (const auto& f : cgu.fns) {
                     field(hasher, f.function->link_name);
@@ -757,6 +765,14 @@ std::vector<Digest> cgu_keys(const Digest& secret, const CguKeyContext& context,
             } else {
                 field(hasher, "unit");
                 field(hasher, unit_input(cgu.unit));
+                if (cgus.cross_unit_inline && cgu.unit < cgus.unit_origins.size()) {
+                    // G0.3 A3: copy thresholds hang on the callee's origin class. A unit calls
+                    // only its own package and its dependencies, so its own class fixes the
+                    // class of every callee (a dependency object serves any root but itself).
+                    static constexpr const char* origins[] = {"origin=std", "origin=dep",
+                                                              "origin=root"};
+                    field(hasher, origins[static_cast<size_t>(cgus.unit_origins[cgu.unit])]);
+                }
                 field(hasher, cgu.statics ? "statics=1" : "statics=0");
                 field(hasher, "fns=" + std::to_string(cgu.fns.size()));
                 for (const auto& f : cgu.fns) {
