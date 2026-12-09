@@ -60,7 +60,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
 - `std::flags` (14 items, `stdlib/std/flags.cx`)
 - `std::fmt` (26 items, `stdlib/std/fmt.cx`)
-- `std::fs` (50 items, `stdlib/std/fs.cx`)
+- `std::fs` (52 items, `stdlib/std/fs.cx`)
 - `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
 - `std::hash` (27 items, `stdlib/std/hash.cx`)
@@ -1651,6 +1651,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `File.sync_all` | fn | `pub fn File.sync_all(self: &Self) fails io::Error` | Flushes all modified file data and metadata to the underlying storage device. |
 | `File.sync_data` | fn | `pub fn File.sync_data(self: &Self) fails io::Error` | Flushes modified file data to the underlying storage device (metadata may lag). |
 | `File.set_len` | fn | `pub fn File.set_len(self: &Self, size: u64) fails io::Error` | Truncates or extends the file to `size` bytes while preserving the current cursor position. |
+| `File.metadata` | fn | `pub fn File.metadata(self: &Self): Metadata fails io::Error` | Kind, size and modification time of the open file, read from the handle (POSIX fstat, Windows GetFileInformationByHandle), so it describes the very file that was opened even if the path now names a... |
+| `File.final_path` | fn | `pub fn File.final_path(self: &Self): Path fails io::Error` | The absolute, symlink-free path of the open file now, in the form `canonical` gives (Windows: the `\\?\` prefix dropped when the plain form names the same file). |
 | `read_file` | fn | `pub fn read_file<ref P: PathLike>(path: P, allocator: AllocRef): ArrayList<u8> fails io::Error` | The whole file, in a list made with `allocator`. |
 | `read_bytes` | fn | `pub fn read_bytes<ref P: PathLike>(path: P): ArrayList<u8> fails io::Error` | Reads the entire contents of `path` as bytes using the global heap allocator. |
 | `read_to_string` | fn | `pub fn read_to_string<ref P: PathLike>(path: P): String fails io::Error` | Reads the entire contents of `path` as a UTF-8 `String` (`invalid_data` on invalid UTF-8). |

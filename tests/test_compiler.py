@@ -33222,6 +33222,231 @@ fn main(): i32 {
                 result = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
                 self.assertEqual(result.returncode, 0, self.envelope(result))
 
+    FS_HANDLE_PROGRAM = r"""module main;
+import std::env;
+import std::fs;
+import std::io;
+import std::path::Path;
+import std::slice;
+
+fn kind_is(e: io::Error, want: io::ErrorKind): bool {
+    return match (e.kind) {
+        .not_found => match (want) { .not_found => true, _ => false, },
+        .is_a_directory => match (want) { .is_a_directory => true, _ => false, },
+        .invalid_input => match (want) { .invalid_input => true, _ => false, },
+        _ => false,
+    };
+}
+
+fn regular(): fs::OpenOptions {
+    var o = fs::OpenOptions.new();
+    o.read = true;
+    o.regular_only = true;
+    return o;
+}
+
+fn same_path(a: &Path, b: &Path): bool {
+    return slice::eq<u8>(a.as_bytes(), b.as_bytes());
+}
+
+fn main(): i32 {
+    let body = "syn-sp handle primitives".bytes();
+    match fs::write_file("data.txt", body) {
+        ok() => {},
+        err(_) => { return 1; },
+    }
+    match fs::create_dir_all("sub") {
+        ok() => {},
+        err(_) => { return 2; },
+    }
+    let options = regular();
+
+    // S-P2: a regular file opens and reads; a directory fails is_a_directory (code 0).
+    match fs::File.open_with("data.txt", &options) {
+        ok(f) => {
+            var file = move f;
+            var buf: u8[64] = [0; 64];
+            match file.read(&mut buf) {
+                ok(n) => { if (n != body.len()) { return 10; } },
+                err(_) => { return 11; },
+            }
+        },
+        err(_) => { return 12; },
+    }
+    match fs::File.open_with("sub", &options) {
+        ok(_f) => { return 13; },
+        err(e) => {
+            if (!kind_is(e, .is_a_directory) || e.code != 0) { return 14; }
+        },
+    }
+    // Missing path: the OS error, untouched.
+    match fs::File.open_with("missing.txt", &options) {
+        ok(_f) => { return 15; },
+        err(e) => { if (!kind_is(e, .not_found)) { return 16; } },
+    }
+    // Without regular_only a regular file still opens the same way.
+    match fs::File.open("data.txt") {
+        ok(_f) => {},
+        err(_) => { return 17; },
+    }
+    // A device / FIFO named by the harness (Windows `NUL`, POSIX a FIFO): invalid_input, no hang.
+    match env::var_str("SP_SPECIAL") {
+        ok(found) => {
+            if let special = &found {
+                match fs::File.open_with(special.view(), &options) {
+                    ok(_f) => { return 18; },
+                    err(e) => {
+                        if (!kind_is(e, .invalid_input) || e.code != 0) { return 19; }
+                    },
+                }
+            }
+        },
+        err(_) => { return 9; },
+    }
+
+    // S-P4: metadata from the handle = file length, kind file.
+    match fs::File.open("data.txt") {
+        ok(f) => {
+            match f.metadata() {
+                ok(m) => {
+                    if (m.size != body.len() as u64 || !m.is_file()) { return 20; }
+                    match fs::metadata("data.txt") {
+                        ok(pm) => {
+                            if (pm.modified_sec != m.modified_sec || pm.modified_nsec != m.modified_nsec) {
+                                return 21;
+                            }
+                        },
+                        err(_) => { return 22; },
+                    }
+                },
+                err(_) => { return 23; },
+            }
+        },
+        err(_) => { return 24; },
+    }
+
+    // S-P3: final_path = fs::canonical of the opened path.
+    let canon = match fs::canonical("data.txt") {
+        ok(p) => move p,
+        err(_) => { return 30; },
+    };
+    match fs::File.open("data.txt") {
+        ok(f) => {
+            match f.final_path() {
+                ok(p) => { if (!same_path(&p, &canon)) { return 31; } },
+                err(_) => { return 32; },
+            }
+        },
+        err(_) => { return 33; },
+    }
+    // Through a relative path with `..` too.
+    match fs::File.open("sub/../data.txt") {
+        ok(f) => {
+            match f.final_path() {
+                ok(p) => { if (!same_path(&p, &canon)) { return 34; } },
+                err(_) => { return 35; },
+            }
+        },
+        err(_) => { return 36; },
+    }
+
+    // Symlink to the file: regular_only accepts it; final_path names the target.
+    var sym_ok = false;
+    match fs::symlink_file("data.txt", "link.txt") {
+        ok() => { sym_ok = true; },
+        err(e) => {
+            // Windows without privilege / Developer Mode: ERROR_PRIVILEGE_NOT_HELD (1314).
+            var denied = e.code == 1314;
+            match (e.kind) { .permission_denied => { denied = true; }, _ => {} }
+            if (!denied) { return 40; }
+        },
+    }
+    if (sym_ok) {
+        match fs::File.open_with("link.txt", &options) {
+            ok(f) => {
+                match f.final_path() {
+                    ok(p) => { if (!same_path(&p, &canon)) { return 41; } },
+                    err(_) => { return 42; },
+                }
+                match f.metadata() {
+                    ok(m) => { if (m.size != body.len() as u64 || !m.is_file()) { return 43; } },
+                    err(_) => { return 44; },
+                }
+            },
+            err(_) => { return 45; },
+        }
+        // A symlink to a directory is followed too: is_a_directory.
+        match fs::symlink_dir("sub", "link_dir") {
+            ok() => {
+                match fs::File.open_with("link_dir", &options) {
+                    ok(_f) => { return 46; },
+                    err(e) => { if (!kind_is(e, .is_a_directory)) { return 47; } },
+                }
+            },
+            err(_) => { return 48; },
+        }
+    }
+
+    // A file deleted while open: final_path fails not_found.
+    match fs::write_file("gone.txt", body) {
+        ok() => {},
+        err(_) => { return 50; },
+    }
+    match fs::File.open("gone.txt") {
+        ok(f) => {
+            match fs::remove_file("gone.txt") {
+                ok() => {},
+                err(_) => { return 51; },
+            }
+            match f.final_path() {
+                ok(_p) => { return 52; },
+                err(e) => { if (!kind_is(e, .not_found)) { return 53; } },
+            }
+            // The handle still describes the file.
+            match f.metadata() {
+                ok(m) => { if (m.size != body.len() as u64) { return 54; } },
+                err(_) => { return 55; },
+            }
+        },
+        err(_) => { return 56; },
+    }
+    return 42;
+}
+"""
+
+    def test_std_fs_handle_primitives(self):
+        # Syn S-P2..S-P4: OpenOptions.regular_only (file + symlink to file open; directory and
+        # symlink to it fail is_a_directory; a device (Windows NUL) / FIFO (POSIX) fails
+        # invalid_input without blocking), File.final_path (= fs::canonical, through `..` and a
+        # symlink; a file deleted while open is not_found) and File.metadata (size, kind and
+        # mtime from the handle), debug + release; linux / macOS targets type-check.
+        source = self.fixture(self.FS_HANDLE_PROGRAM, name="fs_handle")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                executable = source.parent / (f"fs-handle-{mode}" + (".exe" if os.name == "nt" else ""))
+                args = ["build", source, "-o", executable, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                result = self.invoke(*args, timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+                home = (source.parent / f"fs-handle-{mode}-home").resolve()
+                shutil.rmtree(home, ignore_errors=True)
+                home.mkdir(parents=True)
+                env = dict(os.environ)
+                if os.name == "nt":
+                    env["SP_SPECIAL"] = "NUL"
+                else:
+                    os.mkfifo(home / "fifo")
+                    env["SP_SPECIAL"] = "fifo"
+                run = subprocess.run([str(executable)], capture_output=True, cwd=home,
+                                     env=env, timeout=30 * SCALE)
+                self.assertEqual(run.returncode, 42, f"mode={mode} out={run.stdout} err={run.stderr}")
+                shutil.rmtree(home, ignore_errors=True)
+        for target in ("linux-x64", "linux-arm64", "macos-arm64", "macos-x64"):
+            with self.subTest(target=target):
+                result = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
+                self.assertEqual(result.returncode, 0, self.envelope(result))
+
     FS_DURABILITY_PROGRAM = r"""
         module main;
         import std::io;

@@ -35,6 +35,7 @@ extern C fn getentropy(buffer: u8*, size: c_size): c_int;
 // `struct stat` / `struct dirent` are read as bytes at per-target offsets (see `StatLayout`).
 extern C fn stat(path: const u8*, buf: u8*): c_int;
 extern C fn lstat(path: const u8*, buf: u8*): c_int;
+extern C fn fstat(fd: c_int, buf: u8*): c_int;
 extern C fn fchmod(fd: c_int, mode: c_uint): c_int;
 extern C fn mkdir(path: const u8*, mode: c_uint): c_int;
 extern C fn rmdir(path: const u8*): c_int;
@@ -52,6 +53,7 @@ extern C fn __error(): c_int*;
 // are short ops.
 const MAX_CHUNK: usize = 1073741824;
 const EINTR: i32 = 4;
+const ENOENT: i32 = 2; // Linux and macOS
 
 // H5.4: one body per function; condition blocks pick the errno slot. std::io never imports
 // this module on Windows; there the functions stay checkable (std sources are checked as
@@ -459,7 +461,9 @@ fn c_path(path: Slice<u8>, out: &mut ArrayList<u8>): bool {
 }
 
 /// Opens `path` (NUL-free) and returns the descriptor (O_CLOEXEC, mode 0666 before umask).
-/// `create_new` wins over `create` / `truncate`. EINTR is retried.
+/// `create_new` wins over `create` / `truncate`. EINTR is retried. `regular_only` adds
+/// O_NONBLOCK so opening a FIFO never waits for the other end; the caller then checks the kind
+/// with `stat_handle` and calls `set_blocking`.
 pub(std) fn open_file(
     path: Slice<u8>,
     read: bool,
@@ -467,7 +471,8 @@ pub(std) fn open_file(
     append: bool,
     truncate: bool,
     create: bool,
-    create_new: bool
+    create_new: bool,
+    regular_only: bool
 ): usize fails i32 {
     var name = ArrayList<u8>.new();
     if (!c_path(path, &mut name)) {
@@ -493,6 +498,9 @@ pub(std) fn open_file(
         if (truncate) {
             flags = flags | f.trunc;
         }
+    }
+    if (regular_only) {
+        flags = flags | sock_o_nonblock();
     }
     let c_name: Slice<u8> = name.as_slice();
     while (true) {
@@ -657,6 +665,7 @@ pub(std) struct FileStat {
 }
 
 // Byte offsets in `struct stat` / `struct dirent` per target (64-bit inode ABI, except macOS x86_64).
+// `st_dev` is at 0 (`dev_len` bytes) on every target; `st_ino` at `ino` (`ino_len` bytes).
 struct StatLayout {
     mode: usize;
     mode16: bool;
@@ -664,6 +673,9 @@ struct StatLayout {
     mtime: usize;
     dtype: usize;
     dname: usize;
+    dev_len: usize;
+    ino: usize;
+    ino_len: usize;
 }
 
 @target::os("linux")
@@ -675,7 +687,10 @@ fn stat_layout(): StatLayout {
         size: 48,
         mtime: 88,
         dtype: 18,
-        dname: 19
+        dname: 19,
+        dev_len: 8,
+        ino: 8,
+        ino_len: 8
     };
 }
 
@@ -688,28 +703,62 @@ fn stat_layout(): StatLayout {
         size: 48,
         mtime: 88,
         dtype: 18,
-        dname: 19
+        dname: 19,
+        dev_len: 8,
+        ino: 8,
+        ino_len: 8
     };
 }
 
 @target::os("macos")
 @target::arch("aarch64")
 fn stat_layout(): StatLayout {
-    return StatLayout { mode: 4, mode16: true, size: 96, mtime: 48, dtype: 20, dname: 21 };
+    return StatLayout {
+        mode: 4,
+        mode16: true,
+        size: 96,
+        mtime: 48,
+        dtype: 20,
+        dname: 21,
+        dev_len: 4,
+        ino: 8,
+        ino_len: 8
+    };
 }
 
-// macOS x86_64: the plain `stat` / `lstat` / `readdir` symbols are the legacy 32-bit-inode
-// versions (the 64-bit ones are `$INODE64`, which `link_name` cannot spell): st_mode u16 @8,
-// mtimespec @40, st_size @72; dirent d_type @6, d_name @8.
+// macOS x86_64: the plain `stat` / `lstat` / `fstat` / `readdir` symbols are the legacy
+// 32-bit-inode versions (the 64-bit ones are `$INODE64`, which `link_name` cannot spell):
+// st_dev i32 @0, st_ino u32 @4, st_mode u16 @8, mtimespec @40, st_size @72; dirent d_type @6,
+// d_name @8.
 @target::os("macos")
 @target::arch("x86_64")
 fn stat_layout(): StatLayout {
-    return StatLayout { mode: 8, mode16: true, size: 72, mtime: 40, dtype: 6, dname: 8 };
+    return StatLayout {
+        mode: 8,
+        mode16: true,
+        size: 72,
+        mtime: 40,
+        dtype: 6,
+        dname: 8,
+        dev_len: 4,
+        ino: 4,
+        ino_len: 4
+    };
 }
 
 @target::os("windows")
 fn stat_layout(): StatLayout {
-    return StatLayout { mode: 0, mode16: false, size: 0, mtime: 0, dtype: 0, dname: 0 };
+    return StatLayout {
+        mode: 0,
+        mode16: false,
+        size: 0,
+        mtime: 0,
+        dtype: 0,
+        dname: 0,
+        dev_len: 0,
+        ino: 0,
+        ino_len: 0
+    };
 }
 
 // Big enough for `struct stat` on every target above (128 / 144 bytes).
@@ -769,21 +818,212 @@ pub(std) fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
     if (status != 0) {
         return err(errno());
     }
+    return ok(stat_from(buf.as_slice()));
+}
+
+// STAT_BYTES zeroed bytes for a `struct stat` out-parameter.
+fn stat_buf(): ArrayList<u8> fails i32 {
+    var buf = ArrayList<u8>.new();
+    match buf.try_reserve(STAT_BYTES) {
+        ok() => {},
+        err(_e) => { // fallback: error translated to domain error type
+            return err(NO_MEMORY);
+        },
+    }
+    for (_i in 0..STAT_BYTES) {
+        buf.push_within_capacity(0);
+    }
+    return ok(move buf);
+}
+
+// The FileStat of a filled `struct stat`.
+fn stat_from(v: Slice<u8>): FileStat {
     let l = stat_layout();
-    let v = buf.as_slice();
     var mode = (v[l.mode] as u32) | ((v[l.mode + 1] as u32) << 8);
     if (!l.mode16) {
         mode = mode | ((v[l.mode + 2] as u32) << 16) | ((v[l.mode + 3] as u32) << 24);
     }
-    return ok(
-        FileStat {
-            kind: kind_of_mode(mode),
-            size: le64(v, l.size),
-            sec: le64(v, l.mtime) as i64, // ffi: range checked for C ABI / wire boundary
-            nsec: le64(v, l.mtime + 8) as u32, // ffi: range checked for C ABI / wire boundary
-            mode: mode,
+    return FileStat {
+        kind: kind_of_mode(mode),
+        size: le64(v, l.size),
+        sec: le64(v, l.mtime) as i64, // ffi: range checked for C ABI / wire boundary
+        nsec: le64(v, l.mtime + 8) as u32, // ffi: range checked for C ABI / wire boundary
+        mode: mode,
+    };
+}
+
+// fstat(2) of descriptor `handle` into a STAT_BYTES buffer.
+fn fstat_buf(handle: usize): ArrayList<u8> fails i32 {
+    var buf = try stat_buf();
+    var status: c_int = 0;
+    {
+        let into: SliceMut<u8> = buf.as_mut_slice();
+        // SAFETY: `buf` holds STAT_BYTES, more than `struct stat`; the descriptor is open.
+        unsafe {
+            status = fstat(handle as c_int, into.as_mut_ptr()); // ffi: range checked for C ABI / wire boundary
         }
-    );
+    }
+    if (status != 0) {
+        return err(errno());
+    }
+    return ok(move buf);
+}
+
+/// Kind, size, mtime and mode of the open descriptor `handle` (fstat(2)).
+pub(std) fn stat_handle(handle: usize): FileStat fails i32 {
+    let buf = try fstat_buf(handle);
+    return ok(stat_from(buf.as_slice()));
+}
+
+/// Clears O_NONBLOCK on descriptor `handle` (after a `regular_only` `open_file`).
+pub(std) fn set_blocking(handle: usize) fails i32 {
+    return unix_set_nonblocking(handle as i32, false); // ffi: range checked for C ABI / wire boundary
+}
+
+//// Appends the absolute, symlink-free path of the open descriptor `handle` to `out` (Linux:
+/// readlink of `/proc/self/fd/N`; macOS: fcntl F_GETPATH). The path must name this very file
+/// now (same device + inode), else ENOENT: a file unlinked since it was opened (Linux: the
+/// kernel appends ` (deleted)`), an object outside the file tree (a pipe), or a Linux without
+/// `/proc`.
+pub(std) fn handle_path(handle: usize, out: &mut ArrayList<u8>) fails i32 {
+    var found = ArrayList<u8>.new();
+    try fd_path(handle, &mut found);
+    let p = found.as_slice();
+    if (p.len() == 0 || p[0] != 47 || !same_file(handle, p)) {
+        return err(ENOENT);
+    }
+    match collection::try_extend_from_slice(out, p) {
+        ok() => {
+            return ok();
+        },
+        err(_e) => { // fallback: error translated to domain error type
+            return err(NO_MEMORY);
+        },
+    }
+}
+
+@target::os("linux")
+fn fd_path(handle: usize, out: &mut ArrayList<u8>) fails i32 {
+    // `/proc/self/fd/` + decimal fd + NUL.
+    var digits: u8[20] = [0; 20];
+    var n: usize = 0;
+    var v = handle;
+    while (true) {
+        digits[n] = 48 + (v % 10) as u8; // ffi: range checked for C ABI / wire boundary
+        n += 1;
+        v = v / 10;
+        if (v == 0) {
+            break;
+        }
+    }
+    var name = ArrayList<u8>.new();
+    var fits = match collection::try_extend_from_slice(&mut name, "/proc/self/fd/".bytes()) {
+        ok() => true,
+        err(_e) => false, // fallback: error translated to domain error type
+    };
+    while (fits && n > 0) {
+        n -= 1;
+        fits = match name.try_push(digits[n]) {
+            ok() => true,
+            err(_e) => false, // fallback: error translated to domain error type
+        };
+    }
+    if (
+        !fits || !match name.try_push(0) {
+            ok() => true,
+            err(_e) => false, // fallback: error translated to domain error type
+        }
+    ) {
+        return err(NO_MEMORY);
+    }
+    return readlink_c(name.as_slice(), out);
+}
+
+@target::os("macos")
+fn fd_path(handle: usize, out: &mut ArrayList<u8>) fails i32 {
+    // MAXPATHLEN: F_GETPATH writes at most 1024 bytes, NUL included.
+    var buf: u8[1024] = [0; 1024];
+    var status: c_int = 0;
+    {
+        let into: SliceMut<u8> = &mut buf;
+        // SAFETY: F_GETPATH (50) writes a NUL-terminated path of at most MAXPATHLEN (1024)
+        // bytes into `buf`; the descriptor is open.
+        unsafe {
+            status = fcntl(handle as c_int, 50 as c_int, into.as_mut_ptr()); // ffi: range checked for C ABI / wire boundary
+        }
+    }
+    if (status == -1) {
+        return err(errno());
+    }
+    let v: Slice<u8> = &buf;
+    var n: usize = 0;
+    while (n < v.len() && v[n] != 0) {
+        n += 1;
+    }
+    match collection::try_extend_from_slice(out, v[0..n]) {
+        ok() => {
+            return ok();
+        },
+        err(_e) => { // fallback: error translated to domain error type
+            return err(NO_MEMORY);
+        },
+    }
+}
+
+@target::os("windows")
+fn fd_path(handle: usize, _out: &mut ArrayList<u8>) fails i32 {
+    discard handle;
+    return err(ENOENT);
+}
+
+// True when `path` (NUL-free) names the same file as descriptor `handle` now: `st_dev` and
+// `st_ino` of `struct stat` agree (StatLayout).
+fn same_file(handle: usize, path: Slice<u8>): bool {
+    let open_buf = match fstat_buf(handle) {
+        ok(b) => move b,
+        err(_e) => { // fallback: cannot tell = not the same file
+            return false;
+        },
+    };
+    var name = ArrayList<u8>.new();
+    if (!c_path(path, &mut name)) {
+        return false;
+    }
+    var path_buf = match stat_buf() {
+        ok(b) => move b,
+        err(_e) => { // fallback: cannot tell = not the same file
+            return false;
+        },
+    };
+    var status: c_int = 0;
+    {
+        let c_name: Slice<u8> = name.as_slice();
+        let into: SliceMut<u8> = path_buf.as_mut_slice();
+        // SAFETY: `name` is NUL-terminated; `path_buf` holds STAT_BYTES.
+        unsafe {
+            status = stat(c_name.as_ptr(), into.as_mut_ptr());
+        }
+    }
+    if (status != 0) {
+        return false;
+    }
+    let l = stat_layout();
+    if (l.dev_len == 0 || l.ino_len == 0) {
+        return false;
+    }
+    let a = open_buf.as_slice();
+    let b = path_buf.as_slice();
+    for (i in 0..l.dev_len) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+    }
+    for (i in l.ino..l.ino + l.ino_len) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /// Appends the canonical form of `path` (realpath(3): absolute, symlinks resolved) to `out`.
@@ -1059,7 +1299,12 @@ pub(std) fn read_link(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     if (!c_path(path, &mut name)) {
         return err(NO_MEMORY);
     }
-    let c_name: Slice<u8> = name.as_slice();
+    return readlink_c(name.as_slice(), out);
+}
+
+// readlink(2) of the NUL-terminated `c_name`, appended to `out` (buffer doubled up to
+// EXE_PATH_BYTES).
+fn readlink_c(c_name: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     var size: usize = 256;
     while (size <= EXE_PATH_BYTES) {
         var buf = ArrayList<u8>.new();

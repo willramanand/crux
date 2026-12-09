@@ -85,6 +85,7 @@ extern C fn GetProcessTimes(
 extern C fn GetCurrentProcessId(): u32;
 extern C fn GetCurrentThreadId(): u32;
 extern C fn GetFileInformationByHandle(handle: c_size, info: u8*): c_int;
+extern C fn GetFileType(handle: c_size): u32;
 extern C fn GetFileInformationByHandleEx(
     handle: c_size,
     class: c_int,
@@ -625,7 +626,9 @@ fn wide_path_nul(path: Slice<u8>, out: &mut ArrayList<u16>): bool {
 
 /// Opens `path` (WTF-8, NUL-free) and returns the handle. `create_new` wins over `create` /
 /// `truncate`. The handle is not inherited by child processes; other processes may read,
-/// write and delete the file meanwhile (FILE_SHARE_*, Rust's default).
+/// write and delete the file meanwhile (FILE_SHARE_*, Rust's default). `regular_only` changes
+/// nothing here (opening a file never blocks on Windows); the caller checks the kind with
+/// `stat_handle`.
 pub(std) fn open_file(
     path: Slice<u8>,
     read: bool,
@@ -633,8 +636,10 @@ pub(std) fn open_file(
     append: bool,
     truncate: bool,
     create: bool,
-    create_new: bool
+    create_new: bool,
+    regular_only: bool
 ): usize fails i32 {
+    discard regular_only;
     var wide = ArrayList<u16>.new();
     if (!wide_path_nul(path, &mut wide)) {
         return err(NO_MEMORY);
@@ -884,7 +889,7 @@ fn open_meta(path: Slice<u8>, follow: bool): usize fails i32 {
 
 // HX1.6: stack buffers for Win32 structs with DWORD / LARGE_INTEGER fields, 8-aligned (a bare
 // `u8[N]` is only 1-aligned): BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_TAG_INFO,
-// WIN32_FIND_DATAW, FILE_BASIC_INFO.
+// WIN32_FIND_DATAW, FILE_BASIC_INFO, FILE_STANDARD_INFO.
 @layout::align(8)
 struct Info52 {
     bytes: u8[52];
@@ -901,11 +906,52 @@ struct Info592 {
 struct Info40 {
     bytes: u8[40];
 }
+@layout::align(8)
+struct Info24 {
+    bytes: u8[24];
+}
 
 /// Kind, size, last-write time and attributes of `path`; `follow` = false describes a symlink /
 /// junction itself (any name-surrogate reparse point is `KIND_SYMLINK`, like Rust).
 pub(std) fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
     let handle = try open_meta(path, follow);
+    let result = stat_open(handle, follow);
+    close_handle(handle);
+    return result;
+}
+
+/// Kind, size, last-write time and attributes of the open handle `handle` (a file from
+/// `open_file`). Anything that is not a disk file (GetFileType: pipe, console, character
+/// device) is `KIND_OTHER` with size and time 0.
+pub(std) fn stat_handle(handle: usize): FileStat fails i32 {
+    var kind: u32 = 0;
+    var code: u32 = 0;
+    // SAFETY: the caller's handle is open.
+    unsafe {
+        SetLastError(0);
+        kind = GetFileType(handle);
+        if (kind == 0) {
+            code = GetLastError();
+        }
+    }
+    if (code != 0) {
+        return err(win32_code(code));
+    }
+    if (kind != 1) { // FILE_TYPE_DISK
+        return ok(FileStat { kind: KIND_OTHER, size: 0, sec: 0, nsec: 0, mode: 0 });
+    }
+    return stat_open(handle, true);
+}
+
+/// Nothing to undo on Windows (`open_file` never sets a non-blocking mode).
+pub(std) fn set_blocking(handle: usize) fails i32 {
+    discard handle;
+    return ok();
+}
+
+// BY_HANDLE_FILE_INFORMATION of `handle` as a FileStat (`follow` = false: also read the reparse
+// tag); the caller closes `handle`.
+fn stat_open(handle: usize, follow: bool): FileStat fails i32 {
     var info = Info52 { bytes: [0; 52] };
     var status: c_int = 0;
     var code: u32 = 0;
@@ -920,7 +966,6 @@ pub(std) fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
         }
     }
     if (status == 0) {
-        close_handle(handle);
         return err(win32_code(code));
     }
     let v: Slice<u8> = &info.bytes;
@@ -941,7 +986,6 @@ pub(std) fn stat_path(path: Slice<u8>, follow: bool): FileStat fails i32 {
             tag = le32(t, 4);
         }
     }
-    close_handle(handle);
     // FILETIME: 100 ns ticks since 1601-01-01, 11644473600 s before the Unix epoch.
     let write_time = (le32(v, 20) as u64) | ((le32(v, 24) as u64) << 32);
     let ticks = (write_time & 9223372036854775807) as i64 - 116444736000000000;
@@ -1051,17 +1095,61 @@ pub(std) fn full_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
 /// always verbatim: `\\?\C:\..` / `\\?\UNC\..`) to `out`.
 pub(std) fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
     let handle = try open_meta(path, true);
+    let result = final_name(handle, out);
+    close_handle(handle);
+    return result;
+}
+
+/// Appends the final path of the open file `handle` (GetFinalPathNameByHandleW, normalized, DOS
+/// volume; always verbatim: `\\?\C:\..` / `\\?\UNC\..`) to `out`. A file deleted since it was
+/// opened (FileStandardInfo: delete pending or no links left; POSIX-semantics delete names it
+/// `\$Extend\$Deleted\..`) fails ERROR_FILE_NOT_FOUND.
+pub(std) fn handle_path(handle: usize, out: &mut ArrayList<u8>) fails i32 {
+    var found = ArrayList<u8>.new();
+    try final_name(handle, &mut found);
+    var info = Info24 { bytes: [0; 24] };
+    var got: c_int = 0;
+    var last: u32 = 0;
+    {
+        let into: SliceMut<u8> = &mut info.bytes;
+        // SAFETY: FileStandardInfo (class 1) is FILE_STANDARD_INFO, 24 bytes: two LARGE_INTEGER
+        // sizes, DWORD NumberOfLinks @16, BOOLEAN DeletePending @20, BOOLEAN Directory @21.
+        unsafe {
+            got = GetFileInformationByHandleEx(handle, 1, into.as_mut_ptr(), 24);
+            if (got == 0) {
+                last = GetLastError();
+            }
+        }
+    }
+    if (got == 0) {
+        return err(win32_code(last));
+    }
+    let v: Slice<u8> = &info.bytes;
+    if (le32(v, 16) == 0 || v[20] != 0) {
+        return err(win32_code(ERROR_FILE_NOT_FOUND));
+    }
+    if (!put_bytes(found.as_slice(), out)) {
+        return err(NO_MEMORY);
+    }
+    return ok();
+}
+
+fn put_bytes(bytes: Slice<u8>, out: &mut ArrayList<u8>): bool {
+    return match collection::try_extend_from_slice(out, bytes) {
+        ok() => true,
+        err(_e) => false, // fallback: error mapped to sentinel return status
+    };
+}
+
+// GetFinalPathNameByHandleW of `handle` (normalized, DOS volume), appended to `out`.
+fn final_name(handle: usize, out: &mut ArrayList<u8>) fails i32 {
     var buf = ArrayList<u16>.new();
     var size: u32 = 260;
-    var failed = false;
-    var code: i32 = 0;
     var n: usize = 0;
     var tries: u32 = 0;
     while (true) {
         if (!zeroed(&mut buf, size)) {
-            failed = true;
-            code = NO_MEMORY;
-            break;
+            return err(NO_MEMORY);
         }
         var got: u32 = 0;
         var last: u32 = 0;
@@ -1075,9 +1163,7 @@ pub(std) fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
             }
         }
         if (got == 0) {
-            failed = true;
-            code = win32_code(last);
-            break;
+            return err(win32_code(last));
         }
         if (got < size) {
             n = got as usize;
@@ -1085,15 +1171,9 @@ pub(std) fn final_path(path: Slice<u8>, out: &mut ArrayList<u8>) fails i32 {
         }
         tries = tries + 1;
         if (tries == GROW_TRIES) {
-            failed = true;
-            code = win32_code(ERROR_INSUFFICIENT_BUFFER);
-            break;
+            return err(win32_code(ERROR_INSUFFICIENT_BUFFER));
         }
         size = grow_to(size, got);
-    }
-    close_handle(handle);
-    if (failed) {
-        return err(code);
     }
     if (!put_wtf8(buf.as_slice()[0..n], out)) {
         return err(NO_MEMORY);

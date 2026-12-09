@@ -49,6 +49,11 @@ pub struct OpenOptions {
     /// Create the file; fail `already_exists` when anything is at the path, a symlink too
     /// (needs `write` or `append`; wins over `create` / `truncate`).
     pub create_new: bool;
+    /// Open only a regular file (symlinks are followed): a directory fails `is_a_directory`,
+    /// a FIFO, socket or device fails `invalid_input` (both with `code` 0) and is closed again.
+    /// Opening never blocks on a FIFO (POSIX: O_NONBLOCK until the check, then cleared).
+    /// `create` / `truncate` act before the check, as the OS applies them at open.
+    pub regular_only: bool;
 }
 
 /// No access, no creation.
@@ -60,6 +65,7 @@ pub fn OpenOptions.new(): Self {
         truncate: false,
         create: false,
         create_new: false,
+        regular_only: false,
     };
 }
 
@@ -151,13 +157,47 @@ fn open_with_view(path: PathView, options: &OpenOptions): File fails io::Error {
         options.append,
         options.truncate,
         options.create,
-        options.create_new
+        options.create_new,
+        options.regular_only
     ) {
         ok(handle) => {
-            return ok(File { handle: handle });
+            let file = File { handle: handle };
+            if (options.regular_only) {
+                try check_regular(&file);
+            }
+            return ok(move file);
         },
         err(code) => {
+            // Windows refuses to open a directory as a file (access denied): name the reason.
+            if (options.regular_only && code != sys::NO_MEMORY && is_dir_now(path)) {
+                return err(io::Error { kind: io::ErrorKind.is_a_directory, code: 0 });
+            }
             return err(fail_of(code));
+        },
+    }
+}
+
+// `regular_only`: `file` must be a regular file; then it may block again (POSIX O_NONBLOCK
+// off). On failure the caller drops `file`, which closes it.
+fn check_regular(file: &File) fails io::Error {
+    let s = match sys::stat_handle(file.handle) {
+        ok(s) => s,
+        err(code) => {
+            return err(fail_of(code));
+        },
+    };
+    if (s.kind == sys::KIND_DIR) {
+        return err(io::Error { kind: io::ErrorKind.is_a_directory, code: 0 });
+    }
+    if (s.kind != sys::KIND_FILE) {
+        return err(invalid());
+    }
+    match sys::set_blocking(file.handle) {
+        ok() => {
+            return ok();
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
         },
     }
 }
@@ -259,6 +299,43 @@ pub fn File.set_len(self: &Self, size: u64) fails io::Error {
             return err(io::Error.from_os(code));
         },
     }
+}
+
+/// Kind, size and modification time of the open file, read from the handle (POSIX fstat,
+/// Windows GetFileInformationByHandle), so it describes the very file that was opened even if
+/// the path now names another one. Windows: a pipe, console or other non-disk handle is
+/// `FileKind.other` with size and time 0.
+/// @fails the kind the OS reports when it cannot describe the handle.
+pub fn File.metadata(self: &Self): Metadata fails io::Error {
+    match sys::stat_handle(self.handle) {
+        ok(s) => {
+            return ok(meta_of(s));
+        },
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+}
+
+/// The absolute, symlink-free path of the open file now, in the form `canonical` gives
+/// (Windows: the `\\?\` prefix dropped when the plain form names the same file). Linux reads
+/// the `/proc/self/fd/N` link, macOS asks fcntl F_GETPATH, Windows GetFinalPathNameByHandleW.
+/// The answer is checked to still name this file (POSIX: same device + inode), so it never
+/// names a file that replaced the opened one. Like `canonical` it describes the moment of the
+/// call.
+/// @fails not_found when the file was deleted (unlinked) since it was opened, when the handle
+/// names nothing in the file tree, or on a Linux without `/proc` mounted.
+/// @fails out_of_memory when the path buffer cannot grow.
+pub fn File.final_path(self: &Self): Path fails io::Error {
+    var out = ArrayList<u8>.new();
+    match sys::handle_path(self.handle, &mut out) {
+        ok() => {},
+        err(code) => {
+            return err(fail_of(code));
+        },
+    }
+    let plain = simplify_verbatim(out.as_slice());
+    return ok(Path.from_os(OsString.from_bytes(move plain)));
 }
 
 drop fn File(self: &mut File) {
@@ -661,19 +738,21 @@ fn stat_of(path: PathView, follow: bool): Metadata fails io::Error {
     try check_path(path);
     match sys::stat_path(path.as_bytes(), follow) {
         ok(s) => {
-            return ok(
-                Metadata {
-                    kind: kind_from(s.kind),
-                    size: s.size,
-                    modified_sec: s.sec,
-                    modified_nsec: s.nsec,
-                }
-            );
+            return ok(meta_of(s));
         },
         err(code) => {
             return err(fail_of(code));
         },
     }
+}
+
+fn meta_of(s: sys::FileStat): Metadata {
+    return Metadata {
+        kind: kind_from(s.kind),
+        size: s.size,
+        modified_sec: s.sec,
+        modified_nsec: s.nsec,
+    };
 }
 
 /// Kind, size and modification time of what `path` names, following symlinks (a dangling
