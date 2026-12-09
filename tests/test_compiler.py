@@ -5269,6 +5269,16 @@ fn main():i32{
                                   "E0203"),
             "linear_move_outer": ("let k = tok(1); for (a in names) { " + head +
                                   " if let x = move k { t += (move x).finish(); } }", "E0203"),
+            # The view keeps the array's loans of s1 live: overwriting s1 while the view can
+            # still reach its old bytes is a conflict (old code: accepted, a dangling read).
+            "dangling_view": ("var s1 = String.from(\"ab\");"
+                              " let vs: StringView[2] = [s1.view(), s1.view()]; let sl = vs[..];"
+                              " s1 = String.from(\"zz\"); let n = sl[0];"
+                              " t += n.bytes().len() as u32;", "E0202"),
+            "dangling_view_for": ("var s1 = String.from(\"ab\");"
+                                  " let vs: StringView[2] = [s1.view(), s1.view()];"
+                                  " for (a in vs) { s1 = String.from(\"zz\"); let n = *a;"
+                                  " t += n.bytes().len() as u32; }", "E0202"),
         }
         for name, (body, code) in rejects.items():
             with self.subTest(reject=name):
@@ -26671,11 +26681,27 @@ test "unannotated_always_checked" {{
                 }
                 return total;
             }
+            fn arms(x: i32): i32 {
+                var t: i32 = 40;
+                match (x) {
+                    @target::family("posix") 3 => {
+                        let f = fn [move t](): i32 { return t + 1; };
+                        t = f();
+                    },
+                    @target::family("windows") 3 => {
+                        let f = fn [move t](): i32 { return t + 2; };
+                        t = f();
+                    },
+                    _ => { t = 0; },
+                }
+                return t;
+            }
             fn main(): i32 {
                 let seed = String.from("abc");
-                return gated(&seed) + blocks(&seed);
+                return gated(&seed) + blocks(&seed) + arms(3);
             }'''
-        self.native(program, 33)
+        # A gated match arm (select_target's site.arm path) drops its closure the same way.
+        self.native(program, 33 + (42 if os.name == "nt" else 41))
 
     def test_target_condition_blocks(self):
         # H5.4: an inactive block is emptied before resolution: its gated import's module is
