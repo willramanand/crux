@@ -1257,6 +1257,15 @@ if(BUILD_TESTING)
     CompilerTests.test_borrow_scaling_slow CompilerTests.test_borrow_work_ceiling_slow)
   set_tests_properties(borrow-scaling PROPERTIES LABELS slow ENVIRONMENT CRUX_SLOW_TESTS=1
                        FAIL_REGULAR_EXPRESSION "skipped")
+  # Conformance runs with CLYNX_STD_CACHE=off; this lane reruns the std thread / jobs / sync tests
+  # against one shared std cache, so all but the first build hydrate std from `std.cxmod` (generic
+  # closure envs in std generics broke only there). ~1 min serial.
+  add_test(NAME std-snapshot-threads COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-snapshot-work"
+    CompilerTests.test_std_thread_start CompilerTests.test_std_thread_scope CompilerTests.test_std_thread_builder
+    CompilerTests.test_std_thread_panic_serialized CompilerTests.test_std_jobs_scope CompilerTests.test_std_sync
+    CompilerTests.test_std_sync_rwlock_and_once)
+  set_tests_properties(std-snapshot-threads PROPERTIES TIMEOUT 600 ENVIRONMENT
+    "CLYNX_STD_CACHE=${CMAKE_CURRENT_BINARY_DIR}/test-std-snapshot-work/std-cache;CLYNX_STD_SNAPSHOT=on;CRUX_TEST_NO_FAILFAST=1")
   # project-tool and lsp run as ctest shards (tests/ctest_shard.py, CRUX_TEST_SHARD=i/n): together every
   # test exactly once, in parallel under ctest -j (gate-speed-t1.md ### 8).
   set(CRUX_FAST_SHARDS "")

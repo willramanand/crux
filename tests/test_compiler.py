@@ -71756,6 +71756,59 @@ fn main(): i32 {
         self.assertTrue(saw_user_iface_in_local,
                         "expected UserIface generic instances in local <instances> CGU")
 
+    def test_std_snapshot_thread_generic_closure_envs(self):
+        """A std generic fn whose body boxes a closure (`thread::launch`, `Scope.start`,
+        `jobs::Scope.start`, `sort_key_unstable`) makes a parametric env instance
+        (`$closure0$env<R, F>`) whose `instance_of` is a closure env template, not a module
+        structure: `std.cxmod` must keep and re-link it, or a warm build (snapshot hit) leaves
+        the instance unsubstituted (E0102 `a bounded &F as &Fn ... got $closure0$env<R, F>`).
+        Cold build publishes; a brand-new project then hits the snapshot and must build + run
+        exactly like `CLYNX_STD_SNAPSHOT=off`."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="snap_closure_env_"))
+        exe_ext = ".exe" if os.name == "nt" else ""
+        env_on = {"CLYNX_STD_CACHE": str(root / "std_cache"), "CLYNX_STD_SNAPSHOT": "on",
+                  "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0"}
+        program = (
+            "module main; import std::thread; import std::jobs;\n"
+            "import std::collection::ArrayList;\n"
+            "fn main(): i32 {\n"
+            "    let h = thread::start(fn (): i32 { return 5; });\n"
+            "    if ((move h).join() != 5) { return 1; }\n"
+            "    var sum: u64 = 0;\n"
+            "    thread::scope(fn(s: &thread::Scope) {\n"
+            "        let a = s.start(fn(): u64 { return 4; });\n"
+            "        let b = s.start(fn(): u64 { return 7; });\n"
+            "        sum = (move a).join() * 100 + (move b).join(); });\n"
+            "    if (sum != 407) { return 2; }\n"
+            "    let pool = jobs::Pool.new(2);\n"
+            "    let got = pool.scope(fn(s: &jobs::Scope): u64 {\n"
+            "        let j = s.start(fn(): u64 { return 9; });\n"
+            "        return (move j).join(); });\n"
+            "    if (got != 9) { return 3; }\n"
+            "    var xs = ArrayList<i32>.new();\n"
+            "    xs.push(3); xs.push(-1); xs.push(2); xs.push(-7);\n"
+            "    xs.as_mut_slice().sort_unstable_by_key(fn(v: &i32): i32 { return *v * *v; });\n"
+            "    if (xs[0] != -1 || xs[3] != -7) { return 4; }\n"
+            "    return 42;\n"
+            "}\n")
+        for name, env, hit in (("cold", env_on, 0), ("warm", env_on, 1),
+                               ("off", {**env_on, "CLYNX_STD_SNAPSHOT": "off"}, 0)):
+            with self.subTest(build=name):
+                proj = root / name
+                proj.mkdir()
+                source = proj / "main.cx"
+                source.write_text(program, encoding="utf-8")
+                exe = proj / f"main{exe_ext}"
+                timings = proj / "timings.json"
+                built = self.invoke("build", source, "-o", exe, "--cache-root", proj / "cache",
+                                    "--timings", timings, env=env)
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                counters = json.loads(timings.read_text(encoding="utf-8"))["counters"]
+                self.assertEqual(counters["std_snapshot_hit"], hit, counters)
+                ran = subprocess.run([str(exe)], capture_output=True, text=True,
+                                     timeout=30 * SCALE)
+                self.assertEqual(ran.returncode, 42, ran.stdout + ran.stderr)
+
     def test_phase8a_std_cxmod_snapshot_and_parity(self):
         """Phase 8A: MAC-verified binary stdlib snapshot (`std.cxmod`) in CLYNX_STD_CACHE:
         1. Brand-new project with warm CLYNX_STD_CACHE hits `std.cxmod` (`std_snapshot_hit == 1`,
