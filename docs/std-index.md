@@ -79,7 +79,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::multipart` (17 items, `stdlib/std/http/multipart.cx`)
 - `std::http::parser` (6 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
-- `std::http::router` (82 items, `stdlib/std/http/router.cx`)
+- `std::http::router` (83 items, `stdlib/std/http/router.cx`)
 - `std::http::server` (71 items, `stdlib/std/http/server.cx`)
 - `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (53 items, `stdlib/std/http/types.cx`)
@@ -2204,6 +2204,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MiddlewareFn` | type | `pub type MiddlewareFn = own Fn(&mut RequestContext, &mut Next): Response` | Composable onion middleware callback receiving `(ctx, next)` and returning a `Response`. |
 | `RequestContext` | ref struct | `pub ref struct RequestContext` | Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks. |
 | `RequestContext.from_request` | fn | `pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self` | Creates a `RequestContext` from an already-populated `Request` (used by `app.dispatch`). |
+| `RequestContext.body_was_read` | fn | `pub fn RequestContext.body_was_read(self: &Self): bool` | True once `read_body()` or `body_stream*()` succeeded for this request (read-only: the body state tracks it, so handler code cannot flip it). |
 | `RequestContext.read_body` | fn | `pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`. |
 | `RequestContext.body_stream` | fn | `pub fn RequestContext.body_stream(self: &mut Self): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`. |
 | `RequestContext.body_stream_with_limit` | fn | `pub fn RequestContext.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing an explicit per-route `max_bytes` limit (allowing streaming uploads larger than `ServerLimits.max_body_bytes` over HTTP/1.1). |

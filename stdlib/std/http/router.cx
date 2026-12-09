@@ -615,8 +615,6 @@ fn ext_unbox_value<T>(raw: u8*): T {
 pub ref struct RequestContext {
     /// Incoming HTTP request (with lazy `body_buf` until `read_body()` runs).
     pub req: Request;
-    /// True once `read_body()` or `body_stream*()` has been invoked for this request.
-    pub body_was_read: bool;
     /// True once the matched route or controller handler ran.
     pub handler_ran: bool;
     /// True if a policy or pre-hook terminated the request early.
@@ -654,7 +652,6 @@ pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self {
 fn RequestContext.with_body(req: Request, body: BodySource): Self {
     return RequestContext {
         req: move req,
-        body_was_read: false,
         handler_ran: false,
         cancelled: false,
         last_stage: .handler,
@@ -666,16 +663,20 @@ fn RequestContext.with_body(req: Request, body: BodySource): Self {
     };
 }
 
+/// True once `read_body()` or `body_stream*()` succeeded for this request (read-only: the
+/// body state tracks it, so handler code cannot flip it).
+pub fn RequestContext.body_was_read(self: &Self): bool {
+    return self.body.body_was_read();
+}
+
 /// Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`.
 ///
-/// Marks `self.body_was_read = true` so callers and after-hooks can observe whether Stage 1
+/// Afterwards `body_was_read()` is true, so callers and after-hooks can observe whether Stage 1
 /// rejected the request before reading body data.
 ///
 /// @fails Returns `HttpError` (`.body_too_large` -> 413, framing error -> 400, or `.io`).
 pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self {
-    let bytes = try self.body.read_body(&mut self.req);
-    self.body_was_read = true;
-    return ok(bytes);
+    return self.body.read_body(&mut self.req);
 }
 
 /// Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`.
@@ -696,9 +697,7 @@ pub fn RequestContext.body_stream(self: &mut Self): BodyStream fails HttpError f
 ///
 /// @fails Returns `HttpError` if `body_stream*()` was already acquired or sending `100 Continue` fails.
 pub fn RequestContext.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self {
-    let stream = try self.body.stream(&mut self.req, max_bytes);
-    self.body_was_read = true;
-    return ok(move stream);
+    return self.body.stream(&mut self.req, max_bytes);
 }
 
 /// Returns the matched route metadata tag value for `key`, or `null` if unset.
@@ -1262,7 +1261,7 @@ fn App.run_after_hooks(
         status: resp.status.code,
         stage: ctx.last_stage,
         handler_ran: ctx.handler_ran,
-        body_was_read: ctx.body_was_read,
+        body_was_read: ctx.body_was_read(),
         route_pattern: String.from(ctx.route_pattern.view()),
         route_tags: clone_tags(&ctx.route_tags),
     };

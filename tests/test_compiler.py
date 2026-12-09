@@ -64860,6 +64860,20 @@ fn main(): i32 {
         """std::http::server::Server with a raw handler (no App): h1 GET, read_body / body_stream via Exchange, lazy 100-continue (none for an unread body), events, in-memory dispatch, h3 closure + Service APIs, conditional helpers, 503 saturation, TLS h1."""
         self.run_std_os_http_program("server_raw.cx")
 
+    def test_std_http_exchange_body_state_is_sealed(self):
+        """Handler code cannot flip body_was_read, reach Exchange.body, or keep an Exchange / RequestContext past the request."""
+        cases = [
+            ("fn h(ctx: &mut http::RequestContext) { ctx.body_was_read = true; }", "E0100"),
+            ("fn h(ex: &mut http::Exchange) { let b = &ex.body; }", "E0111"),
+            ("struct Keep { ex: http::Exchange; }", "E0207"),
+            ("struct Keep { ctx: http::RequestContext; }", "E0207"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                src = self.fixture("module p; import std::http; " + body + " fn main() {}\n", name="sealed.cx")
+                data = self.envelope(self.invoke("check", src, "--format", "json"))
+                self.assertEqual(data["diagnostics"][0]["code"], code, data["diagnostics"][0])
+
     def test_std_http_middleware_and_extensions(self):
         """Onion middleware wrapping handler, typed RequestContext extensions (set/get/remove/drop), HSTS/CSP/CORS headers."""
         self.run_std_os_http_program("middleware_ext.cx")
@@ -67625,7 +67639,7 @@ fn main(): i32 {{
             "    let sc_flag = saw_short_circuit_no_body.clone();\n"
             "    app.add_after_hook(fn [move sc_flag](ctx: &http::RequestContext, out: &http::PipelineOutcome, resp: &http::Response) {\n"
             "        discard out;\n"
-            "        if (resp.status.code == 401 && !ctx.body_was_read && !ctx.handler_ran) {\n"
+            "        if (resp.status.code == 401 && !ctx.body_was_read() && !ctx.handler_ran) {\n"
             "            sc_flag.get().store(true);\n"
             "        }\n"
             "    });\n"
