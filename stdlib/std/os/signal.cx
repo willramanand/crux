@@ -382,7 +382,12 @@ pub struct SignalCancel {
 /// Cancels `canceller`'s scope when a signal in `signals` arrives; the other signals keep
 /// their behaviour. A thread waits for the signals and runs the cancel (with its hooks), so
 /// nothing beyond an atomic + one pipe write runs inside a POSIX signal handler. Later signals
-/// from the set are taken and ignored until the `SignalCancel` is dropped.
+/// from the set are taken and ignored until the `SignalCancel` is dropped; Windows exception: a
+/// Ctrl-C that arrives while an earlier one is still unconsumed (the watcher is still running
+/// the cancel's hooks) goes on to the default handler, which ends the process (force-quit).
+///
+/// Drop waits for an in-flight cancel's hooks to finish (they run on the watcher thread, which
+/// drop joins): never drop a `SignalCancel` from a hook of the scope it cancels (self-join).
 ///
 /// POSIX: `interrupt` = SIGINT, `terminate` = SIGTERM, `hangup` = SIGHUP. Windows (console
 /// control events, as `SignalListener`): `interrupt` = Ctrl-C / Ctrl-Break; `terminate` =

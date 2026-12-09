@@ -236,9 +236,9 @@ fn cancel_state(root: &State) {
 }
 
 /// One state's cancel: swap `done`, wake `wait`ers, then run the hooks one at a time outside the
-/// lock. Each user hook is marked running under the same lock
-/// that takes it out of the slab, so a concurrent `drop fn DoneHook` sees it either registered
-/// (removes it), running (waits) or finished (returns): never "taken but not yet run".
+/// lock. Each user hook is marked running under the same lock that takes it out of the slab, so a
+/// concurrent `drop fn DoneHook` sees it either registered (removes it), running (waits) or
+/// finished (returns): never "taken but not yet run".
 fn fire(st: &State, work: &mut ArrayList<AtomicShared<State>>) {
     if (st.done.swap_explicit(1, .acq_rel) != 0) {
         return;
