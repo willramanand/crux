@@ -5303,6 +5303,69 @@ fn main():i32{
             with self.subTest(mode=mode):
                 self.native(program, exit_code=0, mode=mode)
 
+    def test_borrow_receiver_view_result_keeps_loans(self):
+        # F4: a call through an inferred (or written) receiver view reborrows only the fields the
+        # method uses, exclusive only where it writes them. `&mut *self.ptr.add(i)` reads `ptr`
+        # shared, so a `&mut T from self` result kept no `&mut` loan, available() called it
+        # impossible and the rest of the caller went unchecked (15 std sites: ArrayList.index_mut,
+        # StreamBox.get via Transport / AsyncTransport, WireConn.driver in WireStmt / WireRows
+        # and their drop glue). Old code: every reject below builds with no diagnostic.
+        decls = (
+            "module main; import std::string::String;\n"
+            "struct Plain { ptr: i32*; count: usize; }\n"
+            "fn Plain.at(self: &mut Self, i: usize): &mut i32 from self {"
+            " assert(i < self.count, \"oob\"); unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.head(self: &mut Self): &mut i32 from self {"
+            " unsafe { return &mut *self.ptr.add(0); } }\n"
+            "fn Plain.first(self: &mut Self): &mut i32 from self { return self.at(0); }\n"
+            "fn Plain.seen(self: &mut Self.{ptr}, i: usize): &mut i32 from self {"
+            " unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.peek(self: &mut Self, i: usize): &i32 from self {"
+            " unsafe { return &*self.ptr.add(i).cast_const(); } }\n"
+            "struct Bx<T> { ptr: T*; n: usize; }\n"
+            "fn Bx.at(self: &mut Self, i: usize): &mut T from self {"
+            " unsafe { return &mut *self.ptr.add(i); } }\n"
+            "enum Pick { one { pl: Plain }, none { n: i32 } }\n"
+            "ref struct Holder { p: &mut Plain; }\n")
+        # A use after move right after the call: the checker must still be running.
+        moved = ' let s = String.from("x"); let s2 = move s; let s3 = move s;'
+        rejects = {
+            # The ArrayList.index_mut shape: an extra argument, a shared read of `count`.
+            "extra_arg": ("fn f(p: &mut Plain) { let r = p.at(0);" + moved + " }", "E0201"),
+            "no_arg": ("fn f(p: &mut Plain) { let r = p.head();" + moved + " }", "E0201"),
+            # An owned local (autoref `&mut p`): old code lost it with no internal error either.
+            "owned_local": ("fn f(q: Plain) { var p = q; let r = p.at(0);" + moved + " }",
+                            "E0201"),
+            "through_method": ("fn f(p: &mut Plain) { let r = p.first();" + moved + " }",
+                               "E0201"),
+            "written_view": ("fn f(p: &mut Plain) { let r = p.seen(0);" + moved + " }", "E0201"),
+            "generic": ("fn f(b: &mut Bx<i32>) { let r = b.at(0);" + moved + " }", "E0201"),
+            # The Transport.read shape: the receiver is a `match self` binding.
+            "match_binding": ("fn Pick.f(self: &mut Self): i32 { match self { .one { pl } => {"
+                              " let r = pl.at(0);" + moved + " return *r; },"
+                              " .none { n } => { return 0; }, } }", "E0201"),
+            # The `drop fn WireStmt` shape: through a `&mut` field of the dropped value.
+            "drop_glue": ("drop fn Holder(self: &mut Holder) { let r = (*self.p).at(0);" + moved +
+                          " }", "E0201"),
+            # The view loans now cover the result: two live `&mut` from one list, or a write of
+            # the field it lies behind, conflict.
+            "two_live": ("fn f(p: &mut Plain) { let a = p.at(0); let b = p.at(1); *a = 1; }",
+                         "E0202"),
+            "write_ptr": ("fn f(p: &mut Plain) { let a = p.at(0); p.ptr = p.ptr; *a = 1; }",
+                          "E0202"),
+        }
+        for name, (body, code) in rejects.items():
+            with self.subTest(reject=name):
+                self.reject(decls + body + "\nfn main() {}", code)
+        # Accepted: one result at a time, a field the view leaves alone, a shared result.
+        self.accept(decls + (
+            "fn f(p: &mut Plain, b: &mut Bx<i32>) {\n"
+            " let a = p.at(0); *a = 1; let c = p.at(1); *c = 2; let n = p.count;\n"
+            " let h = p.head(); p.count = 3; *h = 4;\n"
+            " let x = p.peek(0); let y = p.peek(1); let z = *x + *y;\n"
+            " let g = b.at(0); *g = 5; let k = b.at(1); *k = 6; }\n"
+            "fn main() {}"))
+
     def test_l1_counting_for_lint(self):
         # L1 slice 3 (D-C219, D-C266): `cruxc check --lint` reports W0920 on a counting C-style
         # `for` the range form says the same way, naming the rewrite of its head; loops whose

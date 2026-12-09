@@ -6246,11 +6246,19 @@ class BorrowChecker {
                     const ReceiverView& candidate = (callee_unit == current_unit)
                                                         ? callee->inferred_receiver_view
                                                         : callee->exported_receiver_view;
-                    if (candidate.active) {
+                    // F4: a borrowed result `from self` holds the view's loans; a view with no
+                    // field (the result reached through a global, say) would leave it none.
+                    if (candidate.active && !(e.borrow_source == 0 && e.type.contains_borrow() &&
+                                              candidate.entries.empty())) {
                         arg0_view = &candidate;
                     }
                 }
             }
+            // F4: a `&mut` result `from self` may lie behind any field the view reads, not only
+            // its exclusive ones: `&mut *self.ptr.add(i)` reads `ptr` shared. Its view loans are
+            // all exclusive, or the result would hold no `&mut` loan at all.
+            const bool view_all_exclusive =
+                arg0_view && e.borrow_source == 0 && e.type.contains_mutable_borrow();
             std::vector<Value> arguments;
             std::optional<Value> spawned; // R8.3: a `Scope.start` closure argument
             Value returned_input;
@@ -6371,17 +6379,17 @@ class BorrowChecker {
                             const Path base_path = referent_path(loan, reference.loan);
                             const bool base_mut = referent_mut(loan);
                             for (const auto& entry : arg0_view->entries) {
-                                Access place{base_path, reference.permits,
-                                             entry.exclusive && base_mut, value_refs.size() == 1};
+                                const bool exclusive = entry.exclusive || view_all_exclusive;
+                                Access place{base_path, reference.permits, exclusive && base_mut,
+                                             value_refs.size() == 1};
                                 place.path.fields.insert(place.path.fields.end(),
                                                          entry.field_indices.begin(),
                                                          entry.field_indices.end());
                                 add_parent(place, reference.loan);
                                 place.ignore_local = reborrow_root->symbol;
                                 place.held_limit = argument_start;
-                                reborrow.references.add(
-                                    borrow(*arg, place, entry.exclusive, state));
-                                if (two_phase && entry.exclusive) {
+                                reborrow.references.add(borrow(*arg, place, exclusive, state));
+                                if (two_phase && exclusive) {
                                     reservation.references.add(
                                         borrow(*arg, place, false, state, false));
                                     places.push_back(std::move(place));
@@ -6423,8 +6431,8 @@ class BorrowChecker {
                             Access fp = base_place;
                             fp.path.fields.insert(fp.path.fields.end(), entry.field_indices.begin(),
                                                   entry.field_indices.end());
-                            fp.mut = entry.exclusive;
-                            argument.references.add(borrow(*arg, fp, entry.exclusive, state));
+                            fp.mut = entry.exclusive || view_all_exclusive;
+                            argument.references.add(borrow(*arg, fp, fp.mut, state));
                         }
                     }
                     deref_carried.clear();
