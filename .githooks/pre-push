@@ -158,7 +158,7 @@ cpp_gate() {
 full=0
 case "${CAIRN_PREPUSH_FULL:-0}" in 0|'') ;; *) full=1 ;; esac
 jobs=""   # one "sha:base:tier" per pushed ref; tier = cpp | std | none, empty base = full scope
-while read -r local_ref local_sha remote_ref remote_sha; do
+while read -r local_ref local_sha remote_ref remote_sha || [ -n "${local_sha:-}" ]; do
   [ -n "${local_sha:-}" ] || continue
   if is_zero "$local_sha"; then
     progress "$remote_ref: delete, skipped"
@@ -183,7 +183,7 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     continue
   fi
   cpp="" std=0 count=0
-  files=$(git diff --name-only "$base" "$sha")
+  files=$(git diff --name-only --no-renames "$base" "$sha")   # a move out of src/ lists both sides
   old_ifs=$IFS
   IFS='
 '
