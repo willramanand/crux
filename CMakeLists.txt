@@ -1259,13 +1259,15 @@ if(BUILD_TESTING)
                        FAIL_REGULAR_EXPRESSION "skipped")
   # Conformance runs with CLYNX_STD_CACHE=off; this lane reruns the std thread / jobs / sync tests
   # against one shared std cache, so all but the first build hydrate std from `std.cxmod` (generic
-  # closure envs in std generics broke only there). ~1 min serial.
+  # closure envs in std generics broke only there). CRUX_TEST_EXPECT_STD_SNAPSHOT makes every
+  # build prove a snapshot hit (tests/test_compiler.py invoke); the STRICT switch fails a publish
+  # that drops a std instance. ~1 min serial.
   add_test(NAME std-snapshot-threads COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_compiler.py" "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-std-snapshot-work"
     CompilerTests.test_std_thread_start CompilerTests.test_std_thread_scope CompilerTests.test_std_thread_builder
     CompilerTests.test_std_thread_panic_serialized CompilerTests.test_std_jobs_scope CompilerTests.test_std_sync
     CompilerTests.test_std_sync_rwlock_and_once)
   set_tests_properties(std-snapshot-threads PROPERTIES TIMEOUT 600 ENVIRONMENT
-    "CLYNX_STD_CACHE=${CMAKE_CURRENT_BINARY_DIR}/test-std-snapshot-work/std-cache;CLYNX_STD_SNAPSHOT=on;CRUX_TEST_NO_FAILFAST=1")
+    "CLYNX_STD_CACHE=${CMAKE_CURRENT_BINARY_DIR}/test-std-snapshot-work/std-cache;CLYNX_STD_SNAPSHOT=on;CRUX_TEST_EXPECT_STD_SNAPSHOT=1;CRUX_INTERNAL_STD_SNAPSHOT_STRICT=1;CRUX_TEST_NO_FAILFAST=1")
   # project-tool and lsp run as ctest shards (tests/ctest_shard.py, CRUX_TEST_SHARD=i/n): together every
   # test exactly once, in parallel under ctest -j (gate-speed-t1.md ### 8).
   set(CRUX_FAST_SHARDS "")
@@ -1459,7 +1461,10 @@ if(BUILD_TESTING)
   # or pollute the user's global stdlib cache (tests exercising StdlibCache set an explicit
   # scratch CLYNX_STD_CACHE per subprocess). APPEND keeps each test's own ENVIRONMENT.
   get_property(crux_all_tests DIRECTORY PROPERTY TESTS)
-  set_property(TEST ${crux_all_tests} APPEND PROPERTY ENVIRONMENT CLYNX_STD_CACHE=off)
+  # std-snapshot-threads sets its own scratch CLYNX_STD_CACHE (an appended =off would win).
+  set(crux_std_cache_off_tests ${crux_all_tests})
+  list(REMOVE_ITEM crux_std_cache_off_tests std-snapshot-threads)
+  set_property(TEST ${crux_std_cache_off_tests} APPEND PROPERTY ENVIRONMENT CLYNX_STD_CACHE=off)
   # D152: TSan runs every compile ~3-10x slower and unevenly by phase, so tests scale their absolute CPU-time
   # bounds by this factor and gate scaling by work units instead of CPU ratios. Unset (= 1) in every other
   # build: no bound moves outside the sanitizer build. APPEND keeps each test's own ENVIRONMENT.

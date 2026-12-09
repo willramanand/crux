@@ -327,7 +327,39 @@ class CompilerTests(unittest.TestCase):
     def invoke(self, *args, env=None, timeout=20):
         """Run the compiler; `self.last_cpu` = its user + kernel CPU seconds. Cost bounds assert
         CPU, not wall: CPU stays put when ctest -j and other builds share the host, wall does
-        not. The 20 s timeout is only the hang guard."""
+        not. The 20 s timeout is only the hang guard.
+
+        CRUX_TEST_EXPECT_STD_SNAPSHOT=1 (ctest std-snapshot-threads): every successful `build`
+        must hydrate std from `std.cxmod`. A cold miss (no snapshot yet for this context)
+        reruns the build into a fresh project cache, which must hit; its result is returned."""
+        if (os.environ.get("CRUX_TEST_EXPECT_STD_SNAPSHOT") != "1" or not args or
+                args[0] != "build" or {"--timings", "--no-incremental"} & set(map(str, args)) or
+                {"CLYNX_STD_CACHE", "CLYNX_STD_SNAPSHOT"} & set(env or ())):
+            return self.invoke_once(*args, env=env, timeout=timeout)
+        CompilerTests.count += 1
+        probe = RUN / f"snapshot_probe_{self.count}"
+        probe.mkdir(exist_ok=True)
+        result = self.invoke_once(*args, "--timings", probe / "first.json", env=env,
+                                  timeout=timeout)
+        if result.returncode != 0:
+            return result
+        first = json.loads((probe / "first.json").read_text(encoding="utf-8"))["counters"]
+        if first["std_snapshot_hit"] == 1:
+            return result
+        rerun = list(map(str, args))
+        if "--cache-root" in rerun:
+            rerun[rerun.index("--cache-root") + 1] = str(probe / "cache")
+        else:
+            rerun += ["--cache-root", str(probe / "cache")]
+        result = self.invoke_once(*rerun, "--timings", probe / "warm.json", env=env,
+                                  timeout=timeout)
+        if result.returncode == 0:
+            warm = json.loads((probe / "warm.json").read_text(encoding="utf-8"))["counters"]
+            self.assertEqual(warm["std_snapshot_hit"], 1,
+                             f"warm rebuild missed std.cxmod: {args} {warm}")
+        return result
+
+    def invoke_once(self, *args, env=None, timeout=20):
         command = [str(COMPILER), *map(str, args)]
         # POSIX: the reaped-children rusage delta around the run is this child's CPU (plus
         # anything it waited for). The lock keeps concurrent invoke() calls from reaping inside
@@ -71765,9 +71797,8 @@ fn main(): i32 {
         Cold build publishes; a brand-new project then hits the snapshot and must build + run
         exactly like `CLYNX_STD_SNAPSHOT=off`."""
         root = Path(tempfile.mkdtemp(dir=RUN, prefix="snap_closure_env_"))
-        exe_ext = ".exe" if os.name == "nt" else ""
         env_on = {"CLYNX_STD_CACHE": str(root / "std_cache"), "CLYNX_STD_SNAPSHOT": "on",
-                  "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0"}
+                  "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0", "CRUX_INTERNAL_STD_SNAPSHOT_STRICT": "1"}
         program = (
             "module main; import std::thread; import std::jobs;\n"
             "import std::collection::ArrayList;\n"
@@ -71791,7 +71822,61 @@ fn main(): i32 {
             "    if (xs[0] != -1 || xs[3] != -7) { return 4; }\n"
             "    return 42;\n"
             "}\n")
-        for name, env, hit in (("cold", env_on, 0), ("warm", env_on, 1),
+        self.snapshot_cold_warm_off(root, env_on, program, warm_hit=1)
+
+    def test_std_snapshot_generic_async_ops(self):
+        """Generic std async fns (`async_tcp::write_all<W>` / `read_exact<R>` / `flush<W>`) make
+        parametric async op instances (`read$op<R>`) whose template is an async op env in
+        `closure_environments`. Today a std unit with async fns refuses `std.cxmod` (fail-closed,
+        warm build = miss); pin that the probe builds and runs cold / warm / off, and that the
+        STRICT publish audit finds no dropped std instance."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="snap_async_op_"))
+        env_on = {"CLYNX_STD_CACHE": str(root / "std_cache"), "CLYNX_STD_SNAPSHOT": "on",
+                  "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0", "CRUX_INTERNAL_STD_SNAPSHOT_STRICT": "1"}
+        program = (
+            "module main; import std::io; import std::task; import std::net::async_tcp;\n"
+            "import std::net::async_tcp::AsyncIoResult;\n"
+            "import std::net::async_tcp::AsyncRead; import std::net::async_tcp::AsyncWrite;\n"
+            "struct Mem impl AsyncRead, AsyncWrite { data: u8[8]; len: usize; pos: usize; }\n"
+            "fn Mem.poll_read(self: &mut Self, cx: &mut task::Context, buf: SliceMut<u8>):"
+            " task::Poll<AsyncIoResult<usize>> {\n"
+            "    var n: usize = 0;\n"
+            "    while (n < buf.len() && self.pos < self.len) {"
+            " buf[n] = self.data[self.pos]; n += 1; self.pos += 1; }\n"
+            "    return task::Poll<AsyncIoResult<usize>>.ready"
+            " { value: AsyncIoResult<usize>.ok { value: n } }; }\n"
+            "fn Mem.clear_read_watch(self: &mut Self) {}\n"
+            "fn Mem.poll_write(self: &mut Self, cx: &mut task::Context, bytes: Slice<u8>):"
+            " task::Poll<AsyncIoResult<usize>> {\n"
+            "    if (bytes.len() == 0 || self.len >= 8) { return task::Poll<AsyncIoResult<usize>>"
+            ".ready { value: AsyncIoResult<usize>.ok { value: 0 } }; }\n"
+            "    self.data[self.len] = bytes[0]; self.len += 1;\n"
+            "    return task::Poll<AsyncIoResult<usize>>.ready"
+            " { value: AsyncIoResult<usize>.ok { value: 1 } }; }\n"
+            "fn Mem.poll_flush(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {"
+            " return task::Poll<io::Error?>.ready { value: null }; }\n"
+            "fn Mem.poll_shutdown(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {"
+            " return task::Poll<io::Error?>.ready { value: null }; }\n"
+            "fn Mem.clear_write_watch(self: &mut Self) {}\n"
+            "fn main(): i32 {\n"
+            "    var m = Mem { data: [0, 0, 0, 0, 0, 0, 0, 0], len: 0, pos: 0 };\n"
+            "    match task::block_on(async_tcp::write_all(&mut m, \"abcd\".bytes())) {"
+            " ok() => {}, err(e) => { return 1; }, }\n"
+            "    match task::block_on(async_tcp::flush(&mut m)) {"
+            " ok() => {}, err(e) => { return 2; }, }\n"
+            "    var buf: u8[4] = [0, 0, 0, 0];\n"
+            "    match task::block_on(async_tcp::read_exact(&mut m, (&mut buf)[0..4])) {"
+            " ok() => {}, err(e) => { return 3; }, }\n"
+            "    if (buf[0] != 97 || buf[3] != 100) { return 4; }\n"
+            "    return 42;\n"
+            "}\n")
+        self.snapshot_cold_warm_off(root, env_on, program, warm_hit=0)
+
+    def snapshot_cold_warm_off(self, root, env_on, program, warm_hit):
+        """Builds `program` (exit 42) in brand-new projects: cold (publishes `std.cxmod`), warm
+        (`std_snapshot_hit == warm_hit`) and CLYNX_STD_SNAPSHOT=off."""
+        exe_ext = ".exe" if os.name == "nt" else ""
+        for name, env, hit in (("cold", env_on, 0), ("warm", env_on, warm_hit),
                                ("off", {**env_on, "CLYNX_STD_SNAPSHOT": "off"}, 0)):
             with self.subTest(build=name):
                 proj = root / name
