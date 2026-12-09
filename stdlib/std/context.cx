@@ -1,0 +1,642 @@
+/// One cancel + deadline type for every blocking std op (G1.1, clynx-packages
+/// docs/architecture/std-context.md section 4).
+///
+/// Read side `Context` (pass it as `&Context`), write side `CancelSource` (Go `context` + .NET
+/// `CancellationTokenSource`). Cancel is permanent (one-shot). The deadline lives in the `Context`
+/// value, so narrowing (`with_timeout`) allocates nothing and shares the parent's cancel state.
+///
+/// ```crux
+/// let src = CancelSource.new();
+/// let ctx = src.context();
+/// let c = src.canceller(); // give to another thread
+/// let tight = ctx.with_timeout(Duration.from_secs(5));
+/// try tight.check(); // cancelled / timed_out as an io::Error
+/// ```
+///
+/// Hooks (`on_done`) fire when the cancel state is cancelled, never on deadline expiry alone
+/// (a reactor timer wheel does that later). Rule R-ctx: every std op that starts blocking work
+/// takes `ctx: &Context` as its first non-self parameter; callers with no scope pass
+/// `&Context.none()`.
+module std::context;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::io;
+import std::memory;
+import std::ops::Eq;
+import std::sync::AtomicShared;
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::task;
+import std::task::timer;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+/// Why a context is done.
+pub enum Reason impl Eq {
+    /// A `CancelSource` / `Canceller` fired (or a parent scope did).
+    cancelled,
+    /// The context's deadline passed.
+    deadline_exceeded,
+}
+
+fn reason_id(r: Reason): u8 {
+    return match r {
+        .cancelled => 0,
+        .deadline_exceeded => 1,
+    };
+}
+
+/// `a == b`: the same reason.
+pub fn Reason.Eq.eq(self: &Self, other: &Self): bool {
+    return reason_id(*self) == reason_id(*other);
+}
+
+/// The matching io error: `.cancelled` -> `io::ErrorKind.cancelled`, `.deadline_exceeded` ->
+/// `io::ErrorKind.timed_out` (code 0: std found it, not the OS).
+pub fn Reason.to_io_error(self: Reason): io::Error {
+    return match self {
+        .cancelled => io::Error { kind: .cancelled, code: 0 },
+        .deadline_exceeded => io::Error { kind: .timed_out, code: 0 },
+    };
+}
+
+// ---------------------------------------------------------------- shared cancel state
+
+/// What a registration runs once its state is cancelled.
+enum Hook {
+    /// Async: wake the task (`Done`, step 1.3).
+    waker { w: task::Waker },
+    /// Std-internal: `f(data)` (wake objects, poller wakers, stream aborts).
+    raw { f: fn(usize), data: usize },
+    /// `on_done(f)`: the boxed user callback.
+    call { f: own FnOnce(Reason): void },
+    /// A child scope (`CancelSource.child_of`): cancelled through the worklist, never recursion.
+    child { s: AtomicShared<State> },
+}
+
+/// One slab slot: `gen` changes every time the slot is freed, so a stale `DoneHook` never
+/// removes a reused slot (no ABA).
+struct Slot {
+    gen: u32;
+    hook: Hook?;
+}
+
+const NO_SLOT: u32 = 4294967295;
+
+/// The mutable part of a `State`, all under its mutex.
+struct Hooks {
+    slots: ArrayList<Slot>;
+    free: ArrayList<u32>;
+    /// The slot whose callback the canceller runs right now (`NO_SLOT` = none), its generation
+    /// and the canceller's thread: a `DoneHook` drop on another thread waits for it to finish,
+    /// one on that same thread (the callback dropping its own hook) does not.
+    running_slot: u32;
+    running_gen: u32;
+    running_tid: u64;
+    /// Parent link (`child_of`): the parent's state and this state's slot there. Taken by
+    /// `drop fn CancelSource` to unlink (breaks the parent <-> child reference cycle).
+    parent: AtomicShared<State>?;
+    parent_slot: u32;
+    parent_gen: u32;
+}
+
+/// The shared cancel scope behind a `CancelSource`, its `Canceller`s and `Context`s.
+struct State {
+    /// 0 = live, 1 = cancelled (one-shot; the first `cancel` swaps it).
+    done: Atomic<u8>;
+    mu: Mutex<Hooks>;
+    /// Notified on cancel (`Context.wait`) and whenever a running callback finishes
+    /// (`drop fn DoneHook` waiting for it).
+    cv: Condvar;
+}
+
+/// Invariant: `done` is atomic and every other field is reached only under `mu` (the slab, the
+/// running handshake, the parent link). The non-`Transfer` part is `Hook.call`'s
+/// `own FnOnce(Reason)`: it is boxed only by `Context.on_done` from an `F: FnOnce(Reason) +
+/// Transfer`, so running or dropping it on whatever thread cancels (or frees) the state is
+/// sound. `Hook.raw` fns are std-internal and thread-safe by `hook_raw`'s contract; wakers are
+/// `Share + Transfer` (D1062).
+State impl unsafe Share, unsafe Transfer;
+
+fn new_state(): AtomicShared<State> {
+    return AtomicShared.new(
+        State {
+            done: Atomic<u8>.new(0),
+            mu: Mutex<Hooks>.new(
+                Hooks {
+                    slots: ArrayList<Slot>.new(),
+                    free: ArrayList<u32>.new(),
+                    running_slot: NO_SLOT,
+                    running_gen: 0,
+                    running_tid: 0,
+                    parent: null,
+                    parent_slot: NO_SLOT,
+                    parent_gen: 0,
+                }
+            ),
+            cv: Condvar.new(),
+        }
+    );
+}
+
+fn State.is_cancelled(self: &Self): bool {
+    return self.done.load_explicit(.acquire) != 0;
+}
+
+/// Where a registration went.
+enum Added {
+    /// In the slab at `slot` with generation `gen`.
+    slot { slot: u32, gen: u32 },
+    /// The state was already cancelled: the hook comes back for the caller to run in place.
+    done { hook: Hook },
+}
+
+/// Puts `hook` in the slab, unless the state is already cancelled. Checking `done` under the
+/// lock closes the race with `fire` (it sets `done` before it takes the lock, so a hook added
+/// while `done` reads 0 is seen by that same `fire`).
+fn State.add(self: &Self, hook: Hook): Added {
+    var guard = self.mu.lock();
+    if (self.is_cancelled()) {
+        return Added.done { hook: move hook };
+    }
+    let hs = guard.get_mut();
+    if let slot = hs.free.pop() {
+        let i = slot as usize;
+        hs.slots[i].hook = move hook;
+        return Added.slot { slot: slot, gen: hs.slots[i].gen };
+    }
+    let slot = hs.slots.len() as u32;
+    hs.slots.push(Slot { gen: 0, hook: move hook });
+    return Added.slot { slot: slot, gen: 0 };
+}
+
+/// Removes the hook at `slot` if it is still the one registered with `gen`: the hook (for the
+/// caller to drop outside the lock), or null when it already fired / was removed.
+fn Hooks.remove(self: &mut Self, slot: u32, gen: u32): Hook? {
+    let i = slot as usize;
+    if (i >= self.slots.len() || self.slots[i].gen != gen) {
+        return null;
+    }
+    let taken = memory::replace(&mut self.slots[i].hook, null);
+    if (taken == null) {
+        return null;
+    }
+    self.slots[i].gen = self.slots[i].gen +% 1;
+    self.free.push(slot);
+    return move taken;
+}
+
+fn Hook.is_child(self: &Self): bool {
+    return match self {
+        .child { s } => true,
+        _ => false,
+    };
+}
+
+/// Runs one fired hook outside every lock (a child only goes on the worklist, so that one may
+/// run under the lock).
+fn run_hook(hook: Hook, reason: Reason, work: &mut ArrayList<AtomicShared<State>>) {
+    match move hook {
+        .waker { w } => {
+            w.wake();
+        },
+        .raw { f, data } => {
+            f(data);
+        },
+        .call { f } => {
+            f(reason);
+        },
+        .child { s } => {
+            work.push(move s);
+        },
+    }
+}
+
+/// Cancels `root` and every child scope under it (iterative worklist, no recursion depth).
+fn cancel_state(root: &State) {
+    if (root.is_cancelled()) {
+        return;
+    }
+    var work = ArrayList<AtomicShared<State>>.new();
+    fire(root, &mut work);
+    while (true) {
+        if let s = work.pop() {
+            fire(s.get(), &mut work);
+        } else {
+            break;
+        }
+    }
+}
+
+/// One state's cancel: swap `done`, wake `wait`ers, then run the hooks one at a time outside the
+/// lock (the ServiceStopToken pattern). Each user hook is marked running under the same lock
+/// that takes it out of the slab, so a concurrent `drop fn DoneHook` sees it either registered
+/// (removes it), running (waits) or finished (returns): never "taken but not yet run".
+fn fire(st: &State, work: &mut ArrayList<AtomicShared<State>>) {
+    if (st.done.swap_explicit(1, .acq_rel) != 0) {
+        return;
+    }
+    let me = thread::current_id().as_u64();
+    var cursor: usize = 0;
+    var first = true;
+    while (true) {
+        var next: Hook? = null;
+        {
+            var guard = st.mu.lock();
+            let hs = guard.get_mut();
+            if (first) {
+                first = false;
+                st.cv.notify_all();
+            } else if (hs.running_slot != NO_SLOT) {
+                hs.running_slot = NO_SLOT;
+                st.cv.notify_all();
+            }
+            while (cursor < hs.slots.len() && next == null) {
+                let taken = memory::replace(&mut hs.slots[cursor].hook, null);
+                if let h = move taken {
+                    if (h.is_child()) {
+                        run_hook(move h, .cancelled, work);
+                    } else {
+                        hs.running_slot = cursor as u32;
+                        hs.running_gen = hs.slots[cursor].gen;
+                        hs.running_tid = me;
+                        next = move h;
+                    }
+                }
+                cursor += 1;
+            }
+        }
+        if let h = move next {
+            run_hook(move h, .cancelled, work);
+        } else {
+            return;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Context (read side)
+
+/// Read side of a cancel scope: pass `&Context` to anything that blocks. Holds an optional
+/// deadline and, when cancellable, one reference to the shared cancel state (`clone` = one
+/// atomic increment; `none()` / deadline-only contexts allocate nothing).
+pub struct Context {
+    due: Instant?;
+    /// null = can never be cancelled.
+    state: AtomicShared<State>?;
+}
+
+/// A context that is never done (no deadline, no cancel state); allocates nothing.
+pub fn Context.none(): Context {
+    return Context { due: null, state: null };
+}
+
+/// A context that is done `span` from now (no cancel state; one clock read). A span past the
+/// clock's range means no deadline.
+pub fn Context.timeout(span: Duration): Context {
+    return Context { due: Instant.now().checked_add(span), state: null };
+}
+
+fn earlier(a: Instant?, b: Instant?): Instant? {
+    if let x = a {
+        if let y = b {
+            if (y < x) {
+                return y;
+            }
+        }
+        return x;
+    }
+    return b;
+}
+
+fn Context.share_state(self: &Self): AtomicShared<State>? {
+    if let s = &self.state {
+        return s.clone();
+    }
+    return null;
+}
+
+/// This context narrowed to end at most `span` from now (the earlier of both deadlines); same
+/// cancel state, no allocation.
+pub fn Context.with_timeout(self: &Self, span: Duration): Context {
+    return Context {
+        due: earlier(self.due, Instant.now().checked_add(span)),
+        state: self.share_state(),
+    };
+}
+
+/// This context narrowed to end at `at` at the latest; same cancel state, no allocation.
+pub fn Context.with_deadline(self: &Self, at: Instant): Context {
+    return Context { due: earlier(self.due, at), state: self.share_state() };
+}
+
+/// Another handle on the same scope (refcount + 1 only when cancellable).
+pub fn Context.clone(self: &Self): Context {
+    return Context { due: self.due, state: self.share_state() };
+}
+
+/// The deadline, or null when there is none.
+pub fn Context.deadline(self: &Self): Instant? {
+    return self.due;
+}
+
+/// Time left until the deadline (zero once it passed), or null when there is none.
+pub fn Context.remaining(self: &Self): Duration? {
+    if let d = self.due {
+        return d.duration_since(Instant.now());
+    }
+    return null;
+}
+
+/// Why the context is done, or null while it is not. Cancel wins over a passed deadline.
+pub fn Context.reason(self: &Self): Reason? {
+    if let s = &self.state {
+        if (s.get().is_cancelled()) {
+            return Reason.cancelled;
+        }
+    }
+    if let d = self.due {
+        if (Instant.now() >= d) {
+            return Reason.deadline_exceeded;
+        }
+    }
+    return null;
+}
+
+/// True once cancelled or past the deadline. `none()`: one branch; cancellable: one acquire
+/// load (+ a clock read when a deadline is set).
+pub fn Context.is_done(self: &Self): bool {
+    return self.reason() != null;
+}
+
+/// Fails with `io::ErrorKind.cancelled` / `.timed_out` once done; ok while live.
+pub fn Context.check(self: &Self): void fails io::Error {
+    if let r = self.reason() {
+        return err(r.to_io_error());
+    }
+    return ok();
+}
+
+// Past every wait: sleep in slices of this when nothing bounds the wait.
+const IDLE_SLICE_SECS: u64 = 3600;
+
+/// Blocks the calling thread until the context is done or `timeout` (null = no limit) passed:
+/// the reason, or null on timeout. A never-done context with a null timeout blocks forever.
+pub fn Context.wait(self: &Self, timeout: Duration?): Reason? {
+    var limit: Instant? = null;
+    if let t = timeout {
+        limit = Instant.now().checked_add(t);
+        if (limit == null) {
+            // Past the clock's range: as no limit.
+            return self.wait(null);
+        }
+    }
+    let end = earlier(limit, self.due);
+    if let s = &self.state {
+        let st = s.get();
+        var guard = st.mu.lock();
+        while (true) {
+            if (st.is_cancelled()) {
+                return Reason.cancelled;
+            }
+            if let r = self.reason() {
+                return r;
+            }
+            if let e = end {
+                let now = Instant.now();
+                if (now >= e) {
+                    return null;
+                }
+                discard st.cv.wait_timeout(&mut guard, e.duration_since(now));
+            } else {
+                st.cv.wait(&mut guard);
+            }
+        }
+    }
+    while (true) {
+        if let r = self.reason() {
+            return r;
+        }
+        if let e = end {
+            let now = Instant.now();
+            if (now >= e) {
+                return null;
+            }
+            thread::sleep(e.duration_since(now));
+        } else {
+            thread::sleep(Duration.from_secs(IDLE_SLICE_SECS));
+        }
+    }
+    return null;
+}
+
+/// Registers `f` to run once when the scope is cancelled (on the cancelling thread, outside
+/// every lock), or right now on this thread when the context is already done. Deadline expiry
+/// alone does not fire it. Dropping the returned hook deregisters (see `DoneHook`); a context
+/// that can never be cancelled returns an inert hook and drops `f` unrun. Boxes `f` (1 alloc).
+pub fn Context.on_done<F: FnOnce(Reason): void + Transfer>(self: &Self, f: F): DoneHook {
+    if let r = self.reason() {
+        f(r);
+        return DoneHook { state: null, slot: NO_SLOT, gen: 0 };
+    }
+    if (self.state == null) {
+        return DoneHook { state: null, slot: NO_SLOT, gen: 0 };
+    }
+    let boxed: own FnOnce(Reason): void = new fn [move f](r: Reason) {
+        f(r);
+    };
+    return self.hook(Hook.call { f: move boxed });
+}
+
+fn Context.hook(self: &Self, h: Hook): DoneHook {
+    if let s = &self.state {
+        match s.get().add(move h) {
+            .slot { slot, gen } => {
+                return DoneHook { state: s.clone(), slot: slot, gen: gen };
+            },
+            .done { hook } => {
+                var work = ArrayList<AtomicShared<State>>.new();
+                run_hook(move hook, .cancelled, &mut work);
+                return DoneHook { state: null, slot: NO_SLOT, gen: 0 };
+            },
+        }
+    }
+    return DoneHook { state: null, slot: NO_SLOT, gen: 0 };
+}
+
+/// Std-internal seam (no alloc): runs `f(data)` once on cancel (right now when already
+/// cancelled). Deadline expiry alone does not fire it.
+///
+/// SAFETY: `f` is thread-safe and `data` stays valid until the returned hook is dropped (drop
+/// waits for a running call, so the owner may free `data` right after).
+pub(std) unsafe fn Context.hook_raw(self: &Self, f: fn(usize), data: usize): DoneHook {
+    return self.hook(Hook.raw { f: f, data: data });
+}
+
+/// Std-internal seam (no alloc): wakes `w` once on cancel (right now when already cancelled).
+pub(std) fn Context.hook_waker(self: &Self, w: task::Waker): DoneHook {
+    return self.hook(Hook.waker { w: move w });
+}
+
+/// An async wait for this context (`task::Operation`, output = the reason).
+pub fn Context.done(self: &Self): Done from self {
+    return Done { ctx: self, timer: null, hook: null };
+}
+
+// ---------------------------------------------------------------- DoneHook
+
+/// One registration (`on_done`, std seams). Drop deregisters and returns only after a callback
+/// running on another thread has finished: no call after drop (like `task::Registration`,
+/// D1061). A callback that drops its own hook does not wait (same thread). `detach` keeps the
+/// registration for the state's lifetime.
+pub struct DoneHook {
+    state: AtomicShared<State>?;
+    slot: u32;
+    gen: u32;
+}
+
+/// Keeps the registration until it fires or the state is freed; the callback may still run at
+/// any later time.
+pub fn DoneHook.detach(var self: Self) {
+    self.state = null;
+}
+
+drop fn DoneHook(self: &mut DoneHook) {
+    if let s = &self.state {
+        let st = s.get();
+        var removed: Hook? = null;
+        {
+            var guard = st.mu.lock();
+            removed = guard.get_mut().remove(self.slot, self.gen);
+            if (removed == null) {
+                let me = thread::current_id().as_u64();
+                while (true) {
+                    let hs = guard.get();
+                    if (hs.running_slot != self.slot || hs.running_gen != self.gen || hs.running_tid == me) {
+                        break;
+                    }
+                    st.cv.wait(&mut guard);
+                }
+            }
+        }
+        // Dropped outside the lock: a boxed closure's captures may take locks of their own.
+        removed = null;
+    }
+}
+
+// ---------------------------------------------------------------- CancelSource / Canceller
+
+/// Owns one cancel scope. Drop = cancel + unlink from the parent (Go `defer cancel()`); hand
+/// `context()` to the work and `canceller()` to other threads.
+pub struct CancelSource {
+    state: AtomicShared<State>;
+    due: Instant?;
+}
+
+/// A new root scope (1 alloc: the shared state).
+pub fn CancelSource.new(): CancelSource {
+    return CancelSource { state: new_state(), due: null };
+}
+
+/// A scope that is cancelled when `parent` is (or by itself) and keeps `parent`'s deadline.
+/// A parent that is already cancelled cancels it at once.
+pub fn CancelSource.child_of(parent: &Context): CancelSource {
+    let child = new_state();
+    if let p = &parent.state {
+        match p.get().add(Hook.child { s: child.clone() }) {
+            .slot { slot, gen } => {
+                var guard = child.get().mu.lock();
+                let hs = guard.get_mut();
+                hs.parent = p.clone();
+                hs.parent_slot = slot;
+                hs.parent_gen = gen;
+            },
+            .done { hook } => {
+                discard move hook;
+                cancel_state(child.get());
+            },
+        }
+    }
+    return CancelSource { state: move child, due: parent.due };
+}
+
+/// The read side of this scope (refcount + 1).
+pub fn CancelSource.context(self: &Self): Context {
+    return Context { due: self.due, state: self.state.clone() };
+}
+
+/// Cancels the scope and every child scope; runs their hooks on this thread. Later calls do
+/// nothing.
+pub fn CancelSource.cancel(self: &Self) {
+    cancel_state(self.state.get());
+}
+
+/// A cancel trigger for another thread (refcount + 1).
+pub fn CancelSource.canceller(self: &Self): Canceller {
+    return Canceller { state: self.state.clone() };
+}
+
+drop fn CancelSource(self: &mut CancelSource) {
+    let st = self.state.get();
+    cancel_state(st);
+    var parent: AtomicShared<State>? = null;
+    var slot = NO_SLOT;
+    var gen: u32 = 0;
+    {
+        var guard = st.mu.lock();
+        let hs = guard.get_mut();
+        parent = memory::replace(&mut hs.parent, null);
+        slot = hs.parent_slot;
+        gen = hs.parent_gen;
+    }
+    if let p = &parent {
+        var removed: Hook? = null;
+        {
+            var guard = p.get().mu.lock();
+            removed = guard.get_mut().remove(slot, gen);
+        }
+        // The parent's reference to this state goes outside both locks.
+        removed = null;
+    }
+}
+
+/// Cancel trigger for other threads (signal listener, service handler). Drop does nothing.
+pub struct Canceller {
+    state: AtomicShared<State>;
+}
+
+/// Cancels the scope (as `CancelSource.cancel`).
+pub fn Canceller.cancel(self: &Self) {
+    cancel_state(self.state.get());
+}
+
+/// Another trigger for the same scope.
+pub fn Canceller.clone(self: &Self): Canceller {
+    return Canceller { state: self.state.clone() };
+}
+
+// ---------------------------------------------------------------- Done (async)
+
+/// Async wait for a context: ready with the reason once it is done. Step 1.1 skeleton: it
+/// re-checks the context on every poll and arranges no wake yet (only busy-polling executors
+/// such as `task::block_on` progress); step 1.3 adds the waker hook (cancel) and a
+/// `timer::Sleep` armed on the first poll (deadline). Dropping it deregisters.
+pub ref struct Done impl task::Operation {
+    ctx: &Context;
+    timer: timer::Sleep?;
+    hook: DoneHook?;
+}
+
+/// The reason the context is done.
+type Done.Output = Reason;
+
+/// Ready with the reason once the context is done, else pending.
+pub fn Done.poll(self: &mut Self, _cx: &mut task::Context): task::Poll<Reason> {
+    if let r = self.ctx.reason() {
+        self.hook = null;
+        self.timer = null;
+        return task::Poll<Reason>.ready { value: r };
+    }
+    return task::Poll<Reason>.pending;
+}

@@ -1,0 +1,330 @@
+// std::context DoneHook (G1.1, clynx-packages docs/architecture/std-context.md section 6 step
+// 1.1): on_done fires once (inline when already done, never for an uncancellable context),
+// hook drop deregisters (slot reuse keeps the right hook), drop waits for a callback running on
+// another thread (50 ms), a callback dropping its own hook does not deadlock, detach keeps the
+// registration, child scopes fire their hooks on a root cancel.
+// Exit = bitmask of failed cases; stdout notes measurements.
+module test_context_hooks;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::DoneHook;
+import std::context::Reason;
+import std::io;
+import std::sync::AtomicShared;
+import std::sync::Mutex;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+type Counter = AtomicShared<Atomic<u32>>;
+
+fn counter(): Counter {
+    return AtomicShared.new(Atomic<u32>.new(0));
+}
+
+fn read(c: &Counter): u32 {
+    return c.get().load_explicit(.acquire);
+}
+
+/// A hook that adds 1 to `c` (and 100 when the reason is not `cancelled`).
+fn count_on(ctx: &Context, c: &Counter): DoneHook {
+    let mine = c.clone();
+    return ctx.on_done(
+        fn [move mine](r: Reason) {
+            var add: u32 = 1;
+            if (r != Reason.cancelled) {
+                add = 100;
+            }
+            discard mine.get().fetch_add_wrapping_explicit(add, .acq_rel);
+        }
+    );
+}
+
+// Bit 1: fires once with `cancelled`; inline once already done; never on none(); cancel twice
+// fires once; deadline-only already past runs inline with deadline_exceeded.
+fn check_fire_once(): bool {
+    var good = true;
+    let src = CancelSource.new();
+    let ctx = src.context();
+    let c = counter();
+    let h = count_on(&ctx, &c);
+    if (read(&c) != 0) {
+        good = false;
+    }
+    src.cancel();
+    src.cancel();
+    if (read(&c) != 1) {
+        discard io::println($"fire once: {read(&c)}");
+        good = false;
+    }
+    let late = counter();
+    let h2 = count_on(&ctx, &late);
+    if (read(&late) != 1) {
+        discard io::println("on_done after cancel did not run inline");
+        good = false;
+    }
+    let never = counter();
+    let n = Context.none();
+    let h3 = count_on(&n, &never);
+    if (read(&never) != 0) {
+        good = false;
+    }
+    let past = Context.none().with_deadline(Instant.now());
+    let p = counter();
+    let h4 = count_on(&past, &p);
+    if (read(&p) != 100) {
+        discard io::println(
+            "on_done on a passed deadline did not run inline with deadline_exceeded"
+        );
+        good = false;
+    }
+    return good;
+}
+
+// Bit 2: a dropped hook never runs; its freed slot is reused by the next registration and the
+// right hooks fire; 100 hooks all fire once.
+fn check_drop_deregisters(): bool {
+    var good = true;
+    let src = CancelSource.new();
+    let ctx = src.context();
+    let a = counter();
+    let b = counter();
+    let c = counter();
+    let d = counter();
+    {
+        let ha = count_on(&ctx, &a);
+    }
+    let hb = count_on(&ctx, &b);
+    var hc: DoneHook? = count_on(&ctx, &c);
+    hc = null;
+    let hd = count_on(&ctx, &d);
+    var many = ArrayList<DoneHook>.new();
+    let m = counter();
+    for (var i: u32 = 0; i < 100; i += 1) {
+        many.push(count_on(&ctx, &m));
+    }
+    src.cancel();
+    if (read(&a) != 0 || read(&c) != 0) {
+        discard io::println("dropped hook ran");
+        good = false;
+    }
+    if (read(&b) != 1 || read(&d) != 1 || read(&m) != 100) {
+        discard io::println($"live hooks: b {read(&b)} d {read(&d)} many {read(&m)}");
+        good = false;
+    }
+    // Dropping after the fire is a no-op (and does not wait).
+    hc = null;
+    return good;
+}
+
+struct Flags {
+    started: Atomic<u32>;
+    finished: Atomic<u32>;
+}
+
+// Bit 4: thread B cancels; the callback sleeps 50 ms. Dropping the hook on this thread while it
+// runs returns only after it finished.
+fn check_drop_waits(): bool {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    let flags = AtomicShared.new(
+        Flags { started: Atomic<u32>.new(0), finished: Atomic<u32>.new(0) }
+    );
+    let f = flags.clone();
+    let h = ctx.on_done(
+        fn [move f](_r: Reason) {
+            f.get().started.store_explicit(1, .release);
+            thread::sleep(Duration.from_millis(50));
+            f.get().finished.store_explicit(1, .release);
+        }
+    );
+    let c = src.canceller();
+    let t = thread::start(
+        fn [move c](): bool {
+            c.cancel();
+            return true;
+        }
+    );
+    while (flags.get().started.load_explicit(.acquire) == 0) {
+        thread::yield_now();
+    }
+    let t0 = Instant.now();
+    drop_hook(move h);
+    let waited = t0.elapsed().as_millis();
+    let done = flags.get().finished.load_explicit(.acquire) == 1;
+    discard (move t).join();
+    discard io::println($"hook drop waited {waited} ms for the running callback");
+    return done && waited >= 30;
+}
+
+fn drop_hook(h: DoneHook) {
+    discard move h;
+}
+
+type HookCell = AtomicShared<Mutex<DoneHook?>>;
+
+/// Registers a hook that drops itself from inside its callback; `ran` counts the runs.
+fn self_dropping(ctx: &Context, ran: &Counter): HookCell {
+    let cell: HookCell = AtomicShared.new(Mutex<DoneHook?>.new(null));
+    let inner = cell.clone();
+    let r = ran.clone();
+    let h = ctx.on_done(
+        fn [move inner, move r](_x: Reason) {
+            var g = inner.get().lock();
+            let mine = g.get_mut();
+            *mine = null;
+            discard r.get().fetch_add_wrapping_explicit(1, .acq_rel);
+        }
+    );
+    {
+        var g = cell.get().lock();
+        *g.get_mut() = move h;
+    }
+    return move cell;
+}
+
+// Bit 8: a callback that drops its own hook finishes (same thread, and from thread B); one that
+// drops another still-pending hook of the scope deregisters it.
+fn check_self_drop(): bool {
+    var good = true;
+    let src = CancelSource.new();
+    let ctx = src.context();
+    let ran = counter();
+    let cell = self_dropping(&ctx, &ran);
+    src.cancel();
+    if (read(&ran) != 1) {
+        good = false;
+    }
+    let src2 = CancelSource.new();
+    let ctx2 = src2.context();
+    let ran2 = counter();
+    let cell2 = self_dropping(&ctx2, &ran2);
+    let c2 = src2.canceller();
+    let t = thread::start(
+        fn [move c2](): bool {
+            c2.cancel();
+            return true;
+        }
+    );
+    discard (move t).join();
+    if (read(&ran2) != 1) {
+        good = false;
+    }
+    // First hook drops the second (registered later, still in the slab): it never runs.
+    let src3 = CancelSource.new();
+    let ctx3 = src3.context();
+    let victim_ran = counter();
+    let victim: HookCell = AtomicShared.new(Mutex<DoneHook?>.new(null));
+    let v = victim.clone();
+    let killer = ctx3.on_done(
+        fn [move v](_x: Reason) {
+            var g = v.get().lock();
+            *g.get_mut() = null;
+        }
+    );
+    {
+        var g = victim.get().lock();
+        *g.get_mut() = count_on(&ctx3, &victim_ran);
+    }
+    src3.cancel();
+    if (read(&victim_ran) != 0) {
+        discard io::println("hook dropped by an earlier callback still ran");
+        good = false;
+    }
+    return good;
+}
+
+// Bit 16: a detached hook still fires; a hook on a grandchild fires on the root cancel; a
+// source drop fires its hooks.
+fn check_detach_and_children(): bool {
+    var good = true;
+    let root = CancelSource.new();
+    let rctx = root.context();
+    let kid = CancelSource.child_of(&rctx);
+    let kctx = kid.context();
+    let leaf = CancelSource.child_of(&kctx);
+    let lctx = leaf.context();
+    let det = counter();
+    count_on(&lctx, &det).detach();
+    let held = counter();
+    let h = count_on(&lctx, &held);
+    root.cancel();
+    if (read(&det) != 1 || read(&held) != 1) {
+        discard io::println($"child hooks: detached {read(&det)} held {read(&held)}");
+        good = false;
+    }
+    let s = CancelSource.new();
+    let sctx = s.context();
+    let on_drop = counter();
+    let h2 = count_on(&sctx, &on_drop);
+    drop_source(move s);
+    if (read(&on_drop) != 1) {
+        good = false;
+    }
+    return good;
+}
+
+fn drop_source(s: CancelSource) {
+    discard move s;
+}
+
+// Bit 32: register / drop races with a cancel from another thread: no callback after its hook
+// was dropped, each one at most once (2000 rounds).
+fn check_race(): bool {
+    var bad: u32 = 0;
+    for (var round: u32 = 0; round < 2000; round += 1) {
+        let src = CancelSource.new();
+        let ctx = src.context();
+        let c = src.canceller();
+        let flag: Counter = counter();
+        let f = flag.clone();
+        let h = ctx.on_done(
+            fn [move f](_r: Reason) {
+                discard f.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            }
+        );
+        let t = thread::start(
+            fn [move c](): bool {
+                c.cancel();
+                return true;
+            }
+        );
+        drop_hook(move h);
+        let after_drop = read(&flag);
+        discard (move t).join();
+        let at_end = read(&flag);
+        if (after_drop > 1 || at_end != after_drop) {
+            bad += 1;
+        }
+    }
+    if (bad != 0) {
+        discard io::println($"race: {bad} rounds ran a callback after its drop");
+    }
+    return bad == 0;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_fire_once()) {
+        bad = bad | 1;
+    }
+    if (!check_drop_deregisters()) {
+        bad = bad | 2;
+    }
+    if (!check_drop_waits()) {
+        bad = bad | 4;
+    }
+    if (!check_self_drop()) {
+        bad = bad | 8;
+    }
+    if (!check_detach_and_children()) {
+        bad = bad | 16;
+    }
+    if (!check_race()) {
+        bad = bad | 32;
+    }
+    return bad;
+}

@@ -1,0 +1,417 @@
+// std::context (G1.1, clynx-packages docs/architecture/std-context.md section 6 step 1.1):
+// deadline math, a 3-level child cancel cascade, CancelSource drop cancels + unlinks from its
+// parent, and a cross-thread cancel waking `wait(null)` within 10 ms (100 runs).
+// Exit = bitmask of failed cases; stdout notes measurements.
+module test_context_cancel_wait;
+
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::Reason;
+import std::io;
+import std::task;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn is_reason(r: Reason?, want: Reason): bool {
+    if let x = r {
+        return x == want;
+    }
+    return false;
+}
+
+fn kind_id(k: io::ErrorKind): u8 {
+    return match k {
+        .cancelled => 1,
+        .timed_out => 2,
+        _ => 0,
+    };
+}
+
+fn check_kind(ctx: &Context, want: io::ErrorKind): bool {
+    match ctx.check() {
+        ok() => {
+            return false;
+        },
+        err(e) => {
+            return kind_id(e.kind) == kind_id(want);
+        },
+    }
+}
+
+fn check_ok(ctx: &Context): bool {
+    match ctx.check() {
+        ok() => {
+            return true;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+// Bit 1: deadline math (none, timeout, narrowing keeps the earlier deadline, past deadline,
+// remaining saturates, clock-range overflow = no deadline, errors and their text).
+fn check_deadline_math(): bool {
+    var good = true;
+    let none = Context.none();
+    if (none.deadline() != null || none.remaining() != null || none.is_done() || none.reason() != null) {
+        discard io::println("none(): not inert");
+        good = false;
+    }
+    if (!check_ok(&none)) {
+        good = false;
+    }
+    let t0 = Instant.now();
+    let a = Context.timeout(ms(500));
+    let ad = a.deadline() ?? t0;
+    if (ad < (t0.checked_add(ms(500)) ?? t0)) {
+        discard io::println("timeout(500 ms): deadline too early");
+        good = false;
+    }
+    if let rem = a.remaining() {
+        if (rem > ms(500) || rem < ms(400)) {
+            discard io::println("timeout(500 ms): remaining off");
+            good = false;
+        }
+    } else {
+        good = false;
+    }
+    if (a.is_done()) {
+        good = false;
+    }
+    // Narrower wins; wider keeps the old deadline.
+    let narrow = a.with_timeout(ms(100));
+    if ((narrow.deadline() ?? ad) >= ad) {
+        discard io::println("with_timeout(100 ms) did not narrow");
+        good = false;
+    }
+    let wide = a.with_timeout(Duration.from_secs(3600));
+    if ((wide.deadline() ?? t0) != ad) {
+        discard io::println("with_timeout(1 h) widened");
+        good = false;
+    }
+    let at = a.with_deadline(t0);
+    if (!is_reason(at.reason(), .deadline_exceeded) || !check_kind(&at, .timed_out)) {
+        discard io::println("past with_deadline not deadline_exceeded / timed_out");
+        good = false;
+    }
+    if ((at.remaining() ?? ms(1)) != Duration.from_secs(0)) {
+        discard io::println("remaining after the deadline is not zero");
+        good = false;
+    }
+    // A span past the clock's range: no deadline at all.
+    let huge = Context.timeout(Duration.from_secs(18446744073709551615));
+    if (huge.deadline() != null || huge.is_done()) {
+        discard io::println("timeout(max) is not 'no deadline'");
+        good = false;
+    }
+    // clone keeps the deadline.
+    let c = narrow.clone();
+    if ((c.deadline() ?? t0) != (narrow.deadline() ?? ad)) {
+        good = false;
+    }
+    // A short timeout passes and wait() reports it.
+    let short = Context.timeout(ms(20));
+    let r = short.wait(null);
+    if (!is_reason(r, .deadline_exceeded) || t0.elapsed() < ms(20)) {
+        discard io::println("wait on a 20 ms deadline");
+        good = false;
+    }
+    // wait(timeout) on a live context returns null after the timeout.
+    let src = CancelSource.new();
+    let live = src.context();
+    let w0 = Instant.now();
+    if (live.wait(ms(30)) != null || w0.elapsed() < ms(30)) {
+        discard io::println("wait(30 ms) on a live context");
+        good = false;
+    }
+    // A cancellable context with a deadline: cancel wins over a passed deadline.
+    let both = live.with_deadline(t0);
+    if (!is_reason(both.reason(), .deadline_exceeded)) {
+        good = false;
+    }
+    src.cancel();
+    if (!is_reason(both.reason(), .cancelled) || !check_kind(&both, .cancelled)) {
+        discard io::println("cancel does not win over a passed deadline");
+        good = false;
+    }
+    let e = Reason.cancelled.to_io_error();
+    if (e.description() != "operation cancelled") {
+        discard io::println("io::ErrorKind.cancelled description");
+        good = false;
+    }
+    if (kind_id(Reason.deadline_exceeded.to_io_error().kind) != 2) {
+        good = false;
+    }
+    return good;
+}
+
+// Bit 2: root -> child -> grandchild. Cancelling the middle reaches down, not up; cancelling
+// the root reaches every level; a child keeps its parent's deadline; a child of a cancelled
+// parent starts cancelled.
+fn check_cascade(): bool {
+    var good = true;
+    let root = CancelSource.new();
+    let root_ctx = root.context().with_timeout(Duration.from_secs(3600));
+    let mid = CancelSource.child_of(&root_ctx);
+    let mid_ctx = mid.context();
+    let leaf = CancelSource.child_of(&mid_ctx);
+    let leaf_ctx = leaf.context();
+    if (mid_ctx.deadline() == null || (mid_ctx.deadline() ?? Instant.now()) != (root_ctx.deadline() ?? Instant.now())) {
+        discard io::println("child lost the parent's deadline");
+        good = false;
+    }
+    if (leaf_ctx.is_done() || mid_ctx.is_done() || root_ctx.is_done()) {
+        good = false;
+    }
+    // A second branch under root: cancelling it leaves its siblings alone.
+    let side = CancelSource.child_of(&root_ctx);
+    side.cancel();
+    if (!side.context().is_done() || mid_ctx.is_done() || root_ctx.is_done()) {
+        discard io::println("sibling cancel leaked");
+        good = false;
+    }
+    root.cancel();
+    if (!is_reason(mid_ctx.reason(), .cancelled) || !is_reason(leaf_ctx.reason(), .cancelled)) {
+        discard io::println("root cancel did not reach every level");
+        good = false;
+    }
+    // Middle only.
+    let r2 = CancelSource.new();
+    let r2_ctx = r2.context();
+    let m2 = CancelSource.child_of(&r2_ctx);
+    let m2_ctx = m2.context();
+    let l2 = CancelSource.child_of(&m2_ctx);
+    let l2_ctx = l2.context();
+    m2.cancel();
+    if (!l2_ctx.is_done() || r2_ctx.is_done()) {
+        discard io::println("middle cancel went the wrong way");
+        good = false;
+    }
+    // Child of an already-cancelled parent.
+    let late = CancelSource.child_of(&m2_ctx);
+    if (!late.context().is_done()) {
+        good = false;
+    }
+    // Deadline-only / none parents: child is cancellable on its own, keeps the deadline.
+    let dl = Context.timeout(Duration.from_secs(3600));
+    let free = CancelSource.child_of(&dl);
+    if (free.context().deadline() == null || free.context().is_done()) {
+        good = false;
+    }
+    free.cancel();
+    if (!free.context().is_done() || dl.is_done()) {
+        good = false;
+    }
+    // Deep chain (1000 levels): iterative cascade, no recursion depth.
+    let top = CancelSource.new();
+    var chain_ctx = top.context();
+    var keep = ArrayList<CancelSource>.new();
+    for (var i: u32 = 0; i < 1000; i += 1) {
+        let s = CancelSource.child_of(&chain_ctx);
+        chain_ctx = s.context();
+        keep.push(move s);
+    }
+    top.cancel();
+    if (!chain_ctx.is_done()) {
+        discard io::println("deep chain not cancelled");
+        good = false;
+    }
+    return good;
+}
+
+// Process memory in bytes (Windows private commit, Linux resident set), or null if unknown.
+@target::os("windows")
+c struct ProcessMemoryCounters {
+    cb: u32;
+    page_fault_count: u32;
+    peak_working_set_size: usize;
+    working_set_size: usize;
+    quota_peak_paged_pool_usage: usize;
+    quota_paged_pool_usage: usize;
+    quota_peak_non_paged_pool_usage: usize;
+    quota_non_paged_pool_usage: usize;
+    pagefile_usage: usize;
+    peak_pagefile_usage: usize;
+}
+
+@target::os("windows")
+extern C fn GetCurrentProcess(): usize;
+@target::os("windows")
+extern C fn K32GetProcessMemoryInfo(
+    process: usize,
+    counters: ProcessMemoryCounters*,
+    cb: u32
+): i32;
+
+@target::os("windows")
+fn process_bytes(): usize? {
+    var pmc = ProcessMemoryCounters {
+        cb: 80,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    unsafe {
+        if (K32GetProcessMemoryInfo(GetCurrentProcess(), &raw mut pmc, 80) == 0) {
+            return null;
+        }
+    }
+    return pmc.pagefile_usage;
+}
+
+@target::os("linux")
+fn process_bytes(): usize? {
+    let text = match std::fs::read_to_string("/proc/self/statm") {
+        ok(t) => move t,
+        err(_) => {
+            return null;
+        },
+    };
+    // Second field: resident pages.
+    let bytes = text.view().bytes();
+    var i: usize = 0;
+    while (i < bytes.len() && bytes[i] != 32) {
+        i += 1;
+    }
+    i += 1;
+    var pages: usize = 0;
+    while (i < bytes.len() && bytes[i] >= 48 && bytes[i] <= 57) {
+        pages = pages * 10 + (bytes[i] - 48) as usize;
+        i += 1;
+    }
+    return pages * 4096;
+}
+
+@target::os("macos")
+fn process_bytes(): usize? {
+    return null;
+}
+
+// Bit 4: dropping a source cancels its contexts (and their children), and unlinks it from its
+// parent: 200 000 child scopes made and dropped under one live parent leave no growth behind
+// (without the unlink each one stays in the parent's slab, ~40 MB).
+fn check_drop_unlinks(): bool {
+    var good = true;
+    let s = CancelSource.new();
+    let c = s.context();
+    let kid = CancelSource.child_of(&c);
+    let kid_ctx = kid.context();
+    drop_source(move s);
+    if (!c.is_done() || !kid_ctx.is_done()) {
+        discard io::println("source drop did not cancel");
+        good = false;
+    }
+    let parent = CancelSource.new();
+    let pctx = parent.context();
+    // Warm-up: let the heap reach its steady state first.
+    for (var i: u32 = 0; i < 20000; i += 1) {
+        let kid = CancelSource.child_of(&pctx);
+        discard kid.context().is_done();
+    }
+    let before = process_bytes();
+    for (var i: u32 = 0; i < 200000; i += 1) {
+        let kid = CancelSource.child_of(&pctx);
+        discard kid.context().is_done();
+    }
+    let after = process_bytes();
+    if let b = before {
+        if let a = after {
+            var growth: usize = 0;
+            if (a > b) {
+                growth = a - b;
+            }
+            discard io::println($"200k child create + drop: {growth} bytes growth");
+            if (growth > 4194304) {
+                discard io::println("child drop did not unlink from the parent");
+                good = false;
+            }
+        }
+    } else {
+        discard io::println("process memory unknown: unlink growth check skipped");
+    }
+    if (pctx.is_done()) {
+        discard io::println("child drop cancelled the parent");
+        good = false;
+    }
+    return good;
+}
+
+fn drop_source(s: CancelSource) {
+    discard move s;
+}
+
+// Bit 8: a cancel from another thread wakes `wait(null)` within 10 ms, 100 runs; a Canceller
+// works from that thread.
+fn check_cross_thread_wait(): bool {
+    var worst: u64 = 0;
+    var late: u32 = 0;
+    for (var run: u32 = 0; run < 100; run += 1) {
+        let src = CancelSource.new();
+        let ctx = src.context();
+        let c = src.canceller();
+        let h = thread::start(
+            fn [move c](): Instant {
+                thread::sleep(Duration.from_millis(2));
+                let fired = Instant.now();
+                c.cancel();
+                return fired;
+            }
+        );
+        let r = ctx.wait(null);
+        let woke = Instant.now();
+        let fired = (move h).join();
+        let us = woke.duration_since(fired).as_micros();
+        if (us > worst) {
+            worst = us;
+        }
+        if (!is_reason(r, .cancelled) || us >= 10000) {
+            late += 1;
+        }
+    }
+    discard io::println($"cross-thread cancel -> wait(null): worst {worst} us, {late} late of 100");
+    return late == 0;
+}
+
+// Bit 16: the Done skeleton finishes under a busy-poll executor once the context is done.
+fn check_done_skeleton(): bool {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    src.cancel();
+    let r = task::block_on(ctx.done());
+    let dl = Context.timeout(ms(5));
+    let r2 = task::block_on(dl.done());
+    return r == Reason.cancelled && r2 == Reason.deadline_exceeded;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_deadline_math()) {
+        bad = bad | 1;
+    }
+    if (!check_cascade()) {
+        bad = bad | 2;
+    }
+    if (!check_drop_unlinks()) {
+        bad = bad | 4;
+    }
+    if (!check_cross_thread_wait()) {
+        bad = bad | 8;
+    }
+    if (!check_done_skeleton()) {
+        bad = bad | 16;
+    }
+    return bad;
+}

@@ -65212,6 +65212,14 @@ fn main(): i32 {
         """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs."""
         self.run_std_os_program("net", "wait_only.cx", "net_wait_only")
 
+    def test_std_context_cancel_wait(self):
+        """std::context: deadline math, 3-level child cascade, source drop cancels + unlinks (200k children, no growth), cross-thread cancel wakes wait(null) < 10 ms x 100, Done skeleton (std-context G1.1)."""
+        self.run_std_os_program("context", "cancel_wait.cx", "context_cancel_wait")
+
+    def test_std_context_hooks(self):
+        """std::context DoneHook: fires once, drop deregisters (slot reuse), drop waits for a callback running on thread B (50 ms), self-dropping hook (no deadlock), detach, child hooks, drop / cancel race (std-context G1.1)."""
+        self.run_std_os_program("context", "hooks.cx", "context_hooks")
+
     def test_http_poller_readiness_and_waker(self):
         """std::task::poll: accept / read (level) / write readiness, deregister, peer close, cross-thread waker, UDP (http-perf S2)."""
         self.run_std_os_http_program("poller.cx")

@@ -804,6 +804,7 @@ Task-scope semantics:
 7. Libraries provide timeouts and waiting on multiple operations without hiding unbounded task creation or buffering.
 
 The exact library representation of cancellation results and OS-thread handles is a **gate before M5/M6**, not frozen by this draft. It must distinguish application errors, cancellation, and executor failure without exceptions. Record the decision and update examples before implementation of those milestones.
+Decided for leaf I/O (std-context G1.1): a blocking std op takes `ctx: &std::context::Context` and reports cancellation as its own error type with kind `cancelled` (`io::ErrorKind.cancelled`) and a passed deadline as `timed_out`; task-scope (`tasks {}`) cancellation results stay open until M6.
 
 Executors are optional library/runtime components: multithreaded and main-thread-bound executors are intended. A synchronous program does not start a scheduler; freestanding programs do not link one. Async state-machine generation can cost compile time and allocate task storage; those costs must be measurable. Crux does not promise Go's entire runtime behavior or zero-overhead task spawning.
 

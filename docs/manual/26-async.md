@@ -216,6 +216,61 @@ an `async fn` returning a borrow, recursive `async fn`s, and an `await` inside `
 the await runs only on its arm's path. A `match` (statement or expression) whose arms await needs
 a place scrutinee or one that owns no resource.
 
+## Cancel and deadlines: `std::context`
+
+One type carries cancellation and deadlines for every blocking std op. A `CancelSource` owns a
+cancel scope; its `Context` (passed as `&Context`) is what work checks or waits on. Cancel is
+one-shot. A deadline lives in the `Context` value, so `ctx.with_timeout(d)` narrows it without
+allocating; `Context.none()` is never done and `Context.timeout(d)` has only a deadline.
+`CancelSource.child_of(&ctx)` makes a scope that ends with its parent. Dropping a source cancels
+it (Go's `defer cancel()`). `canceller()` hands the trigger to another thread.
+
+```crux run expect-exit=0
+module manual::context;
+
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::Reason;
+import std::thread;
+import std::time::Duration;
+
+fn main(): i32 {
+    let src = CancelSource.new();
+    let ctx = src.context().with_timeout(Duration.from_secs(30));
+    let job = CancelSource.child_of(&ctx);
+    let job_ctx = job.context();
+    let hook = job_ctx.on_done(fn(r: Reason) {
+        // Runs once, on the cancelling thread.
+    });
+    let trigger = src.canceller();
+    let t = thread::start(fn [move trigger](): bool {
+        trigger.cancel();
+        return true;
+    });
+    // `wait(timeout)` returns the reason, or null when `timeout` (here: none) ran out first.
+    if ((job_ctx.wait(null) ?? Reason.deadline_exceeded) != Reason.cancelled) {
+        return 1;
+    }
+    discard (move t).join();
+    match job_ctx.check() {
+        ok() => {
+            return 2;
+        },
+        err(e) => {}, // io::ErrorKind.cancelled
+    }
+    let soon = Context.timeout(Duration.from_millis(1));
+    if ((soon.wait(null) ?? Reason.cancelled) != Reason.deadline_exceeded) {
+        return 3;
+    }
+    return 0;
+}
+```
+
+`ctx.check()` fails with `io::ErrorKind.cancelled` or `.timed_out`; `ctx.reason()` says which.
+`on_done(f)` returns a `DoneHook`: dropping it deregisters and, if `f` is running on another
+thread, waits for it to finish (a callback may drop its own hook). Deadline expiry alone does not
+run hooks. `ctx.done()` is the async wait (a `task::Operation` with the reason as output).
+
 ## Generators: `gen fn` and `yield`
 
 A `gen fn` is the same state machine without a waker: calling it returns a

@@ -32,6 +32,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::compress::gzip` (4 items, `stdlib/std/compress/gzip.cx`)
 - `std::compress::lz4` (31 items, `stdlib/std/compress/lz4.cx`)
 - `std::compress::zstd` (37 items, `stdlib/std/compress/zstd.cx`)
+- `std::context` (30 items, `stdlib/std/context.cx`)
 - `std::crash` (6 items, `stdlib/std/crash.cx`)
 - `std::crypto` (3 items, `stdlib/std/crypto.cx`)
 - `std::crypto::aead` (18 items, `stdlib/std/crypto/aead.cx`)
@@ -1114,6 +1115,41 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `FrameReader.get_ref` | fn | `pub fn FrameReader.get_ref(self: &Self): &R from self` | Returns a shared reference to the underlying reader. |
 | `FrameReader.get_mut` | fn | `pub fn FrameReader.get_mut(self: &mut Self): &mut R from self` | Returns a mutable reference to the underlying reader. |
 | `FrameReader.into_inner` | fn | `pub fn FrameReader.into_inner(self: Self): R` | Unwraps and returns ownership of the underlying reader `R`. |
+
+## `std::context`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Reason` | enum | `pub enum Reason impl Eq` | Why a context is done. |
+| `Reason.Eq.eq` | fn | `pub fn Reason.Eq.eq(self: &Self, other: &Self): bool` | `a == b`: the same reason. |
+| `Reason.to_io_error` | fn | `pub fn Reason.to_io_error(self: Reason): io::Error` | The matching io error: `.cancelled` -> `io::ErrorKind.cancelled`, `.deadline_exceeded` -> `io::ErrorKind.timed_out` (code 0: std found it, not the OS). |
+| `Context` | struct | `pub struct Context` | Read side of a cancel scope: pass `&Context` to anything that blocks. |
+| `Context.none` | fn | `pub fn Context.none(): Context` | A context that is never done (no deadline, no cancel state); allocates nothing. |
+| `Context.timeout` | fn | `pub fn Context.timeout(span: Duration): Context` | A context that is done `span` from now (no cancel state; one clock read). |
+| `Context.with_timeout` | fn | `pub fn Context.with_timeout(self: &Self, span: Duration): Context` | This context narrowed to end at most `span` from now (the earlier of both deadlines); same cancel state, no allocation. |
+| `Context.with_deadline` | fn | `pub fn Context.with_deadline(self: &Self, at: Instant): Context` | This context narrowed to end at `at` at the latest; same cancel state, no allocation. |
+| `Context.clone` | fn | `pub fn Context.clone(self: &Self): Context` | Another handle on the same scope (refcount + 1 only when cancellable). |
+| `Context.deadline` | fn | `pub fn Context.deadline(self: &Self): Instant?` | The deadline, or null when there is none. |
+| `Context.remaining` | fn | `pub fn Context.remaining(self: &Self): Duration?` | Time left until the deadline (zero once it passed), or null when there is none. |
+| `Context.reason` | fn | `pub fn Context.reason(self: &Self): Reason?` | Why the context is done, or null while it is not. |
+| `Context.is_done` | fn | `pub fn Context.is_done(self: &Self): bool` | True once cancelled or past the deadline. |
+| `Context.check` | fn | `pub fn Context.check(self: &Self): void fails io::Error` | Fails with `io::ErrorKind.cancelled` / `.timed_out` once done; ok while live. |
+| `Context.wait` | fn | `pub fn Context.wait(self: &Self, timeout: Duration?): Reason?` | Blocks the calling thread until the context is done or `timeout` (null = no limit) passed: the reason, or null on timeout. |
+| `Context.on_done` | fn | `pub fn Context.on_done<F: FnOnce(Reason): void + Transfer>(self: &Self, f: F): DoneHook` | Registers `f` to run once when the scope is cancelled (on the cancelling thread, outside every lock), or right now on this thread when the context is already done. |
+| `Context.done` | fn | `pub fn Context.done(self: &Self): Done from self` | An async wait for this context (`task::Operation`, output = the reason). |
+| `DoneHook` | struct | `pub struct DoneHook` | One registration (`on_done`, std seams). |
+| `DoneHook.detach` | fn | `pub fn DoneHook.detach(var self: Self)` | Keeps the registration until it fires or the state is freed; the callback may still run at any later time. |
+| `CancelSource` | struct | `pub struct CancelSource` | Owns one cancel scope. |
+| `CancelSource.new` | fn | `pub fn CancelSource.new(): CancelSource` | A new root scope (1 alloc: the shared state). |
+| `CancelSource.child_of` | fn | `pub fn CancelSource.child_of(parent: &Context): CancelSource` | A scope that is cancelled when `parent` is (or by itself) and keeps `parent`'s deadline. |
+| `CancelSource.context` | fn | `pub fn CancelSource.context(self: &Self): Context` | The read side of this scope (refcount + 1). |
+| `CancelSource.cancel` | fn | `pub fn CancelSource.cancel(self: &Self)` | Cancels the scope and every child scope; runs their hooks on this thread. |
+| `CancelSource.canceller` | fn | `pub fn CancelSource.canceller(self: &Self): Canceller` | A cancel trigger for another thread (refcount + 1). |
+| `Canceller` | struct | `pub struct Canceller` | Cancel trigger for other threads (signal listener, service handler). |
+| `Canceller.cancel` | fn | `pub fn Canceller.cancel(self: &Self)` | Cancels the scope (as `CancelSource.cancel`). |
+| `Canceller.clone` | fn | `pub fn Canceller.clone(self: &Self): Canceller` | Another trigger for the same scope. |
+| `Done` | ref struct | `pub ref struct Done impl task::Operation` | Async wait for a context: ready with the reason once it is done. |
+| `Done.poll` | fn | `pub fn Done.poll(self: &mut Self, _cx: &mut task::Context): task::Poll<Reason>` | Ready with the reason once the context is done, else pending. |
 
 ## `std::crash`
 
