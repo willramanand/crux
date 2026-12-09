@@ -77,7 +77,7 @@ libraries = ["thoth_native", "ws2_32", "userenv", "ntdll", "bcrypt"]
   the package now resolves as a system library loses its row), those of other targets stay
   while the package still names the library there. Rows of packages outside the graph (another
   workspace member's, one shared lock, D-B20) stay untouched (D-CI2-3). A lock rewrite (fetch,
-  stale lock, add) prunes rows whose package the new lock no longer holds (a removed member or
+  stale lock, add, update) prunes rows whose package the new lock no longer holds (a removed member or
   dependency, a new version = a new id). Lock reader: bounded count (256 per lock), exactly
   four string keys, a known target, `package` at most 64 bytes and one of the lock's package
   ids, a bare name, 64 lower-case hex, no repeated (target, package, name): PKG0007 naming the
