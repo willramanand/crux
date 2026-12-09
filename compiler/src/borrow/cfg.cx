@@ -48,6 +48,7 @@ const e_temporary: u8 = 17;
 const e_match: u8 = 21;
 const e_try: u8 = 22;
 const e_index: u8 = 26;
+const e_subslice: u8 = 28;
 const e_last: u8 = 30;
 
 /// Step kinds (borrow_cfg.hpp Step::Kind order).
@@ -1066,9 +1067,11 @@ fn found_add(g: &mut G, sym: i64) {
 fn referent_roots(g: &mut G, v: &View, e: u32) {
     let k = sub(v, e);
     let a0 = first_arg(v, e);
-    if (k == e_borrow && a0 != 0) {
+    // A view of a place (`xs[a..b]`, the `for (x in xs)` view) borrows its base like `&xs`.
+    if ((k == e_borrow || k == e_subslice) && a0 != 0) {
         var root = a0;
-        while ((sub(v, root) == e_member || sub(v, root) == e_index) && first_arg(v, root) != 0) {
+        while ((sub(v, root) == e_member || sub(v, root) == e_index ||
+                sub(v, root) == e_subslice) && first_arg(v, root) != 0) {
             root = first_arg(v, root);
         }
         if (local_name(v, root) && symbol(v, root) >= 0 && (bits(v, root) & tb_borrow) != 0) {

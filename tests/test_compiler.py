@@ -5221,6 +5221,78 @@ fn main():i32{
             decls + "fn f() { var d = Drain { l: ArrayList<i32>.new(), at: 0 };"
             " for (x in d) { } } fn main() {}", "E0205")
 
+    def test_view_element_read_keeps_checking(self):
+        # F3 (weft ROADMAP; syn S3): a view's referents (`names[..]`, the `for (a in names)`
+        # view) were missing from borrow_cfg's referent map, so the base array counted as dead
+        # after the view was made and the liveness prune dropped its loans. A copy read through
+        # the view (`let n = *a;`) then had no loans, `n.bytes()` looked impossible, and the
+        # rest of the body went unchecked: `if let v = found` (noncopyable `found`) reached
+        # lowering as E9000 "unchecked resource copy" instead of E0205, and real moves in a
+        # loop were never checked. Old code: every reject below -> E9000 or no error.
+        decls = (
+            "module main; import std::string::String; import std::string::StringView;\n"
+            "linear struct Tok { id: u32; }\n"
+            "fn Tok.finish(self: Tok): u32 { return self.id; }\n"
+            "fn opt(k: usize): String? { if (k > 0) { return String.from(\"x\"); } return null; }\n"
+            "fn tok(k: usize): Tok? { if (k > 0) { return Tok { id: k as u32 }; } return null; }\n"
+            "fn get(k: usize): String? fails i32 { if (k > 9) { return err(1); }"
+            " return ok(opt(k)); }\n")
+        # `let n = *a; ..n.bytes()..`: the read through the view that lost its loans.
+        head = "let n = *a; let l = n.bytes().len();"
+        # `names` is read only through views: dead to the old liveness once the view is made.
+        names = 'let names: StringView[2] = ["ab", "c"]; let keys: i32[2] = [1, 2];'
+
+        def fn(body):
+            return decls + "fn f(): u32 { " + names + " var t: u32 = 0; " + body + \
+                " return t; } fn main() {}"
+        rejects = {
+            # The syn S3 shape: nested `for` loops, `ok(found)` arm, `if let .. else`.
+            "nested_for_match_if_let_else":
+                ("for (a in names) { " + head + " for (b in keys) {"
+                 " match get(l) { ok(found) => { if let v = found { t += v.len() as u32; }"
+                 " else { t += 1; } }, err(e) => { return 9; }, } } }", "E0205"),
+            "for_if_let": ("for (a in names) { " + head + " let found = opt(l);"
+                           " if let v = found { t += 1; } }", "E0205"),
+            "view_no_loop": ("let sl = names[..]; let a = &sl[0]; " + head +
+                             " let s = String.from(\"x\"); let c = s;", "E0205"),
+            # A value from before the loop moved out each iteration: use of a moved value.
+            "for_move_outer": ("let found = opt(1); for (a in names) { " + head +
+                               " if let v = move found { t += 1; } }", "E0203"),
+            "for_move_outer_else": ("let found = opt(1); for (a in names) { " + head +
+                                    " if let v = move found { t += 1; } else { t += 2; } }",
+                                    "E0203"),
+            "while_move_outer": ("let found = opt(1); let sl = names[..]; var i: usize = 0;"
+                                 " while (i < 2) { let a = &sl[i]; i += 1; " + head +
+                                 " if let v = move found { t += 1; } }", "E0203"),
+            "nested_move_outer": ("let found = opt(1); for (a in names) { " + head +
+                                  " for (b in keys) { if let v = move found { t += 1; } } }",
+                                  "E0203"),
+            "linear_move_outer": ("let k = tok(1); for (a in names) { " + head +
+                                  " if let x = move k { t += (move x).finish(); } }", "E0203"),
+        }
+        for name, (body, code) in rejects.items():
+            with self.subTest(reject=name):
+                self.reject(fn(body), code)
+        # Accepted: a fresh optional per iteration, a move then `break`, a borrowed `if let`.
+        program = decls + (
+            "fn main(): i32 { " + names + " var t: u32 = 0;\n"
+            "for (a in names) { " + head + " let found = opt(l);"
+            " if let v = move found { t += v.len() as u32; } else { t += 100; } }\n"
+            "var i: usize = 0; while (i < 2) { i += 1; for (a in names) { " + head +
+            " let k = tok(l); if let x = move k { t += (move x).finish() * 10; } else { break; } } }\n"
+            "let once = opt(1); for (a in names) { " + head +
+            " if let v = move once { t += 1000; } break; }\n"
+            "for (a in names) { " + head + " for (b in names) { match get(l) {"
+            " ok(found) => { if let v = &found { t += 10000; } }, err(e) => { return 1; }, } } }\n"
+            "let keep = tok(5); for (a in names) { " + head + " if (l == 7) { break; } }\n"
+            "if let x = move keep { t += (move x).finish() * 100000; }\n"
+            "return (t - 541062) as i32; }\n")
+        # t: 1 + 1 (two fresh "x"), 2 * (20 + 10) (tok(2), tok(1) twice), 1000 (one move then
+        # break), 4 * 10000 (four borrowed reads), 5 * 100000 -> 541062.
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
     def test_l1_counting_for_lint(self):
         # L1 slice 3 (D-C219, D-C266): `cruxc check --lint` reports W0920 on a counting C-style
         # `for` the range form says the same way, naming the rewrite of its head; loops whose
