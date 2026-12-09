@@ -159,8 +159,9 @@ the moved-file `--locked` gave no diagnostic (link error, IndexError in the test
 file-vs-system workspace rows were `['nat_wa', 'nat_wb']` (B's row dropped); both pass now.
 D-CI2-7, run on the 440b72ca0 binary (test 8 with name-only rows): after B's switch to the
 system library the rows stayed `['nat_wa', 'nat_wb', 'user32']` (the stuck row); passes now.
-Linux-only branches (`.so` refused, mode-000 dir) have not run yet (Windows-only builds so
-far): hardening debt, run on the next Linux build.
+Linux (WSL Ubuntu, LLVM 23, non-root, 2026-12-09): `-k link_librar` 7 pass + 1 COFF-only
+skip, including the `.so` refusal and the mode-000 dir; the tests need `llvm-ar` on PATH
+(`/usr/lib/llvm-23/bin`).
 
 ## Implementation notes
 
