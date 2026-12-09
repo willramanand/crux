@@ -563,8 +563,8 @@ void Backend::run() {
                         const size_t byte_cap = explicit_inline ? budget.hot_max_bytes_per_cgu
                                                                 : budget.max_bytes_per_cgu;
                         const bool over_depth = !explicit_inline && current_depth >= max_depth;
-                        const bool over_budget =
-                            pool && (pool->clones >= clone_cap || pool->bytes + fn_bytes > byte_cap);
+                        const bool over_budget = pool && (pool->clones >= clone_cap ||
+                                                          pool->bytes + fn_bytes > byte_cap);
                         if (over_depth || over_budget) {
                             if (cgu.instances || unit->second != cgu.unit) {
                                 cross_unit_callees.push_back(f.link_name);
