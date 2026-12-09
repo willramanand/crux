@@ -3345,6 +3345,31 @@ class BorrowChecker {
             set_tags(into, combined, tags);
         }
     }
+    // The local a call's returned borrow comes from (`f(&x)`, `x.m()`, `f(x.field)`), when
+    // that local carries borrows or is borrowed; null for temporaries, globals, raw pointers.
+    static const Expr* borrow_source_local(const Expr& call) {
+        if (!call.borrow_source || *call.borrow_source >= call.args.size() ||
+            !call.args[*call.borrow_source]) {
+            return nullptr;
+        }
+        const Expr* root = call.args[*call.borrow_source].get();
+        bool borrowed = false; // `&x` of a local: a loan, whatever x's type
+        while ((root->kind == Expr::Borrow || root->kind == Expr::Member ||
+                root->kind == Expr::Index || root->kind == Expr::Subslice ||
+                root->kind == Expr::Dereference || root->kind == Expr::Move) &&
+               !root->args.empty() && root->args[0]) {
+            if (root->kind == Expr::Dereference && root->args[0]->type.pointer()) {
+                return nullptr; // `&*p` of a raw pointer: no loan to lose
+            }
+            borrowed = borrowed || root->kind == Expr::Borrow || root->kind == Expr::Subslice;
+            root = root->args[0].get();
+        }
+        if (root->kind != Expr::Name || !root->link_name.empty() || root->symbol < 0 ||
+            !(borrowed || root->type.contains_borrow())) {
+            return nullptr;
+        }
+        return root;
+    }
     bool available(const Type& type, Value& value, Projection prefix = {}) const {
         if (!type.contains_borrow()) {
             return true;
@@ -6793,7 +6818,23 @@ class BorrowChecker {
                         }
                     }
                 }
-                state.set_reachable(available(e.type, result));
+                const bool was_reachable = state.reachable();
+                const bool exists = available(e.type, result);
+                // F3: a borrowed result with no loan is an impossible value, so the path ends.
+                // Reached from a live local (a borrow-carrying one, or `&x`), that means its
+                // loans were lost (a missed referent, a wrong prune, a receiver view too narrow
+                // for the result, F4): ending the path here would silently stop checking the
+                // rest of the body, so it is an internal error instead.
+                if (!exists && was_reachable) {
+                    if (const Expr* root = borrow_source_local(e)) {
+                        source.fail("E9000",
+                                    "internal error: borrowed result of a call through '" +
+                                        root->text + "' has no loan in '" + function.name +
+                                        "' (the rest of the body would go unchecked)",
+                                    e.span);
+                    }
+                }
+                state.set_reachable(exists);
                 refresh_presence(result, e.type);
                 filter_results(result);
             } else if (!e.borrow_source && !capture && !e.store_result &&

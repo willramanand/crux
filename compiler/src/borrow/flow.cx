@@ -6034,6 +6034,38 @@ fn subslice(f: &mut F, g: &G, v: &View, e: u32): Val {
     return res;
 }
 
+// borrowing.cpp borrow_source_local: the local a call's returned borrow comes from (`f(&x)`,
+// `x.m()`, `f(x.field)`) when it carries borrows or is borrowed; 0 for temporaries, globals and
+// raw pointers.
+fn borrow_source_local(v: &View, arg: u32): u32 {
+    if (arg == 0) {
+        return 0;
+    }
+    var root = arg;
+    var borrowed = false;
+    while (true) {
+        let k = v.subs[root as usize];
+        if (k != e_borrow && k != e_member && k != e_index && k != e_subslice &&
+            k != e_dereference && k != e_move) {
+            break;
+        }
+        let next = first_arg(v, root);
+        if (next == 0) {
+            break;
+        }
+        if (k == e_dereference && view::num(v, root, CxfTag.op, 0) == 2) {
+            return 0;
+        }
+        borrowed = borrowed || k == e_borrow || k == e_subslice;
+        root = next;
+    }
+    if (v.subs[root as usize] != e_name || flag(v, root, CxfTag.link_name) ||
+        symbol(v, root) < 0 || (!borrowed && (bits(v, root) & tb_borrow) == 0)) {
+        return 0;
+    }
+    return root;
+}
+
 fn raw_deref_pointer(v: &View, operand: u32): u32 {
     var root = operand;
     while (v.subs[root as usize] == e_member || v.subs[root as usize] == e_index) {
@@ -7491,7 +7523,14 @@ fn returned(
         }
     }
     var av_pref = ArrayList<u32>.new();
+    let was_reachable = f.reachable;
     if (!available(f, bt, &mut out, &mut av_pref)) {
+        // borrowing.cpp F3 / F4 guard: a lost loan from a live local would end the path and
+        // leave the rest of the body unchecked; C++ raises E9000, the shadow punts.
+        if (was_reachable && borrow_source_local(v, input_arg) != 0) {
+            f.reason = r_call;
+            return empty_val();
+        }
         f.reachable = false;
     }
     refresh_presence(f, &mut out, opt_of(v, e));
