@@ -264,7 +264,11 @@ fn main(): i32 {
 ```
 
 A `c struct` or `c union` field may be an `extern C fn(T): R` (an ops table, a window class's
-procedure); call it as `(ops.f)(x)` in `unsafe`. A part may be `c_bool`, never native `bool`.
+procedure); call it as `ops.f(x)` (or `(ops.f)(x)`) in `unsafe`. A field and a method of one
+type never share a name (`E0101`), so `ops.f(x)` calls the field when the type has no method `f`.
+An optional pointer, `(extern C fn(T): R)?`, may be null: unwrap it first
+(`if let f = ops.f { f(x) }`); calling it directly is `E0102`, as is calling a field that is no
+function pointer. A part may be `c_bool`, never native `bool`.
 
 ## C callbacks with user data
 

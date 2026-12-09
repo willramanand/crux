@@ -7468,6 +7468,9 @@ class Checker {
     std::unordered_map<int, Type> const_for_method_targets;
     std::vector<const GenericParam*> const_for_params;
     bool allow_meta_receiver = false;
+    // CI.3 (D-CI3-2): set while method_or_field looks up `v.f(..)`; find_method then answers
+    // a fn-pointer field `f` with no method `f` by storing the field here, not E0102.
+    const Field** callable_field_probe = nullptr;
     bool user_annotations_checked = false;
     bool if_statement_form_needed = false; // D1121 (value_match_block_arm)
     bool constant_initializer = false;
@@ -10932,6 +10935,28 @@ class Checker {
         return receiver.interface_reference() ? dyn_method(receiver, name, span)
                                               : find_method(receiver, name, span);
     }
+    // CI.3 (D-CI3-2): `v.f(..)`'s callee: a method `f` first; with none, a field `f` of
+    // fn-pointer type (`*field`, the call goes through it like `(v.f)(..)`).
+    Function* method_or_field(const Type& receiver, const std::string& name, Span span,
+                              const Field** field) {
+        *field = nullptr;
+        if (receiver.interface_reference()) {
+            return dyn_method(receiver, name, span);
+        }
+        struct Restore {
+            const Field**& probe;
+            const Field** saved;
+            ~Restore() {
+                probe = saved;
+            }
+        } restore{callable_field_probe, callable_field_probe};
+        callable_field_probe = field;
+        Function* f = find_method(receiver, name, span);
+        if (f) {
+            *field = nullptr;
+        }
+        return f;
+    }
     // R4d d3 slice 3 (D748): `&c` / `&mut c` of a capturing closure -> `&Fn(A): R` /
     // `&mut FnMut(A): R`: a d1 Cast whose one-slot vtable holds the closure's fn (it takes the
     // env pointer first, so the data pointer is its `$env`). Loans: the Cast passes its source's
@@ -12300,9 +12325,22 @@ class Checker {
                 return f;
             }
             for (const auto& f : structure->second->fields) {
-                if (f.name == name) {
-                    s.fail("E0102", "field '" + name + "' is not callable", span);
+                if (f.name != name) {
+                    continue;
                 }
+                if (f.type.fn_pointer() && callable_field_probe) {
+                    *callable_field_probe = &f; // D-CI3-2: the caller calls through it
+                    return nullptr;
+                }
+                std::string message = "field '" + name + "' is not callable: its type is " +
+                                      display_type(f.type) + ", not a function pointer";
+                if (f.type.form == Type::Optional && f.type.element &&
+                    f.type.element->fn_pointer()) {
+                    message += "; an optional fn pointer may be null: unwrap it first (`if let "
+                               "g = v." +
+                               name + " { g(..) }`)";
+                }
+                s.fail("E0102", message, span);
             }
             return nullptr;
         };
@@ -12604,8 +12642,9 @@ class Checker {
                                       f.c_variadic, f.abi);
     }
     // R4d d2: `f(x)` through a local fn pointer, `(e)(x)` / `a[i](x)` (parser: text "", args[0]
-    // = the callee). False for every other call.
-    bool fn_pointer_call(E& e) {
+    // = the callee). False for every other call. `callee_checked`: args[0] is checked already
+    // (CI.3: the Member a `v.f(x)` call through a fn-pointer field made).
+    bool fn_pointer_call(E& e, bool callee_checked = false) {
         if (e->kind != Expr::Call) {
             return false;
         }
@@ -12620,7 +12659,9 @@ class Checker {
             e->args.insert(e->args.begin(), std::move(callee));
             e->text.clear();
         }
-        expression(e->args[0]);
+        if (!callee_checked) {
+            expression(e->args[0]);
+        }
         // L1442: `h(x)` on `h: &own Fn(..)` / `&mut own FnMut(..)` calls `(*h)(x)`.
         // R4-5 slice 3b (finding 4): `r(x)` on `r: &mut C` / `&C` of a closure type C (an
         // `arena.create(fn ..)` result) calls `(*r)(x)`: the closure-value call below.
@@ -18643,7 +18684,12 @@ class Checker {
                         return Type{"bool"};
                     }
                 }
-                auto f = type ? any_method(*type, e->text.substr(dot + 1), e->span) : nullptr;
+                const Field* callee = nullptr;
+                auto f = type ? method_or_field(*type, e->text.substr(dot + 1), e->span, &callee)
+                              : nullptr;
+                if (callee) {
+                    return *callee->type.element; // D-CI3-2: a call through a fn-pointer field
+                }
                 return method_hint(f, type, e->type_args.get());
             }
             if (e->text.ends_with(".eq") && e->text.size() > 3 && !e->type_args &&
@@ -18732,7 +18778,11 @@ class Checker {
                     return Type{"bool"};
                 }
             }
-            auto f = type ? any_method(*type, e->text, e->span) : nullptr;
+            const Field* callee = nullptr;
+            auto f = type ? method_or_field(*type, e->text, e->span, &callee) : nullptr;
+            if (callee) {
+                return *callee->type.element; // D-CI3-2: a call through a fn-pointer field
+            }
             return method_hint(f, type, e->type_args.get());
         }
         if (e->kind == Expr::Cast) {
@@ -20167,43 +20217,7 @@ class Checker {
                 PlaceMark base{place_operands, e->args[0].get()};
                 expression(e->args[0]);
             }
-            dereference(e->args[0]);
-            auto [f, index] = field(e->args[0]->type, e->text, e->span);
-            if (!c_union_type(program, e->args[0]->type)) {
-                e->bit_width = layout::bit_width(*f); // H3.3a: a bitfield place
-            }
-            index_member(*e, *f);
-            // H3.1b3 (spec section 15 C unions): a member read / write / borrow is unsafe;
-            // nothing tracks the active member.
-            if (c_union_type(program, e->args[0]->type)) {
-                if (unsafe_depth == 0) {
-                    s.fail("E0612",
-                           "c union member '" + e->text +
-                               "' access requires an `unsafe { }` block (no active member is "
-                               "tracked)",
-                           e->span);
-                }
-                e->union_member = true;
-            }
-            e->type = f->type;
-            // H3.2a: a field of a packed record (or any place inside one) may sit below its
-            // natural alignment.
-            if (const auto* packed = packed_record(program, e->args[0]->type);
-                packed || e->args[0]->packed_align != 0) {
-                const uint64_t natural = natural_alignment(f->type);
-                uint64_t align = natural;
-                if (packed) {
-                    align = layout::field_alignment(natural, *packed, *f, *program.target);
-                }
-                if (e->args[0]->packed_align != 0) {
-                    align = std::min(align, e->args[0]->packed_align);
-                }
-                e->packed_align = align < natural ? align : 0;
-            }
-            e->field_indices.push_back(index);
-            e->is_place = e->args[0]->is_place;
-            e->mutable_place = e->args[0]->mutable_place;
-            raw_value_check(*e);
+            member_of_checked_base(e);
             break;
         }
         case Expr::Call:
@@ -20451,7 +20465,23 @@ class Checker {
                     deref->args.push_back(std::move(e->args[0]));
                     e->args[0] = std::move(deref);
                 }
-                function = any_method(e->args[0]->type, e->text, e->span);
+                const Field* callee = nullptr;
+                function = method_or_field(e->args[0]->type, e->text, e->span, &callee);
+                if (callee) {
+                    // CI.3 (D-CI3-2): no method `f`, a fn-pointer field `f`: `v.f(x)` is
+                    // `(v.f)(x)` with the same checks (E0830 unsafe for C, arity, types).
+                    auto member = make_expr();
+                    member->kind = Expr::Member;
+                    member->text = e->text;
+                    member->span = e->span;
+                    member->args.push_back(std::move(e->args[0]));
+                    member_of_checked_base(member);
+                    e->args[0] = std::move(member);
+                    e->kind = Expr::Call;
+                    e->text.clear();
+                    fn_pointer_call(e, true);
+                    break;
+                }
                 if (function && !function->receiver) {
                     s.fail("E0102", "a factory/static method requires a type-qualified call",
                            e->span);
@@ -22909,6 +22939,46 @@ class Checker {
             probe->kind = CompletionProbe::TypeMember;
             probe->type = key;
         }
+    }
+    // `base.field` once `base` is checked (the Member case; CI.3 a fn-pointer field callee).
+    void member_of_checked_base(E& e) {
+        dereference(e->args[0]);
+        auto [f, index] = field(e->args[0]->type, e->text, e->span);
+        if (!c_union_type(program, e->args[0]->type)) {
+            e->bit_width = layout::bit_width(*f); // H3.3a: a bitfield place
+        }
+        index_member(*e, *f);
+        // H3.1b3 (spec section 15 C unions): a member read / write / borrow is unsafe;
+        // nothing tracks the active member.
+        if (c_union_type(program, e->args[0]->type)) {
+            if (unsafe_depth == 0) {
+                s.fail("E0612",
+                       "c union member '" + e->text +
+                           "' access requires an `unsafe { }` block (no active member is "
+                           "tracked)",
+                       e->span);
+            }
+            e->union_member = true;
+        }
+        e->type = f->type;
+        // H3.2a: a field of a packed record (or any place inside one) may sit below its
+        // natural alignment.
+        if (const auto* packed = packed_record(program, e->args[0]->type);
+            packed || e->args[0]->packed_align != 0) {
+            const uint64_t natural = natural_alignment(f->type);
+            uint64_t align = natural;
+            if (packed) {
+                align = layout::field_alignment(natural, *packed, *f, *program.target);
+            }
+            if (e->args[0]->packed_align != 0) {
+                align = std::min(align, e->args[0]->packed_align);
+            }
+            e->packed_align = align < natural ? align : 0;
+        }
+        e->field_indices.push_back(index);
+        e->is_place = e->args[0]->is_place;
+        e->mutable_place = e->args[0]->mutable_place;
+        raw_value_check(*e);
     }
     // `value.probe` / `value.probe()`: members of the value's (dereferenced) type.
     void probe_member(Type type, const std::string& name) {

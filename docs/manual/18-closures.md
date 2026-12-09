@@ -9,8 +9,11 @@ follow in later stages (spec section 13 "Closure implementation staging").
 
 `fn(i32): i32` takes an `i32` and returns one; `fn(&mut World)` returns nothing. A named,
 non-generic function used as a value has its exact pointer type, so it coerces where that type is
-expected. Call a pointer held in a local or parameter as `f(x)`, one in a field as `(s.f)(x)`
-(`s.f(x)` stays a method call) and one in an array as `t[i](x)`.
+expected. Call a pointer held in a local or parameter as `f(x)`, one in a field as `s.f(x)` or
+`(s.f)(x)` and one in an array as `t[i](x)`. A field and a method of one type never share a name
+(`E0101`), so `s.f(x)` is never ambiguous: it calls the method `f` when there is one, else the
+field. A field that is not a function pointer (an optional one included: unwrap it first) is
+`E0102`.
 
 A `?`, `[N]` or `*` suffix after the type belongs to the result (`fn(): i32[2]` returns an array).
 Parenthesize to apply it to the pointer: an array of pointers is `(fn(i32): i32)[4]`, and
@@ -34,7 +37,7 @@ fn mul(a: i32, b: i32): i32 {
 fn main(): i32 {
     let table: (fn(i32, i32): i32)[2] = [add, mul];
     let op = Op { f: add };
-    return table[1](2, 3) + (op.f)(4, 2);
+    return table[1](2, 3) + op.f(4, 2);
 }
 ```
 

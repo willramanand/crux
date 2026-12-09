@@ -8272,6 +8272,62 @@ fn main():i32{
                 self.native(source, 42, mode=mode)
         self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
 
+    def test_fn_pointer_field_call(self):
+        # CI.3 (D-CI3-2): `v.f(x)` with no method `f` calls a fn-pointer field `f` like
+        # `(v.f)(x)`: native and C pointers, through `&T`, a call result, `self.ops`, a generic
+        # instance. Same rules as a local fn pointer: E0830 outside `unsafe` for C, arity, no
+        # type args. A field and a method never share a name (E0101), so `v.f` is never
+        # ambiguous. A non-fn field (an optional fn pointer too) stays E0102 naming its type.
+        # Old code: E0102 "field 'double' is not callable".
+        head = ("module main;\n"
+                "export C fn twice(x: c_int): c_int { return x * 2; }\n"
+                "fn plus_one(x: i32): i32 { return x + 1; }\n"
+                "c struct Ops {\n    double: extern C fn(c_int): c_int;\n"
+                "    maybe: (extern C fn(c_int): c_int)?;\n    count: i32;\n}\n"
+                "struct Native { step: fn(i32): i32; }\n"
+                "struct Holder<F> { f: F; }\n"
+                "struct Host { ops: Ops; }\n"
+                "fn Host.run(self: &Self, x: c_int): c_int { unsafe { return self.ops.double(x); } }\n"
+                "fn ops(): Ops { return Ops { double: twice, maybe: null, count: 3 }; }\n"
+                "fn pick(o: &Ops): &Ops from o { return o; }\n")
+        source = head + (
+            "fn main(): i32 {\n"
+            "    let o = ops();\n    let r = &o;\n"
+            "    let n = Native { step: plus_one };\n"
+            "    let h = Holder<fn(i32): i32> { f: plus_one };\n"
+            "    let host = Host { ops: ops() };\n"
+            "    var total: i32 = 0;\n"
+            "    unsafe {\n"
+            "        total = o.double(5) + r.double(1) + ops().double(10) + pick(&o).double(3);\n"
+            "    }\n"
+            "    total = total + n.step(1) + h.f(2) + host.run(4);\n"
+            "    let still = o.count;\n"
+            "    return total + still;\n"
+            "}\n")
+        # 10 + 2 + 20 + 6 + 2 + 3 + 8 + 3 = 54
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 54, mode=mode)
+        self.accept(source, env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
+        for body, code, words in (
+                ("let o = ops(); let k = o.double(1);", "E0830", "requires an `unsafe"),
+                ("let o = ops(); let k = o.count(1);", "E0102",
+                 "field 'count' is not callable: its type is i32, not a function pointer"),
+                ("let o = ops(); unsafe { let k = o.maybe(1); }", "E0102", "unwrap it first"),
+                ("let o = ops(); unsafe { let k = o.double(1, 2); }", "E0102",
+                 "wrong argument count"),
+                ("let o = ops(); unsafe { let k = o.double<i32>(1); }", "E0102",
+                 "takes no type arguments"),
+                ("let n = Native { step: plus_one }; let k: bool = n.step(1);", "E0102",
+                 "expected bool, found i32"),
+                ("let o = ops(); unsafe { let k = o.absent(1); }", "E0100", "")):
+            with self.subTest(body=body):
+                data = self.reject(head + "fn main() { " + body + " }\n", code)
+                self.assertIn(words, data["diagnostics"][0]["message"], data)
+        # The ambiguity rule: a field and a method of one type cannot share a name.
+        self.reject("module main;\nstruct S { go: fn(i32): i32; }\n"
+                    "fn S.go(self: &Self, x: i32): i32 { return x; }\nfn main() {}\n", "E0101")
+
     def test_fn_pointer_thunks_keep_abi_attributes(self):
         # R4d d3 slice 6 fix: `fn(bool): u8` (param `i8 zeroext`) and `fn(u8): u8` share an IR
         # type but not a thunk name; old code made one thunk, calling the bool pointer without
