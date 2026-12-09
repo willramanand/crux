@@ -5366,6 +5366,43 @@ fn main():i32{
             " let g = b.at(0); *g = 5; let k = b.at(1); *k = 6; }\n"
             "fn main() {}"))
 
+    def test_borrow_autoref_receiver_two_phase(self):
+        # F4 review: an autoref `&mut p` receiver is reserved while the later arguments run and
+        # activated at the call (D1123, as a `&mut` local reborrow already was). Old code:
+        # `p.at(p.count - 1)` E0202 once F4 made the view loans exclusive, `p.bump(p.count)`
+        # E0202 on main. A write, a `&mut` or a shared loan passed on across the call in a later
+        # argument, and a read while the result lives, stay E0202.
+        decls = (
+            "module main;\n"
+            "struct Plain { ptr: i32*; count: usize; }\n"
+            "fn Plain.at(self: &mut Self, i: usize): &mut i32 from self {"
+            " assert(i < self.count, \"oob\"); unsafe { return &mut *self.ptr.add(i); } }\n"
+            "fn Plain.bump(self: &mut Self, n: usize) { self.count += n; }\n"
+            "fn Plain.take(self: &mut Self): usize { self.count = 0; return 1; }\n"
+            "fn Plain.keep(self: &mut Self, r: &usize): usize { self.count += 1; return *r; }\n")
+        dense = dict(os.environ, CRUX_INTERNAL_BORROW_DENSE="1")
+        crosscheck = dict(os.environ, CRUX_INTERNAL_SPARSE_CROSSCHECK="1")
+        source = decls + (
+            "fn f(q: Plain) { var p = q; p.bump(p.count); let r = p.at(p.count - 1); *r = 1; }\n"
+            "fn g(p: &mut Plain) { p.bump(p.count); let r = p.at(p.count - 1); *r = 1; }\n"
+            "fn main() {}")
+        for env in (None, dense, crosscheck):
+            with self.subTest(accept=env is None, dense=env is dense):
+                self.accept(source, env=env)
+        rejects = {
+            "write in a later argument": "fn f(q: Plain) { var p = q; p.bump(p.take()); }",
+            "shared loan across the call":
+                "fn f(q: Plain): usize { var p = q; return p.keep(&p.count); }",
+            "view write in a later argument":
+                "fn f(q: Plain) { var p = q; let r = p.at(p.take()); *r = 1; }",
+            "read while the result lives":
+                "fn f(q: Plain) { var p = q; let r = p.at(p.count - 1); let n = p.count; *r = 1; }",
+        }
+        for name, body in rejects.items():
+            for env in (None, dense, crosscheck):
+                with self.subTest(reject=name, dense=env is dense):
+                    self.reject(decls + body + "\nfn main() {}", "E0202", env=env)
+
     def test_l1_counting_for_lint(self):
         # L1 slice 3 (D-C219, D-C266): `cruxc check --lint` reports W0920 on a counting C-style
         # `for` the range form says the same way, naming the rewrite of its head; loops whose

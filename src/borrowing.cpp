@@ -3345,6 +3345,13 @@ class BorrowChecker {
             set_tags(into, combined, tags);
         }
     }
+    // F4 review: an autoref `&mut p` receiver may be two-phase (D1123) when later arguments
+    // follow and the call has none of the shapes the reservation does not model.
+    static bool autoref_two_phase(const Expr& call, const Expr& arg, bool capture) {
+        return call.args.size() > 1 && !call.operands_first && !capture && !call.store_into &&
+               !call.scoped_spawn && arg.type.element && !arg.type.element->contains_borrow() &&
+               !arg.type.element->contains_result();
+    }
     // The local a call's returned borrow comes from (`f(&x)`, `x.m()`, `f(x.field)`), when
     // that local carries borrows or is borrowed; null for temporaries, globals, raw pointers.
     static const Expr* borrow_source_local(const Expr& call) {
@@ -6446,22 +6453,45 @@ class BorrowChecker {
                     }
                     argument = std::move(reborrow);
                     source_local = reborrow_root->symbol;
-                } else if (argument_index == 0 && arg0_view && arg->kind == Expr::Borrow &&
-                           !arg->args.empty() && arg->args[0] &&
-                           !raw_deref_pointer(*arg->args[0])) {
+                } else if (argument_index == 0 && arg->kind == Expr::Borrow && !arg->args.empty() &&
+                           arg->args[0] && !raw_deref_pointer(*arg->args[0]) &&
+                           (arg0_view || (arg->type.form == Type::MutableReference &&
+                                          autoref_two_phase(e, *arg, capture)))) {
+                    // F4 review: an autoref `&mut p` receiver (`p.at(p.count - 1)`,
+                    // `p.bump(p.count)`) is reserved while the later arguments run and activated
+                    // at the call, as a `&mut` local reborrow is (D1123).
+                    const bool two_phase = arg->type.form == Type::MutableReference &&
+                                           autoref_two_phase(e, *arg, capture);
+                    static const std::vector<ReceiverViewEntry> whole_view{
+                        ReceiverViewEntry{{}, {}, true, {}}};
+                    const auto& entries = arg0_view ? arg0_view->entries : whole_view;
                     deref_carried.clear();
                     const auto base_paths = places(*arg->args[0], state);
+                    const size_t own_end = state.held().size();
+                    std::vector<Access> reserve_places;
+                    Value reservation;
                     for (const auto& base_place : base_paths) {
-                        for (const auto& entry : arg0_view->entries) {
+                        for (const auto& entry : entries) {
                             Access fp = base_place;
                             fp.path.fields.insert(fp.path.fields.end(), entry.field_indices.begin(),
                                                   entry.field_indices.end());
-                            fp.mut = entry.exclusive || view_all_exclusive;
+                            fp.mut = entry.exclusive || view_all_exclusive || !arg0_view;
                             argument.references.add(borrow(*arg, fp, fp.mut, state));
+                            if (two_phase && fp.mut) {
+                                reservation.references.add(borrow(*arg, fp, false, state, false));
+                                fp.held_limit = argument_start;
+                                reserve_places.push_back(std::move(fp));
+                            }
                         }
                     }
                     deref_carried.clear();
-                    retain(state, argument);
+                    if (!reserve_places.empty()) {
+                        retain(state, reservation);
+                        reserved.push_back({argument_start, own_end, state.held().size(), argument,
+                                            std::move(reserve_places), arg->span, arg.get()});
+                    } else {
+                        retain(state, argument);
+                    }
                 } else if (argument_index == 0 && arg0_view &&
                            arg->type.form == Type::SharedReference) {
                     auto value = expression(*arg, state, true);
