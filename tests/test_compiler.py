@@ -65212,7 +65212,7 @@ fn main(): i32 {
         self.run_std_os_program("net", "wait.cx", "net_wait")
 
     def test_net_wait_only_links_alone(self):
-        """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs."""
+        """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs (one real poll on a live scope makes the wake object)."""
         self.run_std_os_program("net", "wait_only.cx", "net_wait_only")
 
     def test_std_context_cancel_wait(self):
@@ -65220,7 +65220,7 @@ fn main(): i32 {
         self.run_std_os_program("context", "cancel_wait.cx", "context_cancel_wait")
 
     def test_std_context_net_wait(self):
-        """std::context wake objects + net::wait::wait(sock, interest, &ctx): cross-thread cancel wakes a socket wait < 10 ms x 100, one cancel wakes 4 waiters, deadline -> timed_out, foreign datagram does not end the wait, lazy (no OS object until a wait; closed with the scope), a SO_REUSEADDR socket on the wake port cannot take the cancel (std-context 1.2)."""
+        """std::context wake objects + net::wait::wait(sock, interest, &ctx): cross-thread cancel wakes a socket wait < 10 ms x 100, one cancel wakes 4 waiters, deadline -> timed_out, foreign datagram does not end the wait, lazy (no OS object until a wait; closed with the scope), a SO_REUSEADDR socket on the wake port cannot take the cancel, a scope cancelled before its wake object exists gets a readable one (std-context 1.2)."""
         self.run_std_os_program("context", "net_wait.cx", "context_net_wait")
 
     def test_std_context_hooks(self):

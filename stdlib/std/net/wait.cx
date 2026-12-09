@@ -258,6 +258,20 @@ pub fn diagnostic_has_wake(ctx: &Context): bool {
     return ctx.has_wake();
 }
 
+/// Diagnostics only, not a stable API: makes `ctx`'s wake object when missing (as a wait does)
+/// and reports whether it polls readable right now (timeout 0); false when `ctx` cannot be
+/// cancelled. Lets tests prove a scope cancelled before its wake object existed still wakes the
+/// first wait that makes it (no lost wakeup).
+///
+/// @fails Returns `io::Error` if the wake object cannot be created or the poll fails.
+pub fn diagnostic_wake_signalled(ctx: &Context): bool fails io::Error {
+    if let h = try ctx.wake_socket() {
+        let r = try poll_once(h, interest_events(.readable), null, 0);
+        return ok(r.0);
+    }
+    return ok(false);
+}
+
 // ---------------------------------------------------------------- Waiter / Interrupter
 
 /// Std-internal (sql drivers, until the sql split): one socket waiter with a re-armable

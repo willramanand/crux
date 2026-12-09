@@ -2,8 +2,9 @@
 // 1.2): a cross-thread cancel wakes a blocked socket wait within 10 ms x host load scale (100
 // runs), one cancel wakes every waiter on the scope, the ctx deadline ends the wait with
 // timed_out, a foreign datagram (Windows) does not end it, a scope never waited on makes no OS
-// object, the wake object is closed with its scope (no handle / fd growth), and (Windows) no
-// SO_REUSEADDR socket can bind the wake port.
+// object, the wake object is closed with its scope (no handle / fd growth), (Windows) no
+// SO_REUSEADDR socket can bind the wake port, and a scope cancelled before its wake object
+// existed gets a readable one (no lost wakeup).
 // Exit = bitmask of failed cases.
 module test_context_net_wait;
 
@@ -421,8 +422,48 @@ fn check_lazy(sock: usize): bool {
     return good;
 }
 
+// Bit 64: no lost wakeup. A scope cancelled before its wake object exists (a cancel landing
+// between a wait's done check and its wake_socket call) gets an object that is already
+// readable, so the wait that made it cannot block forever. A live scope's new object is not
+// readable; a context that can never be cancelled has none.
+fn check_cancel_before_wake(): bool {
+    var good = true;
+    let s = CancelSource.new();
+    s.cancel();
+    let ctx = s.context();
+    if (wait::diagnostic_has_wake(&ctx)) {
+        good = false;
+    }
+    match wait::diagnostic_wake_signalled(&ctx) {
+        ok(r) => {
+            good = good && r;
+        },
+        err(_) => {
+            good = false;
+        },
+    }
+    let live = CancelSource.new();
+    match wait::diagnostic_wake_signalled(&live.context()) {
+        ok(r) => {
+            good = good && !r;
+        },
+        err(_) => {
+            good = false;
+        },
+    }
+    match wait::diagnostic_wake_signalled(&Context.none()) {
+        ok(r) => {
+            good = good && !r;
+        },
+        err(_) => {
+            good = false;
+        },
+    }
+    return good;
+}
+
 fn main(): i32 {
-    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+    let l =match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
         err(_) => {
             return 255;
@@ -448,6 +489,9 @@ fn main(): i32 {
     }
     if (!check_exclusive(sock)) {
         bad = bad | 32;
+    }
+    if (!check_cancel_before_wake()) {
+        bad = bad | 64;
     }
     return bad;
 }

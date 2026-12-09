@@ -33,9 +33,27 @@ fn main(): i32 {
             bad = bad | 2;
         },
     }
-    // Neither wait polled: no wake object was made.
+    // Neither wait above polled: no wake object was made.
     if (wait::diagnostic_has_wake(&src.context())) {
         bad = bad | 4;
+    }
+    // A live cancellable scope with time left polls: socket startup, the wake object and the OS
+    // poll all run in this program. Handle 0 is no socket on Windows (the poll reports it, so
+    // ready) and stdin elsewhere (ready or timed out): any outcome, but no error.
+    let live = CancelSource.new();
+    let ctx = live.context().with_timeout(Duration.from_millis(1));
+    match wait::wait(0, .readable, &ctx) {
+        ok(o) => {
+            if (o == wait::WaitOutcome.cancelled) {
+                bad = bad | 8;
+            }
+        },
+        err(_) => {
+            bad = bad | 8;
+        },
+    }
+    if (!wait::diagnostic_has_wake(&ctx)) {
+        bad = bad | 16;
     }
     return bad;
 }
