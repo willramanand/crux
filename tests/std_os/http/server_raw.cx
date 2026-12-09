@@ -4,7 +4,8 @@
 // the first body read, transport events reach `on_server_event`; plus in-memory
 // `Server.dispatch` reading `req.body_buf` through the exchange, and HTTP/3 through both the
 // closure API (`h3::serve_handler_endpoint_with_drain`) and the `Service` one (a `Server`), and
-// the `std::http::conditional` helpers through the facade.
+// the `std::http::conditional` helpers through the facade; no interim `100 Continue` when the
+// handler never reads the body; 503 at `max_connections` saturation; TLS h1.
 // Exit = bitmask.
 module test_server_raw;
 
@@ -16,6 +17,7 @@ import std::io;
 import std::net::addr as addr;
 import std::net::quic;
 import std::net::tcp;
+import std::net::tls;
 import std::string::String;
 import std::string::StringView;
 import std::sync;
@@ -256,6 +258,24 @@ fn main(): i32 {
         bad = bad | 16;
     }
 
+    // Case 10: `Expect: 100-continue` + Content-Length to a handler that never reads the body:
+    // the final response comes with no interim `100 Continue` (laziness).
+    var c10 = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => {
+            return 103;
+        },
+    };
+    discard send(
+        &mut c10,
+        "POST /lazy HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n"
+    );
+    let r10 = read_until(&mut c10, "hello /lazy", 3000);
+    if (!contains(&r10, "hello /lazy") || contains(&r10, "100 Continue")) {
+        bad = bad | 1024;
+    }
+    discard move c10;
+
     discard move conn;
     shutdown.shutdown();
     if (!(move h_srv).join()) {
@@ -273,6 +293,180 @@ fn main(): i32 {
     bad = bad | h3_case(true);
     // Case 9: `std::http::conditional` helpers reached through the facade.
     bad = bad | conditional_case();
+    // Case 11: raw `Server` at `max_connections = 1` answers a second connection with 503.
+    bad = bad | saturation_case();
+    // Case 12: raw `Server` over TLS (`Server.serve_tls_with_drain`), GET + read_body.
+    bad = bad | tls_case();
+    return bad;
+}
+
+fn raw_server(limits: http::ServerLimits): http::Server {
+    return http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            return handle(ex);
+        }
+    ).with_limits(limits);
+}
+
+fn saturation_case(): i32 {
+    var limits = http::ServerLimits.default();
+    limits.max_connections = 1;
+    limits.read_timeout = Duration.from_secs(2);
+    limits.idle_timeout = Duration.from_secs(2);
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 2048;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 2048;
+        },
+    };
+    let shared = sync::AtomicShared.new(raw_server(limits));
+    let tok = http::ShutdownToken.new();
+    let ss = shared.clone();
+    let stok = tok.clone();
+    let h_srv = thread::start(
+        fn [move ss, move listener, move stok](): bool {
+            return http::Server.serve_with_drain(&ss, &listener, &stok, Duration.from_secs(3));
+        }
+    );
+    var bad: i32 = 0;
+    // The first connection holds the only slot (keep-alive, served once to be sure it is open).
+    var c1 = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => {
+            return 2048;
+        },
+    };
+    discard send(&mut c1, "GET /one HTTP/1.1\r\nHost: x\r\n\r\n");
+    let r1 = read_until(&mut c1, "hello /one", 3000);
+    if (!contains(&r1, "hello /one")) {
+        bad = 2048;
+    }
+    var c2 = match tcp::TcpStream.connect(addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+        ok(c) => move c,
+        err(_) => {
+            return 2048;
+        },
+    };
+    let r2 = read_until(&mut c2, "\r\n\r\n", 3000);
+    if (!contains(&r2, "HTTP/1.1 503 Service Unavailable")) {
+        bad = 2048;
+    }
+    discard move c2;
+    discard move c1;
+    tok.shutdown();
+    discard (move h_srv).join();
+    return bad;
+}
+
+fn tls_case(): i32 {
+    var limits = http::ServerLimits.default();
+    limits.read_timeout = Duration.from_secs(2);
+    limits.idle_timeout = Duration.from_secs(2);
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return 4096;
+        },
+    };
+    let pin = ident.cert_hash();
+    let alpns: StringView[1] = ["http/1.1"];
+    let scfg = match tls::ServerConfig.new(move ident).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return 4096;
+        },
+    };
+    let sctx = match tls::ServerContext.new(move scfg) {
+        ok(c) => move c,
+        err(_) => {
+            return 4096;
+        },
+    };
+    let shared_tls = sync::AtomicShared.new(move sctx);
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 4096;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 4096;
+        },
+    };
+    let shared = sync::AtomicShared.new(raw_server(limits));
+    let tok = http::ShutdownToken.new();
+    let ss = shared.clone();
+    let stls = shared_tls.clone();
+    let stok = tok.clone();
+    let h_srv = thread::start(
+        fn [move ss, move stls, move listener, move stok](): bool {
+            return http::Server.serve_tls_with_drain(
+                &ss,
+                &listener,
+                &stls,
+                &stok,
+                Duration.from_secs(3)
+            );
+        }
+    );
+    var bad: i32 = 0;
+    let ccfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return 4096;
+        },
+    };
+    let cli = match tls::ClientContext.new(move ccfg) {
+        ok(c) => move c,
+        err(_) => {
+            return 4096;
+        },
+    };
+    match cli.connect_tcp("localhost", port) {
+        ok(s) => {
+            var ts = move s;
+            discard ts.get_mut().set_read_timeout(Duration.from_secs(2));
+            discard io::write_all(
+                &mut ts,
+                "POST /echo HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\nConnection: close\r\n\r\ntls".bytes()
+            );
+            var got = ArrayList<u8>.new();
+            var rbuf: u8[512] = [0; 512];
+            let t0 = Instant.now();
+            while (t0.elapsed() < Duration.from_secs(3) && !contains(&got, "echo:tls")) {
+                match ts.read(&mut rbuf[..]) {
+                    ok(n) => {
+                        if (n == 0) {
+                            break;
+                        }
+                        got.extend_from_slice((&rbuf)[0..n]);
+                    },
+                    err(_) => {
+                        break;
+                    },
+                }
+            }
+            if (!contains(&got, "HTTP/1.1 200") || !contains(&got, "echo:tls")) {
+                bad = 4096;
+            }
+        },
+        err(_) => {
+            bad = 4096;
+        },
+    }
+    tok.shutdown();
+    if (!(move h_srv).join()) {
+        bad = 4096;
+    }
     return bad;
 }
 

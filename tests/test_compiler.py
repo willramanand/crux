@@ -64857,7 +64857,7 @@ fn main(): i32 {
         self.run_std_os_http_program("cookies.cx")
 
     def test_std_http_server_raw_handler(self):
-        """std::http::server::Server with a raw handler (no App): h1 GET, read_body / body_stream via Exchange, lazy 100-continue, events, in-memory dispatch, h3 closure + Service APIs."""
+        """std::http::server::Server with a raw handler (no App): h1 GET, read_body / body_stream via Exchange, lazy 100-continue (none for an unread body), events, in-memory dispatch, h3 closure + Service APIs, conditional helpers, 503 saturation, TLS h1."""
         self.run_std_os_http_program("server_raw.cx")
 
     def test_std_http_middleware_and_extensions(self):
