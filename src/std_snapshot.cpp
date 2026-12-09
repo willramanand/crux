@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -496,6 +498,10 @@ struct PtrLookup {
     std::unordered_map<const Enumeration*, SnapEnumRef> enum_to_ref;
     std::unordered_map<const Constant*, SnapConstRef> const_to_ref;
     std::unordered_map<std::string, std::string> nominal_to_mod;
+    // Closure env templates of `shipped_std` closures -> the closure's module. They live in
+    // `program.closure_environments` (no `module.structures` index), so a generic closure's env
+    // instance names its `instance_of` by type name (`SnapStructRef::env_name`).
+    std::unordered_map<const Structure*, std::string> closure_env_to_mod;
 
     static PtrLookup build(const Program& program) {
         PtrLookup p;
@@ -524,7 +530,7 @@ struct PtrLookup {
             }
             for (size_t k = 0; k < u.module.structures.size(); ++k) {
                 p.struct_to_ref.emplace(&u.module.structures[k],
-                                        SnapStructRef{mname, static_cast<uint32_t>(k)});
+                                        SnapStructRef{mname, static_cast<uint32_t>(k), {}});
                 p.nominal_to_mod.emplace(u.module.structures[k].type.name.str(), mname);
             }
             for (size_t k = 0; k < u.module.enumerations.size(); ++k) {
@@ -535,6 +541,14 @@ struct PtrLookup {
             for (size_t k = 0; k < u.module.constants.size(); ++k) {
                 p.const_to_ref.emplace(&u.module.constants[k],
                                        SnapConstRef{mname, static_cast<uint32_t>(k)});
+            }
+        }
+        for (const auto& env : program.closure_environments) {
+            if (!env || !env->closure) {
+                continue;
+            }
+            if (const auto it = p.fn_to_ref.find(env->closure); it != p.fn_to_ref.end()) {
+                p.closure_env_to_mod.emplace(env.get(), it->second.module_name);
             }
         }
         return p;
@@ -624,6 +638,14 @@ struct AstWriter {
         }
         const auto it = ptrs.struct_to_ref.find(st);
         if (it == ptrs.struct_to_ref.end()) {
+            if (const auto env = ptrs.closure_env_to_mod.find(st);
+                env != ptrs.closure_env_to_mod.end()) {
+                touch(env->second);
+                w.u8(2);
+                w.str(env->second);
+                w.str(st->type.name.str());
+                return;
+            }
             ok = false;
             w.u8(0);
             return;
@@ -2173,12 +2195,19 @@ struct AstReader {
         if (r.failed || present == 0) {
             return {};
         }
-        if (present != 1) {
+        if (present != 1 && present != 2) {
             r.fail();
             return {};
         }
         SnapStructRef ref;
         ref.module_name = r.str();
+        if (present == 2) {
+            ref.env_name = r.str();
+            if (!r.failed && (ref.module_name.empty() || ref.env_name.empty())) {
+                r.fail();
+            }
+            return ref;
+        }
         ref.struct_idx = static_cast<uint32_t>(r.varu());
         return ref;
     }
@@ -2262,6 +2291,18 @@ struct AstReader {
         const auto it = live_by_mod->find(ref.module_name);
         if (it == live_by_mod->end()) {
             return nullptr;
+        }
+        if (!ref.env_name.empty()) {
+            // A closure env template hydrated from `closure_environments` (decoded first): only
+            // a non-instance env of the named module resolves.
+            const auto found = live_program->structures->find(ref.env_name);
+            if (found == live_program->structures->end()) {
+                return nullptr;
+            }
+            const Structure* env = found->second;
+            return env && env->closure && !env->instance_of && env->module_name == ref.module_name
+                       ? env
+                       : nullptr;
         }
         const Unit& u = *live_program->units[it->second];
         return ref.struct_idx < u.module.structures.size() ? &u.module.structures[ref.struct_idx]
@@ -5436,10 +5477,11 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         return true;
     };
 
-    if (!decode_struct_list(pt.struct_instances, program.structure_instances, true) ||
+    // Closure envs first: a generic closure's env instance resolves its template by name.
+    if (!decode_struct_list(pt.closure_environments, program.closure_environments, false) ||
+        !decode_struct_list(pt.struct_instances, program.structure_instances, true) ||
         !decode_enum_list(pt.enum_instances, program.enumeration_instances, true, false) ||
         !decode_struct_list(pt.tuple_structures, program.tuple_structures, true, true) ||
-        !decode_struct_list(pt.closure_environments, program.closure_environments, false) ||
         !decode_enum_list(pt.result_shapes, program.result_shapes, false, true)) {
         return abort_all();
     }
@@ -5825,7 +5867,15 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             if (!s || added.contains(s.get()) || s->poisoned) {
                 continue;
             }
-            if (!s->instance_of || !ptrs.struct_to_ref.contains(s->instance_of)) {
+            if (!s->instance_of) {
+                continue;
+            }
+            // A generic closure's env instance (`$closure0$env<R, F>`) needs its env template
+            // kept first (its `instance_of` is written by name, resolved after env decode).
+            const auto env = ptrs.closure_env_to_mod.find(s->instance_of);
+            const bool of_env = env != ptrs.closure_env_to_mod.end();
+            if (of_env ? !added.contains(s->instance_of)
+                       : !ptrs.struct_to_ref.contains(s->instance_of)) {
                 continue;
             }
             const bool parametric = s->type.traits && s->type.traits->parametric;
@@ -5833,7 +5883,12 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 continue;
             }
             std::set<std::string> deps;
-            deps.insert(ptrs.struct_to_ref.at(s->instance_of).module_name);
+            if (of_env) {
+                deps = instance_deps[s->instance_of->type.name.str()];
+                deps.insert(env->second);
+            } else {
+                deps.insert(ptrs.struct_to_ref.at(s->instance_of).module_name);
+            }
             bool ok = true;
             for (const auto& a : s->instance_args) {
                 if (!collect_type_std_modules(a, program, ptrs, pure_nominals, instance_deps,
@@ -5950,6 +6005,40 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         }
     }
 
+    // Std-pure instances (std template, std-only args) left out only because their template has
+    // no snapshot ref: a warm build would miss them (the `$closure0$env<R, F>` E0102 class).
+    std::vector<std::string> unwritable;
+    const auto audit_instance = [&](const void* inst, const std::string& name,
+                                    const std::string& template_module, bool parametric,
+                                    bool root_made, bool non_root_used,
+                                    const std::vector<Type>& args) {
+        if (added.contains(inst) || (parametric && root_made && !non_root_used) ||
+            !ptrs.std_modules.contains(template_module)) {
+            return;
+        }
+        std::set<std::string> deps;
+        for (const auto& a : args) {
+            if (!collect_type_std_modules(a, program, ptrs, pure_nominals, instance_deps, deps)) {
+                return;
+            }
+        }
+        unwritable.push_back(name);
+    };
+    for (const auto& s : program.structure_instances) {
+        if (s && !s->poisoned && s->instance_of) {
+            audit_instance(s.get(), s->type.name.str(), s->instance_of->module_name,
+                           s->type.traits && s->type.traits->parametric, s->root_made,
+                           s->non_root_used, s->instance_args);
+        }
+    }
+    for (const auto& e : program.enumeration_instances) {
+        if (e && !e->poisoned && e->instance_of) {
+            audit_instance(e.get(), e->type.name.str(), e->instance_of->module_name,
+                           e->type.traits && e->type.traits->parametric, e->root_made,
+                           e->non_root_used, e->instance_args);
+        }
+    }
+
     // 3. Serialize Program-level tables into `ProgramTablesBlob`.
     ProgramTablesBlob pt;
     pt.has_const_for = program.has_const_for;
@@ -5983,12 +6072,33 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     }
     pt.type_name_bytes_spent = std_type_name_bytes;
 
-    for (const Structure* s : keep_struct_insts) {
+    // Closure envs before struct instances: an env instance whose template entry was not
+    // written is dropped (its by-name ref would fail every hydrate -> abort_all).
+    std::unordered_set<const Structure*> written_envs;
+    for (const Structure* s : keep_closures) {
         std::set<std::string> deps = instance_deps[s->type.name.str()];
         BinWriter bw;
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_structure(*s, true);
         if (!aw.ok || bw.failed) {
+            continue;
+        }
+        written_envs.insert(s);
+        pt.closure_environments.push_back(
+            {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
+    }
+    for (const Structure* s : keep_struct_insts) {
+        if (ptrs.closure_env_to_mod.contains(s->instance_of) &&
+            !written_envs.contains(s->instance_of)) {
+            unwritable.push_back(s->type.name.str());
+            continue;
+        }
+        std::set<std::string> deps = instance_deps[s->type.name.str()];
+        BinWriter bw;
+        AstWriter aw{bw, ptrs, true, &deps};
+        aw.write_structure(*s, true);
+        if (!aw.ok || bw.failed) {
+            unwritable.push_back(s->type.name.str());
             continue;
         }
         pt.struct_instances.push_back(
@@ -6000,6 +6110,7 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         AstWriter aw{bw, ptrs, true, &deps};
         aw.write_enumeration(*e, true);
         if (!aw.ok || bw.failed) {
+            unwritable.push_back(e->type.name.str());
             continue;
         }
         pt.enum_instances.push_back(
@@ -6016,16 +6127,18 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         pt.tuple_structures.push_back(
             {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
     }
-    for (const Structure* s : keep_closures) {
-        std::set<std::string> deps = instance_deps[s->type.name.str()];
-        BinWriter bw;
-        AstWriter aw{bw, ptrs, true, &deps};
-        aw.write_structure(*s, true);
-        if (!aw.ok || bw.failed) {
-            continue;
+    // Debug assert (lanes / tests): a std-pure instance the snapshot cannot carry is a warm-build
+    // miss waiting to happen; fail loudly instead of publishing without it.
+    if (!unwritable.empty() &&
+        environment_value("CRUX_INTERNAL_STD_SNAPSHOT_STRICT") == std::optional<std::string>("1")) {
+        std::string names;
+        for (const auto& n : unwritable) {
+            names += (names.empty() ? "" : ", ") + n;
         }
-        pt.closure_environments.push_back(
-            {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
+        std::fprintf(stderr, "internal: std.cxmod drops %zu std instance(s) it cannot write: %s\n",
+                     unwritable.size(), names.c_str());
+        std::fflush(stderr);
+        std::_Exit(70);
     }
     for (const Enumeration* rs : keep_results) {
         std::set<std::string> deps = instance_deps[rs->name];
