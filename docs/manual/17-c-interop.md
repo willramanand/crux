@@ -574,10 +574,11 @@ libraries = ["m"]
 
 Each entry is a bare library name: ASCII letters, digits, `_`, `.`, `+` or `-`, 1 to 128 bytes,
 not starting with `-` or `.`, at most 256 per target, no repeats. The compiler links `user32.lib`
-on Windows and `-lm` elsewhere, found on the SDK / toolchain search paths only; a linker flag or a
-path is refused (`PKG0001`), so a manifest cannot smuggle options onto the link line. Only the
-selected target's list is used, every package in the graph contributes, and an edit rebuilds.
-Only a package that names libraries changes its `clynx.lock` digest. `clynxc build` takes the same
+on Windows and `-lm` elsewhere, found on the SDK / toolchain search paths, unless the package's
+`library-dirs` holds it (below); a linker flag or a path is refused (`PKG0001`), so a manifest
+cannot smuggle options onto the link line. Only the selected target's list is used, every
+package in the graph contributes, and an edit rebuilds. Only a package that names `libraries`
+or `library-dirs` changes its `clynx.lock` digest. `clynxc build` takes the same
 names as `--link-lib=NAME` (`E0005` otherwise).
 
 ### Your own prebuilt libraries: `library-dirs`
@@ -615,10 +616,14 @@ libraries = ["thoth_native"]
 - **Rebuilds and the lock.** The library's bytes key the link: a rebuilt library relinks the
   program (without recompiling it), and going back to the old bytes gives the old program. A
   build records each library's digest in `clynx.lock` (`[[link_library]]` rows); `--locked`
-  with a library that changed since is `PKG0007` (`... libraries thoth_native drifted ...`), so
-  commit the lock with the library you ship. A CI that builds the library itself produces other
-  bytes: run that build without `--locked`, or commit the built library. In a workspace the
-  members share one lock; building one member keeps the other members' rows.
+  with a library that changed since is `PKG0007` (`... libraries thoth_native drifted ...`), and
+  so is one the lock holds that no directory has any more (`... is locked to a library-dirs
+  file ...`): it never quietly becomes a system library. Commit the lock with the library you
+  ship. A CI that builds the library itself produces other bytes: run that build without
+  `--locked`, or commit the built library. In a workspace the members share one lock; building
+  one member keeps the other members' rows (so a name one member links as its own file and
+  another as a system library fails the second member's `--locked`: rename one). An unchanged
+  library is not re-read on each build: its digest is cached by file size, time and identity.
 - **The C runtime (Windows).** Programs link the static C runtime (`libcmt`, the `/MT` flavour),
   so build your library for it too. A library built `/MD` (dynamic runtime) still links, but the
   executable then carries both runtimes (it imports `VCRUNTIME140.dll`); the build warns

@@ -68,14 +68,27 @@ libraries = ["thoth_native", "ws2_32", "userenv", "ntdll", "bcrypt"]
   revert relinks to the earlier bytes (D-CI2-4).
 - `clynx.lock` gains `[[link_library]]` rows `{ target, name, digest }` (BLAKE3, 64 hex),
   written by build / run / test (never check / fetch). `--locked`: a missing row or another
-  digest -> PKG0007 `[target.<t>] libraries <name> drifted`. An unlocked build replaces only
+  digest -> PKG0007 `[target.<t>] libraries <name> drifted`; an owned row of the selected
+  target with no resolved file now (the file vanished; the name would fall back to a system
+  library) -> PKG0007 `... is locked to a library-dirs file`. An unlocked build replaces only
   the rows its graph owns (a (target, name) some package of the graph names): owned rows of the
   selected target come from this build, owned rows of other targets stay. An unowned row is
   dropped in a single package but kept in a workspace (one shared lock, D-B20: another member
-  may own it; building member A must not break `--locked` of member B) (D-CI2-3). Lock reader:
+  may own it; building member A must not break `--locked` of member B) (D-CI2-3); so is, in a
+  workspace, an owned row of the selected target that this build resolved as a system library
+  (another member may link a file of that name). Lock reader:
   bounded count (256 per lock), exactly three string keys, a known target, a bare name, 64
   lower-case hex, no repeated (target, name): PKG0007 naming the row index.
 - `library-dirs` joins the package's declaration digest (like `libraries`): only users move.
+- No-op cost (review, measured 2026-12-09, Release, Windows, 15 runs): every linking build
+  digests each project library before cruxc. Re-hashing in full (+ the CRT scan) took a no-op
+  with a 150 MB `.lib` (junk member) from 27 ms (tiny lib) to 220 ms median. Now crux keys the
+  digest on file metadata through its own `StatIndex` (`<cache root>/link-libraries.stat-index.v1`:
+  MAC'd, device + file id + size + mtime + ctime, 2 s racily-clean guard, bypassed by
+  `--verify-incremental` / `CRUX_INTERNAL_NO_STAT_CACHE`, as cruxc's archive fingerprints) and
+  the CRT scan on the digest (`link-libraries-crt.v1`, `<hex> <0|1>` lines, newest first, at
+  most 256; advisory: a damaged file is ignored, it only picks a warning). Result: 27 ms with
+  the 150 MB lib, same as the tiny one. A changed file (any stat field) is re-read once.
 
 ## CRT
 
@@ -116,12 +129,19 @@ the build warns once per library; not refused (mixing works when each side frees
 5. `--locked` after a rebuilt `.lib` -> PKG0007, lock untouched.
 6. A dependency's `library-dirs` resolve against the dependency root.
 7. Two packages naming one library: two files / file vs system -> PKG0001; same system name links.
-8. Workspace: build A, B, A -> `--locked` A and B both pass (both rows kept).
+8. Workspace: build A, B, A -> `--locked` A and B both pass (both rows kept); one name a file
+   in B and a system library in A -> B `--locked` passes, A's is PKG0007 (known limit).
+11. Review: `--locked` with a file but no row -> PKG0007 `has no`; a locked file moved away ->
+    PKG0007 `is locked to a library-dirs file`; after 2 s the stat index holds the archive and
+    (Windows) a known `/MD` digest still warns without rewriting the CRT cache; a damaged CRT
+    cache is ignored; Linux (non-root) a mode-000 dir -> PKG0001 `cannot be resolved`.
 9. Tampered `[[link_library]]` rows (digest, target, name, keys, repeats, count) -> PKG0007.
 10. test_compiler `test_link_archive_absolute_only`: relative / `@x` / `-x` (Windows: `//srv`)
     `--link-archive` -> E0005.
 RED: confinement off fails the escape rows; digest out of the key fails (4); first use wins
-fails (7); dropping all same-target rows fails (8).
+fails (7); dropping all same-target rows fails (8). Review fixes, run on the f3a0cb6ce binary:
+the moved-file `--locked` gave no diagnostic (link error, IndexError in the test) and the
+file-vs-system workspace rows were `['nat_wa', 'nat_wb']` (B's row dropped); both pass now.
 
 ## Implementation notes
 
@@ -134,4 +154,8 @@ fails (7); dropping all same-target rows fails (8).
   tampered row fails even an unlocked build.
 - Known limit: two workspace members naming one (target, name) with different files share one
   lock row; the last unlocked build wins it and the other member's `--locked` reports drift.
-  Rename one library.
+  Likewise a name member B links as its own file and member A as a system library: A's
+  unlocked build keeps B's row (A cannot tell it from its own vanished file), so B's
+  `--locked` passes and A's reports `is locked to a library-dirs file`. Rename one library.
+- A `library-dirs` candidate that cannot be queried (EACCES, not "not found") is PKG0001
+  `libraries[i] cannot be resolved`, never a silent system library.
