@@ -21,6 +21,7 @@ module std::context;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::wake::Wake;
 import std::io;
 import std::memory;
 import std::ops::Eq;
@@ -100,6 +101,9 @@ struct Hooks {
     parent: AtomicShared<State>?;
     parent_slot: u32;
     parent_gen: u32;
+    /// The lazy wake object (`Context.wake_socket`): created on the first socket wait, signalled
+    /// once by the cancel, closed with the state. Null until a wait needs it.
+    wake: Wake?;
 }
 
 /// The shared cancel scope behind a `CancelSource`, its `Canceller`s and `Context`s.
@@ -134,6 +138,7 @@ fn new_state(): AtomicShared<State> {
                     parent: null,
                     parent_slot: NO_SLOT,
                     parent_gen: 0,
+                    wake: null,
                 }
             ),
             cv: Condvar.new(),
@@ -248,6 +253,12 @@ fn fire(st: &State, work: &mut ArrayList<AtomicShared<State>>) {
             let hs = guard.get_mut();
             if (first) {
                 first = false;
+                // Under the lock, after `done`: a wake object created later sees `done` and
+                // signals itself (`Context.wake_socket`), one drained for foreign datagrams
+                // never loses this signal (`Context.drain_foreign_wake`).
+                if let w = &hs.wake {
+                    w.signal();
+                }
                 st.cv.notify_all();
             } else if (hs.running_slot != NO_SLOT) {
                 hs.running_slot = NO_SLOT;
@@ -482,6 +493,72 @@ pub(std) unsafe fn Context.hook_raw(self: &Self, f: fn(usize), data: usize): Don
 /// Std-internal seam (no alloc): wakes `w` once on cancel (right now when already cancelled).
 pub(std) fn Context.hook_waker(self: &Self, w: task::Waker): DoneHook {
     return self.hook(Hook.waker { w: move w });
+}
+
+/// Std-internal seam: the socket / descriptor to poll beside a blocking wait (readable once the
+/// scope is cancelled, and for good: never read back, so any number of waiters wake on one
+/// cancel). Created on first use, once per cancel state, and owned by it: it stays open while
+/// `self` lives. Null for a context that can never be cancelled. Readable alone never means
+/// cancelled: check `reason()` (a foreign datagram can reach it on Windows; see
+/// `drain_foreign_wake`).
+///
+/// @fails Returns `io::Error` if the OS object cannot be created (later calls try again).
+pub(std) fn Context.wake_socket(self: &Self): usize? fails io::Error {
+    if let s = &self.state {
+        let st = s.get();
+        var guard = st.mu.lock();
+        let hs = guard.get_mut();
+        if let w = &hs.wake {
+            return ok(w.poll_handle());
+        }
+        let w = try Wake.new();
+        // `fire` signals under this lock after setting `done`: a cancel that came before this
+        // lock never saw the object, so signal it here.
+        if (st.is_cancelled()) {
+            w.signal();
+        }
+        let h = w.poll_handle();
+        hs.wake = move w;
+        return ok(h);
+    }
+    return ok(null);
+}
+
+/// Std-internal seam: drops datagrams queued on the wake socket while the scope is not
+/// cancelled (on Windows; a no-op elsewhere). The check and the drain share the lock `fire`
+/// signals under, so the cancel's own datagram is never drained. Bounded (one capped drain).
+pub(std) fn Context.drain_foreign_wake(self: &Self) {
+    if let s = &self.state {
+        let st = s.get();
+        var guard = st.mu.lock();
+        if (st.is_cancelled()) {
+            return;
+        }
+        if let w = &guard.get().wake {
+            w.drain_foreign();
+        }
+    }
+}
+
+/// Std-internal diagnostics: the wake socket's loopback port (Windows) without creating it; 0
+/// when it does not exist yet, the context cannot be cancelled, or elsewhere.
+pub(std) fn Context.wake_port(self: &Self): u16 {
+    if let s = &self.state {
+        var guard = s.get().mu.lock();
+        if let w = &guard.get().wake {
+            return w.port();
+        }
+    }
+    return 0;
+}
+
+/// Std-internal diagnostics: whether this scope's wake object exists (never creates it).
+pub(std) fn Context.has_wake(self: &Self): bool {
+    if let s = &self.state {
+        var guard = s.get().mu.lock();
+        return guard.get().wake != null;
+    }
+    return false;
 }
 
 /// An async wait for this context (`task::Operation`, output = the reason).
