@@ -99,10 +99,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::log::json_logger` (16 items, `stdlib/std/log/json_logger.cx`)
 - `std::math` (421 items, `stdlib/std/math.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
-- `std::memory` (30 items, `stdlib/std/memory.cx`)
+- `std::memory` (31 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (8 items, `stdlib/std/memory/alloc_ref.cx`)
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
-- `std::memory::cleansing` (7 items, `stdlib/std/memory/cleansing.cx`)
+- `std::memory::cleansing` (8 items, `stdlib/std/memory/cleansing.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
@@ -3724,6 +3724,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AllocRef` | re-export | `pub import std::memory::alloc_ref::AllocRef` |  |
 | `Arena` | re-export | `pub import std::memory::arena::Arena` |  |
 | `Cleansing` | re-export | `pub import std::memory::cleansing::Cleansing` |  |
+| `secure_zero` | re-export | `pub import std::memory::cleansing::secure_zero` |  |
 | `size_of` | re-export | `pub import std::memory::core::size_of` |  |
 | `align_of` | re-export | `pub import std::memory::core::align_of` |  |
 | `offset_of` | re-export | `pub import std::memory::core::offset_of` |  |
@@ -3782,6 +3783,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Cleansing.new` | fn | `pub fn Cleansing.new(inner: A): Self` | Wraps `inner` so every freed or relocated block is wiped before release. |
 | `Cleansing.inner` | fn | `pub fn Cleansing.inner(self: &Self): &A from self` | The wrapped allocator. |
 | `Cleansing.into_inner` | fn | `pub fn Cleansing.into_inner(self: Self): A` | Unwraps the inner allocator (the owner has it exclusively). |
+| `secure_zero` | fn | `pub fn secure_zero(bytes: SliceMut<u8>)` | Sets every byte of `bytes` to 0 with stores the optimizer never removes. |
 | `Cleansing.alloc` | fn | `pub fn Cleansing.alloc(self: &Self, layout: Layout): u8* fails AllocError` | Forwards `alloc` to the wrapped allocator. |
 | `Cleansing.free` | fn | `pub unsafe fn Cleansing.free(self: &Self, block: u8*, layout: Layout)` | Wipes `layout.size()` bytes of `block` (when non-zero) and forwards `free` to `A`. |
 | `Cleansing.realloc` | fn | `pub unsafe fn Cleansing.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError` | Allocates a fresh block of `new_size` bytes from `A`, copies `min(old.size(), new_size)` bytes, wipes all `old.size()` bytes of `block`, and frees `block` through `A.free`. |

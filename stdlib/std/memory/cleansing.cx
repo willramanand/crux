@@ -3,7 +3,8 @@
 ///
 /// Use this to back `AllocRef` for secrets, password buffers, and stringprep / normalization
 /// working storage (for example `crypto::saslprep::prepare_using`) so intermediate copies and
-/// grown/shrunk buffers never linger in freed heap memory.
+/// grown/shrunk buffers never linger in freed heap memory. `secure_zero` is the same wipe for a
+/// slice the caller owns.
 ///
 /// Layer: core (no `std::crypto` or AWS-LC dependency).
 module std::memory::cleansing;
@@ -50,11 +51,37 @@ pub fn Cleansing.into_inner(self: Self): A {
     }
 }
 
-/// Scrubs `len` bytes at `block` with volatile byte stores and a `seq_cst` compiler fence so dead
-/// store elimination cannot remove the zeroing before `free`.
+/// Sets every byte of `bytes` to 0 with stores the optimizer never removes. Each store is
+/// volatile (spec section 15 Raw memory rule 6: never elided, merged into a later write or
+/// reordered with other volatile accesses) and a `seq_cst` compiler fence follows, so the
+/// zeroing is not moved past the return. Use it to wipe passwords, tokens and key material before the memory is reused or
+/// freed. An empty slice is a no-op. Not atomic and no ordering with other threads (a plain
+/// write as far as they are concerned). Copies elsewhere (registers, stack spills, swap, other
+/// buffers the bytes went through) are not touched.
+///
+/// Layer: core (no allocator, no AWS-LC); one loop for every target, no libc dependency.
+pub fn secure_zero(bytes: SliceMut<u8>) {
+    // SAFETY: `bytes` is a live, exclusively borrowed slice of `bytes.len()` writable bytes.
+    unsafe {
+        cleanse_ptr(bytes.as_mut_ptr(), bytes.len());
+    }
+}
+
+/// Scrubs `len` bytes at `block` with volatile stores and a `seq_cst` compiler fence so dead
+/// store elimination cannot remove the zeroing before `free`: single bytes up to the first
+/// 8-aligned address, then aligned `u64` stores (each still one volatile access), then the
+/// remaining tail bytes.
 unsafe fn cleanse_ptr(block: u8*, len: usize) {
     unsafe {
         var i: usize = 0;
+        while (i < len && (block.add(i).addr() & 7) != 0) {
+            block.add(i).write_volatile(0 as u8);
+            i += 1;
+        }
+        while (len - i >= 8) {
+            block.add(i).cast<u64>().write_volatile(0 as u64);
+            i += 8;
+        }
         while (i < len) {
             block.add(i).write_volatile(0 as u8);
             i += 1;

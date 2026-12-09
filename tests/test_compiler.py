@@ -27842,6 +27842,148 @@ fn main(): i32 {
                 self.assertNotIn("OPENSSL_cleanse", syms)
                 self.assertNotIn("aws_lc", syms)
 
+    SECURE_ZERO_PROGRAM = r"""module main;
+import std::collection::ArrayList;
+import std::memory;
+
+fn fill(buf: SliceMut<u8>) {
+    for (i in 0..buf.len()) {
+        buf[i] = ((i as u8) & 0x7F) | 0x80;
+    }
+}
+
+// Zeroes raw[start..start + len] and checks that exactly those bytes changed.
+fn check(start: usize, len: usize): bool {
+    var raw: u8[64] = [0; 64];
+    let all: SliceMut<u8> = &mut raw;
+    fill(all);
+    memory::secure_zero(all[start..start + len]);
+    for (i in 0..all.len()) {
+        let inside = i >= start && i < start + len;
+        if (inside && all[i] != 0) {
+            return false;
+        }
+        if (!inside && all[i] != (((i as u8) & 0x7F) | 0x80)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn main(): i32 {
+    // Empty slices at every offset are a no-op.
+    for (var start: usize = 0; start < 9; start += 1) {
+        if (!check(start, 0)) {
+            return 1;
+        }
+    }
+    // Start offsets 0..8 (unaligned heads) x lengths 1..40 (u64 middle, byte tails).
+    for (var start: usize = 0; start < 9; start += 1) {
+        for (var len: usize = 1; len < 41; len += 1) {
+            if (!check(start, len)) {
+                return 2;
+            }
+        }
+    }
+    // Heap buffer holding every byte value; only the inner range is wiped.
+    var list = ArrayList<u8>.new();
+    for (var i: usize = 0; i < 1000; i += 1) {
+        list.push((i % 256) as u8);
+    }
+    memory::secure_zero(list.as_mut_slice()[3..997]);
+    let v = list.as_slice();
+    for (var i: usize = 0; i < 1000; i += 1) {
+        let want: u8 = if (i >= 3 && i < 997) { 0 } else { (i % 256) as u8 };
+        if (v[i] != want) {
+            return 3;
+        }
+    }
+    return 42;
+}
+"""
+
+    # A 48-byte stack secret that is dead after the wipe: dead store elimination removes a plain
+    # zeroing loop, so only volatile stores survive to the object code.
+    SECURE_ZERO_WIPE_PROGRAM = r"""module main;
+import std::env;
+import std::memory;
+
+fn use_secret(seed: u8): u32 {
+    var secret: u8[48] = [0; 48];
+    let s: SliceMut<u8> = &mut secret;
+    for (i in 0..s.len()) {
+        s[i] = seed ^ (i as u8);
+    }
+    var sum: u32 = 0;
+    for (i in 0..s.len()) {
+        sum += s[i] as u32;
+    }
+    WIPE
+    return sum;
+}
+
+fn main(): i32 {
+    let seed = env::args().len() as u8;
+    return (use_secret(seed) & 1) as i32;
+}
+"""
+
+    def test_std_memory_secure_zero(self):
+        # Syn S-P1: std::memory::secure_zero zeroes exactly the slice (empty, unaligned heads,
+        # u64 middle, tails; stack and heap) in debug and release, stays Layer: core (no
+        # AWS-LC), and its stores survive O2 where a plain zero loop over a dead buffer is gone.
+        EXE = ".exe" if os.name == "nt" else ""
+        source = self.fixture(self.SECURE_ZERO_PROGRAM, name="secure_zero")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                exe = source.parent / f"secure_zero_{mode}{EXE}"
+                cache = source.parent / f"cache_{mode}"
+                args = ["build", source, "-o", exe, "--format", "json", "--emit-llvm",
+                        "--cache-root", cache]
+                if mode == "release":
+                    args.append("--release")
+                r = self.invoke(*args, timeout=60)
+                self.assertEqual(r.returncode, 0, self.envelope(r))
+                run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                     timeout=10 * SCALE, check=False)
+                self.assertEqual(run.returncode, 42, (mode, run.stdout, run.stderr))
+                ir_text = "\n".join(p.read_text(encoding="utf-8") for p in cache.rglob("*.ll"))
+                self.assertNotIn("OPENSSL_cleanse", ir_text)
+                self.assertIn("store volatile i64 0", ir_text)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                r = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, self.envelope(r))
+        # Wipe check (syn.md section 12): O2 objects, the function that ends up holding
+        # `use_secret` (inlined into `main`) keeps >= 48 bytes of zero stores to the stack with
+        # secure_zero, and none with a plain loop (the control proves the check can fail).
+        objdump = shutil.which("llvm-objdump") or next(
+            (str(p) for p in [Path("C:/Program Files/LLVM/bin/llvm-objdump.exe")] if p.exists()),
+            None)
+        if not objdump or platform.machine().lower() not in ("amd64", "x86_64"):
+            return
+        plain = "for (i in 0..s.len()) {\n        s[i] = 0;\n    }"
+        widths = {"q": 8, "l": 4, "w": 2, "b": 1}
+
+        def zeroed_stack_bytes(wipe, name):
+            src = self.fixture(self.SECURE_ZERO_WIPE_PROGRAM.replace("WIPE", wipe), name=name)
+            out = src.parent / "objs"
+            r = self.invoke("build", src, "-o", out, "--release", "--emit-obj", timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            bodies = []
+            for obj in sorted(out.iterdir()):
+                listing = subprocess.run([objdump, "-d", "--no-show-raw-insn", str(obj)],
+                                         capture_output=True, text=True).stdout
+                body = re.search(r"<(?:main|[^>]*use_secret)>:\n(.*?)(?:\n\n|\Z)", listing, re.S)
+                if body:
+                    bodies.append(body.group(1))
+            self.assertTrue(bodies, f"no main / use_secret in {name} objects")
+            stores = re.findall(r"\tmov([bwlq])\s+\$0x0, (?:-?0x[0-9a-f]+)?\(%rsp\)", "\n".join(bodies))
+            return sum(widths[s] for s in stores)
+
+        self.assertGreaterEqual(zeroed_stack_bytes("memory::secure_zero(s);", "secure_zero_wipe"), 48)
+        self.assertEqual(zeroed_stack_bytes(plain, "secure_zero_plain"), 0)
+
     SHARED_PRELUDE = ('module main; import std::shared::Shared; import std::shared::Weak;'
                       ' import std::cell::Cell; ')
 
