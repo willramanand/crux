@@ -1,0 +1,101 @@
+// std::context cost (std-context G1.1 section 4.4 targets): is_done on none() <= 1 ns, on a
+// cancellable context <= 2 ns; with_timeout ~ 1 clock read; hook register + drop <= 60 ns
+// uncontended. Run: cruxc build benchmarks/context/ctx_bench.cx --bench --release -o ctx_bench
+// and start the binary.
+module ctx_bench;
+
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::Reason;
+import std::hint;
+import std::test;
+import std::time::Duration;
+import std::time::Instant;
+
+bench "is_done none" (b: &mut test::Bencher) {
+    let ctx = Context.none();
+    var n: u64 = 0;
+    while (b.next()) {
+        if (hint::black_box(&ctx).is_done()) {
+            n += 1;
+        }
+    }
+    discard hint::black_box(n);
+}
+
+bench "is_done cancellable" (b: &mut test::Bencher) {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    var n: u64 = 0;
+    while (b.next()) {
+        if (hint::black_box(&ctx).is_done()) {
+            n += 1;
+        }
+    }
+    discard hint::black_box(n);
+}
+
+bench "is_done cancellable + deadline" (b: &mut test::Bencher) {
+    let src = CancelSource.new();
+    let ctx = src.context().with_timeout(Duration.from_secs(3600));
+    var n: u64 = 0;
+    while (b.next()) {
+        if (hint::black_box(&ctx).is_done()) {
+            n += 1;
+        }
+    }
+    discard hint::black_box(n);
+}
+
+bench "clock read (Instant.now)" (b: &mut test::Bencher) {
+    while (b.next()) {
+        discard hint::black_box(Instant.now());
+    }
+}
+
+bench "with_timeout none" (b: &mut test::Bencher) {
+    let ctx = Context.none();
+    while (b.next()) {
+        let t = hint::black_box(&ctx).with_timeout(Duration.from_millis(5));
+        discard hint::black_box(t.deadline());
+    }
+}
+
+bench "with_timeout cancellable" (b: &mut test::Bencher) {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    while (b.next()) {
+        let t = hint::black_box(&ctx).with_timeout(Duration.from_millis(5));
+        discard hint::black_box(t.deadline());
+    }
+}
+
+bench "clone cancellable" (b: &mut test::Bencher) {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    while (b.next()) {
+        let c = hint::black_box(&ctx).clone();
+        discard hint::black_box(c.deadline());
+    }
+}
+
+bench "hook on_done + drop" (b: &mut test::Bencher) {
+    let src = CancelSource.new();
+    let ctx = src.context();
+    while (b.next()) {
+        let h = hint::black_box(&ctx).on_done(fn(_r: Reason) {}
+        );
+        discard hint::black_box(&h);
+    }
+}
+
+bench "CancelSource.new + drop" (b: &mut test::Bencher) {
+    while (b.next()) {
+        let s = CancelSource.new();
+        discard hint::black_box(&s);
+    }
+}
+
+fn main(): i32 {
+    return 0;
+}
