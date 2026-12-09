@@ -133,7 +133,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::eventlog` (6 items, `stdlib/std/os/windows/eventlog.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
-- `std::os::windows::service` (17 items, `stdlib/std/os/windows/service.cx`)
+- `std::os::windows::service` (9 items, `stdlib/std/os/windows/service.cx`)
 - `std::panic` (3 items, `stdlib/std/panic.cx`)
 - `std::path` (58 items, `stdlib/std/path.cx`)
 - `std::process` (13 items, `stdlib/std/process.cx`)
@@ -4833,16 +4833,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServiceError.of` | fn | `pub fn ServiceError.of(kind: ServiceErrorKind, code: u32, detail: StringView): ServiceError` | Constructs a `ServiceError` with `kind`, Win32 `code`, and diagnostic `detail`. |
 | `ServiceError.eq` | fn | `pub fn ServiceError.eq(self: &Self, other: &Self): bool` | Structural equality on `ServiceError`. |
 | `ServiceError.description` | fn | `pub fn ServiceError.description(self: &Self): StringView` | Human-readable description of a `ServiceError`. |
-| `ServiceStopToken` | struct | `pub struct ServiceStopToken impl unsafe Share, unsafe Transfer` | Cooperative stop signal passed to a Windows service entry point. |
-| `ServiceStopToken.new` | fn | `pub fn ServiceStopToken.new(): ServiceStopToken` | Creates a new unsignalled `ServiceStopToken`. |
-| `ServiceStopToken.clone` | fn | `pub fn ServiceStopToken.clone(self: &Self): ServiceStopToken` | Clones a handle referring to the same underlying stop state. |
-| `ServiceStopToken.is_stopped` | fn | `pub fn ServiceStopToken.is_stopped(self: &Self): bool` | Returns `true` once stop has been requested by SCM, Ctrl+C, or `request_stop()`. |
-| `ServiceStopToken.request_stop` | fn | `pub fn ServiceStopToken.request_stop(self: &Self)` | Requests stop, wakes all waiters in `.wait()` / `.wait_timeout()`, and runs registered `.on_stop()` callbacks once. |
-| `ServiceStopToken.wait` | fn | `pub fn ServiceStopToken.wait(self: &Self)` | Blocks the calling thread until `request_stop()` is signalled. |
-| `ServiceStopToken.wait_timeout` | fn | `pub fn ServiceStopToken.wait_timeout(self: &Self, timeout: Duration): bool` | Blocks up to `timeout` for stop to be signalled; returns `true` if stopped, `false` on timeout. |
-| `ServiceStopToken.on_stop` | fn | `pub fn ServiceStopToken.on_stop<F: FnOnce(): void + Transfer>(self: &Self, f: F)` | Registers a callback invoked when stop is requested (or immediately if already stopped). |
-| `run_service` | fn | `pub fn run_service(service_name: StringView, main_fn: fn(&ServiceStopToken): i32,): i32 fails ServiceError` | Connects to the Windows Service Control Manager (`StartServiceCtrlDispatcherW`), registers `service_name` with `RegisterServiceCtrlHandlerExW`, reports `SERVICE_RUNNING`, runs `main_fn(&stop_token)... |
-| `run_service_or_console` | fn | `pub fn run_service_or_console(service_name: StringView, console: bool, main_fn: fn(&ServiceStopToken): i32): i32 fails ServiceError` | Runs `main_fn(&stop_token)` interactively in console mode when `console == true` (hooking `Ctrl+C` / console close to `ServiceStopToken.request_stop()`), or via `run_service` when `console == false`. |
+| `run_service` | fn | `pub fn run_service(service_name: StringView, main_fn: fn(&Context): i32,): i32 fails ServiceError` | Connects to the Windows Service Control Manager (`StartServiceCtrlDispatcherW`), registers `service_name` with `RegisterServiceCtrlHandlerExW`, reports `SERVICE_RUNNING`, runs `main_fn(&ctx)`, and... |
+| `run_service_or_console` | fn | `pub fn run_service_or_console(service_name: StringView, console: bool, main_fn: fn(&Context): i32): i32 fails ServiceError` | Runs `main_fn(&ctx)` interactively in console mode when `console == true`, or via `run_service` when `console == false`. |
 
 ## `std::panic`
 

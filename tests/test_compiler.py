@@ -21385,6 +21385,8 @@ fn main(): i32 {
         EXE = ".exe"
         code = (
             "module t::win_service;\n"
+            "import std::context::Context;\n"
+            "import std::context::Reason;\n"
             "import std::env;\n"
             "import std::http::ShutdownToken;\n"
             "import std::os::windows::service as svc;\n"
@@ -21392,9 +21394,12 @@ fn main(): i32 {
             "import std::thread;\n"
             "import std::time::Duration;\n"
             "\n"
-            "fn console_main(stop: &svc::ServiceStopToken): i32 {\n"
-            "    if (stop.is_stopped()) { return 1; }\n"
-            "    if (stop.wait_timeout(Duration.from_millis(5))) { return 2; }\n"
+            "extern C fn GenerateConsoleCtrlEvent(event: u32, group: u32): c_int;\n"
+            "extern C fn SetConsoleCtrlHandler(handler: (extern C fn(u32): c_int)?, add: c_int): c_int;\n"
+            "\n"
+            "fn console_main(ctx: &Context): i32 {\n"
+            "    if (ctx.is_done()) { return 1; }\n"
+            "    if (ctx.wait(Duration.from_millis(5)) != null) { return 2; }\n"
             "    // Concurrent console host call must be rejected with .already_running.\n"
             '    match svc::run_service_or_console("NestedSvc", true, console_main) {\n'
             "        ok(_) => { return 6; },\n"
@@ -21402,30 +21407,32 @@ fn main(): i32 {
             "    }\n"
             "    let http_stop = ShutdownToken.new();\n"
             "    let http_bridge = http_stop.clone();\n"
-            "    stop.on_stop(fn [move http_bridge]() {\n"
+            "    ctx.on_done(fn [move http_bridge](_r: Reason) {\n"
             "        http_bridge.shutdown();\n"
-            "    });\n"
-            "    let tok_thread = stop.clone();\n"
-            "    let h = thread::start(fn [move tok_thread](): i32 {\n"
+            "    }).detach();\n"
+            "    // Ctrl-C on this process's own console (the harness gives it one): cancels ctx.\n"
+            "    let h = thread::start(fn (): i32 {\n"
             "        thread::sleep(Duration.from_millis(15));\n"
-            "        tok_thread.request_stop();\n"
+            "        unsafe { discard GenerateConsoleCtrlEvent(0, 0); }\n"
             "        return 0;\n"
             "    });\n"
-            "    stop.wait();\n"
+            "    let r = ctx.wait(Duration.from_secs(10));\n"
             "    discard (move h).join();\n"
-            "    if (!stop.is_stopped()) { return 3; }\n"
+            "    if ((r ?? Reason.deadline_exceeded) != Reason.cancelled) { return 3; }\n"
             "    if (!http_stop.is_shutdown()) { return 4; }\n"
-            "    // Registering on_stop after stop was requested runs immediately.\n"
+            "    // on_done after the cancel runs at once.\n"
             "    let late = ShutdownToken.new();\n"
             "    let late_clone = late.clone();\n"
-            "    stop.on_stop(fn [move late_clone]() {\n"
+            "    ctx.on_done(fn [move late_clone](_r: Reason) {\n"
             "        late_clone.shutdown();\n"
-            "    });\n"
+            "    }).detach();\n"
             "    if (!late.is_shutdown()) { return 5; }\n"
             "    return 42;\n"
             "}\n"
             "\n"
             "fn main(): i32 {\n"
+            "    // A parent that ignores Ctrl-C passes that on; take Ctrl-C normally.\n"
+            "    unsafe { discard SetConsoleCtrlHandler(null, 0); }\n"
             "    let argv = env::args();\n"
             "    if (argv.len() > 1) {\n"
             '        match svc::run_service_or_console("CruxTestService", false, console_main) {\n'
@@ -21472,7 +21479,9 @@ fn main(): i32 {
             exe = RUN / f"win_svc_{fe}{EXE}"
             r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
             self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            # Console mode sends itself a Ctrl-C: a console of its own (no window), never ours.
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
+                                 creationflags=subprocess.CREATE_NO_WINDOW)
             self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
             run2 = subprocess.run([str(exe), "--or-console"], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run2.returncode, 0, (fe, "or-console", run2.returncode, run2.stdout, run2.stderr))
