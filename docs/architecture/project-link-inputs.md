@@ -66,19 +66,22 @@ libraries = ["thoth_native", "ws2_32", "userenv", "ntdll", "bcrypt"]
 - The archive digest joins cruxc's link identity and the no-op manifest (`archive=path:digest`,
   existing G3a keying), not the CGU slot: a rebuilt library relinks from cached objects; a
   revert relinks to the earlier bytes (D-CI2-4).
-- `clynx.lock` gains `[[link_library]]` rows `{ target, name, digest }` (BLAKE3, 64 hex),
-  written by build / run / test (never check / fetch). `--locked`: a missing row or another
-  digest -> PKG0007 `[target.<t>] libraries <name> drifted`; an owned row of the selected
-  target with no resolved file now (the file vanished; the name would fall back to a system
-  library) -> PKG0007 `... is locked to a library-dirs file`. An unlocked build replaces only
-  the rows its graph owns (a (target, name) some package of the graph names): owned rows of the
-  selected target come from this build, owned rows of other targets stay. An unowned row is
-  dropped in a single package but kept in a workspace (one shared lock, D-B20: another member
-  may own it; building member A must not break `--locked` of member B) (D-CI2-3); so is, in a
-  workspace, an owned row of the selected target that this build resolved as a system library
-  (another member may link a file of that name). Lock reader:
-  bounded count (256 per lock), exactly three string keys, a known target, a bare name, 64
-  lower-case hex, no repeated (target, name): PKG0007 naming the row index.
+- `clynx.lock` gains `[[link_library]]` rows `{ target, package, name, digest }` (`package` =
+  the owning package's lock id, BLAKE3 digest, 64 hex), one per package of the graph that names
+  a resolved file (D-CI2-7), written by build / run / test (never check / fetch). `--locked`: a
+  missing row (target, package, name) or another digest -> PKG0007 `[target.<t>] libraries
+  <name> drifted` / `has no ... row`; a row of the selected target that a graph package still
+  names with no resolved file now (the file vanished; the name would fall back to a system
+  library) -> PKG0007 `... is locked to a library-dirs file`. An unlocked build owns exactly the
+  rows of its graph's packages: those of the selected target come from this build (a library
+  the package now resolves as a system library loses its row), those of other targets stay
+  while the package still names the library there. Rows of packages outside the graph (another
+  workspace member's, one shared lock, D-B20) stay untouched (D-CI2-3). A lock rewrite (fetch,
+  stale lock, add) prunes rows whose package the new lock no longer holds (a removed member or
+  dependency, a new version = a new id). Lock reader: bounded count (256 per lock), exactly
+  four string keys, a known target, `package` at most 64 bytes and one of the lock's package
+  ids, a bare name, 64 lower-case hex, no repeated (target, package, name): PKG0007 naming the
+  row index, never the value.
 - `library-dirs` joins the package's declaration digest (like `libraries`): only users move.
 - No-op cost (review, measured 2026-12-09, Release, Windows, 15 runs): every linking build
   digests each project library before cruxc. Re-hashing in full (+ the CRT scan) took a no-op
@@ -116,12 +119,19 @@ the build warns once per library; not refused (mixing works when each side frees
 - D-CI2-4 digest keys link identity + no-op manifest, not the CGU slot (no recompiles).
 - D-CI2-5 dynamic-CRT library: warn, not refuse.
 - D-CI2-6 a name resolved differently by two packages of one graph: refuse, not "first use
-  wins" (the winner would hang on package-id order, and the lock keys rows by (target, name)).
+  wins" (the winner would hang on package-id order; the linker sees one name per link).
+- D-CI2-7 lock rows keyed by owning package `{ target, package, name, digest }`, not
+  `{ target, name }`: a build owns exactly its graph's packages' rows (replace or drop), keeps
+  other members' rows, and a lock rewrite prunes rows of packages it no longer holds. Before,
+  a workspace could never drop a row (it might be another member's): a member switching its
+  own file for the system library left `--locked` failing for good, and rows piled up to the
+  256 cap. Also removes the "two members, two files, one row" limit.
 
 ## Tests (test_project `test_project_link_libraries*`)
 
-1. C static lib built in the test (`cl /c` + `lib`, Linux `cc` + `ar`) under `native/`, linked
-   by name; the program's exit code comes from it.
+1. C static lib built in the test with the configured `clang -c` (`-target` x86_64 msvc /
+   linux-gnu, `-fPIC` on Linux) + `llvm-ar rcsD` under `native/`, linked by name; the
+   program's exit code comes from it.
 2. Windows: a DLL's import library linked by name, DLL beside the exe, runs.
 3. Rejections: absolute, drive, UNC, `..`, junction / symlink escaping the root (dir and file),
    too many, overlong, repeats, bad charset, missing dir: PKG0001, value not echoed, no cruxc.
@@ -129,33 +139,40 @@ the build warns once per library; not refused (mixing works when each side frees
 5. `--locked` after a rebuilt `.lib` -> PKG0007, lock untouched.
 6. A dependency's `library-dirs` resolve against the dependency root.
 7. Two packages naming one library: two files / file vs system -> PKG0001; same system name links.
-8. Workspace: build A, B, A -> `--locked` A and B both pass (both rows kept); one name a file
-   in B and a system library in A -> B `--locked` passes, A's is PKG0007 (known limit).
-11. Review: `--locked` with a file but no row -> PKG0007 `has no`; a locked file moved away ->
-    PKG0007 `is locked to a library-dirs file`; after 2 s the stat index holds the archive and
-    (Windows) a known `/MD` digest still warns without rewriting the CRT cache; a damaged CRT
-    cache is ignored; Linux (non-root) a mode-000 dir -> PKG0001 `cannot be resolved`.
-9. Tampered `[[link_library]]` rows (digest, target, name, keys, repeats, count) -> PKG0007.
-10. test_compiler `test_link_archive_absolute_only`: relative / `@x` / `-x` (Windows: `//srv`)
+8. Workspace (rows per package, D-CI2-7): build A, B, A -> `--locked` A and B both pass (both
+   rows kept); one name a file in B and a system library in A -> both `--locked` pass; B
+   deletes that file (switches to the system library) -> B's unlocked build drops its row, both
+   `--locked` pass; B removed from the workspace -> A's build prunes B's rows.
+9. Review: `--locked` with a file but no row -> PKG0007 `has no`; a locked file moved away ->
+   PKG0007 `is locked to a library-dirs file`; switching a package's own file for the system
+   library (single package) -> `--locked` PKG0007 until an unlocked build drops the row; after
+   2 s the stat index holds the archive and (Windows) a known `/MD` digest still warns without
+   rewriting the CRT cache; a damaged CRT cache is ignored; Linux (non-root) a mode-000 dir ->
+   PKG0001 `cannot be resolved`.
+10. Tampered `[[link_library]]` rows (digest, target, name, package: unknown / overlong /
+    non-string / missing, keys, repeats, count) -> PKG0007, value not echoed.
+11. test_compiler `test_link_archive_absolute_only`: relative / `@x` / `-x` (Windows: `//srv`)
     `--link-archive` -> E0005.
 RED: confinement off fails the escape rows; digest out of the key fails (4); first use wins
 fails (7); dropping all same-target rows fails (8). Review fixes, run on the f3a0cb6ce binary:
 the moved-file `--locked` gave no diagnostic (link error, IndexError in the test) and the
 file-vs-system workspace rows were `['nat_wa', 'nat_wb']` (B's row dropped); both pass now.
+D-CI2-7, run on the 440b72ca0 binary (test 8 with name-only rows): after B's switch to the
+system library the rows stayed `['nat_wa', 'nat_wb', 'user32']` (the stuck row); passes now.
+Linux-only branches (`.so` refused, mode-000 dir) have not run yet (Windows-only builds so
+far): hardening debt, run on the next Linux build.
 
 ## Implementation notes
 
 - `resolve_link_inputs` (project.cpp): per package in graph order, confines dirs, looks names
   up, records each name's first resolution (`seen`) and refuses a different one; a name already
   resolved to the same file is not digested twice.
-- `record_link_library_lock` (project.cpp): `--locked` compares only; otherwise ownership +
-  workspace rule above; the lock file is rewritten only when rows change.
+- `record_link_library_lock` (project.cpp): `--locked` compares only; otherwise the per-package
+  ownership rule above (D-CI2-7); the lock file is rewritten only when rows change.
+- `with_c_import_rows` (project.cpp): carries the build rows across a lock rewrite and prunes
+  `[[link_library]]` rows whose package the new lock lacks (malformed rows are carried as they
+  are so the reader still reports them).
 - `link_library_rows` (project.cpp): the untrusted reader; runs on every linking build, so a
   tampered row fails even an unlocked build.
-- Known limit: two workspace members naming one (target, name) with different files share one
-  lock row; the last unlocked build wins it and the other member's `--locked` reports drift.
-  Likewise a name member B links as its own file and member A as a system library: A's
-  unlocked build keeps B's row (A cannot tell it from its own vanished file), so B's
-  `--locked` passes and A's reports `is locked to a library-dirs file`. Rename one library.
 - A `library-dirs` candidate that cannot be queried (EACCES, not "not found") is PKG0001
   `libraries[i] cannot be resolved`, never a silent system library.

@@ -607,7 +607,8 @@ libraries = ["thoth_native"]
   resolved through every symbolic link and junction and must still lie inside the package;
   otherwise, or when the directory does not exist yet, the build stops with `PKG0001` before
   compiling. The file must be a regular file of at most 1 GiB. `check` reads none of this, so it
-  passes before the library is built.
+  passes before the library is built. One program links at most 64 library files, counting
+  the archives built from `[c-source]` too; more is `PKG0001`.
 - **Each package its own.** A dependency's `library-dirs` resolve against the dependency's root,
   and its libraries link into every program that uses it. A name two packages both list must
   mean the same library in each: the same file, or a system library in both. Two different
@@ -620,9 +621,10 @@ libraries = ["thoth_native"]
   so is one the lock holds that no directory has any more (`... is locked to a library-dirs
   file ...`): it never quietly becomes a system library. Commit the lock with the library you
   ship. A CI that builds the library itself produces other bytes: run that build without
-  `--locked`, or commit the built library. In a workspace the members share one lock; building
-  one member keeps the other members' rows (so a name one member links as its own file and
-  another as a system library fails the second member's `--locked`: rename one). An unchanged
+  `--locked`, or commit the built library. Each row names the package that links the file, so
+  in a workspace (one shared lock) building one member replaces only the rows of the packages
+  it builds: the other members' rows stay, a library a member stopped shipping (now a system
+  library) loses its row, and a member removed from the workspace takes its rows along. An unchanged
   library is not re-read on each build: its digest is cached by file size, time and identity.
 - **The C runtime (Windows).** Programs link the static C runtime (`libcmt`, the `/MT` flavour),
   so build your library for it too. A library built `/MD` (dynamic runtime) still links, but the
