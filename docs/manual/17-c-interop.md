@@ -6,7 +6,8 @@ integers, `c struct` / `c union` (by value too), C callbacks, `c enum` / `c opaq
 and imported C globals; system libraries on the link line; libraries built from Crux for a C
 host; libraries loaded at run time (`std::dylib`); and the `clynx bind-c` header importer with
 its `[c-import]` manifest tables. Exported C storage follows (spec section 14 is the full
-surface). Libraries of your own are loaded at run time, not linked in.
+surface). A prebuilt library file you ship is loaded at run time, not linked in; C / C++
+sources under `[c-source.*]` are compiled and linked into the program.
 
 ## Calling C: `extern C fn`
 
@@ -104,10 +105,11 @@ fn main(): i32 {
 
 Both programs link against the C runtime, so `abs` and `strlen` resolve there. A system library
 joins the link line through `[target.<name>] libraries` in `clynx.toml` (bare names, see
-[Symbol names and system libraries](#symbol-names-and-system-libraries)). A library of your own
-(a path, a `.lib` / `.a` / `.dll` / `.so` you ship) is not linked into the program: ship it as a
-shared library and load it at run time with
-[`std::dylib`](#loading-libraries-at-run-time-stddylib).
+[Symbol names and system libraries](#symbol-names-and-system-libraries)). A prebuilt library
+file (a path, a `.lib` / `.a` / `.dll` / `.so` you ship) never goes on the link line: ship it as
+a shared library and load it at run time with
+[`std::dylib`](#loading-libraries-at-run-time-stddylib). C / C++ sources declared under
+`[c-source.*]` are different: the build compiles them and links them into the program.
 
 ```crux expect-error=E0830
 module interop::needs_unsafe;
@@ -681,11 +683,12 @@ down and keep it narrow:
   same way. A wrong length is an out-of-bounds read, not an error.
 - **No unwinding across the boundary.** A Rust export wraps its body in
   `std::panic::catch_unwind` and returns a status code; a C++ export catches every exception. A
-  panic or exception that crosses into Crux is undefined behaviour.
+  Rust panic that reaches an `extern "C"` boundary aborts the process (Rust 1.81 and later;
+  undefined behaviour before), and a C++ exception that crosses into Crux is undefined behaviour.
 - **A native abort still ends the process.** Out of memory, a segfault or `abort()` inside the
   library kill the whole program; run untrusted or crash-prone code in a separate process.
 - **Handshake first.** The library exports an ABI version function and the caller checks it before
-  any other call, so a stale DLL is refused instead of misread. (A std helper for this is planned.)
+  any other call, so a stale DLL is refused instead of misread.
 
 A worked example: a library renders into a buffer it owns, `ThothBuf { ptr, len, cap }`, and
 exports `thoth_buf_free` to release it.
