@@ -2820,6 +2820,39 @@ std::optional<std::string> bounded_file_digest(const fs::path& file, uintmax_t l
     }
     return hasher.hex_digest();
 }
+// CI.2 review (no-op cost): the dynamic-CRT scan result per library digest, so an unchanged
+// library (digest from the stat index) is never re-read. Lines `<64 hex> <0|1>`, newest first,
+// at most 256. Advisory only (it picks a warning, never a link input or a lock row): a damaged
+// or unreadable file is ignored, a failed write is not an error.
+constexpr size_t max_link_crt_entries = 256;
+constexpr std::string_view link_crt_header = "crux-link-crt-1\n";
+std::vector<std::pair<std::string, bool>> read_link_crt(const fs::path& file) {
+    std::vector<std::pair<std::string, bool>> rows;
+    const auto read = read_bounded(file, link_crt_header.size() + max_link_crt_entries * 67);
+    if (read.status != BoundedRead::Ok || !read.text.starts_with(link_crt_header)) {
+        return rows;
+    }
+    std::string_view rest = std::string_view(read.text).substr(link_crt_header.size());
+    while (!rest.empty() && rows.size() < max_link_crt_entries) {
+        if (rest.size() < 67 || rest[64] != ' ' || (rest[65] != '0' && rest[65] != '1') ||
+            rest[66] != '\n' || !lower_hex64(rest.substr(0, 64))) {
+            return {};
+        }
+        rows.emplace_back(std::string(rest.substr(0, 64)), rest[65] == '1');
+        rest.remove_prefix(67);
+    }
+    return rows;
+}
+void write_link_crt(const fs::path& file, const std::vector<std::pair<std::string, bool>>& rows) {
+    std::string text(link_crt_header);
+    for (size_t i = 0; i < rows.size() && i < max_link_crt_entries; ++i) {
+        text += rows[i].first + (rows[i].second ? " 1\n" : " 0\n");
+    }
+    try {
+        replace_file(file, text);
+    } catch (const std::exception&) { // NOLINT(bugprone-empty-catch): advisory cache
+    }
+}
 constexpr std::string_view link_library_lock_key = "link_library";
 struct LinkLibraryLock {
     std::string target, name, digest;
@@ -2872,10 +2905,59 @@ std::vector<LinkLibraryLock> link_library_rows(const toml::table& data) {
     return rows;
 }
 } // namespace
-LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& target) {
+LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& target,
+                               const fs::path& cache_root) {
     LinkInputs out;
     const bool windows = std::string_view(target.os) == "windows";
     const std::string target_name(target.name);
+    // CI.2 review (no-op cost): with a cache root, an unchanged library's digest comes from a
+    // MAC'd stat index (device, file id, size, mtime, ctime; 2 s racily-clean guard; bypassed
+    // by --verify-incremental / CRUX_INTERNAL_NO_STAT_CACHE, like cruxc's own) and its CRT scan
+    // from link-libraries-crt.v1 keyed by that digest: a no-op build reads no library bytes.
+    std::optional<StatIndex> index;
+    std::vector<std::pair<std::string, bool>> crt_rows;
+    bool crt_dirty = false;
+    const auto crt_file = cache_root / "link-libraries-crt.v1";
+    if (!cache_root.empty()) {
+        index.emplace(cache_secret(), cache_root / "link-libraries.stat-index.v1");
+        if (windows) {
+            crt_rows = read_link_crt(crt_file);
+        }
+    }
+    const auto digest_of = [&](const fs::path& file, bool& dynamic_crt) {
+        if (!index) {
+            return bounded_file_digest(file, max_project_library_bytes,
+                                       windows ? &dynamic_crt : nullptr);
+        }
+        auto digest = index->raw_fingerprint_of(file, max_project_library_bytes);
+        if (!digest || !windows) {
+            return digest;
+        }
+        const auto known = std::find_if(crt_rows.begin(), crt_rows.end(),
+                                        [&](const auto& row) { return row.first == *digest; });
+        if (known != crt_rows.end()) {
+            dynamic_crt = known->second;
+            return digest;
+        }
+        // A new digest: scan once (the scan's own digest wins if the file changed meanwhile).
+        digest = bounded_file_digest(file, max_project_library_bytes, &dynamic_crt);
+        if (digest) {
+            crt_rows.insert(crt_rows.begin(), {*digest, dynamic_crt});
+            crt_rows.resize(std::min(crt_rows.size(), max_link_crt_entries));
+            crt_dirty = true;
+        }
+        return digest;
+    };
+    // A library-dirs candidate: false when absent; an error other than "not found" (EACCES, a
+    // dangling parent) is PKG0001, never a silent fall back to a system library.
+    const auto present = [](const fs::path& candidate, const std::string& at) {
+        std::error_code error;
+        const auto status = fs::symlink_status(candidate, error);
+        if (error && status.type() != fs::file_type::not_found) {
+            fail("PKG0001", at + " cannot be resolved (a library-dirs entry cannot be queried)");
+        }
+        return fs::exists(status);
+    };
     // A name used by several packages must resolve the same way in each (one system library, or
     // one canonical file): the linker sees one `name`, and the lock keys rows by (target, name).
     // A conflict is refused, naming both uses by package and index, never the value.
@@ -2941,7 +3023,7 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
                 std::optional<fs::path> found;
                 for (const auto& dir : dirs) {
                     const auto candidate = dir / (windows ? name + ".lib" : "lib" + name + ".a");
-                    if (fs::exists(fs::symlink_status(candidate, error))) {
+                    if (present(candidate, at)) {
                         found = candidate;
                         break;
                     }
@@ -2949,7 +3031,7 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
                         // D-CI2-2: a shared library linked by path records that path as its
                         // run-time name; only static archives come from library-dirs here.
                         for (const char* suffix : {".so", ".dylib"}) {
-                            if (fs::exists(dir / ("lib" + name + suffix), error)) {
+                            if (present(dir / ("lib" + name + suffix), at)) {
                                 fail("PKG0001", at + " finds only a shared library in "
                                                      "library-dirs; link a static archive "
                                                      "(lib<name>.a) or load it with std::dylib");
@@ -2986,8 +3068,7 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
                                         " MiB or cannot be read");
                 }
                 bool dynamic_crt = false;
-                const auto digest = bounded_file_digest(file, max_project_library_bytes,
-                                                        windows ? &dynamic_crt : nullptr);
+                const auto digest = digest_of(file, dynamic_crt);
                 if (!digest) {
                     fail("PKG0001", at + " exceeds " +
                                         std::to_string(max_project_library_bytes >> 20) +
@@ -3008,6 +3089,12 @@ LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& targ
         fail("PKG0001", "the package graph names more than " + std::to_string(max_link_libraries) +
                             " libraries for target " + target_name);
     }
+    if (index) {
+        index->save(); // best effort
+    }
+    if (crt_dirty) {
+        write_link_crt(crt_file, crt_rows);
+    }
     return out;
 }
 void record_link_library_lock(const fs::path& root, const Graph& graph, const std::string& target,
@@ -3023,7 +3110,33 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
     }
     auto data = document(lock);
     const auto old = link_library_rows(data);
+    // The graph owns the (target, name) pairs its packages name.
+    const auto owned = [&](const LinkLibraryLock& row) {
+        return std::any_of(graph.packages.begin(), graph.packages.end(), [&](const auto& entry) {
+            const auto& libs = entry.second.libraries;
+            const auto found = libs.find(row.target);
+            return found != libs.end() && std::find(found->second.begin(), found->second.end(),
+                                                    row.name) != found->second.end();
+        });
+    };
+    const auto resolved_to_file = [&](const LinkLibraryLock& row) {
+        return std::any_of(current.begin(), current.end(),
+                           [&](const ProjectLibrary& file) { return file.name == row.name; });
+    };
     if (locked) {
+        // A row of this target the graph names but no library-dirs holds now: the file vanished
+        // and the name would silently link a system library (or fail at the linker).
+        for (const auto& row : old) {
+            if (row.target == target && owned(row) && !resolved_to_file(row)) {
+                fail("PKG0007", "[target." + target + "] libraries " + row.name +
+                                    " is locked to a library-dirs file (" +
+                                    lock.filename().string() +
+                                    ") but no library-dirs holds it now; build the library, or "
+                                    "run " +
+                                    std::string(invoked_brand_cli()) +
+                                    " build without --locked to update the lock");
+            }
+        }
         for (const auto& row : current) {
             const auto found = std::find_if(old.begin(), old.end(), [&](const LinkLibraryLock& o) {
                 return o.target == target && o.name == row.name;
@@ -3040,21 +3153,16 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
         }
         return;
     }
-    // The graph owns the (target, name) pairs its packages name. Owned rows of this target are
-    // replaced by `current`; owned rows of other targets stay. An unowned row is stale in a single
-    // package, but in a workspace (one shared lock, D-B20) it may belong to another member, whose
-    // graph this build does not hold: kept.
+    // Owned rows of this target are replaced by `current`; owned rows of other targets stay. An
+    // unowned row is stale in a single package, but in a workspace (one shared lock, D-B20) it
+    // may belong to another member, whose graph this build does not hold: kept. So is, in a
+    // workspace, an owned row this build resolved as a system library: another member may link
+    // a file of that name (known limit, project-link-inputs.md).
     const bool workspace = scope.workspace.has_value();
     std::vector<LinkLibraryLock> rows;
     for (const auto& row : old) {
-        const bool owned =
-            std::any_of(graph.packages.begin(), graph.packages.end(), [&](const auto& entry) {
-                const auto& libs = entry.second.libraries;
-                const auto found = libs.find(row.target);
-                return found != libs.end() && std::find(found->second.begin(), found->second.end(),
-                                                        row.name) != found->second.end();
-            });
-        if (owned ? row.target != target : workspace) {
+        if (owned(row) ? row.target != target || (workspace && !resolved_to_file(row))
+                       : workspace) {
             rows.push_back(row);
         }
     }

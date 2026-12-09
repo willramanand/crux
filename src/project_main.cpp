@@ -2844,7 +2844,14 @@ int run_project(int argc, char** argv) {
         // check / fetch / a library package's check never read link inputs.
         cp::LinkInputs project_links;
         if (prepare && report.command != "fetch" && !library_build) {
-            project_links = cp::resolve_link_inputs(*report.graph, *selected);
+            const auto links_state_dir = cp::state_dir_name(root);
+            if (!custom_cache) {
+                crux::require_no_links(root, fs::path(links_state_dir) / "compiler",
+                                       "cache directory");
+            }
+            project_links = cp::resolve_link_inputs(
+                *report.graph, *selected,
+                custom_cache ? custom_cache_root : (root / links_state_dir / "compiler"));
             cp::record_link_library_lock(root, *report.graph, selected->name, project_links.files,
                                          report.locked);
             for (const auto& linked : project_links.files) {

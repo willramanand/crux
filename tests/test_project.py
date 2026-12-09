@@ -2509,6 +2509,13 @@ class ProjectTests(unittest.TestCase):
         self.assertNotIn('compiler_report_json',failed)
         archive=self.project_archive(app/'native/out','thoth_native',7)
         first_bytes=archive.read_bytes()
+        # The file exists but the lock (fetch) holds no row for it yet: --locked refuses.
+        lock_bytes=(app/'crux.lock').read_bytes()
+        failed=build('--locked',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+        self.assertIn('thoth_native has no crux.lock row',failed['diagnostics'][0]['message'])
+        self.assertNotIn('compiler_report_json',failed)
+        self.assertEqual((app/'crux.lock').read_bytes(),lock_bytes)
         self.assertFalse(hit(build()))
         self.assertEqual(subprocess.run([str(exe)]).returncode,7)
         rows=lambda:tomllib.loads((app/'crux.lock').read_text()).get('link_library')
@@ -2516,6 +2523,12 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual([(r['target'],r['name']) for r in first],[(alias,'thoth_native')])
         self.assertRegex(first[0]['digest'],'^[0-9a-f]{64}$')
         self.assertTrue(hit(build()))
+        # CI.2 review (no-op cost): past the 2 s racily-clean window the archive's digest is
+        # cached by file metadata (a no-op reads no library bytes); edits below still move it.
+        time.sleep(2.1)
+        self.assertTrue(hit(build()))
+        self.assertIn(b'thoth_native',(app/'.crux/compiler/link-libraries.stat-index.v1').read_bytes())
+        self.assertTrue(hit(build('--locked')))
         objects=lambda:{str(p):p.stat().st_mtime_ns for p in (app/'.crux/compiler/objects').glob('*.o')}
         built_objects=objects()
         # (5) a rebuilt archive under --locked: PKG0007 naming the library, nothing written.
@@ -2537,6 +2550,15 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(subprocess.run([str(exe)]).returncode,7)
         self.assertEqual(rows(),first)
         self.assertTrue(hit(build('--locked')))
+        # A locked file that vanished never falls back to a system library under --locked.
+        moved=archive.with_name('moved.bin')
+        archive.rename(moved)
+        failed=build('--locked',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+        self.assertIn('thoth_native is locked to a library-dirs file',failed['diagnostics'][0]['message'])
+        self.assertNotIn('compiler_report_json',failed)
+        moved.rename(archive)
+        self.assertTrue(hit(build('--locked')))
         # A name that no dir holds stays a system library (R6a.8), found by the linker.
         system='user32' if windows else 'm'
         manifest.write_text(manifest.read_text().replace('libraries = ["thoth_native"]',
@@ -2553,6 +2575,23 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
             self.assertIn('libraries thoth_native was built for the dynamic C runtime',run.stderr)
             self.assertEqual(subprocess.run([str(exe)]).returncode,3)
+            # A no-op past the racily-clean window: digest and CRT scan come from the caches,
+            # and the warning still shows.
+            time.sleep(2.1)
+            crt=app/'.crux/compiler/link-libraries-crt.v1'
+            self.assertIn(b' 1\n',crt.read_bytes())
+            crt_stamp=crt.stat().st_mtime_ns # a known digest never rescans (nor rewrites it)
+            for _ in range(2):
+                run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                                   capture_output=True,text=True,timeout=120*SLOW)
+                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                self.assertIn('libraries thoth_native was built for the dynamic C runtime',run.stderr)
+            self.assertEqual(crt.stat().st_mtime_ns,crt_stamp)
+            crt.write_bytes(b'crux-link-crt-1\nnot a row\n') # damaged: ignored, rescanned
+            run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                               capture_output=True,text=True,timeout=120*SLOW)
+            self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+            self.assertIn('libraries thoth_native was built for the dynamic C runtime',run.stderr)
             archive.write_bytes(first_bytes)
             run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
                                capture_output=True,text=True,timeout=120*SLOW)
@@ -2621,6 +2660,16 @@ class ProjectTests(unittest.TestCase):
                 failing('["native/filelink"]',str(outside),'resolves outside the package root')
         with self.subTest(missing=True):
             failing('["native/none"]','native/none','is not an existing directory')
+        # A candidate that cannot be queried (EACCES) is an error, never a silent system library.
+        if not windows and os.geteuid()!=0:
+            denied=app/'native/denied'
+            self.project_archive(denied,'thoth_native',1)
+            os.chmod(denied,0)
+            try:
+                with self.subTest(denied=True):
+                    failing('["native/denied"]','native/denied','libraries[0] cannot be resolved')
+            finally:
+                os.chmod(denied,0o755)
         # The longest accepted spelling parses (check: no directory needed).
         manifest.write_text(base+'\n[target.'+alias+']\nlibrary-dirs = ["'+('n/'*127)+'x"]\nlibraries = ["thoth_native"]\n')
         self.invoke('fetch','--manifest-path',manifest,'--offline')
@@ -2738,6 +2787,22 @@ class ProjectTests(unittest.TestCase):
                 self.invoke('build','--manifest-path',manifest,'--offline','--locked')
                 exe=self.root/member/'.crux/build/dev'/(member+('.exe' if windows else ''))
                 self.assertEqual(subprocess.run([str(exe)]).returncode,value)
+        # One name, a file in wb and a system library in wa: wa's unlocked build keeps wb's row
+        # (wa's graph cannot tell it from its own vanished file), so wb's --locked still passes;
+        # wa's --locked reports the row (known limit, project-link-inputs.md: rename one).
+        system='user32' if windows else 'm'
+        self.project_archive(self.root/'wb/native/out',system,1,'zz_unused')
+        for member in ('wa','wb'):
+            manifest=apps[member][0]
+            manifest.write_text(manifest.read_text().replace('libraries = ["nat_'+member+'"]',
+                                                             'libraries = ["nat_'+member+'", "'+system+'"]'))
+        for member in ('wb','wa'):
+            self.invoke('build','--manifest-path',apps[member][0],'--offline')
+        self.assertEqual(rows(),sorted(['nat_wa','nat_wb',system]))
+        self.invoke('build','--manifest-path',apps['wb'][0],'--offline','--locked')
+        failed=self.invoke('build','--manifest-path',apps['wa'][0],'--offline','--locked',expected=1)
+        self.assertEqual(failed['diagnostics'][0]['code'],'PKG0007',failed)
+        self.assertIn(system+' is locked to a library-dirs file',failed['diagnostics'][0]['message'])
 
     def test_project_link_library_lock_rows_validated(self):
         """CI.2 review: `[[link_library]]` lock rows are untrusted: count cap, exactly target /

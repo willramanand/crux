@@ -248,11 +248,15 @@ struct LinkInputs {
 };
 // Untrusted manifests: each dir is canonicalized and must lie inside its package root, as must
 // each resolved file (regular, size bounded); any violation -> PKG0001 naming package, target
-// and index, never the value. Reads only the selected target's lists.
-LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& target);
+// and index, never the value. Reads only the selected target's lists. `cache_root` (optional,
+// a tool-managed directory): digests and CRT scans of unchanged libraries are cached there by
+// file metadata, so a no-op build reads no library bytes.
+LinkInputs resolve_link_inputs(const Graph& graph, const TargetDescription& target,
+                               const fs::path& cache_root = {});
 // `[[link_library]]` rows `{ target, name, digest }` of the workspace lock. `locked`: nothing
-// written; a missing row or another digest -> PKG0007. Else this target's rows are replaced and
-// other targets' rows kept while some graph package still names them.
+// written; a missing row, another digest, or a row of this target the graph names that no
+// library-dirs file matches now -> PKG0007. Else this target's rows are replaced and other
+// targets' rows kept while some graph package still names them (workspace: see the doc).
 void record_link_library_lock(const fs::path& root, const Graph& graph, const std::string& target,
                               const std::vector<ProjectLibrary>& current, bool locked);
 // R6a.9e: adds one synthetic package per distinct first module segment of the entry package's
