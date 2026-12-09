@@ -702,11 +702,22 @@ Where a library is found is fixed, so a planted file cannot be picked up by acci
   those as the current directory); macOS `/usr/lib` and the system frameworks.
 - `Library.open_beside_exe("plugin.dll")` loads a library shipped next to the executable.
 
-On Windows a library's own dependencies also load only from its directory and System32. A DLL
-built against the dynamic MSVC runtime (`vcruntime140.dll`, `msvcp140.dll`) therefore fails to
-load on a machine without the Visual C++ redistributable, and the `missing` error names the DLL
-you opened, not the runtime it could not find. Build such a library with the static C runtime
-(Rust `-C target-feature=+crt-static`, MSVC `/MT`) or ship its dependencies beside it.
+On Windows a library's own dependencies also load only from its directory and System32, for
+`open` with an absolute path and for `open_beside_exe` alike (there the directory is the
+executable's). Never `PATH`, the current directory or the application directory of a different
+executable. A DLL built against the dynamic MSVC runtime (`vcruntime140.dll`, `msvcp140.dll`)
+therefore fails to load on a machine without the Visual C++ redistributable. Build such a library
+with the static C runtime (Rust `-C target-feature=+crt-static`, MSVC `/MT`) or ship its
+dependencies beside it. On Linux `open_beside_exe` passes an absolute path to `dlopen`, so the
+library's dependencies come from the loader's search (its `RUNPATH`, for example
+`$ORIGIN`, then `LD_LIBRARY_PATH`, the cache and the system directories).
+
+When the library exists but a dependency is missing, the `missing` error names the library you
+opened, not the dependency. Windows reports only "module not found" and no documented API names the
+dependent DLL. To find it, list the library's imports and check each one against its directory and
+System32: `dumpbin /dependents x.dll` (Visual Studio), `llvm-readobj --coff-imports x.dll` or
+`llvm-objdump -p x.dll` (LLVM). On Linux `ldd ./libx.so` prints `not found` beside the missing
+dependency, and `os_message` usually names it already (dlerror text).
 
 A failure is a `DylibError`: its `kind` (`relative_path`, `unsafe_search_path`, `invalid_name` for an
 empty name or one holding a NUL, `missing`, `out_of_memory`, `abi_mismatch`), the `name` asked
@@ -747,6 +758,34 @@ fn add_with(path: PathView): i32 fails DylibError {
     }
 }
 ```
+
+A table does not have to be written by hand. `clynx bind-c --dylib-table Plugin` (or
+`dylib_table = "Plugin"` in a `[c-import]` table) adds one to the generated module, with a
+field of the C function's type for each function bind-c binds and `@link::name` where the Crux
+name differs from the symbol:
+
+```crux
+module plugin;
+
+pub extern C fn plugin_add(a: c_int, b: c_int): c_int;
+@link::name("type")
+pub extern C fn type_(match_: c_int): c_int;
+
+/// The bound functions as a dynamic-load table: ..
+pub reflect c struct Plugin {
+    pub plugin_add: extern C fn(c_int, c_int): c_int;
+    @link::name("type")
+    pub type_: extern C fn(c_int): c_int;
+}
+```
+
+Every field is required, so `load_table<plugin::Plugin>()` fails with `missing` naming the first
+symbol the library lacks. For an optional entry point, copy the generated struct and make that
+field optional. The functions are still bound as `extern C fn` declarations too: calling one of
+those links the library at build time; the table never does. The name must be an identifier
+that is not a Crux keyword or built-in type name, given once, and no other bound declaration
+may take it (`E0611`). A header binds at most 65,536 functions into the table, and a symbol
+longer than 1,024 bytes is left out and listed in the skip report.
 
 `dylib::resolve_table<T>(&mut lookup)` fills the same kind of table from any resolver closure
 (`fn(name: const c_char*): void*?`), such as Vulkan's `vkGetInstanceProcAddr`; keeping whatever
@@ -1068,7 +1107,7 @@ The headers are still compared with the digests the vendored manifest recorded: 
 and a build without `--locked` warns and keeps using the vendored output as it is. The table's
 options are compared too: the vendored manifest records a digest of the `bind-c` options (target,
 module, header and include paths relative to the package or to their `${NAME}` root, `define`s,
-`clang_builtins`), so a
+`clang_builtins`, `dylib_table`), so a
 `define` added or a `header` switched in `clynx.toml` after vendoring fails the same way with
 `(options)` (a define can change a struct's layout without touching a header byte). A vendored
 manifest written before this check existed has no options digest and is held to its headers only
