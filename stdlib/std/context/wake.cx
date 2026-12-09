@@ -303,13 +303,27 @@ fn wake_pair(): (usize, usize) fails io::Error {
         return err(e);
     }
     // Connect both ends to each other: the OS then drops datagrams to `recv` from any other
-    // sender, so no other local process can fake a cancel.
+    // sender, so no other local process can fake a cancel. `send` gets the same exclusive
+    // explicit bind to 127.0.0.1:<ephemeral> as `recv`, so no other socket can share its
+    // address and pass `recv`'s connected-peer filter.
     var send_sa = memory::c_zeroed<SockAddrIn>();
+    send_sa.family = AF_INET as u16; // ffi: range checked for C ABI / wire boundary
+    send_sa.addr = 0x0100007F;
     var send_len: c_int = 16;
-    // SAFETY: `sa` holds the bound address of `recv`; `send_sa` / `send_len` are live for the
-    // calls and `send_sa` is a 16-byte sockaddr_in.
+    // SAFETY: `sa` holds the bound address of `recv`; `send_sa` / `send_len` / `excl` are live
+    // for the calls and `send_sa` is a 16-byte sockaddr_in.
     unsafe {
-        if (wsa_connect(send, (&raw sa).cast<u8>(), 16) != 0 || wsa_getsockname(
+        if (wsa_setsockopt(
+            send,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            (&raw excl).cast<u8>(),
+            4
+        ) != 0 || wsa_bind(send, (&raw send_sa).cast<u8>(), 16) != 0 || wsa_connect(
+            send,
+            (&raw sa).cast<u8>(),
+            16
+        ) != 0 || wsa_getsockname(
             send,
             (&raw mut send_sa).cast<u8>(),
             &raw mut send_len
