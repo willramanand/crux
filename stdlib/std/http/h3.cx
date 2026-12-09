@@ -1,6 +1,10 @@
 /// RFC 9114 HTTP/3 (`h3`) multiplexed server and client over `std::net::quic` (`ngtcp2` + `aws-lc`)
 /// and RFC 9204 static-table QPACK header compression (`std::http::qpack`).
 ///
+/// The server takes either a closure (`serve_handler*`: `Fn(Request): Response` + `ServerLimits`)
+/// or any `std::http::server::Service` in an `AtomicShared` (`serve*`: `App`, `Server`, ...); it
+/// does not depend on the router.
+///
 /// Layer: os.
 module std::http::h3;
 
@@ -15,8 +19,8 @@ import std::http::message::Response;
 import std::http::message::ResponseBody;
 import std::http::qpack;
 import std::http::qpack::QpackHeader;
-import std::http::router::App;
-import std::http::router::ShutdownToken;
+import std::http::server::Service;
+import std::http::server::ShutdownToken;
 import std::http::types::Headers;
 import std::http::types::Method;
 import std::http::types::QueryParam;
@@ -1179,7 +1183,7 @@ struct H3WorkerShared {
     waker: poll::PollWaker?;
 }
 
-fn h3_worker_loop(app: &AtomicShared<App>, shared: &AtomicShared<H3WorkerShared>): i32 {
+fn h3_worker_loop(app: &AtomicShared<H3Service>, shared: &AtomicShared<H3WorkerShared>): i32 {
     let app_ref = (*app).get();
     let st = (*shared).get();
     while (true) {
@@ -1231,7 +1235,7 @@ fn h3_worker_loop(app: &AtomicShared<App>, shared: &AtomicShared<H3WorkerShared>
 }
 
 fn finish_server_req_stream(
-    app: &App,
+    app: &H3Service,
     eng: &mut quic::Engine,
     sc: &mut H3ServerConn,
     r_idx: usize,
@@ -1441,7 +1445,7 @@ fn handle_bidi_stream_open(
 }
 
 fn handle_bidi_stream_data(
-    app: &App,
+    app: &H3Service,
     eng: &mut quic::Engine,
     sc: &mut H3ServerConn,
     stream: quic::StreamId,
@@ -1578,7 +1582,7 @@ fn send_goaways(eng: &mut quic::Engine, conns: &mut ArrayList<H3ServerConn>) {
 // connections against `limits.max_connections` (one budget across all shards). Returns true if
 // any event was handled.
 fn process_h3_events(
-    app: &App,
+    app: &H3Service,
     eng: &mut quic::Engine,
     conns: &mut ArrayList<H3ServerConn>,
     conn_index: &mut Map<quic::ConnId, usize>,
@@ -1769,7 +1773,7 @@ struct H3ShardShared {
     spares: Mutex<H3SpareQueue>;
     spare_ready: Condvar;
     waker: poll::PollWaker;
-    app: AtomicShared<App>;
+    app: AtomicShared<H3Service>;
     shutdown: ShutdownToken;
     drain_timeout: Duration;
     live: AtomicShared<Atomic<usize>>;
@@ -2069,7 +2073,7 @@ struct H3ShardedOutcome {
 // Serves `endpoint` on per-CPU shards; null (endpoint untouched) when there is a single CPU
 // or the shards cannot start, so the caller falls back to the pooled loop.
 fn serve_h3_sharded(
-    app: &AtomicShared<App>,
+    app: &AtomicShared<H3Service>,
     endpoint: &mut quic::Endpoint,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
@@ -2219,17 +2223,10 @@ fn serve_h3_sharded(
     return out;
 }
 
-/// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` until
-/// `shutdown.shutdown()` is signaled, sending HTTP/3 `GOAWAY` frames and waiting up to
-/// `drain_timeout` for active request streams to finish. Returns `true` if all active streams
-/// drained cleanly before `drain_timeout`. With 3 or more CPUs (`limits.workers`, else the
-/// available parallelism) the endpoint is split into one shard per CPU but one (that CPU runs the
-/// demultiplexer); shards run handlers inline, and the endpoint stays split afterwards. Fewer
-/// CPUs keep one event loop with a handler pool.
-///
-/// @fails Returns `quic::Error` on fatal UDP I/O errors.
-pub fn serve_endpoint_with_drain(
-    app: &AtomicShared<App>,
+// The HTTP/3 server loop behind every `serve*` entry point: per-CPU shards when they can start,
+// else one event loop with a handler pool. See `serve_handler_endpoint_with_drain`.
+fn serve_service_endpoint(
+    app: &AtomicShared<H3Service>,
     endpoint: &mut quic::Endpoint,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
@@ -2246,7 +2243,7 @@ pub fn serve_endpoint_with_drain(
 
 // One event loop for all connections, handlers on a worker pool (single CPU, or no poller).
 fn serve_h3_pooled(
-    app: &AtomicShared<App>,
+    app: &AtomicShared<H3Service>,
     endpoint: &mut quic::Endpoint,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
@@ -2457,12 +2454,141 @@ fn serve_h3_pooled(
     return ok(clean);
 }
 
+/// Type-erased HTTP/3 request handler: the `ServerLimits` to serve under plus one boxed handler.
+/// Invariant (unsafe Share/Transfer): the handler is boxed from a `Share + Transfer` closure and
+/// never mutated while serving, so `&H3Service` is shared across shard / worker threads.
+struct H3Service impl unsafe Share, unsafe Transfer {
+    server_limits: ServerLimits;
+    handler: own Fn(Request): Response;
+}
+
+fn H3Service.dispatch(self: &Self, req: Request): Response {
+    let h = &self.handler;
+    return h(move req);
+}
+
+fn H3Service.limits(self: &Self): ServerLimits {
+    return self.server_limits;
+}
+
+fn handler_service<F: Fn(Request): Response + Share + Transfer>(
+    handler: F,
+    limits: ServerLimits
+): AtomicShared<H3Service> {
+    let boxed: own Fn(Request): Response = new fn [move handler](req: Request): Response {
+        return handler(move req);
+    };
+    return AtomicShared.new(H3Service { server_limits: limits, handler: move boxed });
+}
+
+fn shared_service<S: Service + Share + Transfer>(app: &AtomicShared<S>): AtomicShared<H3Service> {
+    let svc = (*app).clone();
+    let limits = (*app).get().limits();
+    let boxed: own Fn(Request): Response = new fn [move svc](req: Request): Response {
+        return svc.get().dispatch(move req);
+    };
+    return AtomicShared.new(H3Service { server_limits: limits, handler: move boxed });
+}
+
+/// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint`, calling `handler`
+/// for every request (body = `req.body_buf`, buffered up to `limits.max_body_bytes`), until
+/// `shutdown.shutdown()` is signaled; then sends HTTP/3 `GOAWAY` frames and waits up to
+/// `drain_timeout` for active request streams to finish. Returns `true` if all active streams
+/// drained cleanly before `drain_timeout`. With 3 or more CPUs (`limits.workers`, else the
+/// available parallelism) the endpoint is split into one shard per CPU but one (that CPU runs the
+/// demultiplexer); shards run handlers inline, and the endpoint stays split afterwards. Fewer
+/// CPUs keep one event loop with a handler pool.
+///
+/// @fails Returns `quic::Error` on fatal UDP I/O errors.
+pub fn serve_handler_endpoint_with_drain<F: Fn(Request): Response + Share + Transfer>(
+    handler: F,
+    limits: ServerLimits,
+    endpoint: &mut quic::Endpoint,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails quic::Error {
+    let svc = handler_service(move handler, limits);
+    return serve_service_endpoint(&svc, endpoint, shutdown, drain_timeout);
+}
+
+/// Runs the HTTP/3 server loop over `endpoint` with `handler` until `shutdown.shutdown()`,
+/// draining in-flight requests for up to 10 seconds.
+///
+/// @fails Returns `quic::Error` on fatal UDP I/O errors.
+pub fn serve_handler_endpoint<F: Fn(Request): Response + Share + Transfer>(
+    handler: F,
+    limits: ServerLimits,
+    endpoint: &mut quic::Endpoint,
+    shutdown: &ShutdownToken
+) fails quic::Error {
+    let svc = handler_service(move handler, limits);
+    discard try serve_service_endpoint(&svc, endpoint, shutdown, Duration.from_secs(10));
+    return ok();
+}
+
+/// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `handler`
+/// concurrently until `shutdown.shutdown()`, draining up to `drain_timeout`.
+///
+/// @fails Returns `quic::Error` if binding or TLS setup fails.
+pub fn serve_handler_with_drain<F: Fn(Request): Response + Share + Transfer>(
+    handler: F,
+    limits: ServerLimits,
+    addr: net::SocketAddr,
+    identity: quic::Identity,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails quic::Error {
+    let scfg = try server_config(move identity);
+    var ep = try quic::Endpoint.server(addr, move scfg);
+    let svc = handler_service(move handler, limits);
+    return serve_service_endpoint(&svc, &mut ep, shutdown, drain_timeout);
+}
+
+/// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `handler`
+/// concurrently until `shutdown.shutdown()`, draining up to 10 seconds.
+///
+/// @fails Returns `quic::Error` if binding or TLS setup fails.
+pub fn serve_handler<F: Fn(Request): Response + Share + Transfer>(
+    handler: F,
+    limits: ServerLimits,
+    addr: net::SocketAddr,
+    identity: quic::Identity,
+    shutdown: &ShutdownToken
+) fails quic::Error {
+    discard try serve_handler_with_drain(
+        move handler,
+        limits,
+        addr,
+        move identity,
+        shutdown,
+        Duration.from_secs(10)
+    );
+    return ok();
+}
+
+/// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` for `app` (any
+/// `Service`: `std::http::App`, `std::http::Server`, ...) under `app.limits()`, until
+/// `shutdown.shutdown()` is signaled; then sends HTTP/3 `GOAWAY` frames and waits up to
+/// `drain_timeout` for active request streams to finish. Returns `true` if all active streams
+/// drained cleanly before `drain_timeout`. Sharding as in `serve_handler_endpoint_with_drain`.
+///
+/// @fails Returns `quic::Error` on fatal UDP I/O errors.
+pub fn serve_endpoint_with_drain<S: Service + Share + Transfer>(
+    app: &AtomicShared<S>,
+    endpoint: &mut quic::Endpoint,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool fails quic::Error {
+    let svc = shared_service(app);
+    return serve_service_endpoint(&svc, endpoint, shutdown, drain_timeout);
+}
+
 /// Runs the HTTP/3 server loop over `endpoint` until `shutdown.shutdown()`, draining in-flight
 /// requests for up to 10 seconds.
 ///
 /// @fails Returns `quic::Error` on fatal UDP I/O errors.
-pub fn serve_endpoint(
-    app: &AtomicShared<App>,
+pub fn serve_endpoint<S: Service + Share + Transfer>(
+    app: &AtomicShared<S>,
     endpoint: &mut quic::Endpoint,
     shutdown: &ShutdownToken
 ) fails quic::Error {
@@ -2474,8 +2600,8 @@ pub fn serve_endpoint(
 /// concurrently until `shutdown.shutdown()`, draining up to `drain_timeout`.
 ///
 /// @fails Returns `quic::Error` if binding or TLS setup fails.
-pub fn serve_with_drain(
-    app: &AtomicShared<App>,
+pub fn serve_with_drain<S: Service + Share + Transfer>(
+    app: &AtomicShared<S>,
     addr: net::SocketAddr,
     identity: quic::Identity,
     shutdown: &ShutdownToken,
@@ -2490,8 +2616,8 @@ pub fn serve_with_drain(
 /// concurrently until `shutdown.shutdown()`, draining up to 10 seconds.
 ///
 /// @fails Returns `quic::Error` if binding or TLS setup fails.
-pub fn serve(
-    app: &AtomicShared<App>,
+pub fn serve<S: Service + Share + Transfer>(
+    app: &AtomicShared<S>,
     addr: net::SocketAddr,
     identity: quic::Identity,
     shutdown: &ShutdownToken

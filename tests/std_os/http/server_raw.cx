@@ -2,14 +2,18 @@
 // request as a `&mut Exchange`. Checks over HTTP/1.1 keep-alive: plain GET, Content-Length body
 // via `ex.read_body()`, chunked body via `ex.body_stream()`, `Expect: 100-continue` sent lazily on
 // the first body read, transport events reach `on_server_event`; plus in-memory
-// `Server.dispatch` reading `req.body_buf` through the exchange. Exit = bitmask.
+// `Server.dispatch` reading `req.body_buf` through the exchange, and HTTP/3 through both the
+// closure API (`h3::serve_handler_endpoint_with_drain`) and the `Service` one (a `Server`).
+// Exit = bitmask.
 module test_server_raw;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::http;
+import std::http::h3;
 import std::io;
 import std::net::addr as addr;
+import std::net::quic;
 import std::net::tcp;
 import std::string::String;
 import std::string::StringView;
@@ -260,6 +264,110 @@ fn main(): i32 {
     // Case 6: the transport reported the connection to `on_server_event`.
     if (OPENED.load_explicit(.relaxed) < 1) {
         bad = bad | 64;
+    }
+
+    // Case 7: HTTP/3 closure API (`h3::serve_handler_endpoint_with_drain`, no App).
+    bad = bad | h3_case(false);
+    // Case 8: HTTP/3 serving a raw `Server` through the `Service` interface.
+    bad = bad | h3_case(true);
+    return bad;
+}
+
+// One HTTP/3 POST /echo round trip; `via_service` picks the `Service` entry point (a `Server`)
+// over the closure one. Returns 128 (closure) / 256 (service) on failure.
+fn h3_case(via_service: bool): i32 {
+    let fail_bit: i32 = if (via_service) { 256 } else { 128 };
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return fail_bit;
+        },
+    };
+    let pin = ident.cert_hash();
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => {
+            return fail_bit;
+        },
+    };
+    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+        ok(e) => move e,
+        err(_) => {
+            return fail_bit;
+        },
+    };
+    let port = match ep.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return fail_bit;
+        },
+    };
+    let shutdown = http::ShutdownToken.new();
+    let stok = shutdown.clone();
+    let shared = sync::AtomicShared.new(
+        http::Server.new(
+            fn(ex: &mut http::Exchange): http::Response {
+                return handle(ex);
+            }
+        )
+    );
+    let h_srv = thread::start(
+        fn [move ep, move stok, move shared, move via_service](): bool {
+            var srv_ep = move ep;
+            if (via_service) {
+                return match h3::serve_endpoint_with_drain(&shared, &mut srv_ep, &stok, Duration.from_secs(2)) {
+                    ok(d) => d,
+                    err(_) => false,
+                };
+            }
+            return match h3::serve_handler_endpoint_with_drain(
+                fn(req: http::Request): http::Response {
+                    var ex = http::Exchange.from_request(move req, 1024);
+                    return handle(&mut ex);
+                },
+                http::ServerLimits.default(),
+                &mut srv_ep,
+                &stok,
+                Duration.from_secs(2)
+            ) {
+                ok(d) => d,
+                err(_) => false,
+            };
+        }
+    );
+    var bad: i32 = 0;
+    match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+        ok(c) => {
+            var client = move c;
+            match http::Request.new(.post, "/echo") {
+                ok(r) => {
+                    let req = (move r).with_bytes_body("h3body".bytes());
+                    match client.send(&req, Duration.from_secs(4)) {
+                        ok(resp) => {
+                            let body = String.from_utf8_lossy(resp.body_bytes());
+                            if (resp.status.code != 200 || !sv_eq(body.view(), "echo:h3body")) {
+                                bad = fail_bit;
+                            }
+                        },
+                        err(_) => {
+                            bad = fail_bit;
+                        },
+                    }
+                },
+                err(_) => {
+                    bad = fail_bit;
+                },
+            }
+            client.close();
+        },
+        err(_) => {
+            bad = fail_bit;
+        },
+    }
+    shutdown.shutdown();
+    if (!(move h_srv).join()) {
+        bad = fail_bit;
     }
     return bad;
 }
