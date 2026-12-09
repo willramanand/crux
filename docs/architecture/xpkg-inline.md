@@ -124,10 +124,15 @@ no split regression. Faster path = option i, owned by sql-split.
   `inline` on measured-hot fns (explicit pool, A2) instead; revisit with A5 per-fn keys + quiet-host measure.
   A3 keeps the class machinery (`CopyOrigin` std / dep / root, `cgu.hpp`): `dep_callee_max_bytes` = 192,
   depth 3 = root. Was: stable class covers path deps too (700 B / 6).
+  **Decided 2026-12-09 (quiet-host window, §10):** stays parked at 192. DEP384 +5.2% clean / +43% dep-edit obj
+  CPU, DEP700 +8.8% clean, runtime gain 0 on every case → no budget fits ≤ +5% with a gain. Revisit only with a
+  192–700 B dep case in the bench.
 - C2 loop-hot cap 2048 B depth 1 (default). Alt 1024. Gate decides: must hold build budget.
 - C3 tiny exempt ≤128 B (default). Covers rotl-class helpers. **A2 took 96 B**: veyl hello_crux clean
   (410 CGUs) at 128 → fns lowered +17 %, IR instrs +9.5 %, obj-gen CPU +12 % (fails +5 % build gate);
   96 → +7 % / +4.7 %; 80 → +6 % / +4.0 %. Wall A/B unreadable on shared host (noise > 20 %).
+  **Decided 2026-12-09: 96.** Quiet host: 96 = clean +1.6%, incr +1.5% vs base; 128 = clean +6.7% and `gen_l`
+  1.13x slower at runtime (§10).
 - C4 no always-on LTO for release (default; measured 3.4x / 5x). `full` stays opt-in.
 - C5 fn address of a copied fn → always the external symbol; copies serve direct calls only (default,
   keeps ptr identity). Verify existing behavior in step A3. **A3 found**: old = copy address (each CGU
@@ -243,3 +248,86 @@ interleaved, shared host ±20%):
 - C5 (`.copy` + fn pointer → original): same counters as main, obj +1265 B (+0.02%), exe size unchanged.
 - C5 bug found on the way: a once-thunk cloned from a copied closure's callee kept its `.copy` symbol →
   defined twice (veyl ICE); thunks now clear `symbol`.
+
+### G0.3 perf window (2026-12-09, quiet host, serialized)
+
+Binaries: BASE = pre-A1 (`C:/repos/tmp/g03-a12/base`, stdlib from 6b4806133), MAIN = 37537b3ea (A2, tiny 96 B),
+TINY128 = MAIN + `tiny_callee_max_bytes = 128`, A3 = 14e7717f8 (dep parked at 192 / 3), DEP384 = A3 + dep 384 B / 3,
+DEP700 = A3 + dep 700 B / 6. All Release, clang + vcvars64. Every sample gated: no foreign cruxc / clang / ninja /
+lld-link / python test process (30 s poll). Primary = quiet set (01:27-01:34, 0 idle waits); set 1 (00:25-00:45,
+5 idle waits, F4 builder active) agrees within noise except where noted.
+
+**veyl hello_crux `--release`, `CLYNX_STD_CACHE=off`, 9 interleaved rounds (rotated order), ms.** Counters deterministic.
+incr = dep edit `src/core/clock.cx` `/ 1000`→`/ 1001`; revert = cache hit (0 fns) in every variant.
+
+| variant | fns | IR instrs | clean wall min / med | Δmed vs BASE / MAIN | obj-gen CPU min / med | Δmed vs BASE / MAIN | obj B | exe B |
+|---|---|---|---|---|---|---|---|---|
+| BASE | 33229 | 1356628 | 3052 / 3112 | — / -1.6% | 23097 / 23587 | — / -5.9% | 6866139 | 1918976 |
+| MAIN | 35560 (+7.0%) | 1420348 (+4.7%) | 3115 / 3163 | +1.6% / — | 24339 / 25057 | +6.2% / — | 6854751 | 1926656 |
+| TINY128 | 39001 (+17.4%) | 1486305 (+9.6%) | 3243 / 3319 | +6.7% / +4.9% | 25053 / 27004 | +14.5% / +7.8% | 6961473 | 1945600 |
+| A3 | 35560 | 1420348 | 3138 / 3167 | +1.8% / +0.1% | 24353 / 25114 | +6.5% / +0.2% | 6856016 | 1926656 |
+| DEP384 | 36000 (+8.3%) | 1437873 (+6.0%) | 3165 / 3275 | +5.2% / +3.5% | 25063 / 26942 | +14.2% / +7.5% | 6982121 | 1964032 |
+| DEP700 | 35976 (+8.3%) | 1475183 (+8.7%) | 3274 / 3386 | +8.8% / +7.1% | 26226 / 28646 | +21.4% / +14.3% | 7273788 | 2049536 |
+
+| variant | incr fns / IR / CGUs | incr wall min / med | Δmed vs BASE / MAIN | incr obj CPU med | revert med | noop med |
+|---|---|---|---|---|---|---|
+| BASE | 595 / 19177 / 5 | 1961 / 1979 | — | 233 | 1872 | 73 |
+| MAIN | 685 / 21543 / 5 | 1991 / 2008 | +1.5% / — | 269 (+15.5%) | 1887 | 72 |
+| TINY128 | 823 / 23836 / 5 | 2043 / 2064 | +4.3% / +2.8% | 293 (+25.8%) | 1925 | 73 |
+| A3 | 685 / 21543 / 5 | 1980 / 2030 | +2.6% / +1.1% | 270 (+15.9%) | 1885 | 75 |
+| DEP384 | 969 / 32248 / 6 | 2034 / 2058 | +4.0% / +2.5% | 384 (+64.8%) | 1915 | 74 |
+| DEP700 | 993 / 35019 / 6 | 2095 / 2128 | +7.5% / +6.0% | 396 (+70.0%) | 1959 | 74 |
+
+Noise band (BASE, (max-min)/min over 9): clean 3.8%, incr 2.4%, revert 2.4%, noop 8.6%. A3 vs MAIN (same counters)
+= A/A null: clean +0.1%, obj CPU +0.2%, incr +1.1%. obj-gen CPU median is noisier than wall (set 1: A3 vs MAIN +4.3%
+with identical counters) → read CPU on min too: MAIN +5.4%, TINY128 +8.5%, DEP384 +8.5%, DEP700 +13.5% vs BASE.
+
+**benchmark_builds.py** 10k + 100k O2, crux only, cold / one-body / noop, 7 samples, paired live vs BASE, `--budgets
+--wait-idle 20` (harness copy patched to skip an orphan 0-CPU ninja.exe from 11-27). Median paired wall ratio vs BASE:
+
+| variant | 10k cold | 10k one-body | 10k noop | 100k cold | 100k one-body | 100k noop |
+|---|---|---|---|---|---|---|
+| MAIN | 0.986 | 1.001 | 0.941 | 0.993 | 1.001 | 0.968 |
+| TINY128 | 0.997 | 0.988 | 0.960 | 0.992 | 0.985 | 0.995 |
+| A3 | 1.009 | 0.999 | 0.947 | 0.993 | 1.010 | 1.012 |
+| DEP384 | 1.004 | 1.007 | 0.971 | 0.992 | 0.995 (1 contended) | 1.051 |
+| DEP700 | 0.986 | 0.984 | 0.948 | 0.991 | 1.021 | 1.070 |
+
+BASE spread: cold 1.7-10.9%, one-body 1.7-56% (one outlier), noop 14-37% (20-40 ms rows). Generated project =
+one package, little std → budgets barely bite; all cold / one-body within ±2.1% → no signal, gate holds for all.
+Noop 1.05 / 1.07 rows = 2-3 ms on 36-41 ms, inside the noop band.
+
+**Runtime `benchmarks/xpkg_inline` (min of 15 interleaved rounds, µs; quiet set).** No 192-700 B "mid-size" case
+exists in the bench.
+
+| case | BASE | MAIN | TINY128 | A3 | DEP384 | DEP700 | BASE med-min | MAIN/B | T128/M | A3/M | D384/M | D700/M |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| scan_m | 85174 | 95637 | 96149 | 92833 | 92183 | 93748 | 3.0% | 1.123 | 1.005 | 0.971 | 0.964 | 0.980 |
+| scan_l | 117426 | 112432 | 112740 | 111805 | 112205 | 111704 | 2.8% | 0.957 | 1.003 | 0.994 | 0.998 | 0.994 |
+| scan_p | 107245 | 104194 | 105036 | 104747 | 104174 | 104094 | 1.7% | 0.972 | 1.008 | 1.005 | 1.000 | 0.999 |
+| gen_l | 155918 | 156226 | 176465 | 155267 | 156552 | 156346 | 2.6% | 1.002 | 1.130 | 0.994 | 1.002 | 1.001 |
+| gen_p | 176674 | 152335 | 151956 | 151301 | 151735 | 150819 | 1.8% | 0.862 | 0.998 | 0.993 | 0.996 | 0.990 |
+| dyn_l | 17379 | 13894 | 13847 | 13923 | 13921 | 13912 | 2.7% | 0.799 | 0.997 | 1.002 | 1.002 | 1.001 |
+| dyn_p | 17354 | 13880 | 13922 | 13956 | 13951 | 13885 | 1.9% | 0.800 | 1.003 | 1.005 | 1.005 | 1.000 |
+| getx_m / l / p | 4656 / 4554 / 4551 | 4531 / 4551 / 4548 | ≈ | ≈ | ≈ | ≈ | ≤2% | ≤1.0 | ±2% | ±1% | ±1% | ±1% |
+| std_sip | 58937 | 58753 | 59349 | 58904 | 59134 | 58769 | 3.5% | 0.997 | 1.010 | 1.003 | 1.006 | 1.000 |
+| std_trim | 32660 | 32500 | 33254 | 33106 | 32717 | 31972 | 2.0% | 0.995 | 1.023 | 1.019 | 1.007 | 0.984 |
+| std_validate | 20881 | 20900 | 20904 | 20885 | 20808 | 20901 | 2.4% | 1.001 | 1.000 | 0.999 | 0.996 | 1.000 |
+
+Set 1 agrees: TINY128 gen_l 1.115x MAIN, scan_m MAIN/BASE 1.094, DEP* = MAIN on every case.
+
+**Verdicts**
+- (a) A2 tiny 96 holds the build gate: clean wall +1.6% med / +2.1% min, incr +1.5%, noop 0, bench_builds ≤1.01.
+  obj-gen CPU +5.4% min / +6.2% med is at the gate edge (CPU, wall unaffected on 32 threads). 128 fails: clean wall
+  +6.7% / +6.3% min, fns +17%, IR +9.6%; and it costs runtime: gen_l 1.13x slower (both sets). Keep 96.
+- (b) A3 parked ≈ MAIN: identical counters, clean +0.1%, incr +1.1%, runtime ±2% (all inside band). Only
+  consistent hint: noop +2-3 ms (75 vs 72 med, both sets), inside the 8.6% noop band → watch, not a blocker.
+- (c) DEP384: clean +5.2% med (+3.7% min) vs BASE, dep-edit incr obj CPU +43% vs MAIN (6 CGUs, 969 fns vs 685).
+  DEP700: clean +8.8%, incr +7.5%. Runtime gain of both = 0 on every case: the bench's only dep loop helper
+  `pa::scan_mix` is ~830 B source (> 700) → never copied by any dep budget; gen_p (generic) is already placed
+  locally (0.86x BASE in all A2+ builds). Neither fits ≤+5% with a gain → keep dep parked at 192. scan_p needs
+  loop-hot copies (§4.2, C2), not a bigger dep budget; judging any dep budget needs a 192-700 B dep case in the bench.
+- New finding: scan_m (same-module loop, the scan_p gate denominator) regressed BASE→MAIN 1.12x (set 1: 1.09x);
+  A3 0.97x MAIN. scan_p/scan_m: BASE 1.26 → MAIN 1.09, partly because scan_m got slower, not scan_p faster.
+  Same-module codegen should not change with copy budgets → likely layout / alignment or an A1 side effect; needs
+  an asm diff of `main$scan_m` BASE vs MAIN before the §7 ratio gate is trusted.
