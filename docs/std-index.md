@@ -123,7 +123,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
 - `std::net::unix` (36 items, `stdlib/std/net/unix.cx`)
 - `std::net::url` (25 items, `stdlib/std/net/url.cx`)
-- `std::net::wait` (6 items, `stdlib/std/net/wait.cx`)
+- `std::net::wait` (14 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (37 items, `stdlib/std/ops.cx`)
 - `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (7 items, `stdlib/std/os.cx`)
@@ -4624,6 +4624,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `diagnostic_wake_port` | fn | `pub fn diagnostic_wake_port(ctx: &Context): u16` | Diagnostics only, not a stable API (the wake mechanism may change): the loopback UDP port of `ctx`'s Windows wake socket, 0 when it was not created yet (no wait on that scope so far), `ctx` cannot... |
 | `diagnostic_has_wake` | fn | `pub fn diagnostic_has_wake(ctx: &Context): bool` | Diagnostics only, not a stable API: whether `ctx`'s scope holds its wake object yet (every OS; never creates it). |
 | `diagnostic_wake_signalled` | fn | `pub fn diagnostic_wake_signalled(ctx: &Context): bool fails io::Error` | Diagnostics only, not a stable API: makes `ctx`'s wake object when missing (as a wait does) and reports whether it polls readable right now (timeout 0); false when `ctx` cannot be cancelled. |
+| `DiagnosticWaiter` | struct | `pub struct DiagnosticWaiter` | Diagnostics only, not a stable API (goes away with `Waiter`, std-context C11): forwards to the std-internal `Waiter` the sql drivers use, so tests outside std can prove its re-armable interrupt (pe... |
+| `DiagnosticInterrupter` | struct | `pub struct DiagnosticInterrupter` | Diagnostics only, not a stable API: forwards to the std-internal `Interrupter`. |
+| `DiagnosticWaiter.new` | fn | `pub fn DiagnosticWaiter.new(): DiagnosticWaiter fails io::Error` | Diagnostics only: `Waiter.new`. |
+| `DiagnosticWaiter.interrupter` | fn | `pub fn DiagnosticWaiter.interrupter(self: &Self): DiagnosticInterrupter` | Diagnostics only: `Waiter.interrupter`. |
+| `DiagnosticWaiter.take_interrupt` | fn | `pub fn DiagnosticWaiter.take_interrupt(self: &Self): bool fails io::Error` | Diagnostics only: `Waiter.take_interrupt`. |
+| `DiagnosticWaiter.wait` | fn | `pub fn DiagnosticWaiter.wait(self: &Self, sock: usize, interest: Interest, deadline: Instant?): WaitOutcome fails io::Error` | Diagnostics only: `Waiter.wait`. |
+| `DiagnosticInterrupter.interrupt` | fn | `pub fn DiagnosticInterrupter.interrupt(self: &Self)` | Diagnostics only: `Interrupter.interrupt`. |
+| `DiagnosticInterrupter.clone` | fn | `pub fn DiagnosticInterrupter.clone(self: &Self): DiagnosticInterrupter` | Diagnostics only: `Interrupter.clone`. |
 
 ## `std::ops`
 

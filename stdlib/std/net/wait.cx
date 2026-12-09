@@ -366,3 +366,54 @@ pub(std) fn Interrupter.interrupt(self: &Self) {
 pub(std) fn Interrupter.clone(self: &Self): Interrupter {
     return Interrupter { cur: self.cur.clone() };
 }
+
+// ---------------------------------------------------------------- Waiter diagnostics
+
+/// Diagnostics only, not a stable API (goes away with `Waiter`, std-context C11): forwards to
+/// the std-internal `Waiter` the sql drivers use, so tests outside std can prove its re-armable
+/// interrupt (pending interrupts kept and merged, consumed by a wait or `take_interrupt`, the
+/// next wait blocks again).
+pub struct DiagnosticWaiter {
+    w: Waiter;
+}
+
+/// Diagnostics only, not a stable API: forwards to the std-internal `Interrupter`.
+pub struct DiagnosticInterrupter {
+    i: Interrupter;
+}
+
+/// Diagnostics only: `Waiter.new`.
+///
+/// @fails Returns `io::Error` if the wake object cannot be created.
+pub fn DiagnosticWaiter.new(): DiagnosticWaiter fails io::Error {
+    return ok(DiagnosticWaiter { w: try Waiter.new() });
+}
+
+/// Diagnostics only: `Waiter.interrupter`.
+pub fn DiagnosticWaiter.interrupter(self: &Self): DiagnosticInterrupter {
+    return DiagnosticInterrupter { i: self.w.interrupter() };
+}
+
+/// Diagnostics only: `Waiter.take_interrupt`.
+///
+/// @fails Never in practice (kept for the `Waiter` signature).
+pub fn DiagnosticWaiter.take_interrupt(self: &Self): bool fails io::Error {
+    return self.w.take_interrupt();
+}
+
+/// Diagnostics only: `Waiter.wait`.
+///
+/// @fails Returns `io::Error` if the OS poll fails or a fresh wake object cannot be created.
+pub fn DiagnosticWaiter.wait(self: &Self, sock: usize, interest: Interest, deadline: Instant?): WaitOutcome fails io::Error {
+    return self.w.wait(sock, interest, deadline);
+}
+
+/// Diagnostics only: `Interrupter.interrupt`.
+pub fn DiagnosticInterrupter.interrupt(self: &Self) {
+    self.i.interrupt();
+}
+
+/// Diagnostics only: `Interrupter.clone`.
+pub fn DiagnosticInterrupter.clone(self: &Self): DiagnosticInterrupter {
+    return DiagnosticInterrupter { i: self.i.clone() };
+}

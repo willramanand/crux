@@ -1,0 +1,266 @@
+// The std-internal Waiter / Interrupter (sql drivers; rebuilt over CancelSource in std-context
+// step 1.2) through its diagnostic forwarders: interrupts fired before a wait are kept and merge
+// into one, the wait that sees one consumes it so the next wait blocks again, take_interrupt
+// reports and consumes without blocking, a flood is one interrupt, the interrupter follows the
+// scope swap (re-armable), a cross-thread interrupt wakes a blocked wait, and an interrupter
+// outliving its waiter is a harmless no-op.
+// Exit = bitmask of failed cases.
+module test_net_waiter;
+
+import std::env;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::wait;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn after_ms(n: u64): Instant? {
+    return Instant.now().checked_add(ms(n));
+}
+
+// Host load scale x 100 (tests/host_timing.py SCALE, passed in by test_compiler.py), 100 when
+// unset or unreadable.
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn scaled(n: u64): u64 {
+    return n * scale_pct() / 100;
+}
+
+// The outcome of one wait (null on an OS error).
+fn wait_on(w: &wait::DiagnosticWaiter, sock: usize, deadline: Instant?): wait::WaitOutcome? {
+    match w.wait(sock, .readable, deadline) {
+        ok(o) => {
+            return o;
+        },
+        err(_) => {
+            return null;
+        },
+    }
+}
+
+fn is_outcome(r: wait::WaitOutcome?, want: wait::WaitOutcome): bool {
+    if let o = r {
+        return o == want;
+    }
+    return false;
+}
+
+fn take(w: &wait::DiagnosticWaiter): bool? {
+    match w.take_interrupt() {
+        ok(b) => {
+            return b;
+        },
+        err(_) => {
+            return null;
+        },
+    }
+}
+
+fn is_take(r: bool?, want: bool): bool {
+    if let b = r {
+        return b == want;
+    }
+    return false;
+}
+
+// A wait that must block to its deadline: timed_out, not early.
+fn blocks(w: &wait::DiagnosticWaiter, sock: usize, n: u64): bool {
+    let t0 = Instant.now();
+    let r = wait_on(w, sock, after_ms(n));
+    return is_outcome(r, .timed_out) && t0.elapsed().as_millis() >= n;
+}
+
+// A wait that must end cancelled at once (a pending interrupt), well before its deadline.
+fn cancelled_now(w: &wait::DiagnosticWaiter, sock: usize): bool {
+    let t0 = Instant.now();
+    let r = wait_on(w, sock, after_ms(5000));
+    return is_outcome(r, .cancelled) && t0.elapsed().as_millis() < scaled(50);
+}
+
+// Bit 1: interrupts fired before the wait are kept and merge into one: the wait ends cancelled
+// at once.
+// Bit 2: that wait consumed it: the next wait blocks to its deadline.
+fn check_pending_consumed(sock: usize): i32 {
+    let w = match wait::DiagnosticWaiter.new() {
+        ok(w) => move w,
+        err(_) => {
+            return 1 | 2;
+        },
+    };
+    let it = w.interrupter();
+    let it2 = it.clone();
+    var bad: i32 = 0;
+    it.interrupt();
+    it2.interrupt();
+    if (!cancelled_now(&w, sock)) {
+        bad = bad | 1;
+    }
+    if (!blocks(&w, sock, 100)) {
+        bad = bad | 2;
+    }
+    return bad;
+}
+
+// Bit 4: take_interrupt reports a pending interrupt and consumes it without blocking; with none
+// pending it reports false; a wait afterwards blocks.
+fn check_take(sock: usize): bool {
+    let w = match wait::DiagnosticWaiter.new() {
+        ok(w) => move w,
+        err(_) => {
+            return false;
+        },
+    };
+    let it = w.interrupter();
+    let none = take(&w);
+    it.interrupt();
+    let t0 = Instant.now();
+    let first = take(&w);
+    let second = take(&w);
+    let quick = t0.elapsed().as_millis() < scaled(50);
+    return is_take(none, false) && is_take(first, true) && is_take(second, false) && quick && blocks(
+        &w,
+        sock,
+        50
+    );
+}
+
+// Bit 8: a flood of interrupts is exactly one pending interrupt (cancel spam must not cancel a
+// later query); the waiter still works afterwards.
+fn check_flood(sock: usize): bool {
+    let w = match wait::DiagnosticWaiter.new() {
+        ok(w) => move w,
+        err(_) => {
+            return false;
+        },
+    };
+    let it = w.interrupter();
+    for (_ in 0..200000) {
+        it.interrupt();
+    }
+    let first = cancelled_now(&w, sock);
+    var extra: u32 = 0;
+    for (_ in 0..32) {
+        if (!is_take(take(&w), false)) {
+            extra += 1;
+        }
+    }
+    let quiet = blocks(&w, sock, 50);
+    it.interrupt();
+    let again = is_take(take(&w), true);
+    discard io::println($"flood: first {first}, extra {extra}, then blocks {quiet}, re-armed {again}");
+    return first && extra == 0 && quiet && again;
+}
+
+// Bit 16: re-armable: the interrupter follows the scope swap. Three rounds of interrupt ->
+// cancelled wait -> blocking wait, the same interrupter each time.
+fn check_rearm(sock: usize): bool {
+    let w = match wait::DiagnosticWaiter.new() {
+        ok(w) => move w,
+        err(_) => {
+            return false;
+        },
+    };
+    let it = w.interrupter();
+    var good = true;
+    for (_ in 0..3) {
+        it.interrupt();
+        good = good && cancelled_now(&w, sock) && blocks(&w, sock, 30);
+    }
+    return good;
+}
+
+// Bit 32: an interrupt from another thread wakes a blocked wait with no deadline, and the wait
+// after it blocks again.
+fn check_cross_thread(sock: usize): bool {
+    let w = match wait::DiagnosticWaiter.new() {
+        ok(w) => move w,
+        err(_) => {
+            return false;
+        },
+    };
+    let it = w.interrupter();
+    let h = thread::start(
+        fn [move it](): Instant {
+            thread::sleep(ms(30));
+            let fired = Instant.now();
+            it.interrupt();
+            return fired;
+        }
+    );
+    let r = wait_on(&w, sock, null);
+    let woke = Instant.now();
+    let fired = (move h).join();
+    let us = woke.duration_since(fired).as_micros();
+    discard io::println($"cross-thread interrupt -> waiter woke after {us} us");
+    return is_outcome(r, .cancelled) && us < scaled(50) * 1000 && blocks(&w, sock, 30);
+}
+
+// Bit 64: an interrupter outliving its waiter can still be called (no-op, no crash). The waiter
+// is dropped on return; only the cloned interrupter leaves.
+fn orphan_interrupter(): wait::DiagnosticInterrupter fails io::Error {
+    let w = try wait::DiagnosticWaiter.new();
+    return ok(w.interrupter().clone());
+}
+
+fn check_orphan(): bool {
+    let it = match orphan_interrupter() {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        },
+    };
+    it.interrupt();
+    it.interrupt();
+    return true;
+}
+
+fn main(): i32 {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 255;
+        },
+    };
+    // The listener never gets a connection: only an interrupt / deadline ends a wait on it.
+    let sock = l.raw_socket();
+    var bad: i32 = check_pending_consumed(sock);
+    if (!check_take(sock)) {
+        bad = bad | 4;
+    }
+    if (!check_flood(sock)) {
+        bad = bad | 8;
+    }
+    if (!check_rearm(sock)) {
+        bad = bad | 16;
+    }
+    if (!check_cross_thread(sock)) {
+        bad = bad | 32;
+    }
+    if (!check_orphan()) {
+        bad = bad | 64;
+    }
+    return bad;
+}

@@ -65215,6 +65215,10 @@ fn main(): i32 {
         """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs (one real poll on a live scope makes the wake object)."""
         self.run_std_os_program("net", "wait_only.cx", "net_wait_only")
 
+    def test_net_waiter_interrupt_rearm(self):
+        """std-internal Waiter / Interrupter (sql drivers) via its diagnostic forwarders: pending interrupts kept + merged, consumed by the wait / take_interrupt so the next wait blocks, flood = one, re-armable across scope swaps, cross-thread wake, orphan interrupter no-op (std-context 1.2)."""
+        self.run_std_os_program("net", "waiter.cx", "net_waiter")
+
     def test_std_context_cancel_wait(self):
         """std::context: deadline math, 3-level child cascade, source drop cancels + unlinks (200k children, no growth), cross-thread cancel wakes wait(null) < 10 ms x 100, Done skeleton (std-context G1.1)."""
         self.run_std_os_program("context", "cancel_wait.cx", "context_cancel_wait")
