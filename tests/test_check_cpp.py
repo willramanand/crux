@@ -113,5 +113,44 @@ class TidyFiles(unittest.TestCase):
                 check_cpp.os.environ["CRUX_TIDY_JOBS"] = old
 
 
+class ChangedScope(unittest.TestCase):
+    """changed_scope (step / pre-push tidy scope): a build-flag change anywhere (nested CMakeLists.txt,
+    any *.cmake) widens the scope to every source; a plain source change keeps it to that source."""
+
+    def setUp(self):
+        shutil.rmtree(WORK, ignore_errors=True)
+        for name in ("src/a.cpp", "src/b.cpp", "scripts/flags.cmake", "tools/x/CMakeLists.txt", "docs/x.md"):
+            (WORK / name).parent.mkdir(parents=True, exist_ok=True)
+            (WORK / name).write_text("// v1\n", encoding="utf-8")
+        self.git("init", "-q")
+        self.git("add", "-A")
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+        self.base = self.git("rev-parse", "HEAD").strip()
+        self.sources = [WORK / "src" / "a.cpp", WORK / "src" / "b.cpp"]
+
+    def tearDown(self):
+        shutil.rmtree(WORK, ignore_errors=True)
+
+    def git(self, *args):
+        return check_cpp.subprocess.check_output(["git", *args], cwd=WORK, text=True)
+
+    def scope_after(self, name):
+        (WORK / name).write_text("// v2\n", encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()):
+            return check_cpp.changed_scope(self.sources, self.base, root=WORK)
+
+    def test_cmake_module_is_global(self):
+        self.assertEqual(self.scope_after("scripts/flags.cmake"), self.sources)
+
+    def test_nested_cmakelists_is_global(self):
+        self.assertEqual(self.scope_after("tools/x/CMakeLists.txt"), self.sources)
+
+    def test_source_change_stays_scoped(self):
+        self.assertEqual(self.scope_after("src/a.cpp"), [WORK / "src" / "a.cpp"])
+
+    def test_unrelated_change_selects_nothing(self):
+        self.assertEqual(self.scope_after("docs/x.md"), [])
+
+
 if __name__ == "__main__":
     unittest.main()

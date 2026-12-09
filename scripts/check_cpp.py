@@ -103,7 +103,14 @@ def tidy_files(command, sources, build, env, root=ROOT, jobs=1):
 
 
 # Files whose change can alter the tidy result of any source: the step scope falls back to every source.
+# Any CMakeLists.txt or *.cmake counts too (compile flags / definitions land in compile_commands.json).
 TIDY_GLOBAL_INPUTS={".clang-tidy","CMakeLists.txt","scripts/check_cpp.py"}
+
+
+def global_tidy_input(name):
+    return name in TIDY_GLOBAL_INPUTS or name.endswith(("/CMakeLists.txt",".cmake"))
+
+
 INCLUDE=re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]',re.M)
 
 
@@ -113,7 +120,7 @@ def changed_scope(sources,ref,root=ROOT):
     base=subprocess.check_output(["git","merge-base",ref,"HEAD"],cwd=root,text=True).strip()
     changed={line.strip() for line in subprocess.check_output(["git","diff","--name-only",base,"--"],cwd=root,text=True).splitlines() if line.strip()}
     changed|={line.strip() for line in subprocess.check_output(["git","ls-files","--others","--exclude-standard","--","src","tests"],cwd=root,text=True).splitlines() if line.strip()}
-    if changed&TIDY_GLOBAL_INPUTS:
+    if any(global_tidy_input(name) for name in changed):
         print(f"clang-tidy scope: all {len(sources)} sources (global tidy input changed since {ref})")
         return sources
     project=[path for directory in (root/"src",root/"tests") for path in directory.rglob("*") if path.is_file()]
