@@ -1411,12 +1411,12 @@ fn accept_tls_with_deadline(
     while (true) {
         if let r = (*cancel_ctx).reason() {
             let io_k = r.to_io_error().kind;
+            let msg = match r {
+                .cancelled => "TLS handshake cancelled",
+                .deadline_exceeded => "TLS handshake timed out",
+            };
             return err(
-                TlsError {
-                    kind: .io,
-                    io_kind: io_k,
-                    detail: String.from("TLS handshake cancelled"),
-                }
+                TlsError { kind: .io, io_kind: io_k, detail: String.from(msg), }
             );
         }
         if let dl = deadline {
@@ -2525,10 +2525,11 @@ fn shard_drive<H: ExchangeHandler + Share + Transfer>(
             var w = Duration.from_millis(SHARD_SWEEP_MS);
             if (stopping) {
                 w = Duration.from_millis(10);
-            }
-            if let cr = s.ctx.remaining() {
-                if (cr < w) {
-                    w = cr;
+            } else {
+                if let cr = s.ctx.remaining() {
+                    if (cr < w) {
+                        w = cr;
+                    }
                 }
             }
             wait = w;
@@ -2742,6 +2743,8 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
     }
     var shards = ArrayList<AtomicShared<ShardShared<H>>>.new();
     var cores = ArrayList<own ShardCore>.new();
+    let shard_src = CancelSource.child_of(ctx);
+    let shard_ctx = shard_src.context();
     var hooks = ArrayList<DoneHook>.new();
     let park = AtomicShared.new(
         MonitorPark {
@@ -2760,7 +2763,7 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
             },
         };
         let waker = poller.waker();
-        hooks.push((*ctx).hook_waker(waker.to_waker()));
+        hooks.push(shard_ctx.hook_waker(waker.to_waker()));
         cores.push(
             new ShardCore {
                 poller: move poller,
@@ -2788,7 +2791,7 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
                     spare_ready: Condvar.new(),
                     waker: move waker,
                     app: (*app).clone(),
-                    ctx: (*ctx).clone(),
+                    ctx: shard_ctx.clone(),
                     drain: (*drain).clone(),
                     finished: Atomic<bool>.new(false),
                 }
@@ -2923,7 +2926,13 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
         i += 1;
     }
     let drained = (*drain).wait_drained(drain_timeout);
-    if (drained && (*ctx).is_done()) {
+    shard_src.cancel();
+    i = 0;
+    while (i < n) {
+        shards[i].get().waker.wake();
+        i += 1;
+    }
+    if (drained) {
         while (!runners.is_empty()) {
             if let h = runners.pop() {
                 discard (move h).join();
