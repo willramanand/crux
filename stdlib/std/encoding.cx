@@ -1,4 +1,4 @@
-/// Binary-to-text and wire encoding facade (`base64`, `base32`, `hex`, `pem`, `escape`).
+/// Binary-to-text and wire encoding facade (`base64`, `base32`, `hex`, `pem`, `escape`, `csv`).
 ///
 /// Layer: core/coll.
 module std::encoding;
@@ -13,6 +13,12 @@ pub import std::encoding::base64::encode;
 pub import std::encoding::base64::encode_nopad;
 pub import std::encoding::base64::encode_url;
 pub import std::encoding::base64::encode_url_nopad;
+pub import std::encoding::csv::CsvConfig;
+pub import std::encoding::csv::CsvError;
+pub import std::encoding::csv::CsvErrorKind;
+pub import std::encoding::csv::Reader as CsvReader;
+pub import std::encoding::csv::Record as CsvRecord;
+pub import std::encoding::csv::Writer as CsvWriter;
 pub import std::encoding::escape::EscapeError;
 pub import std::encoding::escape::escape_attr;
 pub import std::encoding::escape::escape_text;

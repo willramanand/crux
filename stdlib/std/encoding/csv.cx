@@ -1,0 +1,2267 @@
+/// RFC 4180 streaming CSV reader/writer and `meta`-driven typed row codecs.
+///
+/// Layer: coll.
+module std::encoding::csv;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::fmt;
+import std::io::buffered::ByteWriter;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Read;
+import std::io::stream::SliceReader;
+import std::io::stream::Write;
+import std::io::stream::WriteRef;
+import std::io::stream::write_all;
+import std::iter::Iterator;
+import std::memory::core as memory;
+import std::meta;
+import std::ops::Eq;
+import std::slice;
+import std::string::ParseFloatError;
+import std::string::ParseIntError;
+import std::string::String;
+import std::string::StringView;
+import std::string::float;
+import std::string::utf8;
+import std::string::view::Text;
+import std::string;
+
+/// Default maximum decoded byte length of a single CSV field (1 MiB).
+pub const DEFAULT_MAX_FIELD_BYTES: usize = 1048576;
+/// Default maximum raw input byte length consumed by a single CSV record (4 MiB).
+pub const DEFAULT_MAX_RECORD_BYTES: usize = 4194304;
+/// Default maximum number of fields allowed in a single CSV record.
+pub const DEFAULT_MAX_FIELDS: usize = 4096;
+
+const IO_BUF_SIZE: usize = 8192;
+
+/// Configuration and trust-boundary limits for `Reader` and `Writer`.
+pub struct CsvConfig impl Eq {
+    /// Field separator byte (default `b','`).
+    pub delimiter: u8;
+    /// Quote character byte (default `b'"'`).
+    pub quote: u8;
+    /// Whether the first record is treated as column headers (default `true`).
+    pub has_headers: bool;
+    /// Whether records may vary in field count (default `false`; enforces uniform columns).
+    pub flexible_fields: bool;
+    /// Whether `Writer` terminates records with CRLF (`\r\n`, default `true`) or LF (`\n`).
+    pub crlf: bool;
+    /// Maximum decoded byte length of a single field.
+    pub max_field_bytes: usize;
+    /// Maximum raw input byte length of a single record.
+    pub max_record_bytes: usize;
+    /// Maximum number of fields per record.
+    pub max_fields: usize;
+}
+
+/// Equality check for `CsvConfig`.
+pub fn CsvConfig.Eq.eq(self: &Self, other: &Self): bool {
+    return self.delimiter == other.delimiter && self.quote == other.quote && self.has_headers == other.has_headers && self.flexible_fields == other.flexible_fields && self.crlf == other.crlf && self.max_field_bytes == other.max_field_bytes && self.max_record_bytes == other.max_record_bytes && self.max_fields == other.max_fields;
+}
+
+/// Strict RFC 4180 configuration (`','`, `'"'`, headers enabled, uniform columns, CRLF output, conservative DoS bounds).
+pub fn CsvConfig.defaults(): Self {
+    return CsvConfig {
+        delimiter: b',',
+        quote: b'"',
+        has_headers: true,
+        flexible_fields: false,
+        crlf: true,
+        max_field_bytes: DEFAULT_MAX_FIELD_BYTES,
+        max_record_bytes: DEFAULT_MAX_RECORD_BYTES,
+        max_fields: DEFAULT_MAX_FIELDS,
+    };
+}
+
+/// Default configuration with `has_headers` set to `false` (for headerless / positional CSV).
+pub fn CsvConfig.no_headers(): Self {
+    var cfg = CsvConfig.defaults();
+    cfg.has_headers = false;
+    return cfg;
+}
+
+/// Tab-separated configuration (`delimiter: b'\t'`, headers enabled).
+pub fn CsvConfig.tsv(): Self {
+    var cfg = CsvConfig.defaults();
+    cfg.delimiter = b'\t';
+    return cfg;
+}
+
+/// Reason a CSV read, write, or typed row decode/encode failed.
+pub enum CsvErrorKind impl Eq, fmt::Describe {
+    /// Underlying `std::io::Read` or `std::io::Write` failure.
+    io_error,
+    /// Invalid `CsvConfig` (delimiter/quote conflict, newline delimiter/quote, or zero limit).
+    invalid_config,
+    /// Input ended inside an open quoted field before a closing quote.
+    unterminated_quote,
+    /// Quote character appeared in an unquoted field or followed by non-delimiter data after closing quote.
+    unexpected_quote,
+    /// Unquoted carriage return (`\r`) not followed by line feed (`\n`).
+    bare_carriage_return,
+    /// Record field count differed from the first record while `flexible_fields` is `false`.
+    field_count_mismatch,
+    /// Decoded field length exceeded `CsvConfig.max_field_bytes`.
+    field_too_large,
+    /// Raw record byte length exceeded `CsvConfig.max_record_bytes`.
+    record_too_large,
+    /// Field count in a record exceeded `CsvConfig.max_fields`.
+    too_many_fields,
+    /// Field bytes were not valid UTF-8.
+    invalid_utf8,
+    /// Memory allocation failed.
+    out_of_memory,
+    /// Header row was expected by a header-mapped operation but was absent or empty.
+    missing_header,
+    /// Required struct field column was missing from the CSV header or row.
+    missing_field,
+    /// Unknown CSV column rejected by `@csv::DenyUnknown`.
+    unknown_field,
+    /// Duplicate column name in CSV header during typed mapping.
+    duplicate_header,
+    /// Cell text could not be parsed as the target field type (or non-finite float on encode).
+    type_mismatch,
+    /// Numeric cell value overflowed the target integer type range.
+    number_out_of_range,
+}
+
+fn csv_err_kind_id(k: CsvErrorKind): u32 {
+    return match k {
+        .io_error => 0,
+        .invalid_config => 1,
+        .unterminated_quote => 2,
+        .unexpected_quote => 3,
+        .bare_carriage_return => 4,
+        .field_count_mismatch => 5,
+        .field_too_large => 6,
+        .record_too_large => 7,
+        .too_many_fields => 8,
+        .invalid_utf8 => 9,
+        .out_of_memory => 10,
+        .missing_header => 11,
+        .missing_field => 12,
+        .unknown_field => 13,
+        .duplicate_header => 14,
+        .type_mismatch => 15,
+        .number_out_of_range => 16,
+    };
+}
+
+/// Equality check for `CsvErrorKind`.
+pub fn CsvErrorKind.Eq.eq(self: &Self, other: &Self): bool {
+    return csv_err_kind_id(*self) == csv_err_kind_id(*other);
+}
+
+/// Human-readable description of a `CsvErrorKind`.
+pub fn CsvErrorKind.description(self: &Self): StringView {
+    return match *self {
+        .io_error => "CSV underlying I/O error",
+        .invalid_config => "invalid CSV configuration",
+        .unterminated_quote => "unterminated quoted CSV field",
+        .unexpected_quote => "unexpected quote character in CSV field",
+        .bare_carriage_return => "bare carriage return outside quoted CSV field",
+        .field_count_mismatch => "CSV record field count does not match expected column count",
+        .field_too_large => "CSV field exceeds maximum allowed byte length",
+        .record_too_large => "CSV record exceeds maximum allowed byte length",
+        .too_many_fields => "CSV record exceeds maximum allowed field count",
+        .invalid_utf8 => "CSV field contains invalid UTF-8",
+        .out_of_memory => "out of memory while processing CSV",
+        .missing_header => "CSV header row is missing",
+        .missing_field => "missing required CSV column or field",
+        .unknown_field => "unknown CSV column rejected by DenyUnknown",
+        .duplicate_header => "duplicate column name in CSV header",
+        .type_mismatch => "CSV cell value has unexpected type or syntax",
+        .number_out_of_range => "CSV numeric cell value out of target range",
+    };
+}
+
+/// CSV error with line, column, record, field, and optional underlying I/O error context.
+pub struct CsvError impl Eq, fmt::Describe {
+    /// Classification of the failure.
+    pub kind: CsvErrorKind;
+    /// 1-based physical line number where the error was detected (`0` if pre-read).
+    pub line: u64;
+    /// 1-based byte column on `line` (`0` if not applicable).
+    pub column: u64;
+    /// 1-based logical record number (`0` if before the first record).
+    pub record: u64;
+    /// 0-based field index within the record.
+    pub field: usize;
+    /// Underlying `std::io::Error` when `kind == .io_error`, else `null`.
+    pub io: IoError?;
+}
+
+fn make_err(kind: CsvErrorKind, line: u64, column: u64, record: u64, field: usize): CsvError {
+    return CsvError {
+        kind: kind,
+        line: line,
+        column: column,
+        record: record,
+        field: field,
+        io: null,
+    };
+}
+
+fn make_io_err(io: IoError, line: u64, column: u64, record: u64, field: usize): CsvError {
+    return CsvError {
+        kind: .io_error,
+        line: line,
+        column: column,
+        record: record,
+        field: field,
+        io: io,
+    };
+}
+
+/// Creates a `CsvError` with `kind` and zeroed location metadata.
+pub fn CsvError.from_kind(kind: CsvErrorKind): Self {
+    return make_err(kind, 0, 0, 0, 0);
+}
+
+/// Equality check for `CsvError`.
+pub fn CsvError.Eq.eq(self: &Self, other: &Self): bool {
+    if (self.kind != other.kind || self.line != other.line || self.column != other.column || self.record != other.record || self.field != other.field) {
+        return false;
+    }
+    if let ea = &self.io {
+        if let eb = &other.io {
+            return ea.code == eb.code && ea.description() == eb.description();
+        }
+        return false;
+    }
+    if let _eb = &other.io {
+        return false;
+    }
+    return true;
+}
+
+/// Human-readable description of a `CsvError`.
+pub fn CsvError.description(self: &Self): StringView {
+    if let e = &self.io {
+        return e.description();
+    }
+    return self.kind.description();
+}
+
+fn validate_config(cfg: &CsvConfig) fails CsvError {
+    if (cfg.delimiter == cfg.quote || cfg.delimiter == b'\r' || cfg.delimiter == b'\n' || cfg.quote == b'\r' || cfg.quote == b'\n' || cfg.max_field_bytes == 0 || cfg.max_record_bytes == 0 || cfg.max_fields == 0) {
+        return err(CsvError.from_kind(.invalid_config));
+    }
+    return ok();
+}
+
+/// A single decoded CSV record storing all field bytes contiguously with zero per-field allocations.
+pub struct Record impl Eq {
+    buf: ArrayList<u8>;
+    ends: ArrayList<usize>;
+}
+
+/// Creates an empty `Record`.
+pub fn Record.new(): Self {
+    return Record { buf: ArrayList<u8>.new(), ends: ArrayList<usize>.new() };
+}
+
+/// Clears all fields from the record while retaining allocated buffer capacity for reuse.
+pub fn Record.clear(self: &mut Self) {
+    self.buf.clear();
+    self.ends.clear();
+}
+
+/// Number of fields in this record.
+pub fn Record.len(self: &Self): usize {
+    return self.ends.len();
+}
+
+/// Returns `true` when the record contains zero fields.
+pub fn Record.is_empty(self: &Self): bool {
+    return self.ends.len() == 0;
+}
+
+/// Returns a zero-copy `StringView` of field `idx`, or `null` if out of bounds.
+pub fn Record.get(self: &Self, idx: usize): StringView? from self {
+    if (idx >= self.ends.len()) {
+        return null;
+    }
+    let start: usize = if (idx == 0) { 0 } else { self.ends[idx - 1] };
+    let end = self.ends[idx];
+    // SAFETY: every field pushed into `self.buf` is validated as UTF-8 on insertion.
+    unsafe {
+        return StringView.from_utf8_unchecked(self.buf.as_slice()[start..end]);
+    }
+}
+
+/// Appends a field `text` to the record, failing `.out_of_memory` if allocation fails.
+pub fn Record.try_push_field<ref T: Text>(self: &mut Self, text: T) fails CsvError {
+    let view = text.view();
+    match collection::try_extend_from_slice(&mut self.buf, view.bytes()) {
+        ok() => {},
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+    match self.ends.try_push(self.buf.len()) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+/// Appends a field `text` to the record; panics on allocation failure.
+pub fn Record.push_field<ref T: Text>(self: &mut Self, text: T) {
+    let view = text.view();
+    collection::extend_from_slice(&mut self.buf, view.bytes());
+    self.ends.push(self.buf.len());
+}
+
+/// Returns a deep copy of this record.
+pub fn Record.try_clone(self: &Self): Self fails CsvError {
+    var copy = Record.new();
+    match collection::try_extend_from_slice(&mut copy.buf, self.buf.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+    match collection::try_extend_from_slice(&mut copy.ends, self.ends.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+    return ok(move copy);
+}
+
+/// Equality check for `Record` (compares field count and each field's exact string contents).
+pub fn Record.Eq.eq(self: &Self, other: &Self): bool {
+    if (self.ends.len() != other.ends.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < self.ends.len()) {
+        let a = self.get(i) ?? "";
+        let b = other.get(i) ?? "";
+        if (a != b) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Iterator over the `StringView` fields of a `Record`.
+pub ref struct RecordFields impl Iterator {
+    rec: &Record;
+    idx: usize;
+}
+
+type RecordFields.Item = StringView;
+
+/// Yields the next field `StringView`, or `null` when all fields have been visited.
+pub fn RecordFields.next(self: &mut Self): StringView? from self.rec {
+    if let f = self.rec.get(self.idx) {
+        self.idx += 1;
+        return f;
+    }
+    return null;
+}
+
+/// Returns an iterator over the fields of this record.
+pub fn Record.fields(self: &Self): RecordFields from self {
+    return RecordFields { rec: self, idx: 0 };
+}
+
+// ---- Streaming RFC 4180 Reader ----
+
+/// Streaming RFC 4180 CSV reader over any `std::io::Read` byte source.
+pub ref struct Reader<ref R: Read> {
+    inner: R;
+    config: CsvConfig;
+    io_buf: ArrayList<u8>;
+    io_pos: usize;
+    io_len: usize;
+    eof: bool;
+    cur_line: u64;
+    cur_col: u64;
+    cur_record: u64;
+    header_loaded: bool;
+    has_header_row: bool;
+    header: Record;
+    expected_fields: usize;
+    has_expected_fields: bool;
+}
+
+/// Creates a streaming CSV `Reader` with `CsvConfig.defaults()`.
+pub fn Reader.new(inner: R): Self from inner {
+    return Reader<R> {
+        inner: move inner,
+        config: CsvConfig.defaults(),
+        io_buf: ArrayList<u8>.new(),
+        io_pos: 0,
+        io_len: 0,
+        eof: false,
+        cur_line: 1,
+        cur_col: 1,
+        cur_record: 0,
+        header_loaded: false,
+        has_header_row: false,
+        header: Record.new(),
+        expected_fields: 0,
+        has_expected_fields: false,
+    };
+}
+
+/// Creates a streaming CSV `Reader` with validated `config`.
+pub fn Reader.with_config(inner: R, config: CsvConfig): Self fails CsvError from inner {
+    try validate_config(&config);
+    var r = Reader<R>.new(move inner);
+    r.config = config;
+    return ok(move r);
+}
+
+/// Creates a CSV `Reader` borrowing `src` with `CsvConfig.defaults()`.
+pub fn Reader.from_str(src: StringView): Reader<SliceReader> from src {
+    return Reader<SliceReader>.new(SliceReader.new(src.bytes()));
+}
+
+/// Creates a CSV `Reader` borrowing `bytes` with `CsvConfig.defaults()`.
+pub fn Reader.from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes {
+    return Reader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Creates a CSV `Reader` borrowing `src` with validated `config`.
+pub fn Reader.from_str_with(src: StringView, config: CsvConfig): Reader<SliceReader> fails CsvError from src {
+    return Reader<SliceReader>.with_config(SliceReader.new(src.bytes()), config);
+}
+
+/// Creates a CSV `Reader` borrowing `bytes` with validated `config`.
+pub fn Reader.from_bytes_with(bytes: Slice<u8>, config: CsvConfig): Reader<SliceReader> fails CsvError from bytes {
+    return Reader<SliceReader>.with_config(SliceReader.new(bytes), config);
+}
+
+/// Creates a CSV `Reader` borrowing `src` with `CsvConfig.defaults()`.
+pub fn from_str(src: StringView): Reader<SliceReader> from src {
+    return Reader<SliceReader>.new(SliceReader.new(src.bytes()));
+}
+
+/// Creates a CSV `Reader` borrowing `bytes` with `CsvConfig.defaults()`.
+pub fn from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes {
+    return Reader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Creates a CSV `Reader` borrowing `src` with validated `config`.
+pub fn from_str_with(src: StringView, config: CsvConfig): Reader<SliceReader> fails CsvError from src {
+    return Reader<SliceReader>.with_config(SliceReader.new(src.bytes()), config);
+}
+
+/// Creates a CSV `Reader` borrowing `bytes` with validated `config`.
+pub fn from_bytes_with(bytes: Slice<u8>, config: CsvConfig): Reader<SliceReader> fails CsvError from bytes {
+    return Reader<SliceReader>.with_config(SliceReader.new(bytes), config);
+}
+
+fn Reader.fill_buf(self: &mut Self): bool fails CsvError {
+    if (self.io_pos < self.io_len) {
+        return ok(true);
+    }
+    if (self.eof) {
+        return ok(false);
+    }
+    if (self.io_buf.len() < IO_BUF_SIZE) {
+        match self.io_buf.try_resize_zeroed(IO_BUF_SIZE) {
+            ok() => {},
+            err(_) => {
+                return err(
+                    make_err(
+                        .out_of_memory,
+                        self.cur_line,
+                        self.cur_col,
+                        self.cur_record,
+                        0
+                    )
+                );
+            },
+        }
+    }
+    while (true) {
+        match self.inner.read(self.io_buf.as_mut_slice()[0..IO_BUF_SIZE]) {
+            ok(n) => {
+                if (n == 0) {
+                    self.eof = true;
+                    return ok(false);
+                }
+                if (n > IO_BUF_SIZE) {
+                    return err(
+                        make_io_err(
+                            IoError { kind: IoErrorKind.other, code: 0 },
+                            self.cur_line,
+                            self.cur_col,
+                            self.cur_record,
+                            0
+                        )
+                    );
+                }
+                self.io_pos = 0;
+                self.io_len = n;
+                return ok(true);
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(
+                            make_io_err(
+                                e,
+                                self.cur_line,
+                                self.cur_col,
+                                self.cur_record,
+                                0
+                            )
+                        );
+                    },
+                }
+            },
+        }
+    }
+}
+
+fn Reader.peek_byte(self: &mut Self): u8? fails CsvError {
+    if (self.io_pos >= self.io_len) {
+        if (!(try self.fill_buf())) {
+            return ok(null);
+        }
+    }
+    return ok(self.io_buf[self.io_pos]);
+}
+
+fn Reader.consume_byte(
+    self: &mut Self,
+    rec_bytes: &mut usize,
+    rec_idx: u64,
+    field_idx: usize
+): u8? fails CsvError {
+    if (self.io_pos >= self.io_len) {
+        if (!(try self.fill_buf())) {
+            return ok(null);
+        }
+    }
+    if (*rec_bytes >= self.config.max_record_bytes) {
+        return err(
+            make_err(.record_too_large, self.cur_line, self.cur_col, rec_idx, field_idx)
+        );
+    }
+    let b = self.io_buf[self.io_pos];
+    self.io_pos += 1;
+    *rec_bytes += 1;
+    if (b == b'\n') {
+        self.cur_line += 1;
+        self.cur_col = 1;
+    } else {
+        self.cur_col += 1;
+    }
+    return ok(b);
+}
+
+fn append_field_bytes(
+    out: &mut Record,
+    field_start: usize,
+    bytes: Slice<u8>,
+    max_field: usize,
+    line: u64,
+    col: u64,
+    rec_idx: u64,
+    field_idx: usize
+) fails CsvError {
+    let cur_len = out.buf.len() - field_start;
+    if (bytes.len() > max_field - cur_len) {
+        return err(make_err(.field_too_large, line, col, rec_idx, field_idx));
+    }
+    match collection::try_extend_from_slice(&mut out.buf, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(make_err(.out_of_memory, line, col, rec_idx, field_idx));
+        },
+    }
+}
+
+fn finish_field(
+    out: &mut Record,
+    field_start: usize,
+    needs_utf8_check: bool,
+    line: u64,
+    col: u64,
+    rec_idx: u64,
+    field_idx: usize
+) fails CsvError {
+    if (needs_utf8_check) {
+        let slice = out.buf.as_slice()[field_start..out.buf.len()];
+        if (!utf8::validate(slice)) {
+            return err(make_err(.invalid_utf8, line, col, rec_idx, field_idx));
+        }
+    }
+    match out.ends.try_push(out.buf.len()) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(make_err(.out_of_memory, line, col, rec_idx, field_idx));
+        },
+    }
+}
+
+fn Reader.consume_separator(
+    self: &mut Self,
+    rec_bytes: &mut usize,
+    rec_idx: u64,
+    field_idx: usize
+): bool fails CsvError {
+    let next_opt = try self.peek_byte();
+    if (next_opt == null) {
+        return ok(false);
+    }
+    let term = next_opt ?? 0;
+    if (term == self.config.delimiter) {
+        discard try self.consume_byte(rec_bytes, rec_idx, field_idx);
+        return ok(true);
+    }
+    if (term == b'\n') {
+        discard try self.consume_byte(rec_bytes, rec_idx, field_idx);
+        return ok(false);
+    }
+    if (term == b'\r') {
+        discard try self.consume_byte(rec_bytes, rec_idx, field_idx);
+        let lf_opt = try self.peek_byte();
+        if ((lf_opt ?? 0) == b'\n') {
+            discard try self.consume_byte(rec_bytes, rec_idx, field_idx);
+            return ok(false);
+        }
+        return err(
+            make_err(
+                .bare_carriage_return,
+                self.cur_line,
+                self.cur_col,
+                rec_idx,
+                field_idx
+            )
+        );
+    }
+    return err(
+        make_err(.unexpected_quote, self.cur_line, self.cur_col, rec_idx, field_idx)
+    );
+}
+
+fn Reader.read_quoted_field(
+    self: &mut Self,
+    out: &mut Record,
+    field_start: usize,
+    f_line: u64,
+    f_col: u64,
+    rec_bytes: &mut usize,
+    rec_idx: u64,
+    field_idx: usize
+): bool fails CsvError {
+    let quote = self.config.quote;
+    let max_field = self.config.max_field_bytes;
+    let max_rec = self.config.max_record_bytes;
+    discard try self.consume_byte(rec_bytes, rec_idx, field_idx);
+    var or_bytes: u8 = 0;
+
+    while (true) {
+        if (self.io_pos < self.io_len) {
+            let start = self.io_pos;
+            let rem_rec = max_rec - *rec_bytes;
+            let rem_field = max_field - (out.buf.len() - field_start);
+            var bound = rem_rec;
+            if (rem_field < bound) {
+                bound = rem_field;
+            }
+            let avail = self.io_len - start;
+            let scan_limit = if (bound < avail) { start + bound } else { self.io_len };
+            var scan = start;
+            while (scan < scan_limit) {
+                let b = self.io_buf[scan];
+                if (b == quote) {
+                    break;
+                }
+                or_bytes = or_bytes | b;
+                if (b == b'\n') {
+                    self.cur_line += 1;
+                    self.cur_col = 1;
+                } else {
+                    self.cur_col += 1;
+                }
+                scan += 1;
+            }
+            if (scan > start) {
+                let span_len = scan - start;
+                try append_field_bytes(
+                    out,
+                    field_start,
+                    self.io_buf.as_slice()[start..scan],
+                    max_field,
+                    self.cur_line,
+                    self.cur_col,
+                    rec_idx,
+                    field_idx
+                );
+                self.io_pos = scan;
+                *rec_bytes += span_len;
+            }
+            if (scan == scan_limit && bound < avail && self.io_buf[scan] != quote) {
+                if (*rec_bytes >= max_rec) {
+                    return err(
+                        make_err(
+                            .record_too_large,
+                            self.cur_line,
+                            self.cur_col,
+                            rec_idx,
+                            field_idx
+                        )
+                    );
+                }
+                return err(
+                    make_err(
+                        .field_too_large,
+                        self.cur_line,
+                        self.cur_col,
+                        rec_idx,
+                        field_idx
+                    )
+                );
+            }
+        }
+
+        let next_opt = try self.peek_byte();
+        if (next_opt == null) {
+            return err(
+                make_err(
+                    .unterminated_quote,
+                    self.cur_line,
+                    self.cur_col,
+                    rec_idx,
+                    field_idx
+                )
+            );
+        }
+        if ((next_opt ?? 0) != quote) {
+            continue;
+        }
+        discard try self.consume_byte(rec_bytes, rec_idx, field_idx);
+
+        let after_q = try self.peek_byte();
+        if let aq = after_q {
+            if (aq == quote) {
+                discard try self.consume_byte(rec_bytes, rec_idx, field_idx);
+                var q_arr: u8[1] = [quote];
+                or_bytes = or_bytes | quote;
+                try append_field_bytes(
+                    out,
+                    field_start,
+                    (&q_arr)[0..1],
+                    max_field,
+                    self.cur_line,
+                    self.cur_col,
+                    rec_idx,
+                    field_idx
+                );
+                continue;
+            }
+        }
+
+        try finish_field(
+            out,
+            field_start,
+            (or_bytes & 0x80) != 0,
+            f_line,
+            f_col,
+            rec_idx,
+            field_idx
+        );
+        return self.consume_separator(rec_bytes, rec_idx, field_idx);
+    }
+}
+
+fn Reader.read_unquoted_field(
+    self: &mut Self,
+    out: &mut Record,
+    field_start: usize,
+    f_line: u64,
+    f_col: u64,
+    rec_bytes: &mut usize,
+    rec_idx: u64,
+    field_idx: usize
+): bool fails CsvError {
+    let delim = self.config.delimiter;
+    let quote = self.config.quote;
+    let max_field = self.config.max_field_bytes;
+    let max_rec = self.config.max_record_bytes;
+    var or_bytes: u8 = 0;
+
+    while (true) {
+        if (self.io_pos < self.io_len) {
+            let start = self.io_pos;
+            let rem_rec = max_rec - *rec_bytes;
+            let rem_field = max_field - (out.buf.len() - field_start);
+            var bound = rem_rec;
+            if (rem_field < bound) {
+                bound = rem_field;
+            }
+            let avail = self.io_len - start;
+            let scan_limit = if (bound < avail) { start + bound } else { self.io_len };
+            var scan = start;
+            while (scan < scan_limit) {
+                let b = self.io_buf[scan];
+                if (b == delim || b == quote || b == b'\r' || b == b'\n') {
+                    break;
+                }
+                or_bytes = or_bytes | b;
+                scan += 1;
+            }
+            if (scan > start) {
+                let span_len = scan - start;
+                self.cur_col += span_len as u64;
+                try append_field_bytes(
+                    out,
+                    field_start,
+                    self.io_buf.as_slice()[start..scan],
+                    max_field,
+                    self.cur_line,
+                    self.cur_col,
+                    rec_idx,
+                    field_idx
+                );
+                self.io_pos = scan;
+                *rec_bytes += span_len;
+            }
+            if (scan == scan_limit && bound < avail) {
+                let nb_lim = self.io_buf[scan];
+                if (nb_lim != delim && nb_lim != quote && nb_lim != b'\r' && nb_lim != b'\n') {
+                    if (*rec_bytes >= max_rec) {
+                        return err(
+                            make_err(
+                                .record_too_large,
+                                self.cur_line,
+                                self.cur_col,
+                                rec_idx,
+                                field_idx
+                            )
+                        );
+                    }
+                    return err(
+                        make_err(
+                            .field_too_large,
+                            self.cur_line,
+                            self.cur_col,
+                            rec_idx,
+                            field_idx
+                        )
+                    );
+                }
+            }
+        }
+
+        let next_opt = try self.peek_byte();
+        if (next_opt == null) {
+            try finish_field(
+                out,
+                field_start,
+                (or_bytes & 0x80) != 0,
+                f_line,
+                f_col,
+                rec_idx,
+                field_idx
+            );
+            return ok(false);
+        }
+        let nb = next_opt ?? 0;
+        if (nb == quote) {
+            return err(
+                make_err(
+                    .unexpected_quote,
+                    self.cur_line,
+                    self.cur_col,
+                    rec_idx,
+                    field_idx
+                )
+            );
+        }
+        if (nb == delim || nb == b'\n' || nb == b'\r') {
+            try finish_field(
+                out,
+                field_start,
+                (or_bytes & 0x80) != 0,
+                f_line,
+                f_col,
+                rec_idx,
+                field_idx
+            );
+            return self.consume_separator(rec_bytes, rec_idx, field_idx);
+        }
+    }
+}
+
+fn Reader.finalize_record_count(
+    self: &mut Self,
+    field_idx: usize,
+    rec_start_line: u64,
+    rec_idx: u64
+): bool fails CsvError {
+    self.cur_record = rec_idx;
+    if (!self.has_expected_fields) {
+        self.expected_fields = field_idx;
+        self.has_expected_fields = true;
+    } else if (!self.config.flexible_fields && field_idx != self.expected_fields) {
+        return err(make_err(.field_count_mismatch, rec_start_line, 1, rec_idx, field_idx));
+    }
+    return ok(true);
+}
+
+fn Reader.read_record_raw(self: &mut Self, out: &mut Record): bool fails CsvError {
+    out.clear();
+    let first = try self.peek_byte();
+    if (first == null) {
+        return ok(false);
+    }
+
+    let rec_idx = self.cur_record + 1;
+    let rec_start_line = self.cur_line;
+    let quote = self.config.quote;
+    let max_fields = self.config.max_fields;
+
+    var rec_bytes: usize = 0;
+    var field_idx: usize = 0;
+
+    while (true) {
+        if (field_idx >= max_fields) {
+            return err(
+                make_err(
+                    .too_many_fields,
+                    self.cur_line,
+                    self.cur_col,
+                    rec_idx,
+                    field_idx
+                )
+            );
+        }
+        let field_start = out.buf.len();
+        let f_line = self.cur_line;
+        let f_col = self.cur_col;
+
+        let b0_opt = try self.peek_byte();
+        if (b0_opt == null) {
+            try finish_field(out, field_start, false, f_line, f_col, rec_idx, field_idx);
+            field_idx += 1;
+            break;
+        }
+        let more = if ((b0_opt ?? 0) == quote) {
+            try self.read_quoted_field(
+                out,
+                field_start,
+                f_line,
+                f_col,
+                &mut rec_bytes,
+                rec_idx,
+                field_idx
+            )
+        } else {
+            try self.read_unquoted_field(
+                out,
+                field_start,
+                f_line,
+                f_col,
+                &mut rec_bytes,
+                rec_idx,
+                field_idx
+            )
+        };
+        field_idx += 1;
+        if (!more) {
+            break;
+        }
+    }
+    return self.finalize_record_count(field_idx, rec_start_line, rec_idx);
+}
+
+fn Reader.ensure_headers(self: &mut Self) fails CsvError {
+    if (self.header_loaded || !self.config.has_headers) {
+        return ok();
+    }
+    self.header_loaded = true;
+    var hdr = Record.new();
+    if (try self.read_record_raw(&mut hdr)) {
+        self.header = move hdr;
+        self.has_header_row = true;
+    }
+    return ok();
+}
+
+/// Returns the header `Record` (reading row 1 if not yet read), or `null` when `has_headers` is `false` or the stream is empty.
+pub fn Reader.headers(self: &mut Self): (&Record)? fails CsvError from self {
+    if (!self.config.has_headers) {
+        return ok(null);
+    }
+    try self.ensure_headers();
+    if (!self.has_header_row) {
+        return ok(null);
+    }
+    return ok(&self.header);
+}
+
+/// Reads the next data record into `out`, reusing `out`'s buffers; returns `false` at EOF.
+pub fn Reader.read_record(self: &mut Self, out: &mut Record): bool fails CsvError {
+    try self.ensure_headers();
+    return self.read_record_raw(out);
+}
+
+/// Reads and allocates the next data `Record`, or returns `null` at EOF.
+pub fn Reader.next(self: &mut Self): Record? fails CsvError {
+    var rec = Record.new();
+    if (try self.read_record(&mut rec)) {
+        return ok(move rec);
+    }
+    return ok(null);
+}
+
+/// Current 1-based physical line number of the reader.
+pub fn Reader.line(self: &Self): u64 {
+    return self.cur_line;
+}
+
+/// Current 1-based logical record number read so far.
+pub fn Reader.record_count(self: &Self): u64 {
+    return self.cur_record;
+}
+
+/// Parses all records from `src` (with `has_headers = false` so every row is returned).
+pub fn parse_all(src: StringView): ArrayList<Record> fails CsvError {
+    let cfg = CsvConfig.no_headers();
+    return parse_all_with(src, &cfg);
+}
+
+/// Parses all records from `src` using `config` (respecting `config.has_headers` and bounds).
+pub fn parse_all_with(src: StringView, config: &CsvConfig): ArrayList<Record> fails CsvError {
+    var r = try Reader<SliceReader>.from_str_with(src, *config);
+    var out = ArrayList<Record>.new();
+    while let rec = try r.next() {
+        match out.try_push(move rec) {
+            ok() => {},
+            err(_) => {
+                return err(
+                    make_err(.out_of_memory, r.cur_line, r.cur_col, r.cur_record, 0)
+                );
+            },
+        }
+    }
+    return ok(move out);
+}
+
+// ---- Streaming RFC 4180 Writer ----
+
+/// Streaming RFC 4180 CSV writer targeting any `std::io::Write` byte sink.
+pub ref struct Writer<ref W: Write> {
+    inner: W;
+    config: CsvConfig;
+    row_buf: ArrayList<u8>;
+    row_fields: usize;
+    record_num: u64;
+    expected_fields: usize;
+    has_expected_fields: bool;
+}
+
+/// Creates a streaming CSV `Writer` with `CsvConfig.defaults()`.
+pub fn Writer.new(inner: W): Self from inner {
+    return Writer<W> {
+        inner: move inner,
+        config: CsvConfig.defaults(),
+        row_buf: ArrayList<u8>.new(),
+        row_fields: 0,
+        record_num: 0,
+        expected_fields: 0,
+        has_expected_fields: false,
+    };
+}
+
+/// Creates a streaming CSV `Writer` with validated `config`.
+pub fn Writer.with_config(inner: W, config: CsvConfig): Self fails CsvError from inner {
+    try validate_config(&config);
+    var w = Writer<W>.new(move inner);
+    w.config = config;
+    return ok(move w);
+}
+
+/// Creates a streaming CSV `Writer` borrowing any `std::io::Write` sink via `WriteRef`.
+pub fn writer_to(out: &mut Write): Writer<WriteRef> from out {
+    return Writer<WriteRef>.new(WriteRef.new(move out));
+}
+
+/// Creates a streaming CSV `Writer` borrowing `out` with validated `config`.
+pub fn writer_to_with(out: &mut Write, config: CsvConfig): Writer<WriteRef> fails CsvError from out {
+    return Writer<WriteRef>.with_config(WriteRef.new(move out), config);
+}
+
+fn Writer.append_byte(self: &mut Self, b: u8) fails CsvError {
+    if (self.row_buf.len() >= self.config.max_record_bytes) {
+        return err(
+            make_err(
+                .record_too_large,
+                self.record_num + 1,
+                0,
+                self.record_num + 1,
+                self.row_fields
+            )
+        );
+    }
+    match self.row_buf.try_push(b) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(
+                make_err(
+                    .out_of_memory,
+                    self.record_num + 1,
+                    0,
+                    self.record_num + 1,
+                    self.row_fields
+                )
+            );
+        },
+    }
+}
+
+fn Writer.append_bytes(self: &mut Self, bytes: Slice<u8>) fails CsvError {
+    if (bytes.len() > self.config.max_record_bytes - self.row_buf.len()) {
+        return err(
+            make_err(
+                .record_too_large,
+                self.record_num + 1,
+                0,
+                self.record_num + 1,
+                self.row_fields
+            )
+        );
+    }
+    match collection::try_extend_from_slice(&mut self.row_buf, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(
+                make_err(
+                    .out_of_memory,
+                    self.record_num + 1,
+                    0,
+                    self.record_num + 1,
+                    self.row_fields
+                )
+            );
+        },
+    }
+}
+
+/// Appends a single field `text` to the pending record, quoting if required by RFC 4180.
+pub fn Writer.write_field_view(self: &mut Self, text: StringView) fails CsvError {
+    let bytes = text.bytes();
+    if (bytes.len() > self.config.max_field_bytes) {
+        return err(
+            make_err(
+                .field_too_large,
+                self.record_num + 1,
+                0,
+                self.record_num + 1,
+                self.row_fields
+            )
+        );
+    }
+    if (self.row_fields >= self.config.max_fields) {
+        return err(
+            make_err(
+                .too_many_fields,
+                self.record_num + 1,
+                0,
+                self.record_num + 1,
+                self.row_fields
+            )
+        );
+    }
+    if (self.row_fields > 0) {
+        try self.append_byte(self.config.delimiter);
+    }
+
+    let delim = self.config.delimiter;
+    let quote = self.config.quote;
+    var needs_quote = false;
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b == delim || b == quote || b == b'\r' || b == b'\n') {
+            needs_quote = true;
+            break;
+        }
+        i += 1;
+    }
+
+    if (!needs_quote) {
+        try self.append_bytes(bytes);
+    } else {
+        try self.append_byte(quote);
+        var run_start: usize = 0;
+        var k: usize = 0;
+        while (k < bytes.len()) {
+            if (bytes[k] == quote) {
+                if (k > run_start) {
+                    try self.append_bytes(bytes[run_start..k]);
+                }
+                var qq: u8[2] = [quote, quote];
+                try self.append_bytes((&qq)[0..2]);
+                run_start = k + 1;
+            }
+            k += 1;
+        }
+        if (run_start < bytes.len()) {
+            try self.append_bytes(bytes[run_start..bytes.len()]);
+        }
+        try self.append_byte(quote);
+    }
+
+    self.row_fields += 1;
+    return ok();
+}
+
+/// Appends a single field `text` (any `Text`) to the pending record.
+pub fn Writer.write_field<ref T: Text>(self: &mut Self, text: T) fails CsvError {
+    return self.write_field_view(text.view());
+}
+
+/// Terminates the pending record with CRLF or LF and flushes the full row to the underlying sink.
+pub fn Writer.end_record(self: &mut Self) fails CsvError {
+    let rec_idx = self.record_num + 1;
+    if (!self.has_expected_fields) {
+        self.expected_fields = self.row_fields;
+        self.has_expected_fields = true;
+    } else if (!self.config.flexible_fields && self.row_fields != self.expected_fields) {
+        self.row_buf.clear();
+        self.row_fields = 0;
+        return err(make_err(.field_count_mismatch, rec_idx, 1, rec_idx, self.row_fields));
+    }
+
+    if (self.config.crlf) {
+        try self.append_bytes("\r\n".bytes());
+    } else {
+        try self.append_byte(b'\n');
+    }
+
+    match write_all(&mut self.inner, self.row_buf.as_slice()) {
+        ok() => {},
+        err(e) => {
+            self.row_buf.clear();
+            self.row_fields = 0;
+            return err(make_io_err(e, rec_idx, 1, rec_idx, 0));
+        },
+    }
+
+    self.row_buf.clear();
+    self.row_fields = 0;
+    self.record_num = rec_idx;
+    return ok();
+}
+
+/// Writes an entire record from a slice of `StringView` fields.
+pub fn Writer.write_record(self: &mut Self, fields: Slice<StringView>) fails CsvError {
+    if (self.row_fields != 0) {
+        return err(
+            make_err(
+                .field_count_mismatch,
+                self.record_num + 1,
+                1,
+                self.record_num + 1,
+                self.row_fields
+            )
+        );
+    }
+    var i: usize = 0;
+    while (i < fields.len()) {
+        try self.write_field_view(fields[i]);
+        i += 1;
+    }
+    return self.end_record();
+}
+
+/// Writes an entire `Record`.
+pub fn Writer.write_record_of(self: &mut Self, rec: &Record) fails CsvError {
+    if (self.row_fields != 0) {
+        return err(
+            make_err(
+                .field_count_mismatch,
+                self.record_num + 1,
+                1,
+                self.record_num + 1,
+                self.row_fields
+            )
+        );
+    }
+    var i: usize = 0;
+    while (i < rec.len()) {
+        try self.write_field_view(rec.get(i) ?? "");
+        i += 1;
+    }
+    return self.end_record();
+}
+
+/// Verifies no partial unterminated record remains buffered.
+pub fn Writer.finish(self: &Self) fails CsvError {
+    if (self.row_fields != 0) {
+        return err(
+            make_err(
+                .field_count_mismatch,
+                self.record_num + 1,
+                1,
+                self.record_num + 1,
+                self.row_fields
+            )
+        );
+    }
+    return ok();
+}
+
+/// Serializes `records` into an owned CSV `String` using `CsvConfig.defaults()`.
+pub fn to_string(records: Slice<Record>): String fails CsvError {
+    let cfg = CsvConfig.defaults();
+    return to_string_with(records, &cfg);
+}
+
+/// Serializes `records` into an owned CSV `String` using `config`.
+pub fn to_string_with(records: Slice<Record>, config: &CsvConfig): String fails CsvError {
+    var sink = ByteWriter.new();
+    {
+        var w = try Writer<ByteWriter>.with_config(move sink, *config);
+        var i: usize = 0;
+        while (i < records.len()) {
+            try w.write_record_of(&records[i]);
+            i += 1;
+        }
+        try w.finish();
+        sink = move w.inner;
+    }
+    match String.from_utf8((move sink).into_bytes()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.invalid_utf8));
+        },
+    }
+}
+
+// ---- Typed Meta Row Decode / Encode ----
+
+/// Overrides the CSV column header name for an annotated struct field.
+@meta::annotation("field")
+pub ref struct Column {
+    /// Column name expected in the CSV header row.
+    pub name: StringView;
+}
+
+/// Omits an annotated struct field from CSV encoding and populates it with its default during decoding.
+@meta::annotation("field")
+pub struct Skip {}
+
+/// Marks a struct field to be populated with its default value when its header column is missing.
+@meta::annotation("field")
+pub struct Default {}
+
+/// Rejects unknown CSV columns on the annotated struct with `CsvErrorKind.unknown_field`.
+@meta::annotation("struct")
+pub struct DenyUnknown {}
+
+type BytePtr = u8*;
+type FieldPtr<T> = T*;
+
+struct FieldMask {
+    inline_words: u64[4];
+    extra: ArrayList<u64>;
+    inline_only: bool;
+}
+
+fn FieldMask.new(field_count: usize): Self fails CsvError {
+    if (field_count <= 256) {
+        return ok(
+            FieldMask {
+                inline_words: [0; 4],
+                extra: ArrayList<u64>.new(),
+                inline_only: true,
+            }
+        );
+    }
+    let words = (field_count + 63) / 64;
+    var extra = ArrayList<u64>.new();
+    match extra.try_resize_zeroed(words) {
+        ok() => {
+            return ok(
+                FieldMask { inline_words: [0; 4], extra: move extra, inline_only: false }
+            );
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+fn FieldMask.get(self: &Self, idx: usize): bool {
+    let word = idx / 64;
+    let bit = (idx % 64) as u64;
+    let mask = (1 as u64) << bit;
+    if (self.inline_only) {
+        return (self.inline_words[word] & mask) != 0;
+    }
+    return (self.extra[word] & mask) != 0;
+}
+
+fn FieldMask.set(self: &mut Self, idx: usize) {
+    let word = idx / 64;
+    let bit = (idx % 64) as u64;
+    let mask = (1 as u64) << bit;
+    if (self.inline_only) {
+        self.inline_words[word] = self.inline_words[word] | mask;
+        return;
+    }
+    self.extra[word] = self.extra[word] | mask;
+}
+
+/// Precomputed mapping from struct field indices to CSV column indices.
+pub struct ColumnMap {
+    field_cols: ArrayList<i64>;
+    positional: bool;
+}
+
+/// Decodes a single CSV cell into a field type (`bool`, integers, floats, `String`, `Option<T>`).
+pub interface DecodeField {
+    /// Returns `true` when this field type treats a missing column or empty cell as absent (`Option<T>`).
+    fn is_optional_csv(): bool {
+        return false;
+    }
+
+    /// Returns the default value used for `@csv::Skip`, `@csv::Default`, or optional fields.
+    fn default_csv(): Self;
+
+    /// Parses a single CSV cell `StringView` into `Self`.
+    fn decode_csv_field(cell: StringView): Self fails CsvError;
+}
+
+/// Encodes a field type (`bool`, integers, floats, `String`, `Option<T>`) into a byte buffer for a CSV cell.
+pub interface EncodeField {
+    /// Appends the CSV cell representation of `self` to `out`.
+    fn encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError;
+}
+
+/// Typed CSV row decoder; structs implementing `Decode` without custom methods derive a
+/// `const for` decoder supporting both header-mapped and positional rows and
+/// `@csv::{Column, Skip, Default, DenyUnknown}`.
+pub interface Decode {
+    /// Builds a `ColumnMap` from an optional header `Record` (or positional mapping when `null`).
+    fn build_csv_column_map(header: (&Record)?): ColumnMap fails CsvError {
+        static_assert(
+            !meta::has_hidden<Self>(),
+            "derived csv::Decode needs every field pub or @meta::fields(\"all\")"
+        );
+        var cols = ArrayList<i64>.new();
+        if let hdr = header {
+            // Reject duplicate header column names.
+            let n_cols = hdr.len();
+            var i: usize = 0;
+            while (i < n_cols) {
+                let a = hdr.get(i) ?? "";
+                var j = i + 1;
+                while (j < n_cols) {
+                    let b = hdr.get(j) ?? "";
+                    if (a == b) {
+                        return err(make_err(.duplicate_header, 1, 1, 1, j));
+                    }
+                    j += 1;
+                }
+                i += 1;
+            }
+
+            var used = ArrayList<u8>.new();
+            match used.try_resize_zeroed(n_cols) {
+                ok() => {},
+                err(_) => {
+                    return err(CsvError.from_kind(.out_of_memory));
+                },
+            }
+
+            const for <F: DecodeField>(f in meta::fields<Self>()) {
+                if (f.has<Skip>()) {
+                    match cols.try_push(-1) {
+                        ok() => {},
+                        err(_) => {
+                            return err(CsvError.from_kind(.out_of_memory));
+                        },
+                    }
+                } else {
+                    var wire_name = f.name();
+                    if let c = f.annotation<Column>() {
+                        wire_name = c.name;
+                    }
+                    var found_col: i64 = -1;
+                    var c_idx: usize = 0;
+                    while (c_idx < n_cols) {
+                        if ((hdr.get(c_idx) ?? "") == wire_name) {
+                            found_col = c_idx as i64;
+                            used[c_idx] = 1;
+                            break;
+                        }
+                        c_idx += 1;
+                    }
+                    if (found_col < 0 && !(f.has<Default>() || F.is_optional_csv())) {
+                        return err(make_err(.missing_field, 1, 1, 1, f.index()));
+                    }
+                    match cols.try_push(found_col) {
+                        ok() => {},
+                        err(_) => {
+                            return err(CsvError.from_kind(.out_of_memory));
+                        },
+                    }
+                }
+            }
+
+            if (meta::of<Self>().has<DenyUnknown>()) {
+                var u: usize = 0;
+                while (u < n_cols) {
+                    if (used[u] == 0) {
+                        return err(make_err(.unknown_field, 1, 1, 1, u));
+                    }
+                    u += 1;
+                }
+            }
+
+            return ok(ColumnMap { field_cols: move cols, positional: false });
+        }
+
+        var pos_col: i64 = 0;
+        const for (_f in meta::fields<Self>()) {
+            if (_f.has<Skip>()) {
+                match cols.try_push(-1) {
+                    ok() => {},
+                    err(_) => {
+                        return err(CsvError.from_kind(.out_of_memory));
+                    },
+                }
+            } else {
+                match cols.try_push(pos_col) {
+                    ok() => {},
+                    err(_) => {
+                        return err(CsvError.from_kind(.out_of_memory));
+                    },
+                }
+                pos_col += 1;
+            }
+        }
+        return ok(ColumnMap { field_cols: move cols, positional: true });
+    }
+
+    /// Decodes one CSV `Record` using `map` into `Self`.
+    fn decode_csv_row(rec: &Record, map: &ColumnMap, rec_num: u64, row_line: u64): Self fails CsvError {
+        static_assert(
+            !meta::has_hidden<Self>(),
+            "derived csv::Decode needs every field pub or @meta::fields(\"all\")"
+        );
+        if (meta::has_hidden<Self>()) {
+            return err(make_err(.type_mismatch, row_line, 1, rec_num, 0));
+        }
+
+        if (map.positional && meta::of<Self>().has<DenyUnknown>()) {
+            var active_count: usize = 0;
+            const for <F: DecodeField>(f in meta::fields<Self>()) {
+                if (!f.has<Skip>()) {
+                    active_count += 1;
+                }
+            }
+            if (rec.len() > active_count) {
+                return err(make_err(.unknown_field, row_line, 1, rec_num, active_count));
+            }
+        }
+
+        var field_count: usize = 0;
+        const for (_f in meta::fields<Self>()) {
+            field_count += 1;
+        }
+        var seen = try FieldMask.new(field_count);
+        var slot = memory::Uninit<Self>.new();
+        var failed: CsvError? = null;
+
+        const for <F: DecodeField>(f in meta::fields<Self>()) {
+            if (failed == null) {
+                let fidx = f.index();
+                let col_idx = map.field_cols[fidx];
+                if (f.has<Skip>() || col_idx < 0) {
+                    if (f.has<Skip>() || f.has<Default>() || F.is_optional_csv()) {
+                        let dv = F.default_csv();
+                        unsafe {
+                            let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                            let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                            fp.write(move dv);
+                        }
+                        seen.set(fidx);
+                    } else {
+                        failed = make_err(.missing_field, row_line, 1, rec_num, fidx);
+                    }
+                } else {
+                    let col_u = col_idx as usize;
+                    if let cell = rec.get(col_u) {
+                        match F.decode_csv_field(cell) {
+                            ok(v) => {
+                                unsafe {
+                                    let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                                    let fp = memory::transmute<FieldPtr<F>>(
+                                        base.add(f.offset())
+                                    );
+                                    fp.write(move v);
+                                }
+                                seen.set(fidx);
+                            },
+                            err(e) => {
+                                var err_val = e;
+                                if (err_val.line == 0) {
+                                    err_val.line = row_line;
+                                    err_val.column = 1;
+                                    err_val.record = rec_num;
+                                    err_val.field = col_u;
+                                }
+                                failed = err_val;
+                            },
+                        }
+                    } else {
+                        if (f.has<Default>() || F.is_optional_csv()) {
+                            let dv = F.default_csv();
+                            unsafe {
+                                let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                                let fp = memory::transmute<FieldPtr<F>>(
+                                    base.add(f.offset())
+                                );
+                                fp.write(move dv);
+                            }
+                            seen.set(fidx);
+                        } else {
+                            failed = make_err(.missing_field, row_line, 1, rec_num, col_u);
+                        }
+                    }
+                }
+            }
+        }
+
+        if let e = failed {
+            const for <F: DecodeField>(f in meta::fields<Self>()) {
+                if (seen.get(f.index())) {
+                    unsafe {
+                        let base = memory::transmute<BytePtr>(slot.as_mut_ptr());
+                        let fp = memory::transmute<FieldPtr<F>>(base.add(f.offset()));
+                        let _drop = fp.read();
+                    }
+                }
+            }
+            return err(e);
+        }
+
+        unsafe {
+            return ok(slot.assume_init());
+        }
+    }
+}
+
+/// Typed CSV row encoder; structs implementing `Encode` without custom methods derive a
+/// `const for` encoder honoring `@csv::{Column, Skip}`.
+pub interface Encode {
+    /// Populates `out` with the header column names for `Self`.
+    fn csv_headers(out: &mut Record) fails CsvError {
+        static_assert(
+            !meta::has_hidden<Self>(),
+            "derived csv::Encode needs every field pub or @meta::fields(\"all\")"
+        );
+        out.clear();
+        const for <F: EncodeField>(f in meta::fields<Self>()) {
+            if (!f.has<Skip>()) {
+                var col_name = f.name();
+                if let c = f.annotation<Column>() {
+                    col_name = c.name;
+                }
+                try out.try_push_field(col_name);
+            }
+        }
+        return ok();
+    }
+
+    /// Populates `out` with the encoded cell strings of `self`.
+    fn csv_encode_row(self: &Self, out: &mut Record) fails CsvError {
+        static_assert(
+            !meta::has_hidden<Self>(),
+            "derived csv::Encode needs every field pub or @meta::fields(\"all\")"
+        );
+        out.clear();
+        const for <F: EncodeField>(f in meta::fields<Self>()) {
+            if (!f.has<Skip>()) {
+                let start = out.buf.len();
+                let val = f.get(self);
+                try (*val).encode_csv_field(&mut out.buf);
+                if (!utf8::validate(out.buf.as_slice()[start..out.buf.len()])) {
+                    return err(CsvError.from_kind(.invalid_utf8));
+                }
+                match out.ends.try_push(out.buf.len()) {
+                    ok() => {},
+                    err(_) => {
+                        return err(CsvError.from_kind(.out_of_memory));
+                    },
+                }
+            }
+        }
+        return ok();
+    }
+}
+
+// ---- Primitive & Stdlib Field Conformances ----
+
+fn map_parse_int_err(e: ParseIntError): CsvError {
+    return match e {
+        .empty => CsvError.from_kind(.type_mismatch),
+        .invalid_digit => CsvError.from_kind(.type_mismatch),
+        .pos_overflow => CsvError.from_kind(.number_out_of_range),
+        .neg_overflow => CsvError.from_kind(.number_out_of_range),
+    };
+}
+
+fn push_signed_i64(out: &mut ArrayList<u8>, value: i64) fails CsvError {
+    var scratch: u8[24] = [0; 24];
+    var at: usize = 24;
+    var mag: u64 = 0;
+    let neg = value < 0;
+    if (neg) {
+        mag = ((0 - (value + 1)) as u64) + 1;
+    } else {
+        mag = value as u64;
+    }
+    while (true) {
+        at -= 1;
+        scratch[at] = b'0' + ((mag % 10) as u8);
+        mag = mag / 10;
+        if (mag == 0) {
+            break;
+        }
+    }
+    if (neg) {
+        at -= 1;
+        scratch[at] = b'-';
+    }
+    match collection::try_extend_from_slice(out, (&scratch)[at..24]) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+fn push_unsigned_u64(out: &mut ArrayList<u8>, value: u64) fails CsvError {
+    var scratch: u8[24] = [0; 24];
+    var at: usize = 24;
+    var mag = value;
+    while (true) {
+        at -= 1;
+        scratch[at] = b'0' + ((mag % 10) as u8);
+        mag = mag / 10;
+        if (mag == 0) {
+            break;
+        }
+    }
+    match collection::try_extend_from_slice(out, (&scratch)[at..24]) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+bool impl DecodeField, EncodeField;
+/// Returns `false`.
+pub fn bool.default_csv(): bool {
+    return false;
+}
+/// Parses `"true"` or `"false"`.
+pub fn bool.decode_csv_field(cell: StringView): bool fails CsvError {
+    if (cell == "true") {
+        return ok(true);
+    }
+    if (cell == "false") {
+        return ok(false);
+    }
+    return err(CsvError.from_kind(.type_mismatch));
+}
+/// Writes `"true"` or `"false"`.
+pub fn bool.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    let bytes = if (*self) { "true".bytes() } else { "false".bytes() };
+    match collection::try_extend_from_slice(out, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+i8 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn i8.default_csv(): i8 {
+    return 0;
+}
+/// Parses an `i8` decimal integer.
+pub fn i8.decode_csv_field(cell: StringView): i8 fails CsvError {
+    match cell.parse<i8>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats an `i8` as decimal text.
+pub fn i8.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_signed_i64(out, (*self) as i64);
+}
+
+i16 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn i16.default_csv(): i16 {
+    return 0;
+}
+/// Parses an `i16` decimal integer.
+pub fn i16.decode_csv_field(cell: StringView): i16 fails CsvError {
+    match cell.parse<i16>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats an `i16` as decimal text.
+pub fn i16.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_signed_i64(out, (*self) as i64);
+}
+
+i32 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn i32.default_csv(): i32 {
+    return 0;
+}
+/// Parses an `i32` decimal integer.
+pub fn i32.decode_csv_field(cell: StringView): i32 fails CsvError {
+    match cell.parse<i32>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats an `i32` as decimal text.
+pub fn i32.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_signed_i64(out, (*self) as i64);
+}
+
+i64 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn i64.default_csv(): i64 {
+    return 0;
+}
+/// Parses an `i64` decimal integer.
+pub fn i64.decode_csv_field(cell: StringView): i64 fails CsvError {
+    match cell.parse<i64>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats an `i64` as decimal text.
+pub fn i64.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_signed_i64(out, *self);
+}
+
+isize impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn isize.default_csv(): isize {
+    return 0;
+}
+/// Parses an `isize` decimal integer.
+pub fn isize.decode_csv_field(cell: StringView): isize fails CsvError {
+    match cell.parse<isize>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats an `isize` as decimal text.
+pub fn isize.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_signed_i64(out, (*self) as i64);
+}
+
+u8 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn u8.default_csv(): u8 {
+    return 0;
+}
+/// Parses a `u8` decimal integer.
+pub fn u8.decode_csv_field(cell: StringView): u8 fails CsvError {
+    match cell.parse<u8>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats a `u8` as decimal text.
+pub fn u8.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_unsigned_u64(out, (*self) as u64);
+}
+
+u16 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn u16.default_csv(): u16 {
+    return 0;
+}
+/// Parses a `u16` decimal integer.
+pub fn u16.decode_csv_field(cell: StringView): u16 fails CsvError {
+    match cell.parse<u16>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats a `u16` as decimal text.
+pub fn u16.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_unsigned_u64(out, (*self) as u64);
+}
+
+u32 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn u32.default_csv(): u32 {
+    return 0;
+}
+/// Parses a `u32` decimal integer.
+pub fn u32.decode_csv_field(cell: StringView): u32 fails CsvError {
+    match cell.parse<u32>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats a `u32` as decimal text.
+pub fn u32.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_unsigned_u64(out, (*self) as u64);
+}
+
+u64 impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn u64.default_csv(): u64 {
+    return 0;
+}
+/// Parses a `u64` decimal integer.
+pub fn u64.decode_csv_field(cell: StringView): u64 fails CsvError {
+    match cell.parse<u64>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats a `u64` as decimal text.
+pub fn u64.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_unsigned_u64(out, *self);
+}
+
+usize impl DecodeField, EncodeField;
+/// Returns `0`.
+pub fn usize.default_csv(): usize {
+    return 0;
+}
+/// Parses a `usize` decimal integer.
+pub fn usize.decode_csv_field(cell: StringView): usize fails CsvError {
+    match cell.parse<usize>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(e) => {
+            return err(map_parse_int_err(e));
+        },
+    }
+}
+/// Formats a `usize` as decimal text.
+pub fn usize.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    return push_unsigned_u64(out, (*self) as u64);
+}
+
+f32 impl DecodeField, EncodeField;
+/// Returns `0.0`.
+pub fn f32.default_csv(): f32 {
+    return 0.0;
+}
+/// Parses an `f32` decimal floating-point number.
+pub fn f32.decode_csv_field(cell: StringView): f32 fails CsvError {
+    match cell.parse<f32>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(_e) => {
+            return err(CsvError.from_kind(.type_mismatch));
+        },
+    }
+}
+/// Formats a finite `f32` in shortest round-trip notation; fails `.type_mismatch` on NaN/Inf.
+pub fn f32.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    let bits = memory::bitcast<u32>(*self);
+    if ((bits & 0x7F800000) == 0x7F800000) {
+        return err(CsvError.from_kind(.type_mismatch));
+    }
+    var buf: u8[32] = [0; 32];
+    let n = float::format_f32(*self, (&mut buf)[0..32]);
+    match collection::try_extend_from_slice(out, (&buf)[0..n]) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+f64 impl DecodeField, EncodeField;
+/// Returns `0.0`.
+pub fn f64.default_csv(): f64 {
+    return 0.0;
+}
+/// Parses an `f64` decimal floating-point number.
+pub fn f64.decode_csv_field(cell: StringView): f64 fails CsvError {
+    match cell.parse<f64>() {
+        ok(v) => {
+            return ok(v);
+        },
+        err(_e) => {
+            return err(CsvError.from_kind(.type_mismatch));
+        },
+    }
+}
+/// Formats a finite `f64` in shortest round-trip notation; fails `.type_mismatch` on NaN/Inf.
+pub fn f64.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    let bits = memory::bitcast<u64>(*self);
+    if ((bits & 0x7FF0000000000000) == 0x7FF0000000000000) {
+        return err(CsvError.from_kind(.type_mismatch));
+    }
+    var buf: u8[32] = [0; 32];
+    let n = float::format_f64(*self, (&mut buf)[0..32]);
+    match collection::try_extend_from_slice(out, (&buf)[0..n]) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+std::string::String impl DecodeField, EncodeField;
+/// Returns an empty `String`.
+pub fn std::string::String.default_csv(): String {
+    return String.new();
+}
+/// Clones a CSV cell into an owned `String`.
+pub fn std::string::String.decode_csv_field(cell: StringView): String fails CsvError {
+    match String.try_from(cell) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+/// Appends the UTF-8 bytes of `self` to `out`.
+pub fn std::string::String.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    match collection::try_extend_from_slice(out, self.view().bytes()) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+Option<T: DecodeField> impl DecodeField;
+/// Reports that missing columns and empty cells decode as `null`.
+pub fn Option<T: DecodeField>.is_optional_csv(): bool {
+    return true;
+}
+/// Returns `null`.
+pub fn Option<T: DecodeField>.default_csv(): Self {
+    return null;
+}
+/// Decodes an empty cell `""` as `null`, otherwise delegates to `T.decode_csv_field`.
+pub fn Option<T: DecodeField>.decode_csv_field(cell: StringView): Self fails CsvError {
+    if (cell.is_empty()) {
+        return ok(null);
+    }
+    let val = try T.decode_csv_field(cell);
+    return ok(move val);
+}
+
+Option<T: EncodeField> impl EncodeField;
+/// Encodes `null` as an empty cell `""`, otherwise delegates to `T.encode_csv_field`.
+pub fn Option<T: EncodeField>.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError {
+    if let inner = self {
+        return inner.encode_csv_field(out);
+    }
+    return ok();
+}
+
+// ---- Typed Reader / Writer Helpers ----
+
+fn Reader.build_map_for<T: Decode>(self: &mut Self): ColumnMap? fails CsvError {
+    let has_hdr = self.config.has_headers;
+    let hdr = try self.headers();
+    if (has_hdr && hdr == null) {
+        return ok(null);
+    }
+    let map = try T.build_csv_column_map(hdr);
+    return ok(move map);
+}
+
+/// Decodes the next CSV row as a typed struct `T`, or returns `null` at EOF.
+pub fn Reader.decode_row<T: Decode>(self: &mut Self): T? fails CsvError {
+    let map_opt = try self.build_map_for<T>();
+    if let map = move map_opt {
+        var rec = Record.new();
+        let row_line = self.cur_line;
+        if (!(try self.read_record(&mut rec))) {
+            return ok(null);
+        }
+        let row = try T.decode_csv_row(&rec, &map, self.cur_record, row_line);
+        return ok(move row);
+    }
+    return ok(null);
+}
+
+/// Decodes all remaining CSV rows into an `ArrayList<T>`.
+pub fn Reader.decode_all<T: Decode>(self: &mut Self): ArrayList<T> fails CsvError {
+    var out = ArrayList<T>.new();
+    let map_opt = try self.build_map_for<T>();
+    if let map = move map_opt {
+        var rec = Record.new();
+        while (true) {
+            let row_line = self.cur_line;
+            if (!(try self.read_record(&mut rec))) {
+                break;
+            }
+            let row = try T.decode_csv_row(&rec, &map, self.cur_record, row_line);
+            match out.try_push(move row) {
+                ok() => {},
+                err(_) => {
+                    return err(make_err(.out_of_memory, row_line, 1, self.cur_record, 0));
+                },
+            }
+        }
+    }
+    return ok(move out);
+}
+
+/// Writes the header row for typed struct `T` (honoring `@csv::Column` and `@csv::Skip`).
+pub fn Writer.encode_headers<T: Encode>(self: &mut Self) fails CsvError {
+    var rec = Record.new();
+    try T.csv_headers(&mut rec);
+    return self.write_record_of(&rec);
+}
+
+/// Encodes a single typed struct `row` as a CSV record.
+pub fn Writer.encode_row<T: Encode>(self: &mut Self, row: &T) fails CsvError {
+    var rec = Record.new();
+    try row.csv_encode_row(&mut rec);
+    return self.write_record_of(&rec);
+}
+
+/// Decodes all CSV rows from `src` as `ArrayList<T>` using `CsvConfig.defaults()` (header-mapped RFC 4180).
+pub fn decode<T: Decode>(src: StringView): ArrayList<T> fails CsvError {
+    let cfg = CsvConfig.defaults();
+    return decode_with<T>(src, &cfg);
+}
+
+/// Decodes all CSV rows from `src` as `ArrayList<T>` using `config`.
+pub fn decode_with<T: Decode>(src: StringView, config: &CsvConfig): ArrayList<T> fails CsvError {
+    var r = try Reader<SliceReader>.from_str_with(src, *config);
+    return r.decode_all<T>();
+}
+
+/// Encodes `rows` into `w`, emitting the header row first when `w`'s `CsvConfig.has_headers` is `true`.
+pub fn encode_to<T: Encode, ref W: Write>(w: &mut Writer<W>, rows: Slice<T>) fails CsvError {
+    var rec = Record.new();
+    if (w.config.has_headers) {
+        try T.csv_headers(&mut rec);
+        try w.write_record_of(&rec);
+    }
+    var i: usize = 0;
+    while (i < rows.len()) {
+        try rows[i].csv_encode_row(&mut rec);
+        try w.write_record_of(&rec);
+        i += 1;
+    }
+    return w.finish();
+}
+
+/// Encodes `rows` into an owned RFC 4180 CSV `String` with headers.
+pub fn encode<T: Encode>(rows: Slice<T>): String fails CsvError {
+    let cfg = CsvConfig.defaults();
+    return encode_with(rows, &cfg);
+}
+
+/// Encodes `rows` into an owned CSV `String` using `config`.
+pub fn encode_with<T: Encode>(rows: Slice<T>, config: &CsvConfig): String fails CsvError {
+    var sink = ByteWriter.new();
+    {
+        var w = try Writer<ByteWriter>.with_config(move sink, *config);
+        try encode_to(&mut w, rows);
+        sink = move w.inner;
+    }
+    match String.from_utf8((move sink).into_bytes()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(CsvError.from_kind(.invalid_utf8));
+        },
+    }
+}

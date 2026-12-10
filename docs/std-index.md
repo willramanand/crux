@@ -53,9 +53,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (14 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
-- `std::encoding` (18 items, `stdlib/std/encoding.cx`)
+- `std::encoding` (24 items, `stdlib/std/encoding.cx`)
 - `std::encoding::base32` (25 items, `stdlib/std/encoding/base32.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
+- `std::encoding::csv` (123 items, `stdlib/std/encoding/csv.cx`)
 - `std::encoding::escape` (15 items, `stdlib/std/encoding/escape.cx`)
 - `std::encoding::hex` (10 items, `stdlib/std/encoding/hex.cx`)
 - `std::encoding::pem` (25 items, `stdlib/std/encoding/pem.cx`)
@@ -1515,6 +1516,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `encode_nopad` | re-export | `pub import std::encoding::base64::encode_nopad` |  |
 | `encode_url` | re-export | `pub import std::encoding::base64::encode_url` |  |
 | `encode_url_nopad` | re-export | `pub import std::encoding::base64::encode_url_nopad` |  |
+| `CsvConfig` | re-export | `pub import std::encoding::csv::CsvConfig` |  |
+| `CsvError` | re-export | `pub import std::encoding::csv::CsvError` |  |
+| `CsvErrorKind` | re-export | `pub import std::encoding::csv::CsvErrorKind` |  |
+| `CsvReader` | re-export | `pub import std::encoding::csv::Reader as CsvReader` |  |
+| `CsvRecord` | re-export | `pub import std::encoding::csv::Record as CsvRecord` |  |
+| `CsvWriter` | re-export | `pub import std::encoding::csv::Writer as CsvWriter` |  |
 | `EscapeError` | re-export | `pub import std::encoding::escape::EscapeError` |  |
 | `escape_attr` | re-export | `pub import std::encoding::escape::escape_attr` |  |
 | `escape_text` | re-export | `pub import std::encoding::escape::escape_text` |  |
@@ -1568,6 +1575,134 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `encode_url_nopad` | fn | `pub fn encode_url_nopad(src: Slice<u8>): String` | Encodes `src` using URL- and filename-safe Base64URL (RFC 4648 section 5) without `=` padding. |
 | `decode_url` | fn | `pub fn decode_url(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict padded Base64URL (RFC 4648 section 5). |
 | `decode_url_nopad` | fn | `pub fn decode_url_nopad(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict unpadded Base64URL (RFC 4648 section 5). |
+
+## `std::encoding::csv`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_FIELD_BYTES:` | const | `pub const DEFAULT_MAX_FIELD_BYTES: usize = 1048576` | Default maximum decoded byte length of a single CSV field (1 MiB). |
+| `DEFAULT_MAX_RECORD_BYTES:` | const | `pub const DEFAULT_MAX_RECORD_BYTES: usize = 4194304` | Default maximum raw input byte length consumed by a single CSV record (4 MiB). |
+| `DEFAULT_MAX_FIELDS:` | const | `pub const DEFAULT_MAX_FIELDS: usize = 4096` | Default maximum number of fields allowed in a single CSV record. |
+| `CsvConfig` | struct | `pub struct CsvConfig impl Eq` | Configuration and trust-boundary limits for `Reader` and `Writer`. |
+| `CsvConfig.Eq.eq` | fn | `pub fn CsvConfig.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `CsvConfig`. |
+| `CsvConfig.defaults` | fn | `pub fn CsvConfig.defaults(): Self` | Strict RFC 4180 configuration (`','`, `'"'`, headers enabled, uniform columns, CRLF output, conservative DoS bounds). |
+| `CsvConfig.no_headers` | fn | `pub fn CsvConfig.no_headers(): Self` | Default configuration with `has_headers` set to `false` (for headerless / positional CSV). |
+| `CsvConfig.tsv` | fn | `pub fn CsvConfig.tsv(): Self` | Tab-separated configuration (`delimiter: b'\t'`, headers enabled). |
+| `CsvErrorKind` | enum | `pub enum CsvErrorKind impl Eq, fmt::Describe` | Reason a CSV read, write, or typed row decode/encode failed. |
+| `CsvErrorKind.Eq.eq` | fn | `pub fn CsvErrorKind.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `CsvErrorKind`. |
+| `CsvErrorKind.description` | fn | `pub fn CsvErrorKind.description(self: &Self): StringView` | Human-readable description of a `CsvErrorKind`. |
+| `CsvError` | struct | `pub struct CsvError impl Eq, fmt::Describe` | CSV error with line, column, record, field, and optional underlying I/O error context. |
+| `CsvError.from_kind` | fn | `pub fn CsvError.from_kind(kind: CsvErrorKind): Self` | Creates a `CsvError` with `kind` and zeroed location metadata. |
+| `CsvError.Eq.eq` | fn | `pub fn CsvError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `CsvError`. |
+| `CsvError.description` | fn | `pub fn CsvError.description(self: &Self): StringView` | Human-readable description of a `CsvError`. |
+| `Record` | struct | `pub struct Record impl Eq` | A single decoded CSV record storing all field bytes contiguously with zero per-field allocations. |
+| `Record.new` | fn | `pub fn Record.new(): Self` | Creates an empty `Record`. |
+| `Record.clear` | fn | `pub fn Record.clear(self: &mut Self)` | Clears all fields from the record while retaining allocated buffer capacity for reuse. |
+| `Record.len` | fn | `pub fn Record.len(self: &Self): usize` | Number of fields in this record. |
+| `Record.is_empty` | fn | `pub fn Record.is_empty(self: &Self): bool` | Returns `true` when the record contains zero fields. |
+| `Record.get` | fn | `pub fn Record.get(self: &Self, idx: usize): StringView? from self` | Returns a zero-copy `StringView` of field `idx`, or `null` if out of bounds. |
+| `Record.try_push_field` | fn | `pub fn Record.try_push_field<ref T: Text>(self: &mut Self, text: T) fails CsvError` | Appends a field `text` to the record, failing `.out_of_memory` if allocation fails. |
+| `Record.push_field` | fn | `pub fn Record.push_field<ref T: Text>(self: &mut Self, text: T)` | Appends a field `text` to the record; panics on allocation failure. |
+| `Record.try_clone` | fn | `pub fn Record.try_clone(self: &Self): Self fails CsvError` | Returns a deep copy of this record. |
+| `Record.Eq.eq` | fn | `pub fn Record.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `Record` (compares field count and each field's exact string contents). |
+| `RecordFields` | ref struct | `pub ref struct RecordFields impl Iterator` | Iterator over the `StringView` fields of a `Record`. |
+| `RecordFields.next` | fn | `pub fn RecordFields.next(self: &mut Self): StringView? from self.rec` | Yields the next field `StringView`, or `null` when all fields have been visited. |
+| `Record.fields` | fn | `pub fn Record.fields(self: &Self): RecordFields from self` | Returns an iterator over the fields of this record. |
+| `Reader` | ref struct | `pub ref struct Reader<ref R: Read>` | Streaming RFC 4180 CSV reader over any `std::io::Read` byte source. |
+| `Reader.new` | fn | `pub fn Reader.new(inner: R): Self from inner` | Creates a streaming CSV `Reader` with `CsvConfig.defaults()`. |
+| `Reader.with_config` | fn | `pub fn Reader.with_config(inner: R, config: CsvConfig): Self fails CsvError from inner` | Creates a streaming CSV `Reader` with validated `config`. |
+| `Reader.from_str` | fn | `pub fn Reader.from_str(src: StringView): Reader<SliceReader> from src` | Creates a CSV `Reader` borrowing `src` with `CsvConfig.defaults()`. |
+| `Reader.from_bytes` | fn | `pub fn Reader.from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes` | Creates a CSV `Reader` borrowing `bytes` with `CsvConfig.defaults()`. |
+| `Reader.from_str_with` | fn | `pub fn Reader.from_str_with(src: StringView, config: CsvConfig): Reader<SliceReader> fails CsvError from src` | Creates a CSV `Reader` borrowing `src` with validated `config`. |
+| `Reader.from_bytes_with` | fn | `pub fn Reader.from_bytes_with(bytes: Slice<u8>, config: CsvConfig): Reader<SliceReader> fails CsvError from bytes` | Creates a CSV `Reader` borrowing `bytes` with validated `config`. |
+| `from_str` | fn | `pub fn from_str(src: StringView): Reader<SliceReader> from src` | Creates a CSV `Reader` borrowing `src` with `CsvConfig.defaults()`. |
+| `from_bytes` | fn | `pub fn from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes` | Creates a CSV `Reader` borrowing `bytes` with `CsvConfig.defaults()`. |
+| `from_str_with` | fn | `pub fn from_str_with(src: StringView, config: CsvConfig): Reader<SliceReader> fails CsvError from src` | Creates a CSV `Reader` borrowing `src` with validated `config`. |
+| `from_bytes_with` | fn | `pub fn from_bytes_with(bytes: Slice<u8>, config: CsvConfig): Reader<SliceReader> fails CsvError from bytes` | Creates a CSV `Reader` borrowing `bytes` with validated `config`. |
+| `Reader.headers` | fn | `pub fn Reader.headers(self: &mut Self): (&Record)? fails CsvError from self` | Returns the header `Record` (reading row 1 if not yet read), or `null` when `has_headers` is `false` or the stream is empty. |
+| `Reader.read_record` | fn | `pub fn Reader.read_record(self: &mut Self, out: &mut Record): bool fails CsvError` | Reads the next data record into `out`, reusing `out`'s buffers; returns `false` at EOF. |
+| `Reader.next` | fn | `pub fn Reader.next(self: &mut Self): Record? fails CsvError` | Reads and allocates the next data `Record`, or returns `null` at EOF. |
+| `Reader.line` | fn | `pub fn Reader.line(self: &Self): u64` | Current 1-based physical line number of the reader. |
+| `Reader.record_count` | fn | `pub fn Reader.record_count(self: &Self): u64` | Current 1-based logical record number read so far. |
+| `parse_all` | fn | `pub fn parse_all(src: StringView): ArrayList<Record> fails CsvError` | Parses all records from `src` (with `has_headers = false` so every row is returned). |
+| `parse_all_with` | fn | `pub fn parse_all_with(src: StringView, config: &CsvConfig): ArrayList<Record> fails CsvError` | Parses all records from `src` using `config` (respecting `config.has_headers` and bounds). |
+| `Writer` | ref struct | `pub ref struct Writer<ref W: Write>` | Streaming RFC 4180 CSV writer targeting any `std::io::Write` byte sink. |
+| `Writer.new` | fn | `pub fn Writer.new(inner: W): Self from inner` | Creates a streaming CSV `Writer` with `CsvConfig.defaults()`. |
+| `Writer.with_config` | fn | `pub fn Writer.with_config(inner: W, config: CsvConfig): Self fails CsvError from inner` | Creates a streaming CSV `Writer` with validated `config`. |
+| `writer_to` | fn | `pub fn writer_to(out: &mut Write): Writer<WriteRef> from out` | Creates a streaming CSV `Writer` borrowing any `std::io::Write` sink via `WriteRef`. |
+| `writer_to_with` | fn | `pub fn writer_to_with(out: &mut Write, config: CsvConfig): Writer<WriteRef> fails CsvError from out` | Creates a streaming CSV `Writer` borrowing `out` with validated `config`. |
+| `Writer.write_field_view` | fn | `pub fn Writer.write_field_view(self: &mut Self, text: StringView) fails CsvError` | Appends a single field `text` to the pending record, quoting if required by RFC 4180. |
+| `Writer.write_field` | fn | `pub fn Writer.write_field<ref T: Text>(self: &mut Self, text: T) fails CsvError` | Appends a single field `text` (any `Text`) to the pending record. |
+| `Writer.end_record` | fn | `pub fn Writer.end_record(self: &mut Self) fails CsvError` | Terminates the pending record with CRLF or LF and flushes the full row to the underlying sink. |
+| `Writer.write_record` | fn | `pub fn Writer.write_record(self: &mut Self, fields: Slice<StringView>) fails CsvError` | Writes an entire record from a slice of `StringView` fields. |
+| `Writer.write_record_of` | fn | `pub fn Writer.write_record_of(self: &mut Self, rec: &Record) fails CsvError` | Writes an entire `Record`. |
+| `Writer.finish` | fn | `pub fn Writer.finish(self: &Self) fails CsvError` | Verifies no partial unterminated record remains buffered. |
+| `to_string` | fn | `pub fn to_string(records: Slice<Record>): String fails CsvError` | Serializes `records` into an owned CSV `String` using `CsvConfig.defaults()`. |
+| `to_string_with` | fn | `pub fn to_string_with(records: Slice<Record>, config: &CsvConfig): String fails CsvError` | Serializes `records` into an owned CSV `String` using `config`. |
+| `Column` | ref struct | `pub ref struct Column` | Overrides the CSV column header name for an annotated struct field. |
+| `Skip` | struct | `pub struct Skip` | Omits an annotated struct field from CSV encoding and populates it with its default during decoding. |
+| `Default` | struct | `pub struct Default` | Marks a struct field to be populated with its default value when its header column is missing. |
+| `DenyUnknown` | struct | `pub struct DenyUnknown` | Rejects unknown CSV columns on the annotated struct with `CsvErrorKind.unknown_field`. |
+| `ColumnMap` | struct | `pub struct ColumnMap` | Precomputed mapping from struct field indices to CSV column indices. |
+| `DecodeField` | interface | `pub interface DecodeField` | Decodes a single CSV cell into a field type (`bool`, integers, floats, `String`, `Option<T>`). |
+| `EncodeField` | interface | `pub interface EncodeField` | Encodes a field type (`bool`, integers, floats, `String`, `Option<T>`) into a byte buffer for a CSV cell. |
+| `Decode` | interface | `pub interface Decode` | Typed CSV row decoder; structs implementing `Decode` without custom methods derive a `const for` decoder supporting both header-mapped and positional rows and `@csv::{Column, Skip, Default, DenyUnk... |
+| `Encode` | interface | `pub interface Encode` | Typed CSV row encoder; structs implementing `Encode` without custom methods derive a `const for` encoder honoring `@csv::{Column, Skip}`. |
+| `bool.default_csv` | fn | `pub fn bool.default_csv(): bool` | Returns `false`. |
+| `bool.decode_csv_field` | fn | `pub fn bool.decode_csv_field(cell: StringView): bool fails CsvError` | Parses `"true"` or `"false"`. |
+| `bool.encode_csv_field` | fn | `pub fn bool.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Writes `"true"` or `"false"`. |
+| `i8.default_csv` | fn | `pub fn i8.default_csv(): i8` | Returns `0`. |
+| `i8.decode_csv_field` | fn | `pub fn i8.decode_csv_field(cell: StringView): i8 fails CsvError` | Parses an `i8` decimal integer. |
+| `i8.encode_csv_field` | fn | `pub fn i8.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats an `i8` as decimal text. |
+| `i16.default_csv` | fn | `pub fn i16.default_csv(): i16` | Returns `0`. |
+| `i16.decode_csv_field` | fn | `pub fn i16.decode_csv_field(cell: StringView): i16 fails CsvError` | Parses an `i16` decimal integer. |
+| `i16.encode_csv_field` | fn | `pub fn i16.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats an `i16` as decimal text. |
+| `i32.default_csv` | fn | `pub fn i32.default_csv(): i32` | Returns `0`. |
+| `i32.decode_csv_field` | fn | `pub fn i32.decode_csv_field(cell: StringView): i32 fails CsvError` | Parses an `i32` decimal integer. |
+| `i32.encode_csv_field` | fn | `pub fn i32.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats an `i32` as decimal text. |
+| `i64.default_csv` | fn | `pub fn i64.default_csv(): i64` | Returns `0`. |
+| `i64.decode_csv_field` | fn | `pub fn i64.decode_csv_field(cell: StringView): i64 fails CsvError` | Parses an `i64` decimal integer. |
+| `i64.encode_csv_field` | fn | `pub fn i64.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats an `i64` as decimal text. |
+| `isize.default_csv` | fn | `pub fn isize.default_csv(): isize` | Returns `0`. |
+| `isize.decode_csv_field` | fn | `pub fn isize.decode_csv_field(cell: StringView): isize fails CsvError` | Parses an `isize` decimal integer. |
+| `isize.encode_csv_field` | fn | `pub fn isize.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats an `isize` as decimal text. |
+| `u8.default_csv` | fn | `pub fn u8.default_csv(): u8` | Returns `0`. |
+| `u8.decode_csv_field` | fn | `pub fn u8.decode_csv_field(cell: StringView): u8 fails CsvError` | Parses a `u8` decimal integer. |
+| `u8.encode_csv_field` | fn | `pub fn u8.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats a `u8` as decimal text. |
+| `u16.default_csv` | fn | `pub fn u16.default_csv(): u16` | Returns `0`. |
+| `u16.decode_csv_field` | fn | `pub fn u16.decode_csv_field(cell: StringView): u16 fails CsvError` | Parses a `u16` decimal integer. |
+| `u16.encode_csv_field` | fn | `pub fn u16.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats a `u16` as decimal text. |
+| `u32.default_csv` | fn | `pub fn u32.default_csv(): u32` | Returns `0`. |
+| `u32.decode_csv_field` | fn | `pub fn u32.decode_csv_field(cell: StringView): u32 fails CsvError` | Parses a `u32` decimal integer. |
+| `u32.encode_csv_field` | fn | `pub fn u32.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats a `u32` as decimal text. |
+| `u64.default_csv` | fn | `pub fn u64.default_csv(): u64` | Returns `0`. |
+| `u64.decode_csv_field` | fn | `pub fn u64.decode_csv_field(cell: StringView): u64 fails CsvError` | Parses a `u64` decimal integer. |
+| `u64.encode_csv_field` | fn | `pub fn u64.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats a `u64` as decimal text. |
+| `usize.default_csv` | fn | `pub fn usize.default_csv(): usize` | Returns `0`. |
+| `usize.decode_csv_field` | fn | `pub fn usize.decode_csv_field(cell: StringView): usize fails CsvError` | Parses a `usize` decimal integer. |
+| `usize.encode_csv_field` | fn | `pub fn usize.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats a `usize` as decimal text. |
+| `f32.default_csv` | fn | `pub fn f32.default_csv(): f32` | Returns `0.0`. |
+| `f32.decode_csv_field` | fn | `pub fn f32.decode_csv_field(cell: StringView): f32 fails CsvError` | Parses an `f32` decimal floating-point number. |
+| `f32.encode_csv_field` | fn | `pub fn f32.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats a finite `f32` in shortest round-trip notation; fails `.type_mismatch` on NaN/Inf. |
+| `f64.default_csv` | fn | `pub fn f64.default_csv(): f64` | Returns `0.0`. |
+| `f64.decode_csv_field` | fn | `pub fn f64.decode_csv_field(cell: StringView): f64 fails CsvError` | Parses an `f64` decimal floating-point number. |
+| `f64.encode_csv_field` | fn | `pub fn f64.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Formats a finite `f64` in shortest round-trip notation; fails `.type_mismatch` on NaN/Inf. |
+| `std::string::String.default_csv` | fn | `pub fn std::string::String.default_csv(): String` | Returns an empty `String`. |
+| `std::string::String.decode_csv_field` | fn | `pub fn std::string::String.decode_csv_field(cell: StringView): String fails CsvError` | Clones a CSV cell into an owned `String`. |
+| `std::string::String.encode_csv_field` | fn | `pub fn std::string::String.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Appends the UTF-8 bytes of `self` to `out`. |
+| `Option.is_optional_csv` | fn | `pub fn Option<T: DecodeField>.is_optional_csv(): bool` | Reports that missing columns and empty cells decode as `null`. |
+| `Option.default_csv` | fn | `pub fn Option<T: DecodeField>.default_csv(): Self` | Returns `null`. |
+| `Option.decode_csv_field` | fn | `pub fn Option<T: DecodeField>.decode_csv_field(cell: StringView): Self fails CsvError` | Decodes an empty cell `""` as `null`, otherwise delegates to `T.decode_csv_field`. |
+| `Option.encode_csv_field` | fn | `pub fn Option<T: EncodeField>.encode_csv_field(self: &Self, out: &mut ArrayList<u8>) fails CsvError` | Encodes `null` as an empty cell `""`, otherwise delegates to `T.encode_csv_field`. |
+| `Reader.decode_row` | fn | `pub fn Reader.decode_row<T: Decode>(self: &mut Self): T? fails CsvError` | Decodes the next CSV row as a typed struct `T`, or returns `null` at EOF. |
+| `Reader.decode_all` | fn | `pub fn Reader.decode_all<T: Decode>(self: &mut Self): ArrayList<T> fails CsvError` | Decodes all remaining CSV rows into an `ArrayList<T>`. |
+| `Writer.encode_headers` | fn | `pub fn Writer.encode_headers<T: Encode>(self: &mut Self) fails CsvError` | Writes the header row for typed struct `T` (honoring `@csv::Column` and `@csv::Skip`). |
+| `Writer.encode_row` | fn | `pub fn Writer.encode_row<T: Encode>(self: &mut Self, row: &T) fails CsvError` | Encodes a single typed struct `row` as a CSV record. |
+| `decode` | fn | `pub fn decode<T: Decode>(src: StringView): ArrayList<T> fails CsvError` | Decodes all CSV rows from `src` as `ArrayList<T>` using `CsvConfig.defaults()` (header-mapped RFC 4180). |
+| `decode_with` | fn | `pub fn decode_with<T: Decode>(src: StringView, config: &CsvConfig): ArrayList<T> fails CsvError` | Decodes all CSV rows from `src` as `ArrayList<T>` using `config`. |
+| `encode_to` | fn | `pub fn encode_to<T: Encode, ref W: Write>(w: &mut Writer<W>, rows: Slice<T>) fails CsvError` | Encodes `rows` into `w`, emitting the header row first when `w`'s `CsvConfig.has_headers` is `true`. |
+| `encode` | fn | `pub fn encode<T: Encode>(rows: Slice<T>): String fails CsvError` | Encodes `rows` into an owned RFC 4180 CSV `String` with headers. |
+| `encode_with` | fn | `pub fn encode_with<T: Encode>(rows: Slice<T>, config: &CsvConfig): String fails CsvError` | Encodes `rows` into an owned CSV `String` using `config`. |
 
 ## `std::encoding::escape`
 
