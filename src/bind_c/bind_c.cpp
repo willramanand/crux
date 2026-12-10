@@ -1650,7 +1650,7 @@ class Generator {
         std::string reason;
         std::ostringstream params;
         std::ostringstream types; // the parameter types alone (dylib table field)
-        std::string layout; // manifest `params`
+        std::string layout;       // manifest `params`
         std::set<std::string> param_names;
         const int count = clang_.clang_getNumArgTypes(type);
         // H9.3a: SAL sites between the name and each parameter's end belong to it; a result
