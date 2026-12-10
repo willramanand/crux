@@ -89,7 +89,7 @@ libraries = ["thoth_native", "ws2_32", "userenv", "ntdll", "bcrypt"]
   digest on file metadata through its own `StatIndex` (`<cache root>/link-libraries.stat-index.v1`:
   MAC'd, device + file id + size + mtime + ctime, 2 s racily-clean guard, bypassed by
   `--verify-incremental` / `CRUX_INTERNAL_NO_STAT_CACHE`, as cruxc's archive fingerprints) and
-  the CRT scan on the digest (`link-libraries-crt.v1`, `<hex> <0|1>` lines, newest first, at
+  the CRT scan on the digest (`link-libraries-crt.v2`, `<hex> <0|1>` lines, newest first, at
   most 256; advisory: a damaged file is ignored, it only picks a warning). Result: 27 ms with
   the 150 MB lib, same as the tiny one. A changed file (any stat field) is re-read once.
 
@@ -103,9 +103,28 @@ Measured (lld-link, 2026-12-09): a C archive built `/MD` (its objects carry
 no `/DEFAULTLIB` directive at all (rustc only prints `native-static-libs`, ending in
 `/defaultlib:msvcrt` by default) and linked + ran both with and without
 `-C target-feature=+crt-static`; the flag is still the documented recipe so C code its build
-scripts compile (cc-rs) uses `/MT` too. D-CI2-5: `resolve_link_inputs` scans the library bytes
-(during the digest read) for `defaultlib:msvcrt` / `defaultlib:"msvcrt` (ASCII case-folded) and
-the build warns once per library; not refused (mixing works when each side frees its own memory).
+scripts compile (cc-rs) uses `/MT` too. D-CI2-5: `resolve_link_inputs` detects dynamic CRT on
+Windows/COFF targets during the digest read in two ways and warns once per library (not refused;
+mixing works when each side frees its own memory):
+
+1. Raw archive byte scan (across read chunks) for `defaultlib:msvcrt` / `defaultlib:"msvcrt`
+   (ASCII case-folded), catching `/DEFAULTLIB:MSVCRT[D]` directives from `/MD` C/C++ objects.
+2. Bounded COFF `!<arch>\n` member scan (within `max_project_library_bytes`, stopping cleanly on
+   any malformed header/size/offset/string table): skips special linker members (`/`, `//`,
+   `/<ECSYMBOLS>/`, `/SYM64/`) and import-library short import entries (`IMPORT_OBJECT_HEADER`,
+   `Machine == 0, Sig2 == 0xFFFF, Version == 0`), parses regular COFF (`AMD64`/`ARM64`/`I386`) and
+   BigObj (`ANON_OBJECT_HEADER_BIGOBJ`) object symbol tables, and matches undefined external
+   (`IMAGE_SYM_CLASS_EXTERNAL`, `IMAGE_SYM_UNDEFINED` / `SectionNumber == 0`, `Value == 0`)
+   `__imp_` imports against UCRT / vcruntime runtime symbols. Heuristic & scope: after stripping
+   `__imp_` (plus an optional leading `_` on I386), matches internal CRT prefixes (`__acrt_`,
+   `__vcrt_`, `__stdio_common_`, `__conio_common_`, `__C_specific_handler*`, `__Cxx*`/`_Cxx*`,
+   `__std_exception_`, `__std_type_info_`, `__std_terminate`, `__p___`/`__p__`, `___lc_`,
+   `___mb_cur_max`, `__scrt_`, `__telemetry_main_`) and a curated sorted table of UCRT / vcruntime
+   runtime exports (`_calloc_base`, `malloc`, `free`, `calloc`, `realloc`, `abort`, `_errno`,
+   `_initterm`, stdio/string/math/thread/EH runtime symbols). Normal Win32 DLL import libraries
+   and non-CRT `__imp_` Win32/user imports (`__imp_CreateFileW`, `__imp_GetLastError`,
+   `__imp_foo`) as well as `/MT` static-CRT archives never match. Cached in `link-libraries-crt.v2`
+   (`crux-link-crt-2` header) so pre-existing `.v1` `0` entries re-scan cleanly.
 
 ## Calls
 

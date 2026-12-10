@@ -625,7 +625,10 @@ libraries = ["thoth_native"]
   so is one the lock holds that no directory has any more (`... is locked to a library-dirs
   file ...`): it never quietly becomes a system library. Commit the lock with the library you
   ship. A CI that builds the library itself produces other bytes: run that build without
-  `--locked`, or commit the built library. Each row names the package that links the file, so
+  `--locked`, or commit the built library. Because `--locked` compares the library's exact BLAKE3
+  byte digest, building a staticlib across machines or directories under `--locked` requires
+  byte-reproducible builds (Rust `--remap-path-prefix`, C/Clang `-ffile-prefix-map`, MSVC
+  `/pathmap`, and deterministic archives). Each row names the package that links the file, so
   in a workspace (one shared lock) building one member replaces only the rows of the packages
   it builds: the other members' rows stay, a library a member stopped shipping (now a system
   library) loses its row, and a member removed from the workspace takes its rows along. An unchanged
@@ -633,7 +636,13 @@ libraries = ["thoth_native"]
 - **The C runtime (Windows).** Programs link the static C runtime (`libcmt`, the `/MT` flavour),
   so build your library for it too. A library built `/MD` (dynamic runtime) still links, but the
   executable then carries both runtimes (it imports `VCRUNTIME140.dll`); the build warns
-  (`warning: ... was built for the dynamic C runtime`). Allocate and free on one side either way.
+  (`warning: ... was built for the dynamic C runtime`). The scan checks Windows/COFF `.lib`
+  archives for both `/DEFAULTLIB:MSVCRT` directives and COFF object-member undefined
+  (`IMAGE_SYM_UNDEFINED`) `__imp_` symbol table references to UCRT / vcruntime runtime imports
+  (such as `_calloc_base`, `malloc`, `free`, `__acrt_*`, `__stdio_common_*`,
+  `__C_specific_handler`, `_CxxFrameHandler3`), while ignoring Win32 DLL import libraries and
+  non-CRT `__imp_` Win32/user imports (`__imp_CreateFileW`, `__imp_GetLastError`). Allocate and
+  free on one side either way.
 
 A Rust library builds as a `staticlib` with the static runtime; the names
 `cargo rustc --release -- --print native-static-libs` prints, other than the C runtime ones
