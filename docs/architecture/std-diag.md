@@ -248,18 +248,19 @@ Registration functions:
 ### Thread-Safe Registration, Dispatch, and `ListenerGuard` Drop Contract
 
 Each registry (`METRIC_REG`, `TRACE_REG`) is lazily initialized via `Once<Registry<...>>` and protected by `Mutex` + `Condvar`:
-- Each slot stores `{ gen: u32, listener: AtomicShared<ErasedListener>?, active_tids: ArrayList<u64> }`.
+- Each slot stores `{ gen: u32, in_free: bool, listener: AtomicShared<ErasedListener>?, active_tids: ArrayList<(tid: u64, gen: u32)> }`.
 - **Dispatch**:
-  1. Under `mu`, snapshot `(slot, gen, listener.clone())` for every occupied slot and append `thread::current_id().as_u64()` to each snapshotted slot's `active_tids` (stack-fast-path for 1 active listener avoids heap allocation for the snapshot).
+  1. Under `mu`, snapshot `(slot, gen, listener.clone())` for every occupied slot and append `(thread::current_id().as_u64(), gen)` to each snapshotted slot's `active_tids` (stack-fast-path for 1 active listener avoids heap allocation for the snapshot).
   2. Release `mu` and invoke every snapshotted listener outside the lock.
-  3. Re-acquire `mu`, remove one matching `tid` from each snapshotted slot's `active_tids` (checking generation so reused slots are never confused), and call `cv.notify_all()`.
+  3. Re-acquire `mu`, remove one matching `(tid, gen)` from each snapshotted slot's `active_tids`, recycle `slot` into `free` if `listener == null && active_tids.len() == 0 && !in_free`, and call `cv.notify_all()`.
 - **`drop fn ListenerGuard`**:
   1. If `self.slot == NO_SLOT` (detached or already dropped), return.
-  2. Under `mu`, if `slots[slot].gen == self.gen` and `slots[slot].listener != null`: take the `AtomicShared` out, bump `gen` (ABA prevention), push `slot` to `free`, and update `METRIC_ENABLED` / `TRACE_ENABLED` (`.release`).
-  3. Wait on `cv` while `slots[slot].active_tids` contains any `tid != current_tid`.
-     - **Cross-thread safety**: If another thread is currently inside the listener callback, `drop fn ListenerGuard` blocks until that thread finishes and removes its `tid`, guaranteeing no invocation runs on another thread after the guard is dropped.
-     - **Same-thread self-drop**: If the callback itself drops its own `ListenerGuard`, its own `tid` equals `current_tid`, so the wait condition does not block and avoids self-deadlock; the in-flight `AtomicShared` clone on the call stack keeps the listener object alive until the callback returns.
-  4. Drop the taken `AtomicShared` outside `mu` so listener destructors may freely acquire locks or register/unregister other listeners.
+  2. Under `mu`, if `slots[slot].gen == self.gen` and `slots[slot].listener != null`: take the `AtomicShared` out, bump `gen` (ABA prevention), and update `METRIC_ENABLED` / `TRACE_ENABLED` (`.release`).
+  3. Wait on `cv` while `slots[slot].active_tids` contains any entry with `tid != current_tid && entry.gen == self.gen`.
+     - **Cross-thread safety**: If another thread is currently inside the listener callback for that generation, `drop fn ListenerGuard` blocks until that thread finishes and removes its `(tid, gen)`, guaranteeing no invocation runs on another thread after the guard is dropped.
+     - **Same-thread self-drop**: If the callback itself drops its own `ListenerGuard`, its own `tid` equals `current_tid`, so the wait condition does not block and avoids self-deadlock; the slot is NOT pushed to `free` until the in-flight dispatch finishes and removes `(current_tid, self.gen)`, and the in-flight `AtomicShared` clone on the call stack keeps the listener object alive until the callback returns.
+  4. Once the wait loop finishes, push `slot` to `free` only if `listener == null && active_tids.len() == 0 && !in_free` (otherwise the last finishing `dispatch` recycles it).
+  5. Drop the taken `AtomicShared` outside `mu` so listener destructors may freely acquire locks or register/unregister other listeners.
 - `ListenerGuard.detach(var self: Self)` disarms the guard so the listener stays registered for the rest of the process lifetime.
 
 ---

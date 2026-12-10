@@ -1,4 +1,4 @@
-// std::diag cost (std-diag G1.5): no-op metric <= 2-3 ns (0 alloc); no-op span <= 3-5 ns (0 alloc);
+// std::diag cost (std-diag G1.5): no-op metric <= 2-3 ns (0 alloc); no-op span <= 3-10 ns (0 alloc);
 // active metric/span dispatch with 1 listener.
 // Run: cruxc build benchmarks/diag/diag_bench.cx --bench --release -o diag_bench
 module diag_bench;

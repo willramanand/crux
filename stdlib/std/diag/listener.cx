@@ -58,10 +58,16 @@ struct ErasedTrace {
 /// Invariant: constructed solely from `AtomicShared<L>` where `L: TraceListener + Share + Transfer`.
 ErasedTrace impl unsafe Share, unsafe Transfer;
 
+struct ActiveInvocation {
+    tid: u64;
+    gen: u32;
+}
+
 struct Slot<L> {
     gen: u32;
+    in_free: bool;
     listener: AtomicShared<L>?;
-    active_tids: ArrayList<u64>;
+    active_tids: ArrayList<ActiveInvocation>;
 }
 
 struct RegistryInner<L> {
@@ -100,10 +106,10 @@ struct Snapshot<L> {
     listener: AtomicShared<L>;
 }
 
-fn has_other_tid(tids: &ArrayList<u64>, me: u64): bool {
+fn has_other_active(tids: &ArrayList<ActiveInvocation>, me: u64, gen: u32): bool {
     var i: usize = 0;
     while (i < tids.len()) {
-        if (tids[i] != me) {
+        if (tids[i].tid != me && tids[i].gen == gen) {
             return true;
         }
         i += 1;
@@ -111,14 +117,24 @@ fn has_other_tid(tids: &ArrayList<u64>, me: u64): bool {
     return false;
 }
 
-fn remove_one_tid(tids: &mut ArrayList<u64>, me: u64) {
+fn remove_one_active(tids: &mut ArrayList<ActiveInvocation>, me: u64, gen: u32) {
     var i: usize = 0;
     while (i < tids.len()) {
-        if (tids[i] == me) {
+        if (tids[i].tid == me && tids[i].gen == gen) {
             discard tids.swap_remove(i);
             return;
         }
         i += 1;
+    }
+}
+
+fn maybe_recycle_slot<L>(inner: &mut RegistryInner<L>, idx: usize) {
+    if (!inner.slots[idx].in_free
+        && inner.slots[idx].listener == null
+        && inner.slots[idx].active_tids.len() == 0)
+    {
+        inner.slots[idx].in_free = true;
+        inner.free.push(idx as u32); // bounded: active listener slot count < u32::MAX
     }
 }
 
@@ -134,12 +150,18 @@ fn registry_register<L: Share + Transfer>(
     if let reused = inner.free.pop() {
         slot = reused;
         let idx = slot as usize;
+        inner.slots[idx].in_free = false;
         inner.slots[idx].listener = move item;
         gen = inner.slots[idx].gen;
     } else {
         slot = inner.slots.len() as u32; // bounded: active listener slot count < u32::MAX
         inner.slots.push(
-            Slot<L> { gen: 0, listener: move item, active_tids: ArrayList<u64>.new() }
+            Slot<L> {
+                gen: 0,
+                in_free: false,
+                listener: move item,
+                active_tids: ArrayList<ActiveInvocation>.new(),
+            }
         );
     }
     inner.active_count += 1;
@@ -167,13 +189,13 @@ fn registry_unregister<L: Share + Transfer>(
         }
         taken = move had;
         inner.slots[idx].gen = inner.slots[idx].gen +% 1;
-        inner.free.push(slot);
         inner.active_count -= 1;
         on_count(inner.active_count);
         let me = thread::current_id().as_u64();
-        while (has_other_tid(&guard.get().slots[idx].active_tids, me)) {
+        while (has_other_active(&guard.get().slots[idx].active_tids, me, gen)) {
             reg.cv.wait(&mut guard);
         }
+        maybe_recycle_slot(guard.get_mut(), idx);
     }
     // Drop the listener outside the mutex so destructors may take locks or unregister guards.
     taken = null;
@@ -193,10 +215,11 @@ fn registry_dispatch<L: Share + Transfer, F: Fn(&L): void>(reg: &Registry<L>, in
                 cloned = l.clone();
             }
             if let item = move cloned {
-                inner.slots[i].active_tids.push(me);
+                let slot_gen = inner.slots[i].gen;
+                inner.slots[i].active_tids.push(ActiveInvocation { tid: me, gen: slot_gen });
                 let snap = Snapshot<L> {
                     slot: i as u32, // bounded: active listener slot count < u32::MAX
-                    gen: inner.slots[i].gen,
+                    gen: slot_gen,
                     listener: move item,
                 };
                 if (first == null) {
@@ -232,7 +255,8 @@ fn registry_dispatch<L: Share + Transfer, F: Fn(&L): void>(reg: &Registry<L>, in
         if let f = &first {
             let idx = f.slot as usize;
             if (idx < inner.slots.len()) {
-                remove_one_tid(&mut inner.slots[idx].active_tids, me);
+                remove_one_active(&mut inner.slots[idx].active_tids, me, f.gen);
+                maybe_recycle_slot(inner, idx);
             }
         }
         if let list = &rest {
@@ -240,7 +264,8 @@ fn registry_dispatch<L: Share + Transfer, F: Fn(&L): void>(reg: &Registry<L>, in
             while (k < list.len()) {
                 let idx = list[k].slot as usize;
                 if (idx < inner.slots.len()) {
-                    remove_one_tid(&mut inner.slots[idx].active_tids, me);
+                    remove_one_active(&mut inner.slots[idx].active_tids, me, list[k].gen);
+                    maybe_recycle_slot(inner, idx);
                 }
                 k += 1;
             }
