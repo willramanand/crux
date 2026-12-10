@@ -288,9 +288,11 @@ Parses RFC 8536 / RFC 9636 binary TZif streams:
 ## 5. Verification & Performance Targets
 
 - Multi-target `cruxc check` on `windows-x64`, `linux-x64`, and `macos-arm64`.
-- `fmt-cx.exe --check`, `cruxc check --doc-check`, `cruxc doc`, and `gen_std_index.py --check`.
-- Release `-O2` throughput benchmarks (to be recorded after Commit 3):
-  - `TimeZone.get("America/New_York")` lookups/sec
-  - `SystemTime -> ZonedDateTime` conversions/sec
-  - `LocalDateTime -> ZonedDateTime` resolutions/sec
-  - `ZonedDateTime.format_rfc9557` / `parse_rfc9557` ops/sec
+- `fmt-cx.exe --check`, `cruxc doc`, `cruxc check --doc-check` (0 `E*` diagnostics in `stdlib/std/time/`), and `gen_std_index.py --check`.
+- Release `-O2` throughput benchmarks (Windows x64, `--release`):
+  - `TimeZone.get("America/New_York")` (embedded tzdb binary search + TZif parse): **3,496 ns/op** (**285,965 ops/sec**)
+  - `TimeZone.offset_at(SystemTime)`: **58 ns/op** (**17,052,595 ops/sec**)
+  - `ZonedDateTime.from_system_time`: **1,187 ns/op** (**841,881 ops/sec**)
+  - `ZonedDateTime.from_local` (civil -> instant with DST resolution): **1,755 ns/op** (**569,764 ops/sec**)
+  - `ZonedDateTime.format_rfc9557`: **517 ns/op** (**1,932,680 ops/sec**)
+  - `ZonedDateTime.parse_rfc9557` (includes `TimeZone.get`): **3,525 ns/op** (**283,650 ops/sec**)

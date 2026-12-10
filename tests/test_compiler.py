@@ -41441,6 +41441,778 @@ fn main(): i32 {
                 checked = self.invoke("check", src, "--target", target, "--format", "json")
                 self.assertEqual(checked.returncode, 0, self.envelope(checked))
 
+    def test_std_time_clock_and_civil(self):
+        # V30 Clock/SystemClock/ManualClock (deterministic & thread-safe) + V8 civil types & DateTime bridges.
+        program = textwrap.dedent("""\
+            module main;
+            import std::thread;
+            import std::time::{
+                Clock,
+                Date,
+                DateTime,
+                Duration,
+                Instant,
+                LocalDateTime,
+                ManualClock,
+                SystemClock,
+                SystemTime,
+                TimeOfDay,
+                TimeZone,
+                UtcOffset,
+                Weekday,
+                ZonedDateTime,
+            };
+
+            fn read_via_iface<C: Clock>(clk: &C): i64 {
+                let st = clk.now_system();
+                return st.unix_secs();
+            }
+
+            fn main(): i32 {
+                // 1. SystemClock implements Clock
+                let sys_clk = SystemClock.new();
+                let s0 = read_via_iface(&sys_clk);
+                if (s0 < 1700000000) { return 1; }
+                let _i0 = sys_clk.now_instant();
+
+                // 2. ManualClock deterministic advancement & saturation
+                let m0 = ManualClock.zero();
+                let inst0 = m0.now_instant();
+                if (m0.now_system() != SystemTime.unix_epoch()) { return 2; }
+
+                m0.advance(Duration.from_secs(3600));
+                if (m0.now_instant().duration_since(inst0) != Duration.from_secs(3600)) { return 3; }
+                if (m0.now_system().unix_secs() != 3600) { return 4; }
+                if (read_via_iface(&m0) != 3600) { return 5; }
+
+                let clone_m = m0.clone();
+                if (!clone_m.try_advance(Duration.from_millis(500))) { return 6; }
+                if (m0.now_system().subsec_nanos() != 500000000) { return 7; }
+
+                // Saturation vs try_advance overflow rollback
+                let max_sys = SystemTime.from_unix_secs(9223372036854775800, 0);
+                let near_max = ManualClock.from_system(max_sys);
+                if (near_max.try_advance(Duration.from_secs(100))) { return 8; }
+                if (near_max.now_system().unix_secs() != 9223372036854775800) { return 9; }
+                near_max.advance(Duration.from_secs(100));
+                if (near_max.now_system().unix_secs() != 9223372036854775807) { return 10; }
+
+                // ZonedDateTime.now_in + cross-thread shared ManualClock visibility
+                let ny = match TimeZone.get("America/New_York") {
+                    ok(z) => move z,
+                    err(_) => { return 11; },
+                };
+                m0.set_system(SystemTime.from_unix_secs(1796844600, 0)); // 2026-12-09T19:30:00Z -> 14:30-05:00
+                if let inst_next = inst0.checked_add(Duration.from_nanos(12345)) {
+                    m0.set_instant(inst_next);
+                } else { return 12; }
+                let zdt_now = ZonedDateTime.now_in(&m0, move ny);
+                if (zdt_now.hour() != 14 || zdt_now.minute() != 30 || zdt_now.offset().total_seconds() != -18000) {
+                    return 13;
+                }
+                let worker_clk = m0.clone();
+                let h = thread::start(fn [move worker_clk](): i64 {
+                    worker_clk.advance(Duration.from_secs(90));
+                    return worker_clk.now_system().unix_secs();
+                });
+                let worker_secs = (move h).join();
+                if (worker_secs != 1796844690 || m0.now_system().unix_secs() != 1796844690) {
+                    return 14;
+                }
+
+                // 3. UtcOffset construction, formatting, parsing, Ord
+                let utc = UtcOffset.utc();
+                if (!utc.is_utc() || utc.total_seconds() != 0 || utc.format_rfc3339() != "Z") {
+                    return 15;
+                }
+                var kol = UtcOffset.utc();
+                if let ko = UtcOffset.from_hm(5, 30) {
+                    kol = ko;
+                } else { return 16; }
+                if (kol.total_seconds() != 19800 || kol.whole_hours() != 5 || kol.minutes_past_hour() != 30) {
+                    return 17;
+                }
+                if (kol.to_string() != "+05:30") { return 18; }
+                var est = UtcOffset.utc();
+                if let eo = UtcOffset.from_hm(-5, 0) {
+                    est = eo;
+                } else { return 19; }
+                if (est >= utc || utc >= kol) { return 20; }
+                if (UtcOffset.from_hm(24, 0) != null || UtcOffset.from_hm(-24, 0) != null) {
+                    return 21;
+                }
+                if (UtcOffset.from_hm(5, -30) != null || UtcOffset.from_seconds(86400) != null) {
+                    return 22;
+                }
+                match UtcOffset.parse("-04:30") {
+                    ok(o) => { if (o.total_seconds() != -16200) { return 23; } },
+                    err(_) => { return 24; },
+                }
+                match UtcOffset.parse("-00:00") {
+                    ok(o) => { if (!o.is_utc()) { return 25; } },
+                    err(_) => { return 26; },
+                }
+
+                // 4. Date calendar arithmetic & clamping + TimeOfDay + LocalDateTime + DateTime bridges
+                var jan31 = Date.epoch();
+                if let d = Date.new(2024, 1, 31) { jan31 = d; } else { return 27; }
+                if (!jan31.is_leap_year()) { return 28; }
+                var feb29 = Date.epoch();
+                if let d = jan31.add_months(1) { feb29 = d; } else { return 29; }
+                if (feb29.year() != 2024 || feb29.month() != 2 || feb29.day() != 29) { return 30; }
+                var feb28 = Date.epoch();
+                if let d = feb29.add_years(1) { feb28 = d; } else { return 31; }
+                if (feb28.year() != 2025 || feb28.month() != 2 || feb28.day() != 28) { return 32; }
+                if (Date.new(2025, 2, 29) != null) { return 33; }
+                if (feb29.days_since(jan31) != 29) { return 34; }
+                let rt_date = match Date.parse_iso("2026-12-09") {
+                    ok(d) => d,
+                    err(_) => { return 35; },
+                };
+                if (rt_date.to_string() != "2026-12-09" || rt_date.weekday() != Weekday.wednesday) {
+                    return 36;
+                }
+
+                var tod = TimeOfDay.midnight();
+                if let t = TimeOfDay.new(23, 59, 59, 500000000) { tod = t; } else { return 37; }
+                if (tod.to_string() != "23:59:59.5") { return 38; }
+                let ldt = LocalDateTime.new(rt_date, tod);
+                let dt_bridged = DateTime.from_local_offset(ldt, kol);
+                if (dt_bridged.offset() != kol || dt_bridged.year != 2026 || dt_bridged.hour != 23) {
+                    return 39;
+                }
+                if let dl = dt_bridged.local() {
+                    if (dl != ldt) { return 40; }
+                } else { return 41; }
+                let shifted = dt_bridged.with_offset(est);
+                if (shifted.to_system_time() != dt_bridged.to_system_time() || shifted.hour != 13) {
+                    return 42;
+                }
+                return 0;
+            }
+            """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        src = self.fixture(program)
+        for target in ("windows-x64", "linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                checked = self.invoke("check", src, "--target", target, "--format", "json")
+                self.assertEqual(checked.returncode, 0, self.envelope(checked))
+
+    def test_std_time_tzif_parser_and_bounds(self):
+        # Synthetic TZif v1/v2/v3 payloads, POSIX TZ post-2038 transitions, DoS bounds, and path-traversal checks.
+        program = textwrap.dedent("""\
+            module main;
+            import std::collection::ArrayList;
+            import std::string::String;
+            import std::string::StringView;
+            import std::string::utf8;
+            import std::time::{
+                Disambiguation,
+                LocalDateTime,
+                SystemTime,
+                TimeZone,
+                ZonedDateTime,
+                ZonedError,
+            };
+            import std::time::zone::{
+                MAX_CHARS,
+                MAX_LEAPS,
+                MAX_POSIX_TZ_LEN,
+                MAX_TRANSITIONS,
+                MAX_TZIF_BYTES,
+            };
+
+            fn push_be_i32(out: &mut ArrayList<u8>, v: i32) {
+                let u = ((v as i64) & 4294967295) as u64;
+                out.push(((u >> 24) & 255) as u8);
+                out.push(((u >> 16) & 255) as u8);
+                out.push(((u >> 8) & 255) as u8);
+                out.push((u & 255) as u8);
+            }
+
+            fn push_be_u32(out: &mut ArrayList<u8>, v: u32) {
+                out.push(((v >> 24) & 255) as u8);
+                out.push(((v >> 16) & 255) as u8);
+                out.push(((v >> 8) & 255) as u8);
+                out.push((v & 255) as u8);
+            }
+
+            fn push_be_u64_pos(out: &mut ArrayList<u8>, v: i64) {
+                let uv = v as u64;
+                let hi = ((uv >> 32) & 4294967295) as u32;
+                let lo = (uv & 4294967295) as u32;
+                push_be_u32(out, hi);
+                push_be_u32(out, lo);
+            }
+
+            fn push_header(
+                out: &mut ArrayList<u8>,
+                ver: u8,
+                isutcnt: u32,
+                isstdcnt: u32,
+                leapcnt: u32,
+                timecnt: u32,
+                typecnt: u32,
+                charcnt: u32,
+            ) {
+                out.push(b'T');
+                out.push(b'Z');
+                out.push(b'i');
+                out.push(b'f');
+                out.push(ver);
+                for (_i in 0..15) {
+                    out.push(0);
+                }
+                push_be_u32(out, isutcnt);
+                push_be_u32(out, isstdcnt);
+                push_be_u32(out, leapcnt);
+                push_be_u32(out, timecnt);
+                push_be_u32(out, typecnt);
+                push_be_u32(out, charcnt);
+            }
+
+            fn push_str(out: &mut ArrayList<u8>, s: StringView) {
+                for (b in s.bytes()) {
+                    out.push(*b);
+                }
+            }
+
+            fn make_synthetic_v2_or_v3(ver: u8, footer: StringView): ArrayList<u8> {
+                var buf = ArrayList<u8>.with_capacity(256);
+                // v1 header block: 1 transition at t=1690000000 (2023-07-22, summer), 2 types (STD -5h, DST -4h)
+                push_header(&mut buf, ver, 0, 0, 0, 1, 2, 8);
+                push_be_i32(&mut buf, 1690000000);
+                buf.push(1);
+                push_be_i32(&mut buf, -18000);
+                buf.push(0);
+                buf.push(0);
+                push_be_i32(&mut buf, -14400);
+                buf.push(1);
+                buf.push(4);
+                push_str(&mut buf, "STD");
+                buf.push(0);
+                push_str(&mut buf, "DST");
+                buf.push(0);
+
+                // v2/v3 64-bit block
+                push_header(&mut buf, ver, 0, 0, 0, 1, 2, 8);
+                push_be_u64_pos(&mut buf, 1690000000);
+                buf.push(1);
+                push_be_i32(&mut buf, -18000);
+                buf.push(0);
+                buf.push(0);
+                push_be_i32(&mut buf, -14400);
+                buf.push(1);
+                buf.push(4);
+                push_str(&mut buf, "STD");
+                buf.push(0);
+                push_str(&mut buf, "DST");
+                buf.push(0);
+                buf.push(b'\\n');
+                push_str(&mut buf, footer);
+                buf.push(b'\\n');
+                return move buf;
+            }
+
+            fn main(): i32 {
+                // 1. TZif v1 (no 64-bit section)
+                var v1 = ArrayList<u8>.with_capacity(128);
+                push_header(&mut v1, 0, 0, 0, 0, 1, 2, 8);
+                push_be_i32(&mut v1, 1000);
+                v1.push(1);
+                push_be_i32(&mut v1, 0);
+                v1.push(0);
+                v1.push(0);
+                push_be_i32(&mut v1, 3600);
+                v1.push(1);
+                v1.push(4);
+                push_str(&mut v1, "UT0");
+                v1.push(0);
+                push_str(&mut v1, "UT1");
+                v1.push(0);
+                let z1 = match TimeZone.from_tzif("Synth/V1", v1.as_slice()) {
+                    ok(z) => move z,
+                    err(_) => { return 1; },
+                };
+                if (z1.offset_at(SystemTime.from_unix_secs(999, 0)).total_seconds() != 0) { return 2; }
+                if (z1.offset_at(SystemTime.from_unix_secs(1000, 0)).total_seconds() != 3600) { return 3; }
+                let z1_abbr = z1.abbreviation_at(SystemTime.from_unix_secs(1000, 0));
+                if (z1_abbr.view() != "UT1") { return 4; }
+
+                // 2. TZif v2 & v3 with POSIX footer + post-2038 DST evaluation
+                let v2 = make_synthetic_v2_or_v3(b'2', "EST5EDT,M3.2.0,M11.1.0");
+                let z2 = match TimeZone.from_tzif("Synth/V2", v2.as_slice()) {
+                    ok(z) => move z,
+                    err(_) => { return 5; },
+                };
+                if (z2.offset_at(SystemTime.from_unix_secs(1689999999, 0)).total_seconds() != -18000) { return 6; }
+                if (z2.offset_at(SystemTime.from_unix_secs(1690000000, 0)).total_seconds() != -14400) { return 7; }
+
+                // v3 with hour=26 rule (POSIX 2008/2018 extension)
+                let v3 = make_synthetic_v2_or_v3(b'3', "IST-2IDT,M3.4.4/26,M10.5.0");
+                let z3 = match TimeZone.from_tzif("Synth/V3", v3.as_slice()) {
+                    ok(z) => move z,
+                    err(_) => { return 8; },
+                };
+                if let jul2045 = LocalDateTime.from_ymd_hms(2045, 7, 1, 12, 0, 0, 0) {
+                    let zdt_v3 = match ZonedDateTime.from_local(jul2045, move z3, .reject) {
+                        ok(z) => move z,
+                        err(_) => { return 9; },
+                    };
+                    if (zdt_v3.offset().total_seconds() != 10800 || !zdt_v3.is_dst()) { return 10; }
+                } else { return 11; }
+
+                // Post-2038 transition on real America/New_York (2045-03-12 spring-forward gap & 2045-11-05 fold)
+                let ny = match TimeZone.get("America/New_York") {
+                    ok(z) => move z,
+                    err(_) => { return 12; },
+                };
+                if let gap2045 = LocalDateTime.from_ymd_hms(2045, 3, 12, 2, 30, 0, 0) {
+                    match ZonedDateTime.from_local(gap2045, ny.clone(), .reject) {
+                        ok(_) => { return 13; },
+                        err(e) => { if (e != .nonexistent_local_time) { return 14; } },
+                    }
+                    match ZonedDateTime.from_local(gap2045, ny.clone(), .compatible) {
+                        ok(r) => {
+                            if (r.hour() != 3 || r.offset().total_seconds() != -14400) { return 15; }
+                        },
+                        err(_) => { return 16; },
+                    }
+                } else { return 17; }
+                if let fold2045 = LocalDateTime.from_ymd_hms(2045, 11, 5, 1, 30, 0, 0) {
+                    match ZonedDateTime.from_local(fold2045, ny.clone(), .reject) {
+                        ok(_) => { return 18; },
+                        err(e) => { if (e != .ambiguous_local_time) { return 19; } },
+                    }
+                    match ZonedDateTime.from_local(fold2045, move ny, .later) {
+                        ok(r) => {
+                            if (r.offset().total_seconds() != -18000 || r.is_dst()) { return 20; }
+                        },
+                        err(_) => { return 21; },
+                    }
+                } else { return 22; }
+
+                // POSIX TZ fixed quoted & negative-hour rules
+                let p_kol = match TimeZone.from_posix_tz("<+0530>-5:30") {
+                    ok(z) => move z,
+                    err(_) => { return 23; },
+                };
+                if (p_kol.offset_at(SystemTime.unix_epoch()).total_seconds() != 19800) { return 24; }
+                let p_kol_abbr = p_kol.abbreviation_at(SystemTime.unix_epoch());
+                if (p_kol_abbr.view() != "+0530") { return 25; }
+
+                let p_neg = match TimeZone.from_posix_tz("CLST4CLDT,M9.1.6/-1,M4.1.6/-1") {
+                    ok(z) => move z,
+                    err(_) => { return 26; },
+                };
+                if let jan2040 = LocalDateTime.from_ymd_hms(2040, 1, 15, 12, 0, 0, 0) {
+                    let z_neg = match ZonedDateTime.from_local(jan2040, move p_neg, .reject) {
+                        ok(z) => move z,
+                        err(_) => { return 27; },
+                    };
+                    if (!z_neg.is_dst()) { return 28; }
+                } else { return 29; }
+
+                // 3. Corrupt / truncated / invalid TZif -> invalid_tzif (zero panics)
+                let bad_magic: u8[4] = [b'B', b'A', b'D', b'!'];
+                match TimeZone.from_tzif("Bad", bad_magic[..]) {
+                    ok(_) => { return 30; },
+                    err(e) => { if (e != .invalid_tzif) { return 31; } },
+                }
+                match TimeZone.from_tzif("Short", v1.as_slice()[0..20]) {
+                    ok(_) => { return 32; },
+                    err(e) => { if (e != .invalid_tzif) { return 33; } },
+                }
+                match TimeZone.from_tzif("Trunc", v1.as_slice()[0..(v1.len() - 1)]) {
+                    ok(_) => { return 34; },
+                    err(e) => { if (e != .invalid_tzif) { return 35; } },
+                }
+
+                var bad_idx = ArrayList<u8>.with_capacity(v1.len());
+                for (b in v1.as_slice()) { bad_idx.push(*b); }
+                bad_idx[48] = 9;
+                match TimeZone.from_tzif("BadIdx", bad_idx.as_slice()) {
+                    ok(_) => { return 36; },
+                    err(e) => { if (e != .invalid_tzif) { return 37; } },
+                }
+
+                // 4. DoS / limit caps -> limit_exceeded
+                var big_trans = ArrayList<u8>.with_capacity(64);
+                push_header(&mut big_trans, b'2', 0, 0, 0, (MAX_TRANSITIONS as u32) + 1, 1, 4);
+                match TimeZone.from_tzif("TooManyTrans", big_trans.as_slice()) {
+                    ok(_) => { return 38; },
+                    err(e) => { if (e != .limit_exceeded) { return 39; } },
+                }
+                var big_chars = ArrayList<u8>.with_capacity(64);
+                push_header(&mut big_chars, 0, 0, 0, 0, 0, 1, (MAX_CHARS as u32) + 1);
+                match TimeZone.from_tzif("TooManyChars", big_chars.as_slice()) {
+                    ok(_) => { return 40; },
+                    err(e) => { if (e != .limit_exceeded) { return 41; } },
+                }
+                var big_leaps = ArrayList<u8>.with_capacity(64);
+                push_header(&mut big_leaps, b'2', 0, 0, (MAX_LEAPS as u32) + 1, 0, 1, 4);
+                match TimeZone.from_tzif("TooManyLeaps", big_leaps.as_slice()) {
+                    ok(_) => { return 42; },
+                    err(e) => { if (e != .limit_exceeded) { return 43; } },
+                }
+                var oversized = ArrayList<u8>.with_capacity(MAX_TZIF_BYTES + 16);
+                for (b in v1.as_slice()) { oversized.push(*b); }
+                while (oversized.len() <= MAX_TZIF_BYTES) {
+                    oversized.push(0);
+                }
+                match TimeZone.from_tzif("Huge", oversized.as_slice()) {
+                    ok(_) => { return 44; },
+                    err(e) => { if (e != .limit_exceeded) { return 45; } },
+                }
+
+                var long_posix = ArrayList<u8>.with_capacity(MAX_POSIX_TZ_LEN + 16);
+                push_str(&mut long_posix, "UTC0");
+                for (_i in 0..MAX_POSIX_TZ_LEN) {
+                    long_posix.push(b'X');
+                }
+                let long_sv = match utf8::view(long_posix.as_slice()) {
+                    ok(sv) => sv,
+                    err(_) => { return 46; },
+                };
+                match TimeZone.from_posix_tz(long_sv) {
+                    ok(_) => { return 47; },
+                    err(e) => { if (e != .limit_exceeded) { return 48; } },
+                }
+
+                // 5. Path traversal & invalid zone-ID rejection -> unknown_zone
+                let bad_ids: String[7] = [
+                    String.from(""),
+                    String.from("../etc/passwd"),
+                    String.from("America/../../etc/passwd"),
+                    String.from("/etc/passwd"),
+                    String.from("America\\\\New_York"),
+                    String.from("America//New_York"),
+                    String.from("America/./New_York"),
+                ];
+                for (bid in bad_ids[..]) {
+                    match TimeZone.get(bid.view()) {
+                        ok(_) => { return 49; },
+                        err(e) => { if (e != .unknown_zone) { return 50; } },
+                    }
+                    match TimeZone.from_system(bid.view()) {
+                        ok(_) => { return 51; },
+                        err(e) => { if (e != .unknown_zone) { return 52; } },
+                    }
+                }
+                let nul_bytes: u8[5] = [b'U', b'T', 0, b'C', b'0'];
+                match utf8::view(nul_bytes[..]) {
+                    ok(nul_sv) => {
+                        match TimeZone.get(nul_sv) {
+                            ok(_) => { return 53; },
+                            err(e) => { if (e != .unknown_zone) { return 54; } },
+                        }
+                    },
+                    err(_) => { return 55; },
+                }
+                match TimeZone.from_file("Missing", "/definitely_nonexistent_g12_tzif_file_12345") {
+                    ok(_) => { return 56; },
+                    err(e) => { if (e != .io_error) { return 57; } },
+                }
+                return 0;
+            }
+            """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+    def test_std_time_zone_dst_and_rfc9557(self):
+        # IANA tzdb, spring-forward gaps, fall-back folds, southern hemisphere, half/45-min offsets,
+        # DST-correct duration vs calendar arithmetic, and RFC 3339 / RFC 9557 parse & format.
+        program = textwrap.dedent("""\
+            module main;
+            import std::string::String;
+            import std::time::{
+                Date,
+                Disambiguation,
+                Duration,
+                LocalDateTime,
+                SystemTime,
+                TimeOfDay,
+                TimeZone,
+                ZonedDateTime,
+                ZonedError,
+            };
+
+            fn main(): i32 {
+                // 1. Built-in IANA catalog + canonicals + backward alias
+                if (TimeZone.zone_count() < 400) { return 1; }
+                if (TimeZone.zone_id_at(TimeZone.zone_count()) != null) { return 2; }
+                let local_z = TimeZone.local();
+                if (local_z.id().bytes().len() == 0) { return 3; }
+
+                let ny = match TimeZone.get("America/New_York") { ok(z) => move z, err(_) => { return 4; } };
+                let la = match TimeZone.get("America/Los_Angeles") { ok(z) => move z, err(_) => { return 5; } };
+                let chi = match TimeZone.get("America/Chicago") { ok(z) => move z, err(_) => { return 6; } };
+                let den = match TimeZone.get("America/Denver") { ok(z) => move z, err(_) => { return 7; } };
+                let lon = match TimeZone.get("Europe/London") { ok(z) => move z, err(_) => { return 8; } };
+                let ber = match TimeZone.get("Europe/Berlin") { ok(z) => move z, err(_) => { return 9; } };
+                let par = match TimeZone.get("Europe/Paris") { ok(z) => move z, err(_) => { return 10; } };
+                let tok = match TimeZone.get("Asia/Tokyo") { ok(z) => move z, err(_) => { return 11; } };
+                let sha = match TimeZone.get("Asia/Shanghai") { ok(z) => move z, err(_) => { return 12; } };
+                let kol = match TimeZone.get("Asia/Kolkata") { ok(z) => move z, err(_) => { return 13; } };
+                let ktm = match TimeZone.get("Asia/Kathmandu") { ok(z) => move z, err(_) => { return 14; } };
+                let syd = match TimeZone.get("Australia/Sydney") { ok(z) => move z, err(_) => { return 15; } };
+                let us_east = match TimeZone.get("US/Eastern") { ok(z) => move z, err(_) => { return 16; } };
+
+                let ref_inst = SystemTime.from_unix_secs(1796844600, 0);
+                if (la.offset_at(ref_inst).total_seconds() != -28800) { return 17; }
+                if (chi.offset_at(ref_inst).total_seconds() != -21600) { return 18; }
+                if (den.offset_at(ref_inst).total_seconds() != -25200) { return 19; }
+                if (lon.offset_at(ref_inst).total_seconds() != 0) { return 20; }
+                if (ber.offset_at(ref_inst).total_seconds() != 3600) { return 21; }
+                if (par.offset_at(ref_inst).total_seconds() != 3600) { return 22; }
+                if (tok.offset_at(ref_inst).total_seconds() != 32400) { return 23; }
+                if (sha.offset_at(ref_inst).total_seconds() != 28800) { return 24; }
+                if (kol.offset_at(ref_inst).total_seconds() != 19800) { return 25; }
+                if (ktm.offset_at(ref_inst).total_seconds() != 20700) { return 26; }
+                if (us_east.offset_at(ref_inst).total_seconds() != ny.offset_at(ref_inst).total_seconds()) {
+                    return 27;
+                }
+
+                // 2. Spring-forward gap: 2026-03-08 02:30 in America/New_York
+                var spring_gap = LocalDateTime.new(Date.epoch(), TimeOfDay.midnight());
+                if let l = LocalDateTime.from_ymd_hms(2026, 3, 8, 2, 30, 0, 0) { spring_gap = l; } else { return 28; }
+                match ZonedDateTime.from_local(spring_gap, ny.clone(), .reject) {
+                    ok(_) => { return 29; },
+                    err(e) => { if (e != .nonexistent_local_time) { return 30; } },
+                }
+                let gap_compat = match ZonedDateTime.from_local(spring_gap, ny.clone(), .compatible) {
+                    ok(z) => move z,
+                    err(_) => { return 31; },
+                };
+                if (gap_compat.format_rfc9557() != "2026-03-08T03:30:00-04:00[America/New_York]") { return 32; }
+                let gc_abbr = gap_compat.abbreviation();
+                if (!gap_compat.is_dst() || gc_abbr.view() != "EDT") { return 33; }
+                let gap_earlier = match ZonedDateTime.from_local(spring_gap, ny.clone(), .earlier) {
+                    ok(z) => move z,
+                    err(_) => { return 34; },
+                };
+                if (gap_earlier.format_rfc9557() != "2026-03-08T01:30:00-05:00[America/New_York]") { return 35; }
+                let ge_abbr = gap_earlier.abbreviation();
+                if (gap_earlier.is_dst() || ge_abbr.view() != "EST") { return 36; }
+
+                // 3. Fall-back fold: 2026-11-01 01:30 in America/New_York
+                var fall_fold = spring_gap;
+                if let l = LocalDateTime.from_ymd_hms(2026, 11, 1, 1, 30, 0, 0) { fall_fold = l; } else { return 37; }
+                match ZonedDateTime.from_local(fall_fold, ny.clone(), .reject) {
+                    ok(_) => { return 38; },
+                    err(e) => { if (e != .ambiguous_local_time) { return 39; } },
+                }
+                let fold_earlier = match ZonedDateTime.from_local(fall_fold, ny.clone(), .compatible) {
+                    ok(z) => move z,
+                    err(_) => { return 40; },
+                };
+                let fold_later = match ZonedDateTime.from_local(fall_fold, ny.clone(), .later) {
+                    ok(z) => move z,
+                    err(_) => { return 41; },
+                };
+                if (fold_earlier.format_rfc9557() != "2026-11-01T01:30:00-04:00[America/New_York]") { return 42; }
+                if (fold_later.format_rfc9557() != "2026-11-01T01:30:00-05:00[America/New_York]") { return 43; }
+                if let fold_diff = fold_later.duration_since(&fold_earlier) {
+                    if (fold_diff != Duration.from_secs(3600)) { return 44; }
+                } else { return 45; }
+
+                // 4. Southern hemisphere (Australia/Sydney): Oct spring-forward & Apr fall-back
+                var syd_gap = spring_gap;
+                if let l = LocalDateTime.from_ymd_hms(2026, 10, 4, 2, 30, 0, 0) { syd_gap = l; } else { return 46; }
+                let syd_spring = match ZonedDateTime.from_local(syd_gap, syd.clone(), .compatible) {
+                    ok(z) => move z,
+                    err(_) => { return 47; },
+                };
+                if (syd_spring.format_rfc9557() != "2026-10-04T03:30:00+11:00[Australia/Sydney]") { return 48; }
+                var syd_fold = spring_gap;
+                if let l = LocalDateTime.from_ymd_hms(2026, 4, 5, 2, 30, 0, 0) { syd_fold = l; } else { return 49; }
+                match ZonedDateTime.from_local(syd_fold, syd.clone(), .reject) {
+                    ok(_) => { return 50; },
+                    err(e) => { if (e != .ambiguous_local_time) { return 51; } },
+                }
+                let syd_fall_later = match ZonedDateTime.from_local(syd_fold, move syd, .later) {
+                    ok(z) => move z,
+                    err(_) => { return 52; },
+                };
+                if (syd_fall_later.format_rfc9557() != "2026-04-05T02:30:00+10:00[Australia/Sydney]") { return 53; }
+
+                // 5. DST-correct arithmetic: add_duration vs calendar add_days
+                var before_spring = spring_gap;
+                if let l = LocalDateTime.from_ymd_hms(2026, 3, 8, 1, 30, 0, 0) { before_spring = l; } else { return 54; }
+                let z_before_s = match ZonedDateTime.from_local(before_spring, ny.clone(), .reject) {
+                    ok(z) => move z,
+                    err(_) => { return 55; },
+                };
+                let s_plus_2h = match z_before_s.add_duration(Duration.from_secs(7200)) {
+                    ok(z) => move z,
+                    err(_) => { return 56; },
+                };
+                if (s_plus_2h.format_rfc9557() != "2026-03-08T04:30:00-04:00[America/New_York]") { return 57; }
+                let s_plus_1d = match z_before_s.add_days(1, .compatible) {
+                    ok(z) => move z,
+                    err(_) => { return 58; },
+                };
+                if (s_plus_1d.format_rfc9557() != "2026-03-09T01:30:00-04:00[America/New_York]") { return 59; }
+                if let d_s = s_plus_1d.duration_since(&z_before_s) {
+                    if (d_s != Duration.from_secs(23 * 3600)) { return 60; }
+                } else { return 60; }
+
+                var before_fall = spring_gap;
+                if let l = LocalDateTime.from_ymd_hms(2026, 11, 1, 0, 30, 0, 0) { before_fall = l; } else { return 61; }
+                let z_before_f = match ZonedDateTime.from_local(before_fall, move ny, .reject) {
+                    ok(z) => move z,
+                    err(_) => { return 62; },
+                };
+                let f_plus_2h = match z_before_f.add_duration(Duration.from_secs(7200)) {
+                    ok(z) => move z,
+                    err(_) => { return 63; },
+                };
+                if (f_plus_2h.format_rfc9557() != "2026-11-01T01:30:00-05:00[America/New_York]") { return 64; }
+                let f_plus_1d = match z_before_f.add_days(1, .compatible) {
+                    ok(z) => move z,
+                    err(_) => { return 65; },
+                };
+                if (f_plus_1d.format_rfc9557() != "2026-11-02T00:30:00-05:00[America/New_York]") { return 66; }
+                if let d_f = f_plus_1d.duration_since(&z_before_f) {
+                    if (d_f != Duration.from_secs(25 * 3600)) { return 67; }
+                } else { return 67; }
+
+                // 6. RFC 3339 & RFC 9557 parse + format round-trips + with_zone
+                let rfc_samples: String[5] = [
+                    String.from("2026-12-09T19:30:00-05:00[America/New_York]"),
+                    String.from("2026-11-01T01:30:00-04:00[America/New_York]"),
+                    String.from("2026-11-01T01:30:00-05:00[America/New_York]"),
+                    String.from("2026-12-09T19:30:00Z[UTC]"),
+                    String.from("2026-12-09T19:30:00.125+05:30[Asia/Kolkata]"),
+                ];
+                for (sample in rfc_samples[..]) {
+                    let parsed = match ZonedDateTime.parse_rfc9557(sample.view()) {
+                        ok(z) => move z,
+                        err(_) => { return 68; },
+                    };
+                    if (parsed.format_rfc9557() != sample.view()) { return 69; }
+                }
+
+                // Pure RFC 3339 Z parses to UTC and formats cleanly under both RFC 3339 and RFC 9557
+                let z_pure = match ZonedDateTime.parse_rfc9557("2026-12-09T19:30:00Z") {
+                    ok(z) => move z,
+                    err(_) => { return 82; },
+                };
+                if (z_pure.format_rfc3339() != "2026-12-09T19:30:00Z") { return 83; }
+                if (z_pure.format_rfc9557() != "2026-12-09T19:30:00Z[UTC]") { return 84; }
+
+                let z_with_zone = match ZonedDateTime.parse_rfc9557("2026-12-10T00:30:00Z[America/New_York]") {
+                    ok(z) => move z,
+                    err(_) => { return 70; },
+                };
+                if (z_with_zone.format_rfc9557() != "2026-12-09T19:30:00-05:00[America/New_York]") { return 71; }
+                if (z_with_zone.format_rfc3339() != "2026-12-09T19:30:00-05:00") { return 72; }
+                let in_kol = z_with_zone.with_zone(move kol);
+                if (in_kol.format_rfc9557() != "2026-12-10T06:00:00+05:30[Asia/Kolkata]") { return 73; }
+
+                match ZonedDateTime.parse_rfc9557("2026-12-09T19:30:00-05:00[America/New_York][u-ca=iso8601]") {
+                    ok(z) => {
+                        if (z.format_rfc9557() != "2026-12-09T19:30:00-05:00[America/New_York]") { return 74; }
+                    },
+                    err(_) => { return 75; },
+                }
+                match ZonedDateTime.parse_rfc9557("2026-12-09T19:30:00-05:00[America/New_York][!u-ca=gregory]") {
+                    ok(_) => { return 76; },
+                    err(e) => { if (e != .invalid_format) { return 77; } },
+                }
+                match ZonedDateTime.parse_rfc9557("2026-07-01T12:00:00-05:00[America/New_York]") {
+                    ok(_) => { return 78; },
+                    err(e) => { if (e != .invalid_format) { return 79; } },
+                }
+                match ZonedDateTime.parse_rfc9557("2026-07-01T12:00:00Z[Mars/Olympus_Mons]") {
+                    ok(_) => { return 80; },
+                    err(e) => { if (e != .unknown_zone) { return 81; } },
+                }
+                return 0;
+            }
+            """)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+
+    def test_std_time_zone_pay_for_what_you_use_and_docs(self):
+        # Verify civil/clock-only programs do not pull embedded TZif tzdb tables into LLVM IR,
+        # and verify `cruxc doc` generates JSON documentation for std::time::{clock, zone}.
+        civil_prog = textwrap.dedent("""\
+            module main;
+            import std::time::{Date, ManualClock, UtcOffset};
+            fn main(): i32 {
+                var d = Date.epoch();
+                if let x = Date.new(2026, 12, 9) { d = x; } else { return 1; }
+                var o = UtcOffset.utc();
+                if let x = UtcOffset.from_hm(-5, 0) { o = x; } else { return 2; }
+                let c = ManualClock.zero();
+                return (d.day() as i32) + ((o.whole_hours() as i32) * 0) + (c.now_system().unix_secs() as i32);
+            }
+            """)
+        src_civil = self.fixture(civil_prog, name="pwyu_civil.cx")
+        exe_civil = WORK / ("pwyu_civil" + (".exe" if os.name == "nt" else ""))
+        res = self.invoke("build", src_civil, "-o", exe_civil, "--release", "--format", "json", "--emit-llvm")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        records = [
+            path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+            if json.loads(path.read_text()).get("output") == str(exe_civil)
+        ]
+        self.assertTrue(records)
+        ir_civil = "".join(slot_ir(path.parent) for path in records)
+        self.assertNotIn("tzdb_data", ir_civil)
+        self.assertNotIn("EMBEDDED_TZIF_BLOB", ir_civil)
+        self.assertNotIn("EMBEDDED_ZONE_NAMES", ir_civil)
+
+        doc_prog = textwrap.dedent("""\
+            module main;
+            import std::time::civil::{Date, LocalDateTime, TimeOfDay, UtcOffset};
+            import std::time::clock::{Clock, ManualClock, SystemClock};
+            import std::time::zone::tzif::{Disambiguation, ZonedError};
+            fn main(): i32 {
+                let clk = ManualClock.zero();
+                let _s = clk.now_system();
+                let _o = UtcOffset.utc();
+                let _d = Date.epoch();
+                let _t = TimeOfDay.midnight();
+                let _l = LocalDateTime.new(_d, _t);
+                return 0;
+            }
+            """)
+        src_doc = self.fixture(doc_prog, name="doc_time_core.cx")
+        doc_chk = self.invoke("check", src_doc, "--format", "json", "--doc-check")
+        self.assertEqual(doc_chk.returncode, 0, self.envelope(doc_chk))
+        doc_json = WORK / "time_zone_doc.json"
+        doc_res = self.invoke("doc", src_doc, "--format", "json", "--out", str(doc_json))
+        self.assertEqual(doc_res.returncode, 0, doc_res.stderr + doc_res.stdout)
+        self.assertTrue(doc_json.exists() and doc_json.stat().st_size > 0)
+
+        # Verify full std::time::zone imports produce zero E* doc-check errors in stdlib/std/time/
+        zone_prog = textwrap.dedent("""\
+            module main;
+            import std::time::{Clock, ManualClock, TimeZone, ZonedDateTime};
+            fn main(): i32 {
+                let clk = ManualClock.zero();
+                let z = TimeZone.utc();
+                let _zdt = ZonedDateTime.now_in(&clk, move z);
+                return 0;
+            }
+            """)
+        src_zone = self.fixture(zone_prog, name="doc_zone.cx")
+        full_chk = self.invoke("check", src_zone, "--format", "json", "--doc-check")
+        full_data = json.loads(full_chk.stdout)
+        time_errors = [
+            d for d in full_data.get("diagnostics", [])
+            if d.get("severity") == "error"
+            and "std\\time" in d.get("primary_span", {}).get("file", "").replace("/", "\\")
+        ]
+        self.assertEqual(time_errors, [], time_errors)
+
+
+
     def test_vg_g2a_std_random_core(self):
         # Reference sequence check for SplitMix64 and Xoshiro256** (including jump) plus distributions.
         def sm_mix(x):
