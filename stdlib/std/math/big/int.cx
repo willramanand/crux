@@ -14,12 +14,8 @@ import std::math::big::error::Sign;
 import std::math::big::uint::BigUint;
 import std::math::big::uint::add_limbs;
 import std::math::big::uint::alloc_limbs;
-import std::math::big::uint::cmp_limbs;
-import std::math::big::uint::div_rem_limbs;
 import std::math::big::uint::format_radix_digits;
-import std::math::big::uint::mul_limbs;
 import std::math::big::uint::parse_unsigned_digits;
-import std::math::big::uint::push_limb;
 import std::math::big::uint::shr_limbs;
 import std::math::big::uint::sub_limbs;
 import std::math::big::uint::trim_limbs;
@@ -520,12 +516,7 @@ fn twos_limbs(v: &BigInt): (ArrayList<u64>, u64) fails BigIntError {
     return ok((move m1, U64_MAX));
 }
 
-fn bitwise_op_bigint_with_limits(
-    a: &BigInt,
-    b: &BigInt,
-    op_kind: u8,
-    limits: BigLimits
-): BigInt fails BigIntError {
+fn bitwise_op_bigint_with_limits(a: &BigInt, b: &BigInt, op_kind: u8, limits: BigLimits): BigInt fails BigIntError {
     try limits.validate();
     if (a.bit_len() > limits.max_bits || b.bit_len() > limits.max_bits) {
         return err(BigIntError.limit_exceeded);
@@ -716,12 +707,7 @@ pub fn BigInt.neg(self: Self): BigInt {
     return normalize(self.sign_val.neg(), move self.mag);
 }
 
-fn add_signed_with_limits(
-    a: &BigInt,
-    b_sign: Sign,
-    b_mag: &BigUint,
-    limits: BigLimits
-): BigInt fails BigIntError {
+fn add_signed_with_limits(a: &BigInt, b_sign: Sign, b_mag: &BigUint, limits: BigLimits): BigInt fails BigIntError {
     try limits.validate();
     if (a.mag.bit_len() > limits.max_bits || b_mag.bit_len() > limits.max_bits) {
         return err(BigIntError.limit_exceeded);

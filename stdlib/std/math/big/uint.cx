@@ -1155,12 +1155,7 @@ pub fn BigUint.try_shr(self: &Self, bits: usize): BigUint fails BigIntError {
     return ok(BigUint { words: move out });
 }
 
-fn bitwise_op_uint_with_limits(
-    a: &BigUint,
-    b: &BigUint,
-    op_kind: u8,
-    limits: BigLimits
-): BigUint fails BigIntError {
+fn bitwise_op_uint_with_limits(a: &BigUint, b: &BigUint, op_kind: u8, limits: BigLimits): BigUint fails BigIntError {
     try limits.validate();
     if (a.bit_len() > limits.max_bits || b.bit_len() > limits.max_bits) {
         return err(BigIntError.limit_exceeded);
@@ -1181,13 +1176,7 @@ fn bitwise_op_uint_with_limits(
     while (i < n) {
         let av: u64 = if (i < na) { a.words[i] } else { 0 };
         let bv: u64 = if (i < nb) { b.words[i] } else { 0 };
-        out[i] = if (op_kind == 0) {
-            av & bv
-        } else if (op_kind == 1) {
-            av | bv
-        } else {
-            av ^ bv
-        };
+        out[i] = if (op_kind == 0) { av & bv } else if (op_kind == 1) { av | bv } else { av ^ bv };
         i += 1;
     }
     trim_limbs(&mut out);
@@ -1342,13 +1331,16 @@ pub fn BigUint.checked_sub(self: &Self, rhs: &Self): BigUint? {
 /// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
 pub fn BigUint.try_mul_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError {
     try limits.validate();
-    if (self.is_zero() || rhs.is_zero()) {
-        return ok(BigUint.zero());
-    }
     let ab = self.bit_len();
     let bb = rhs.bit_len();
+    if (ab > limits.max_bits || bb > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (ab == 0 || bb == 0) {
+        return ok(BigUint.zero());
+    }
     // Exact lower bound: bit_len(a * b) >= (ab - 1) + (bb - 1) + 1 = ab + bb - 1.
-    if (ab > limits.max_bits || bb > limits.max_bits || (ab - 1) > limits.max_bits - bb) {
+    if ((ab - 1) > limits.max_bits - bb) {
         return err(BigIntError.limit_exceeded);
     }
     let out = try mul_limbs(self.words.as_slice(), rhs.words.as_slice());
@@ -1465,18 +1457,18 @@ pub fn BigUint.rem(self: Self, rhs: BigUint): BigUint {
 /// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
 pub fn BigUint.try_pow_with_limits(self: &Self, exp: u64, limits: BigLimits): BigUint fails BigIntError {
     try limits.validate();
+    let b_bits = self.bit_len();
+    if (b_bits > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
     if (exp == 0) {
         return ok(BigUint.one());
     }
-    if (self.is_zero()) {
+    if (b_bits == 0) {
         return ok(BigUint.zero());
     }
     if (self.is_one()) {
         return ok(BigUint.one());
-    }
-    let b_bits = self.bit_len();
-    if (b_bits > limits.max_bits) {
-        return err(BigIntError.limit_exceeded);
     }
     // Since self >= 2, bit_len(self^exp) >= (b_bits - 1) * exp + 1.
     let exp_u = exp as u128;
@@ -2140,7 +2132,7 @@ fn format_pow2_limbs(limbs: Slice<u64>, bits_per_digit: u32): ArrayList<u8> fail
     return ok(move out);
 }
 
-/// Formats little-endian `limbs` as uppercase/lowercase base-`radix` ASCII digits (`2..=36`).
+/// Formats little-endian `limbs` as lowercase (`a`-`z`) base-`radix` ASCII digits (`2..=36`).
 pub(std) fn format_radix_digits(limbs: Slice<u64>, radix: u32): ArrayList<u8> fails BigIntError {
     if (radix < 2 || radix > 36) {
         return err(BigIntError.invalid_radix);

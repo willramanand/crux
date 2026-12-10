@@ -78803,6 +78803,46 @@ fn main(): i32 {{
         ok(_) => {{ return 24; }},
         err(er) => {{ if (er != .negative_value) {{ return 25; }} }},
     }}
+    let mp0_u7 = match BigUint.zero().mod_pow(&BigUint.zero(), &BigUint.from_u64(7)) {{
+        ok(v) => move v,
+        err(_) => {{ return 50; }},
+    }};
+    if (!mp0_u7.is_one()) {{ return 51; }}
+    let mp0_u1 = match BigUint.zero().mod_pow(&BigUint.zero(), &BigUint.one()) {{
+        ok(v) => move v,
+        err(_) => {{ return 52; }},
+    }};
+    if (!mp0_u1.is_zero()) {{ return 53; }}
+    let mp5_u7 = match BigUint.from_u64(5).mod_pow(&BigUint.zero(), &BigUint.from_u64(7)) {{
+        ok(v) => move v,
+        err(_) => {{ return 54; }},
+    }};
+    if (!mp5_u7.is_one()) {{ return 55; }}
+    let mp5_u1 = match BigUint.from_u64(5).mod_pow(&BigUint.zero(), &BigUint.one()) {{
+        ok(v) => move v,
+        err(_) => {{ return 56; }},
+    }};
+    if (!mp5_u1.is_zero()) {{ return 57; }}
+    let bi_mp0_7 = match BigInt.zero().mod_pow(&BigInt.zero(), &BigInt.from_i64(7)) {{
+        ok(v) => move v,
+        err(_) => {{ return 58; }},
+    }};
+    if (bi_i64(&bi_mp0_7) != 1) {{ return 59; }}
+    let bi_mp0_1 = match BigInt.zero().mod_pow(&BigInt.zero(), &BigInt.one()) {{
+        ok(v) => move v,
+        err(_) => {{ return 60; }},
+    }};
+    if (bi_i64(&bi_mp0_1) != 0) {{ return 61; }}
+    let bi_mp_neg5_7 = match BigInt.from_i64(-5).mod_pow(&BigInt.zero(), &BigInt.from_i64(7)) {{
+        ok(v) => move v,
+        err(_) => {{ return 62; }},
+    }};
+    if (bi_i64(&bi_mp_neg5_7) != 1) {{ return 63; }}
+    let bi_mp_neg5_1 = match BigInt.from_i64(-5).mod_pow(&BigInt.zero(), &BigInt.one()) {{
+        ok(v) => move v,
+        err(_) => {{ return 64; }},
+    }};
+    if (bi_i64(&bi_mp_neg5_1) != 0) {{ return 65; }}
 
     // 3. Binary GCD & LCM across multi-limb shared factors.
     let g0 = match BigUint.zero().gcd(&BigUint.from_u64(42)) {{ ok(v) => move v, err(_) => {{ return 26; }} }};
@@ -78817,6 +78857,24 @@ fn main(): i32 {{
         err(_) => {{ return 30; }},
     }};
     if (bi_i64(&bi_gcd) != 6) {{ return 31; }}
+    let l0a = match BigUint.zero().lcm(&BigUint.from_u64(42)) {{ ok(v) => move v, err(_) => {{ return 66; }} }};
+    let l0b = match BigUint.from_u64(42).lcm(&BigUint.zero()) {{ ok(v) => move v, err(_) => {{ return 67; }} }};
+    if (!l0a.is_zero() || !l0b.is_zero()) {{ return 68; }}
+    let l_small = match BigUint.from_u64(12).lcm(&BigUint.from_u64(18)) {{ ok(v) => move v, err(_) => {{ return 69; }} }};
+    if (bu_u64(&l_small) != 36) {{ return 70; }}
+    let l_xy = match gx.lcm(&gy) {{ ok(v) => move v, err(_) => {{ return 71; }} }};
+    let want_l_xy = (gx.clone() * BigUint.from_u64(1000000009));
+    if (!l_xy.eq(&want_l_xy)) {{ return 72; }}
+    let bi_lcm = match BigInt.from_i64(-48).lcm(&BigInt.from_i64(18)) {{
+        ok(v) => move v,
+        err(_) => {{ return 73; }},
+    }};
+    if (bi_i64(&bi_lcm) != 144) {{ return 74; }}
+    let bi_lcm0 = match BigInt.zero().lcm(&BigInt.from_i64(-18)) {{
+        ok(v) => move v,
+        err(_) => {{ return 75; }},
+    }};
+    if (!bi_lcm0.is_zero()) {{ return 76; }}
 
     // 4. Bitwise ops across limb boundaries.
     if (BigUint.zero().trailing_zeros() != null) {{ return 32; }}
@@ -79103,6 +79161,38 @@ fn main(): i32 {
         err(_) => { return 102; },
     };
     if (bi_i64(&dm65535_le) != -65535) { return 103; }
+
+    // Uniform input-limit checks before zero/exp=0 short-circuits in try_mul_with_limits / try_pow_with_limits.
+    match u129.try_mul_with_limits(&BigUint.zero(), lim) {
+        ok(_) => { return 104; },
+        err(e) => { if (e != .limit_exceeded) { return 105; } },
+    }
+    match BigUint.zero().try_mul_with_limits(&u129, lim) {
+        ok(_) => { return 106; },
+        err(e) => { if (e != .limit_exceeded) { return 107; } },
+    }
+    match u129.try_pow_with_limits(0, lim) {
+        ok(_) => { return 108; },
+        err(e) => { if (e != .limit_exceeded) { return 109; } },
+    }
+    match bi_over_p.try_mul_with_limits(&BigInt.zero(), lim) {
+        ok(_) => { return 110; },
+        err(e) => { if (e != .limit_exceeded) { return 111; } },
+    }
+    match bi_over_n.try_pow_with_limits(0, lim) {
+        ok(_) => { return 112; },
+        err(e) => { if (e != .limit_exceeded) { return 113; } },
+    }
+    let mul_z_ok = match BigUint.from_u64(7).try_mul_with_limits(&BigUint.zero(), lim) {
+        ok(v) => move v,
+        err(_) => { return 114; },
+    };
+    if (!mul_z_ok.is_zero()) { return 115; }
+    let pow_0_ok = match BigUint.from_u64(7).try_pow_with_limits(0, lim) {
+        ok(v) => move v,
+        err(_) => { return 116; },
+    };
+    if (!pow_0_ok.is_one()) { return 117; }
 
     return 0;
 }
