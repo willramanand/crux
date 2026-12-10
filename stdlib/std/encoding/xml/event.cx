@@ -1,0 +1,247 @@
+/// XML pull-parser event types (`EventKind`, `Attribute`, `Event`) (`docs/architecture/std-encoding-xml.md`).
+///
+/// Layer: coll.
+module std::encoding::xml::event;
+
+import std::collection::ArrayList;
+import std::ops;
+import std::string::String;
+
+/// Owned XML element attribute (`name="value"`).
+pub struct Attribute impl ops::Eq {
+    /// Qualified or local attribute name.
+    pub name: String;
+    /// Decoded UTF-8 attribute value.
+    pub value: String;
+}
+
+/// Equality check for `Attribute`.
+pub fn Attribute.eq(self: &Self, other: &Self): bool {
+    return self.name == other.name && self.value == other.value;
+}
+
+/// Discriminant for events yielded by `Reader.next_event()` and `Event.kind()`.
+pub enum EventKind impl ops::Eq {
+    /// XML declaration (`<?xml version="1.0" ...?>`).
+    xml_decl,
+    /// Element opening tag (`<name ...>`).
+    start_element,
+    /// Element closing tag (`</name>` or implicit end of `<name/>`).
+    end_element,
+    /// Decoded character data inside an element.
+    text,
+    /// Raw CDATA section (`<![CDATA[...]]>`).
+    cdata,
+    /// XML comment (`<!--...-->`).
+    comment,
+    /// Processing instruction (`<?target data?>`).
+    processing_instruction,
+    /// End of XML document.
+    eof,
+}
+
+fn event_kind_id(k: EventKind): u32 {
+    return match k {
+        .xml_decl => 0,
+        .start_element => 1,
+        .end_element => 2,
+        .text => 3,
+        .cdata => 4,
+        .comment => 5,
+        .processing_instruction => 6,
+        .eof => 7,
+    };
+}
+
+/// Equality check for `EventKind`.
+pub fn EventKind.eq(self: &Self, other: &Self): bool {
+    return event_kind_id(*self) == event_kind_id(*other);
+}
+
+/// Owned event yielded by `Reader.next()`.
+pub enum Event impl ops::Eq {
+    /// XML declaration (`<?xml version="1.0" encoding="..." standalone="yes|no"?>`).
+    xml_decl {
+        /// XML version string (e.g. `"1.0"`).
+        pub version: String,
+        /// Optional declared encoding name.
+        pub encoding: String?,
+        /// Optional standalone declaration (`true` for `"yes"`, `false` for `"no"`).
+        pub standalone: bool?,
+    },
+    /// Element opening tag (`<name attr="val">`).
+    start_element {
+        /// Qualified or local element name.
+        pub name: String,
+        /// List of element attributes in document order.
+        pub attributes: ArrayList<Attribute>,
+    },
+    /// Element closing tag (`</name>` or paired closing of `<name/>`).
+    end_element {
+        /// Qualified or local element name.
+        pub name: String,
+    },
+    /// Decoded character data inside an element.
+    text {
+        /// Unescaped UTF-8 text content.
+        pub content: String,
+    },
+    /// Raw CDATA section (`<![CDATA[...]]>`).
+    cdata {
+        /// Unescaped UTF-8 CDATA content.
+        pub content: String,
+    },
+    /// XML comment (`<!--...-->`).
+    comment {
+        /// Comment body text.
+        pub content: String,
+    },
+    /// Processing instruction (`<?target data?>`).
+    processing_instruction {
+        /// Processing instruction target name.
+        pub target: String,
+        /// Processing instruction data payload (empty when omitted).
+        pub data: String,
+    },
+    /// End of XML document.
+    eof,
+}
+
+/// Returns the `EventKind` tag of this `Event`.
+pub fn Event.kind(self: &Self): EventKind {
+    return match self {
+        .xml_decl { version: _, encoding: _, standalone: _ } => .xml_decl,
+        .start_element { name: _, attributes: _ } => .start_element,
+        .end_element { name: _ } => .end_element,
+        .text { content: _ } => .text,
+        .cdata { content: _ } => .cdata,
+        .comment { content: _ } => .comment,
+        .processing_instruction { target: _, data: _ } => .processing_instruction,
+        .eof => .eof,
+    };
+}
+
+/// Returns `true` when this event is `Event.eof`.
+pub fn Event.is_eof(self: &Self): bool {
+    return match self {
+        .eof => true,
+        _ => false,
+    };
+}
+
+fn opt_bool_eq(a: bool?, b: bool?): bool {
+    if let ba = a {
+        if let bb = b {
+            return ba == bb;
+        }
+        return false;
+    }
+    if let _bb = b {
+        return false;
+    }
+    return true;
+}
+
+/// Equality check for `Event`.
+pub fn Event.eq(self: &Self, other: &Self): bool {
+    if (self.kind() != other.kind()) {
+        return false;
+    }
+    match self {
+        .xml_decl { version: va, encoding: ea, standalone: sa } => {
+            match other {
+                .xml_decl { version: vb, encoding: eb, standalone: sb } => {
+                    if (*va != *vb || !opt_bool_eq(*sa, *sb)) {
+                        return false;
+                    }
+                    if let esa = ea {
+                        if let esb = eb {
+                            return *esa == *esb;
+                        }
+                        return false;
+                    }
+                    if let _esb = eb {
+                        return false;
+                    }
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .start_element { name: na, attributes: aa } => {
+            match other {
+                .start_element { name: nb, attributes: ab } => {
+                    if (*na != *nb || aa.len() != ab.len()) {
+                        return false;
+                    }
+                    var i: usize = 0;
+                    while (i < aa.len()) {
+                        if (aa[i] != ab[i]) {
+                            return false;
+                        }
+                        i += 1;
+                    }
+                    return true;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .end_element { name: na } => {
+            match other {
+                .end_element { name: nb } => {
+                    return *na == *nb;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .text { content: ca } => {
+            match other {
+                .text { content: cb } => {
+                    return *ca == *cb;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .cdata { content: ca } => {
+            match other {
+                .cdata { content: cb } => {
+                    return *ca == *cb;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .comment { content: ca } => {
+            match other {
+                .comment { content: cb } => {
+                    return *ca == *cb;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .processing_instruction { target: ta, data: da } => {
+            match other {
+                .processing_instruction { target: tb, data: db } => {
+                    return *ta == *tb && *da == *db;
+                },
+                _ => {
+                    return false;
+                },
+            }
+        },
+        .eof => {
+            return true;
+        },
+    }
+}

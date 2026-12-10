@@ -1,4 +1,4 @@
-/// Binary-to-text and wire encoding facade (`base64`, `base32`, `hex`, `pem`, `escape`, `csv`, `toml`).
+/// Binary-to-text and wire encoding facade (`base64`, `base32`, `hex`, `pem`, `escape`, `csv`, `toml`, `xml`).
 ///
 /// Layer: core/coll.
 module std::encoding;
@@ -36,3 +36,11 @@ pub import std::encoding::toml::TomlError;
 pub import std::encoding::toml::TomlErrorKind;
 pub import std::encoding::toml::TomlOptions;
 pub import std::encoding::toml::Value as TomlValue;
+pub import std::encoding::xml::Attribute as XmlAttribute;
+pub import std::encoding::xml::Event as XmlEvent;
+pub import std::encoding::xml::EventKind as XmlEventKind;
+pub import std::encoding::xml::Reader as XmlReader;
+pub import std::encoding::xml::Writer as XmlWriter;
+pub import std::encoding::xml::XmlError;
+pub import std::encoding::xml::XmlErrorKind;
+pub import std::encoding::xml::XmlOptions;

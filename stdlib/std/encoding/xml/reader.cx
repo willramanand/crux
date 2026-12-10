@@ -1,0 +1,1940 @@
+/// Streaming XML 1.0 pull parser (`Reader<ref R: io::Read>`) (`docs/architecture/std-encoding-xml.md`).
+///
+/// Layer: coll.
+module std::encoding::xml::reader;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::encoding::xml::chars;
+import std::encoding::xml::error as err_mod;
+import std::encoding::xml::error::XmlError;
+import std::encoding::xml::error::XmlErrorKind;
+import std::encoding::xml::error::XmlOptions;
+import std::encoding::xml::event::Attribute;
+import std::encoding::xml::event::Event;
+import std::encoding::xml::event::EventKind;
+import std::hash::SipHash13;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Read;
+import std::io::stream::SliceReader;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+const IO_BUF_SIZE: usize = 8192;
+const MAX_ENTITY_SCAN: usize = 32;
+const ATTR_HASH_THRESHOLD: usize = 16;
+
+const PHASE_START: u8 = 0;
+const PHASE_PROLOG: u8 = 1;
+const PHASE_CONTENT: u8 = 2;
+const PHASE_EPILOG: u8 = 3;
+const PHASE_EOF: u8 = 4;
+
+struct AttrSpan {
+    name_start: usize;
+    name_end: usize;
+    val_start: usize;
+    val_end: usize;
+}
+
+/// Streaming XML 1.0 pull reader over any `std::io::Read` byte source.
+///
+/// Enforces XML 1.0 well-formedness, rejects external DTDs/entities and custom entity expansion,
+/// and enforces all `XmlOptions` depth, attribute, name, token, and input byte limits.
+pub ref struct Reader<ref R: Read> {
+    inner: R;
+    options: XmlOptions;
+    io_buf: ArrayList<u8>;
+    io_pos: usize;
+    io_len: usize;
+    eof: bool;
+    cur_line: u64;
+    cur_col: u64;
+    cur_offset: usize;
+    phase: u8;
+    bom_checked: bool;
+    seen_doctype: bool;
+    pending_empty_end: bool;
+    last_was_empty: bool;
+    failed: XmlError?;
+    stack_buf: ArrayList<u8>;
+    stack_ends: ArrayList<usize>;
+    cur_kind: EventKind;
+    tok_buf: ArrayList<u8>;
+    name_start: usize;
+    name_end: usize;
+    text_start: usize;
+    text_end: usize;
+    attr_spans: ArrayList<AttrSpan>;
+    attr_buckets: ArrayList<u32>;
+    attr_seed0: u64;
+    decl_has_encoding: bool;
+    cur_decl_standalone: bool?;
+}
+
+/// Creates a streaming XML `Reader` over `inner` with `XmlOptions.defaults()`.
+pub fn Reader.new(inner: R): Self from inner {
+    return Reader<R> {
+        inner: move inner,
+        options: XmlOptions.defaults(),
+        io_buf: ArrayList<u8>.new(),
+        io_pos: 0,
+        io_len: 0,
+        eof: false,
+        cur_line: 1,
+        cur_col: 1,
+        cur_offset: 0,
+        phase: PHASE_START,
+        bom_checked: false,
+        seen_doctype: false,
+        pending_empty_end: false,
+        last_was_empty: false,
+        failed: null,
+        stack_buf: ArrayList<u8>.new(),
+        stack_ends: ArrayList<usize>.new(),
+        cur_kind: .eof,
+        tok_buf: ArrayList<u8>.new(),
+        name_start: 0,
+        name_end: 0,
+        text_start: 0,
+        text_end: 0,
+        attr_spans: ArrayList<AttrSpan>.new(),
+        attr_buckets: ArrayList<u32>.new(),
+        attr_seed0: 0x584D4C5F41545452,
+        decl_has_encoding: false,
+        cur_decl_standalone: null,
+    };
+}
+
+/// Creates a streaming XML `Reader` over `inner` with validated `options`.
+pub fn Reader.with_options(inner: R, options: XmlOptions): Self fails XmlError from inner {
+    try err_mod::validate_options(&options);
+    var r = Reader<R>.new(move inner);
+    r.options = options;
+    return ok(move r);
+}
+
+/// Creates an XML `Reader` borrowing `src` with `XmlOptions.defaults()`.
+pub fn Reader.from_str(src: StringView): Reader<SliceReader> from src {
+    return Reader<SliceReader>.new(SliceReader.new(src.bytes()));
+}
+
+/// Creates an XML `Reader` borrowing `bytes` with `XmlOptions.defaults()`.
+pub fn Reader.from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes {
+    return Reader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Creates an XML `Reader` borrowing `src` with validated `options`.
+pub fn Reader.from_str_with(src: StringView, options: XmlOptions): Reader<SliceReader> fails XmlError from src {
+    return Reader<SliceReader>.with_options(SliceReader.new(src.bytes()), options);
+}
+
+/// Creates an XML `Reader` borrowing `bytes` with validated `options`.
+pub fn Reader.from_bytes_with(bytes: Slice<u8>, options: XmlOptions): Reader<SliceReader> fails XmlError from bytes {
+    return Reader<SliceReader>.with_options(SliceReader.new(bytes), options);
+}
+
+fn Reader.err_here(self: &Self, kind: XmlErrorKind): XmlError {
+    return err_mod::make_err(kind, self.cur_line, self.cur_col, self.cur_offset);
+}
+
+fn Reader.fill_buf(self: &mut Self): bool fails XmlError {
+    if (self.io_pos < self.io_len) {
+        return ok(true);
+    }
+    if (self.eof) {
+        return ok(false);
+    }
+    if (self.io_buf.len() < IO_BUF_SIZE) {
+        match self.io_buf.try_resize_zeroed(IO_BUF_SIZE) {
+            ok() => {},
+            err(_) => {
+                return err(self.err_here(.out_of_memory));
+            },
+        }
+    }
+    while (true) {
+        match self.inner.read(self.io_buf.as_mut_slice()[0..IO_BUF_SIZE]) {
+            ok(n) => {
+                if (n == 0) {
+                    self.eof = true;
+                    return ok(false);
+                }
+                if (n > IO_BUF_SIZE) {
+                    return err(
+                        err_mod::make_io_err(
+                            IoError { kind: IoErrorKind.other, code: 0 },
+                            self.cur_line,
+                            self.cur_col,
+                            self.cur_offset
+                        )
+                    );
+                }
+                self.io_pos = 0;
+                self.io_len = n;
+                return ok(true);
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(
+                            err_mod::make_io_err(
+                                e,
+                                self.cur_line,
+                                self.cur_col,
+                                self.cur_offset
+                            )
+                        );
+                    },
+                }
+            },
+        }
+    }
+}
+
+fn Reader.peek_byte(self: &mut Self): u8? fails XmlError {
+    if (self.io_pos >= self.io_len) {
+        if (!(try self.fill_buf())) {
+            return ok(null);
+        }
+    }
+    return ok(self.io_buf[self.io_pos]);
+}
+
+fn Reader.consume_byte(self: &mut Self): u8? fails XmlError {
+    if (self.io_pos >= self.io_len) {
+        if (!(try self.fill_buf())) {
+            return ok(null);
+        }
+    }
+    if (self.cur_offset >= self.options.max_input_bytes) {
+        return err(self.err_here(.input_too_large));
+    }
+    let b = self.io_buf[self.io_pos];
+    self.io_pos += 1;
+    self.cur_offset += 1;
+    if (b == b'\n') {
+        self.cur_line += 1;
+        self.cur_col = 1;
+    } else {
+        self.cur_col += 1;
+    }
+    return ok(b);
+}
+
+fn Reader.peek_or(self: &mut Self, eof_kind: XmlErrorKind): u8 fails XmlError {
+    if let b = try self.peek_byte() {
+        return ok(b);
+    }
+    return err(self.err_here(eof_kind));
+}
+
+fn Reader.consume_or(self: &mut Self, eof_kind: XmlErrorKind): u8 fails XmlError {
+    if let b = try self.consume_byte() {
+        return ok(b);
+    }
+    return err(self.err_here(eof_kind));
+}
+
+fn Reader.expect_byte(
+    self: &mut Self,
+    expected: u8,
+    eof_kind: XmlErrorKind,
+    bad_kind: XmlErrorKind
+) fails XmlError {
+    let b_opt = try self.consume_byte();
+    if let b = b_opt {
+        if (b != expected) {
+            return err(self.err_here(bad_kind));
+        }
+        return ok();
+    }
+    return err(self.err_here(eof_kind));
+}
+
+fn Reader.push_tok_byte(
+    self: &mut Self,
+    b: u8,
+    start: usize,
+    limit: usize,
+    limit_kind: XmlErrorKind
+) fails XmlError {
+    let cur = self.tok_buf.len() - start;
+    if (cur >= limit) {
+        return err(self.err_here(limit_kind));
+    }
+    match self.tok_buf.try_push(b) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(self.err_here(.out_of_memory));
+        },
+    }
+}
+
+fn push_buf_slice(
+    buf: &mut ArrayList<u8>,
+    bytes: Slice<u8>,
+    start: usize,
+    limit: usize,
+    limit_kind: XmlErrorKind,
+    line: u64,
+    col: u64,
+    offset: usize
+) fails XmlError {
+    let cur = buf.len() - start;
+    if (bytes.len() > limit - cur) {
+        return err(err_mod::make_err(limit_kind, line, col, offset));
+    }
+    match collection::try_extend_from_slice(buf, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(err_mod::make_err(.out_of_memory, line, col, offset));
+        },
+    }
+}
+
+fn Reader.push_tok_slice(
+    self: &mut Self,
+    bytes: Slice<u8>,
+    start: usize,
+    limit: usize,
+    limit_kind: XmlErrorKind
+) fails XmlError {
+    return push_buf_slice(
+        &mut self.tok_buf,
+        bytes,
+        start,
+        limit,
+        limit_kind,
+        self.cur_line,
+        self.cur_col,
+        self.cur_offset
+    );
+}
+
+fn Reader.reset_event_buf(self: &mut Self) {
+    self.tok_buf.clear();
+    self.name_start = 0;
+    self.name_end = 0;
+    self.text_start = 0;
+    self.text_end = 0;
+    self.attr_spans.clear();
+    self.attr_buckets.clear();
+    self.attr_seed0 = 0x584D4C5F41545452 ^ (self.cur_offset as u64);
+    self.decl_has_encoding = false;
+    self.cur_decl_standalone = null;
+    self.last_was_empty = false;
+}
+
+fn Reader.skip_ws(self: &mut Self): bool fails XmlError {
+    var saw_ws = false;
+    while (true) {
+        let b_opt = try self.peek_byte();
+        if let b = b_opt {
+            if (chars::is_xml_ws(b)) {
+                discard try self.consume_byte();
+                saw_ws = true;
+                continue;
+            }
+        }
+        break;
+    }
+    return ok(saw_ws);
+}
+
+fn Reader.check_bom(self: &mut Self) fails XmlError {
+    if (self.bom_checked) {
+        return ok();
+    }
+    self.bom_checked = true;
+    let b0_opt = try self.peek_byte();
+    if let b0 = b0_opt {
+        if (b0 == 0xEF) {
+            discard try self.consume_byte();
+            try self.expect_byte(0xBB, .invalid_utf8, .invalid_utf8);
+            try self.expect_byte(0xBF, .invalid_utf8, .invalid_utf8);
+            self.cur_col = 1;
+        }
+    }
+    return ok();
+}
+
+// Consumes one UTF-8 scalar (either ASCII < 0x80 or 2..4 byte sequence) and checks validity.
+fn Reader.read_utf8_scalar_to(self: &mut Self, out: SliceMut<u8>): (u32, usize) fails XmlError {
+    let b0 = try self.peek_or(.unexpected_eof);
+    if (b0 < 0x80) {
+        discard try self.consume_byte();
+        out[0] = b0;
+        return ok((b0 as u32, 1));
+    }
+    var need: usize = 0;
+    if (b0 >= 0xC2 && b0 <= 0xDF) {
+        need = 2;
+    } else if (b0 >= 0xE0 && b0 <= 0xEF) {
+        need = 3;
+    } else if (b0 >= 0xF0 && b0 <= 0xF4) {
+        need = 4;
+    } else {
+        return err(self.err_here(.invalid_utf8));
+    }
+    var i: usize = 0;
+    while (i < need) {
+        let b_opt = try self.consume_byte();
+        if let b = b_opt {
+            out[i] = b;
+        } else {
+            return err(self.err_here(.invalid_utf8));
+        }
+        i += 1;
+    }
+    if let dec = utf8::decode_next(out[0..need], 0) {
+        if (dec.length != need) {
+            return err(self.err_here(.invalid_utf8));
+        }
+        return ok((dec.scalar as u32, need));
+    }
+    return err(self.err_here(.invalid_utf8));
+}
+
+fn Reader.read_name(self: &mut Self): (usize, usize) fails XmlError {
+    let start = self.tok_buf.len();
+    let max_name = self.options.max_name_bytes;
+    let first = try self.peek_or(.unexpected_eof);
+    if (first < 0x80) {
+        if (!chars::is_ascii_name_start(first)) {
+            return err(self.err_here(.invalid_name));
+        }
+        discard try self.consume_byte();
+        try self.push_tok_byte(first, start, max_name, .name_too_long);
+    } else {
+        var seq: u8[4] = [0; 4];
+        let (cp, seq_len) = try self.read_utf8_scalar_to(&mut seq);
+        if (!chars::is_name_start_char(cp)) {
+            return err(self.err_here(.invalid_name));
+        }
+        try self.push_tok_slice((&seq)[0..seq_len], start, max_name, .name_too_long);
+    }
+
+    while (true) {
+        if (self.io_pos < self.io_len) {
+            let scan_start = self.io_pos;
+            let rem_in = self.options.max_input_bytes - self.cur_offset;
+            let rem_tok = max_name - (self.tok_buf.len() - start);
+            var bound = rem_in;
+            if (rem_tok < bound) {
+                bound = rem_tok;
+            }
+            let avail = self.io_len - scan_start;
+            let scan_limit = if (bound < avail) { scan_start + bound } else { self.io_len };
+            var scan = scan_start;
+            while (scan < scan_limit) {
+                let b = self.io_buf[scan];
+                if (b >= 0x80 || !chars::is_ascii_name_char(b)) {
+                    break;
+                }
+                scan += 1;
+            }
+            if (scan > scan_start) {
+                let span_len = scan - scan_start;
+                try push_buf_slice(
+                    &mut self.tok_buf,
+                    self.io_buf.as_slice()[scan_start..scan],
+                    start,
+                    max_name,
+                    .name_too_long,
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+                self.io_pos = scan;
+                self.cur_offset += span_len;
+                self.cur_col += span_len as u64;
+            }
+            if (scan == scan_limit && bound < avail) {
+                let nb = self.io_buf[scan];
+                if (nb < 0x80 && chars::is_ascii_name_char(nb)) {
+                    if (self.cur_offset >= self.options.max_input_bytes) {
+                        return err(self.err_here(.input_too_large));
+                    }
+                    return err(self.err_here(.name_too_long));
+                }
+            }
+        }
+
+        var b: u8 = 0;
+        if let pb = try self.peek_byte() {
+            b = pb;
+        } else {
+            break;
+        }
+        if (b < 0x80) {
+            if (!chars::is_ascii_name_char(b)) {
+                break;
+            }
+            discard try self.consume_byte();
+            try self.push_tok_byte(b, start, max_name, .name_too_long);
+        } else {
+            var seq: u8[4] = [0; 4];
+            let (cp, seq_len) = try self.read_utf8_scalar_to(&mut seq);
+            if (!chars::is_name_char(cp)) {
+                return err(self.err_here(.invalid_name));
+            }
+            try self.push_tok_slice(
+                (&seq)[0..seq_len],
+                start,
+                max_name,
+                .name_too_long
+            );
+        }
+    }
+
+    return ok((start, self.tok_buf.len()));
+}
+
+fn Reader.decode_entity_into(
+    self: &mut Self,
+    start: usize,
+    limit: usize,
+    limit_kind: XmlErrorKind
+) fails XmlError {
+    var ent: u8[32] = [0; 32];
+    var len: usize = 0;
+    var found_semi = false;
+    while (len < MAX_ENTITY_SCAN) {
+        let b = try self.consume_or(.invalid_entity);
+        if (b == b';') {
+            found_semi = true;
+            break;
+        }
+        ent[len] = b;
+        len += 1;
+    }
+    if (!found_semi || len == 0) {
+        return err(self.err_here(.invalid_entity));
+    }
+
+    if (ent[0] == b'#') {
+        var cp: u32 = 0;
+        if (len >= 2 && ent[1] == b'x') {
+            if (len == 2) {
+                return err(self.err_here(.invalid_codepoint));
+            }
+            var i: usize = 2;
+            while (i < len) {
+                let c = ent[i];
+                var d: u32 = 0;
+                if (c >= b'0' && c <= b'9') {
+                    d = (c - b'0') as u32;
+                } else if (c >= b'a' && c <= b'f') {
+                    d = (c - b'a' + 10) as u32;
+                } else if (c >= b'A' && c <= b'F') {
+                    d = (c - b'A' + 10) as u32;
+                } else {
+                    return err(self.err_here(.invalid_codepoint));
+                }
+                if (cp > (0x10FFFF - d) / 16) {
+                    return err(self.err_here(.invalid_codepoint));
+                }
+                cp = cp * 16 + d;
+                i += 1;
+            }
+        } else {
+            if (len == 1) {
+                return err(self.err_here(.invalid_codepoint));
+            }
+            var i: usize = 1;
+            while (i < len) {
+                let c = ent[i];
+                if (c < b'0' || c > b'9') {
+                    return err(self.err_here(.invalid_codepoint));
+                }
+                let d = (c - b'0') as u32;
+                if (cp > (0x10FFFF - d) / 10) {
+                    return err(self.err_here(.invalid_codepoint));
+                }
+                cp = cp * 10 + d;
+                i += 1;
+            }
+        }
+        if (!chars::is_xml_char(cp)) {
+            return err(self.err_here(.invalid_codepoint));
+        }
+        if let ch = char.from_u32(cp) {
+            var utf8_buf: u8[4] = [0; 4];
+            let n = utf8::encode(ch, &mut utf8_buf);
+            if (n == 0) {
+                return err(self.err_here(.invalid_codepoint));
+            }
+            try self.push_tok_slice((&utf8_buf)[0..n], start, limit, limit_kind);
+            return ok();
+        }
+        return err(self.err_here(.invalid_codepoint));
+    }
+
+    let body = (&ent)[0..len];
+    if (slice::eq<u8>(body, "lt".bytes())) {
+        return self.push_tok_byte(b'<', start, limit, limit_kind);
+    }
+    if (slice::eq<u8>(body, "gt".bytes())) {
+        return self.push_tok_byte(b'>', start, limit, limit_kind);
+    }
+    if (slice::eq<u8>(body, "amp".bytes())) {
+        return self.push_tok_byte(b'&', start, limit, limit_kind);
+    }
+    if (slice::eq<u8>(body, "apos".bytes())) {
+        return self.push_tok_byte(b'\'', start, limit, limit_kind);
+    }
+    if (slice::eq<u8>(body, "quot".bytes())) {
+        return self.push_tok_byte(b'"', start, limit, limit_kind);
+    }
+    return err(self.err_here(.invalid_entity));
+}
+
+fn hash_attr_name(seed0: u64, seed1: u64, name: Slice<u8>): u64 {
+    var h = SipHash13.with_keys(seed0, seed1);
+    h.write(name);
+    return h.finish();
+}
+
+fn rebuild_attr_buckets_raw(
+    attr_buckets: &mut ArrayList<u32>,
+    attr_spans: Slice<AttrSpan>,
+    tok_buf: Slice<u8>,
+    seed0: u64,
+    cur_offset: usize,
+    cur_line: u64,
+    cur_col: u64,
+    cap: usize
+) fails XmlError {
+    var nb = ArrayList<u32>.new();
+    match nb.try_resize_zeroed(cap) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_err(.out_of_memory, cur_line, cur_col, cur_offset));
+        },
+    }
+    let mask = cap - 1;
+    let seed1: u64 = 0x534545445F563130;
+    var i: usize = 0;
+    while (i < attr_spans.len()) {
+        let sp = attr_spans[i];
+        let nm = tok_buf[sp.name_start..sp.name_end];
+        let h = hash_attr_name(seed0, seed1, nm);
+        var slot = (h as usize) & mask;
+        while (nb[slot] != 0) {
+            slot = (slot + 1) & mask;
+        }
+        nb[slot] = (i + 1) as u32;
+        i += 1;
+    }
+    *attr_buckets = move nb;
+    return ok();
+}
+
+fn Reader.check_and_push_attr(self: &mut Self, span: AttrSpan) fails XmlError {
+    let n = self.attr_spans.len();
+    if (n < ATTR_HASH_THRESHOLD) {
+        let new_name = self.tok_buf.as_slice()[span.name_start..span.name_end];
+        var i: usize = 0;
+        while (i < n) {
+            let existing = self.attr_spans[i];
+            if (slice::eq<u8>(
+                self.tok_buf.as_slice()[existing.name_start..existing.name_end],
+                new_name
+            )) {
+                return err(self.err_here(.duplicate_attribute));
+            }
+            i += 1;
+        }
+    } else {
+        if (self.attr_buckets.len() == 0) {
+            try rebuild_attr_buckets_raw(
+                &mut self.attr_buckets,
+                self.attr_spans.as_slice(),
+                self.tok_buf.as_slice(),
+                self.attr_seed0,
+                self.cur_offset,
+                self.cur_line,
+                self.cur_col,
+                64
+            );
+        } else if ((n + 1) * 2 >= self.attr_buckets.len()) {
+            let next_cap = self.attr_buckets.len() * 2;
+            try rebuild_attr_buckets_raw(
+                &mut self.attr_buckets,
+                self.attr_spans.as_slice(),
+                self.tok_buf.as_slice(),
+                self.attr_seed0,
+                self.cur_offset,
+                self.cur_line,
+                self.cur_col,
+                next_cap
+            );
+        }
+        let new_name = self.tok_buf.as_slice()[span.name_start..span.name_end];
+        let cap = self.attr_buckets.len();
+        let mask = cap - 1;
+        let seed0 = self.attr_seed0;
+        let seed1: u64 = 0x534545445F563130;
+        let h = hash_attr_name(seed0, seed1, new_name);
+        var slot = (h as usize) & mask;
+        while (true) {
+            let entry = self.attr_buckets[slot];
+            if (entry == 0) {
+                self.attr_buckets[slot] = (n + 1) as u32;
+                break;
+            }
+            let existing = self.attr_spans[(entry - 1) as usize];
+            if (slice::eq<u8>(
+                self.tok_buf.as_slice()[existing.name_start..existing.name_end],
+                new_name
+            )) {
+                return err(self.err_here(.duplicate_attribute));
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    match self.attr_spans.try_push(span) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(self.err_here(.out_of_memory));
+        },
+    }
+}
+
+fn Reader.read_attr_value(self: &mut Self, quote: u8): (usize, usize) fails XmlError {
+    let start = self.tok_buf.len();
+    let max_tok = self.options.max_token_bytes;
+    var has_non_ascii = false;
+
+    while (true) {
+        if (self.io_pos < self.io_len) {
+            let scan_start = self.io_pos;
+            let rem_in = self.options.max_input_bytes - self.cur_offset;
+            let rem_tok = max_tok - (self.tok_buf.len() - start);
+            var bound = rem_in;
+            if (rem_tok < bound) {
+                bound = rem_tok;
+            }
+            let avail = self.io_len - scan_start;
+            let scan_limit = if (bound < avail) { scan_start + bound } else { self.io_len };
+            var scan = scan_start;
+            while (scan < scan_limit) {
+                let b = self.io_buf[scan];
+                if (b == quote || b == b'&' || b == b'<' || b < 0x20 || b >= 0x80) {
+                    break;
+                }
+                scan += 1;
+            }
+            if (scan > scan_start) {
+                let span_len = scan - scan_start;
+                try push_buf_slice(
+                    &mut self.tok_buf,
+                    self.io_buf.as_slice()[scan_start..scan],
+                    start,
+                    max_tok,
+                    .token_too_large,
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+                self.io_pos = scan;
+                self.cur_offset += span_len;
+                self.cur_col += span_len as u64;
+            }
+            if (scan == scan_limit && bound < avail) {
+                let nb = self.io_buf[scan];
+                if (nb != quote && nb != b'&' && nb != b'<' && nb >= 0x20 && nb < 0x80) {
+                    if (self.cur_offset >= self.options.max_input_bytes) {
+                        return err(self.err_here(.input_too_large));
+                    }
+                    return err(self.err_here(.token_too_large));
+                }
+            }
+        }
+
+        let b = try self.consume_or(.unexpected_eof);
+        if (b == quote) {
+            break;
+        }
+        if (b == b'<') {
+            return err(self.err_here(.unexpected_token));
+        }
+        if (b == b'&') {
+            try self.decode_entity_into(start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b == b'\r') {
+            let nxt_opt = try self.peek_byte();
+            if ((nxt_opt ?? 0) == b'\n') {
+                discard try self.consume_byte();
+            }
+            try self.push_tok_byte(b' ', start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b == b'\n' || b == b'\t') {
+            try self.push_tok_byte(b' ', start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b < 0x20) {
+            return err(self.err_here(.invalid_char));
+        }
+        if (b >= 0x80) {
+            has_non_ascii = true;
+        }
+        try self.push_tok_byte(b, start, max_tok, .token_too_large);
+    }
+
+    let end = self.tok_buf.len();
+    if (has_non_ascii) {
+        try chars::validate_xml_bytes(self.tok_buf.as_slice()[start..end]);
+    }
+    return ok((start, end));
+}
+
+fn push_stack_raw(
+    stack_buf: &mut ArrayList<u8>,
+    stack_ends: &mut ArrayList<usize>,
+    name: Slice<u8>,
+    max_depth: u32,
+    line: u64,
+    col: u64,
+    offset: usize
+) fails XmlError {
+    if ((stack_ends.len() as u32) >= max_depth) {
+        return err(err_mod::make_err(.too_deep, line, col, offset));
+    }
+    match collection::try_extend_from_slice(stack_buf, name) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_err(.out_of_memory, line, col, offset));
+        },
+    }
+    match stack_ends.try_push(stack_buf.len()) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(err_mod::make_err(.out_of_memory, line, col, offset));
+        },
+    }
+}
+
+fn pop_stack_raw(
+    stack_buf: &mut ArrayList<u8>,
+    stack_ends: &mut ArrayList<usize>,
+    name: Slice<u8>,
+    line: u64,
+    col: u64,
+    offset: usize
+) fails XmlError {
+    let depth = stack_ends.len();
+    if (depth == 0) {
+        return err(err_mod::make_err(.mismatched_tag, line, col, offset));
+    }
+    let start: usize = if (depth == 1) { 0 } else { stack_ends[depth - 2] };
+    let end = stack_ends[depth - 1];
+    if (!slice::eq<u8>(stack_buf.as_slice()[start..end], name)) {
+        return err(err_mod::make_err(.mismatched_tag, line, col, offset));
+    }
+    stack_ends.truncate(depth - 1);
+    stack_buf.truncate(start);
+    return ok();
+}
+
+fn Reader.read_start_element(self: &mut Self): EventKind fails XmlError {
+    self.reset_event_buf();
+    let (ns, ne) = try self.read_name();
+    self.name_start = ns;
+    self.name_end = ne;
+
+    var self_closing = false;
+    while (true) {
+        let saw_ws = try self.skip_ws();
+        let nxt = try self.peek_or(.unexpected_eof);
+        if (nxt == b'>') {
+            discard try self.consume_byte();
+            break;
+        }
+        if (nxt == b'/') {
+            discard try self.consume_byte();
+            try self.expect_byte(b'>', .unexpected_eof, .unexpected_token);
+            self_closing = true;
+            break;
+        }
+        if (!saw_ws) {
+            return err(self.err_here(.unexpected_token));
+        }
+        if (self.attr_spans.len() >= self.options.max_attributes) {
+            return err(self.err_here(.too_many_attributes));
+        }
+        let (ans, ane) = try self.read_name();
+        discard try self.skip_ws();
+        try self.expect_byte(b'=', .unexpected_eof, .unexpected_token);
+        discard try self.skip_ws();
+        let q = try self.consume_or(.unexpected_eof);
+        if (q != b'"' && q != b'\'') {
+            return err(self.err_here(.unexpected_token));
+        }
+        let (avs, ave) = try self.read_attr_value(q);
+        try self.check_and_push_attr(
+            AttrSpan { name_start: ans, name_end: ane, val_start: avs, val_end: ave }
+        );
+    }
+
+    try push_stack_raw(
+        &mut self.stack_buf,
+        &mut self.stack_ends,
+        self.tok_buf.as_slice()[self.name_start..self.name_end],
+        self.options.max_depth,
+        self.cur_line,
+        self.cur_col,
+        self.cur_offset
+    );
+    self.phase = PHASE_CONTENT;
+    self.cur_kind = .start_element;
+    self.last_was_empty = self_closing;
+    self.pending_empty_end = self_closing;
+    return ok(.start_element);
+}
+
+fn Reader.read_end_element(self: &mut Self): EventKind fails XmlError {
+    self.reset_event_buf();
+    let (ns, ne) = try self.read_name();
+    self.name_start = ns;
+    self.name_end = ne;
+    discard try self.skip_ws();
+    try self.expect_byte(b'>', .unexpected_eof, .unexpected_token);
+
+    try pop_stack_raw(
+        &mut self.stack_buf,
+        &mut self.stack_ends,
+        self.tok_buf.as_slice()[ns..ne],
+        self.cur_line,
+        self.cur_col,
+        self.cur_offset
+    );
+    if (self.stack_ends.len() == 0) {
+        self.phase = PHASE_EPILOG;
+    }
+    self.cur_kind = .end_element;
+    return ok(.end_element);
+}
+
+fn Reader.read_comment(self: &mut Self): EventKind fails XmlError {
+    self.reset_event_buf();
+    let start = self.tok_buf.len();
+    let max_tok = self.options.max_token_bytes;
+    var has_non_ascii = false;
+    var dash_run: u8 = 0;
+
+    while (true) {
+        if (dash_run == 0 && self.io_pos < self.io_len) {
+            let scan_start = self.io_pos;
+            let rem_in = self.options.max_input_bytes - self.cur_offset;
+            let rem_tok = max_tok - (self.tok_buf.len() - start);
+            var bound = rem_in;
+            if (rem_tok < bound) {
+                bound = rem_tok;
+            }
+            let avail = self.io_len - scan_start;
+            let scan_limit = if (bound < avail) { scan_start + bound } else { self.io_len };
+            var scan = scan_start;
+            while (scan < scan_limit) {
+                let b = self.io_buf[scan];
+                if (b == b'-' || b == b'\r' || b >= 0x80 || (b < 0x20 && b != b'\t' && b != b'\n')) {
+                    break;
+                }
+                if (b == b'\n') {
+                    self.cur_line += 1;
+                    self.cur_col = 1;
+                } else {
+                    self.cur_col += 1;
+                }
+                scan += 1;
+            }
+            if (scan > scan_start) {
+                let span_len = scan - scan_start;
+                try push_buf_slice(
+                    &mut self.tok_buf,
+                    self.io_buf.as_slice()[scan_start..scan],
+                    start,
+                    max_tok,
+                    .token_too_large,
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+                self.io_pos = scan;
+                self.cur_offset += span_len;
+            }
+            if (scan == scan_limit && bound < avail) {
+                let nb = self.io_buf[scan];
+                if (nb != b'-' && nb != b'\r' && nb < 0x80 && (nb >= 0x20 || nb == b'\t' || nb == b'\n')) {
+                    if (self.cur_offset >= self.options.max_input_bytes) {
+                        return err(self.err_here(.input_too_large));
+                    }
+                    return err(self.err_here(.token_too_large));
+                }
+            }
+        }
+
+        let b = try self.consume_or(.unexpected_eof);
+        if (b == b'-') {
+            if (dash_run == 1) {
+                let nxt_opt = try self.peek_byte();
+                if ((nxt_opt ?? 0) == b'>') {
+                    discard try self.consume_byte();
+                    if (self.tok_buf.len() > start) {
+                        self.tok_buf.truncate(self.tok_buf.len() - 1);
+                    }
+                    break;
+                }
+                return err(self.err_here(.invalid_comment));
+            }
+            dash_run = 1;
+            try self.push_tok_byte(b'-', start, max_tok, .token_too_large);
+            continue;
+        }
+        dash_run = 0;
+        if (b == b'\r') {
+            let nxt_opt = try self.peek_byte();
+            if ((nxt_opt ?? 0) == b'\n') {
+                discard try self.consume_byte();
+            } else {
+                self.cur_line += 1;
+                self.cur_col = 1;
+            }
+            try self.push_tok_byte(b'\n', start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b < 0x20 && b != b'\t' && b != b'\n') {
+            return err(self.err_here(.invalid_char));
+        }
+        if (b >= 0x80) {
+            has_non_ascii = true;
+        }
+        try self.push_tok_byte(b, start, max_tok, .token_too_large);
+    }
+
+    let end = self.tok_buf.len();
+    if (has_non_ascii) {
+        try chars::validate_xml_bytes(self.tok_buf.as_slice()[start..end]);
+    }
+    self.text_start = start;
+    self.text_end = end;
+    self.cur_kind = .comment;
+    return ok(.comment);
+}
+
+fn Reader.read_cdata(self: &mut Self): EventKind fails XmlError {
+    self.reset_event_buf();
+    let start = self.tok_buf.len();
+    let max_tok = self.options.max_token_bytes;
+    var has_non_ascii = false;
+    var bracket_run: u8 = 0;
+
+    while (true) {
+        if (bracket_run == 0 && self.io_pos < self.io_len) {
+            let scan_start = self.io_pos;
+            let rem_in = self.options.max_input_bytes - self.cur_offset;
+            let rem_tok = max_tok - (self.tok_buf.len() - start);
+            var bound = rem_in;
+            if (rem_tok < bound) {
+                bound = rem_tok;
+            }
+            let avail = self.io_len - scan_start;
+            let scan_limit = if (bound < avail) { scan_start + bound } else { self.io_len };
+            var scan = scan_start;
+            while (scan < scan_limit) {
+                let b = self.io_buf[scan];
+                if (b == b']' || b == b'\r' || b >= 0x80 || (b < 0x20 && b != b'\t' && b != b'\n')) {
+                    break;
+                }
+                if (b == b'\n') {
+                    self.cur_line += 1;
+                    self.cur_col = 1;
+                } else {
+                    self.cur_col += 1;
+                }
+                scan += 1;
+            }
+            if (scan > scan_start) {
+                let span_len = scan - scan_start;
+                try push_buf_slice(
+                    &mut self.tok_buf,
+                    self.io_buf.as_slice()[scan_start..scan],
+                    start,
+                    max_tok,
+                    .token_too_large,
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+                self.io_pos = scan;
+                self.cur_offset += span_len;
+            }
+            if (scan == scan_limit && bound < avail) {
+                let nb = self.io_buf[scan];
+                if (nb != b']' && nb != b'\r' && nb < 0x80 && (nb >= 0x20 || nb == b'\t' || nb == b'\n')) {
+                    if (self.cur_offset >= self.options.max_input_bytes) {
+                        return err(self.err_here(.input_too_large));
+                    }
+                    return err(self.err_here(.token_too_large));
+                }
+            }
+        }
+
+        let b = try self.consume_or(.unexpected_eof);
+        if (b == b']') {
+            if (bracket_run < 2) {
+                bracket_run += 1;
+            }
+            try self.push_tok_byte(b']', start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b == b'>' && bracket_run >= 2) {
+            self.tok_buf.truncate(self.tok_buf.len() - 2);
+            break;
+        }
+        bracket_run = 0;
+        if (b == b'\r') {
+            let nxt_opt = try self.peek_byte();
+            if ((nxt_opt ?? 0) == b'\n') {
+                discard try self.consume_byte();
+            } else {
+                self.cur_line += 1;
+                self.cur_col = 1;
+            }
+            try self.push_tok_byte(b'\n', start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b < 0x20 && b != b'\t' && b != b'\n') {
+            return err(self.err_here(.invalid_char));
+        }
+        if (b >= 0x80) {
+            has_non_ascii = true;
+        }
+        try self.push_tok_byte(b, start, max_tok, .token_too_large);
+    }
+
+    let end = self.tok_buf.len();
+    if (has_non_ascii) {
+        try chars::validate_xml_bytes(self.tok_buf.as_slice()[start..end]);
+    }
+    self.text_start = start;
+    self.text_end = end;
+    self.cur_kind = .cdata;
+    return ok(.cdata);
+}
+
+fn Reader.read_decl_attr_quoted(self: &mut Self, max_len: usize): (usize, usize) fails XmlError {
+    let q = try self.consume_or(.invalid_xml_decl);
+    if (q != b'"' && q != b'\'') {
+        return err(self.err_here(.invalid_xml_decl));
+    }
+    let start = self.tok_buf.len();
+    while (true) {
+        let b = try self.consume_or(.invalid_xml_decl);
+        if (b == q) {
+            break;
+        }
+        if (b < 0x20 || b >= 0x80) {
+            return err(self.err_here(.invalid_xml_decl));
+        }
+        try self.push_tok_byte(b, start, max_len, .invalid_xml_decl);
+    }
+    return ok((start, self.tok_buf.len()));
+}
+
+fn Reader.read_xml_decl_body(self: &mut Self): EventKind fails XmlError {
+    // Caller already verified target == "xml" at PHASE_START.
+    let saw_ws1 = try self.skip_ws();
+    if (!saw_ws1) {
+        return err(self.err_here(.invalid_xml_decl));
+    }
+
+    // Required: version="1.x"
+    let (k1s, k1e) = try self.read_name();
+    if (!slice::eq<u8>(self.tok_buf.as_slice()[k1s..k1e], "version".bytes())) {
+        return err(self.err_here(.invalid_xml_decl));
+    }
+    discard try self.skip_ws();
+    try self.expect_byte(b'=', .invalid_xml_decl, .invalid_xml_decl);
+    discard try self.skip_ws();
+    let (vs, ve) = try self.read_decl_attr_quoted(32);
+    unsafe {
+        let ver_view = StringView.from_utf8_unchecked(self.tok_buf.as_slice()[vs..ve]);
+        if (!chars::is_valid_version_num(ver_view)) {
+            return err(self.err_here(.invalid_xml_decl));
+        }
+    }
+    // Keep version cleanly at name_start..name_end (reuse tok_buf cleanly).
+    self.name_start = vs;
+    self.name_end = ve;
+
+    var saw_ws = try self.skip_ws();
+    var has_encoding = false;
+    var enc_s: usize = 0;
+    var enc_e: usize = 0;
+    var standalone_opt: bool? = null;
+
+    let p1 = try self.peek_or(.invalid_xml_decl);
+    if (p1 != b'?') {
+        if (!saw_ws) {
+            return err(self.err_here(.invalid_xml_decl));
+        }
+        let (k2s, k2e) = try self.read_name();
+        let k2 = self.tok_buf.as_slice()[k2s..k2e];
+        if (slice::eq<u8>(k2, "encoding".bytes())) {
+            discard try self.skip_ws();
+            try self.expect_byte(b'=', .invalid_xml_decl, .invalid_xml_decl);
+            discard try self.skip_ws();
+            let (es, ee) = try self.read_decl_attr_quoted(128);
+            unsafe {
+                let enc_view = StringView.from_utf8_unchecked(
+                    self.tok_buf.as_slice()[es..ee]
+                );
+                if (!chars::is_valid_enc_name(enc_view)) {
+                    return err(self.err_here(.invalid_xml_decl));
+                }
+            }
+            has_encoding = true;
+            enc_s = es;
+            enc_e = ee;
+            saw_ws = try self.skip_ws();
+
+            let p2 = try self.peek_or(.invalid_xml_decl);
+            if (p2 != b'?') {
+                if (!saw_ws) {
+                    return err(self.err_here(.invalid_xml_decl));
+                }
+                let (k3s, k3e) = try self.read_name();
+                if (!slice::eq<u8>(
+                    self.tok_buf.as_slice()[k3s..k3e],
+                    "standalone".bytes()
+                )) {
+                    return err(self.err_here(.invalid_xml_decl));
+                }
+                discard try self.skip_ws();
+                try self.expect_byte(b'=', .invalid_xml_decl, .invalid_xml_decl);
+                discard try self.skip_ws();
+                let (ss, se) = try self.read_decl_attr_quoted(16);
+                let s_val = self.tok_buf.as_slice()[ss..se];
+                if (slice::eq<u8>(s_val, "yes".bytes())) {
+                    standalone_opt = true;
+                } else if (slice::eq<u8>(s_val, "no".bytes())) {
+                    standalone_opt = false;
+                } else {
+                    return err(self.err_here(.invalid_xml_decl));
+                }
+                discard try self.skip_ws();
+            }
+        } else if (slice::eq<u8>(k2, "standalone".bytes())) {
+            discard try self.skip_ws();
+            try self.expect_byte(b'=', .invalid_xml_decl, .invalid_xml_decl);
+            discard try self.skip_ws();
+            let (ss, se) = try self.read_decl_attr_quoted(16);
+            let s_val = self.tok_buf.as_slice()[ss..se];
+            if (slice::eq<u8>(s_val, "yes".bytes())) {
+                standalone_opt = true;
+            } else if (slice::eq<u8>(s_val, "no".bytes())) {
+                standalone_opt = false;
+            } else {
+                return err(self.err_here(.invalid_xml_decl));
+            }
+            discard try self.skip_ws();
+        } else {
+            return err(self.err_here(.invalid_xml_decl));
+        }
+    }
+
+    try self.expect_byte(b'?', .invalid_xml_decl, .invalid_xml_decl);
+    try self.expect_byte(b'>', .invalid_xml_decl, .invalid_xml_decl);
+
+    self.text_start = enc_s;
+    self.text_end = enc_e;
+    self.decl_has_encoding = has_encoding;
+    self.cur_decl_standalone = standalone_opt;
+    self.phase = PHASE_PROLOG;
+    self.cur_kind = .xml_decl;
+    return ok(.xml_decl);
+}
+
+fn Reader.read_pi(self: &mut Self, allow_xml_decl: bool): EventKind fails XmlError {
+    self.reset_event_buf();
+    let (ts, te) = try self.read_name();
+    self.name_start = ts;
+    self.name_end = te;
+
+    let target = self.tok_buf.as_slice()[ts..te];
+    if (chars::is_reserved_xml_target(target)) {
+        if (allow_xml_decl && slice::eq<u8>(target, "xml".bytes())) {
+            return self.read_xml_decl_body();
+        }
+        return err(self.err_here(.invalid_pi));
+    }
+
+    let first = try self.peek_or(.unexpected_eof);
+    if (first == b'?') {
+        discard try self.consume_byte();
+        try self.expect_byte(b'>', .unexpected_eof, .invalid_pi);
+        self.text_start = te;
+        self.text_end = te;
+        if (self.phase == PHASE_START) {
+            self.phase = PHASE_PROLOG;
+        }
+        self.cur_kind = .processing_instruction;
+        return ok(.processing_instruction);
+    }
+    if (!chars::is_xml_ws(first)) {
+        return err(self.err_here(.invalid_pi));
+    }
+    discard try self.skip_ws();
+
+    let data_start = self.tok_buf.len();
+    let max_tok = self.options.max_token_bytes;
+    var has_non_ascii = false;
+    var q_seen = false;
+
+    while (true) {
+        let b = try self.consume_or(.unexpected_eof);
+        if (q_seen && b == b'>') {
+            self.tok_buf.truncate(self.tok_buf.len() - 1);
+            break;
+        }
+        q_seen = b == b'?';
+        if (b == b'\r') {
+            let nxt_opt = try self.peek_byte();
+            if ((nxt_opt ?? 0) == b'\n') {
+                discard try self.consume_byte();
+            }
+            try self.push_tok_byte(b'\n', data_start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b < 0x20 && b != b'\t' && b != b'\n') {
+            return err(self.err_here(.invalid_char));
+        }
+        if (b >= 0x80) {
+            has_non_ascii = true;
+        }
+        try self.push_tok_byte(b, data_start, max_tok, .token_too_large);
+    }
+
+    let data_end = self.tok_buf.len();
+    if (has_non_ascii) {
+        try chars::validate_xml_bytes(self.tok_buf.as_slice()[data_start..data_end]);
+    }
+    self.text_start = data_start;
+    self.text_end = data_end;
+    if (self.phase == PHASE_START) {
+        self.phase = PHASE_PROLOG;
+    }
+    self.cur_kind = .processing_instruction;
+    return ok(.processing_instruction);
+}
+
+fn Reader.skip_doctype(self: &mut Self) fails XmlError {
+    if (!self.options.allow_empty_doctype || self.seen_doctype || self.phase >= PHASE_CONTENT) {
+        return err(self.err_here(.dtd_forbidden));
+    }
+    self.seen_doctype = true;
+    // Already consumed "<!DOCTYPE". Require whitespace, Name, optional whitespace, then '>'.
+    let saw_ws = try self.skip_ws();
+    if (!saw_ws) {
+        return err(self.err_here(.dtd_forbidden));
+    }
+    self.reset_event_buf();
+    discard try self.read_name();
+    discard try self.skip_ws();
+    let nxt = try self.consume_or(.unexpected_eof);
+    if (nxt != b'>') {
+        return err(self.err_here(.dtd_forbidden));
+    }
+    self.phase = PHASE_PROLOG;
+    return ok();
+}
+
+fn Reader.handle_bang_markup(self: &mut Self): EventKind? fails XmlError {
+    // Already consumed "<!".
+    let b = try self.consume_or(.unexpected_eof);
+    if (b == b'-') {
+        try self.expect_byte(b'-', .unexpected_eof, .unexpected_token);
+        if (self.phase == PHASE_START) {
+            self.phase = PHASE_PROLOG;
+        }
+        let k = try self.read_comment();
+        return ok(k);
+    }
+    if (b == b'[') {
+        if (self.phase != PHASE_CONTENT) {
+            return err(self.err_here(.invalid_cdata));
+        }
+        let tag = "CDATA[".bytes();
+        var i: usize = 0;
+        while (i < tag.len()) {
+            try self.expect_byte(tag[i], .unexpected_eof, .invalid_cdata);
+            i += 1;
+        }
+        let k = try self.read_cdata();
+        return ok(k);
+    }
+    if (b == b'D') {
+        let tag = "OCTYPE".bytes();
+        var i: usize = 0;
+        while (i < tag.len()) {
+            let c = try self.consume_or(.dtd_forbidden);
+            if (c != tag[i]) {
+                return err(self.err_here(.dtd_forbidden));
+            }
+            i += 1;
+        }
+        try self.skip_doctype();
+        return ok(null);
+    }
+    return err(self.err_here(.dtd_forbidden));
+}
+
+fn Reader.read_text(self: &mut Self): EventKind? fails XmlError {
+    self.reset_event_buf();
+    let start = self.tok_buf.len();
+    let max_tok = self.options.max_token_bytes;
+    var has_non_ascii = false;
+    var bracket_run: u8 = 0;
+
+    while (true) {
+        if (self.io_pos < self.io_len) {
+            let scan_start = self.io_pos;
+            let rem_in = self.options.max_input_bytes - self.cur_offset;
+            let rem_tok = max_tok - (self.tok_buf.len() - start);
+            var bound = rem_in;
+            if (rem_tok < bound) {
+                bound = rem_tok;
+            }
+            let avail = self.io_len - scan_start;
+            let scan_limit = if (bound < avail) { scan_start + bound } else { self.io_len };
+            var scan = scan_start;
+            while (scan < scan_limit) {
+                let b = self.io_buf[scan];
+                if (b == b'<' || b == b'&' || b == b']' || b == b'>' || b == b'\r' || b >= 0x80 || (b < 0x20 && b != b'\t' && b != b'\n')) {
+                    break;
+                }
+                if (b == b'\n') {
+                    self.cur_line += 1;
+                    self.cur_col = 1;
+                } else {
+                    self.cur_col += 1;
+                }
+                scan += 1;
+            }
+            if (scan > scan_start) {
+                bracket_run = 0;
+                let span_len = scan - scan_start;
+                try push_buf_slice(
+                    &mut self.tok_buf,
+                    self.io_buf.as_slice()[scan_start..scan],
+                    start,
+                    max_tok,
+                    .token_too_large,
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+                self.io_pos = scan;
+                self.cur_offset += span_len;
+            }
+            if (scan == scan_limit && bound < avail) {
+                let nb = self.io_buf[scan];
+                if (nb != b'<' && nb != b'&' && nb != b']' && nb != b'>' && nb != b'\r' && nb < 0x80 && (nb >= 0x20 || nb == b'\t' || nb == b'\n')) {
+                    if (self.cur_offset >= self.options.max_input_bytes) {
+                        return err(self.err_here(.input_too_large));
+                    }
+                    return err(self.err_here(.token_too_large));
+                }
+            }
+        }
+
+        let b = try self.peek_or(.unclosed_tag);
+        if (b == b'<') {
+            break;
+        }
+        discard try self.consume_byte();
+        if (b == b'&') {
+            bracket_run = 0;
+            try self.decode_entity_into(start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b == b']') {
+            if (bracket_run < 2) {
+                bracket_run += 1;
+            }
+            try self.push_tok_byte(b']', start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b == b'>') {
+            if (bracket_run >= 2) {
+                return err(self.err_here(.invalid_cdata));
+            }
+            bracket_run = 0;
+            try self.push_tok_byte(b'>', start, max_tok, .token_too_large);
+            continue;
+        }
+        bracket_run = 0;
+        if (b == b'\r') {
+            let nxt_opt = try self.peek_byte();
+            if ((nxt_opt ?? 0) == b'\n') {
+                discard try self.consume_byte();
+            } else {
+                self.cur_line += 1;
+                self.cur_col = 1;
+            }
+            try self.push_tok_byte(b'\n', start, max_tok, .token_too_large);
+            continue;
+        }
+        if (b < 0x20 && b != b'\t' && b != b'\n') {
+            return err(self.err_here(.invalid_char));
+        }
+        if (b >= 0x80) {
+            has_non_ascii = true;
+        }
+        try self.push_tok_byte(b, start, max_tok, .token_too_large);
+    }
+
+    let end = self.tok_buf.len();
+    if (has_non_ascii) {
+        try chars::validate_xml_bytes(self.tok_buf.as_slice()[start..end]);
+    }
+    if (end == start || (self.options.ignore_whitespace_text && chars::is_all_xml_ws(
+        self.tok_buf.as_slice()[start..end]
+    ))) {
+        return ok(null);
+    }
+    self.text_start = start;
+    self.text_end = end;
+    self.cur_kind = .text;
+    return ok(.text);
+}
+
+fn Reader.next_event_inner(self: &mut Self): EventKind fails XmlError {
+    if (self.pending_empty_end) {
+        self.pending_empty_end = false;
+        self.reset_event_buf();
+        let depth = self.stack_ends.len();
+        let s: usize = if (depth == 1) { 0 } else { self.stack_ends[depth - 2] };
+        let e = self.stack_ends[depth - 1];
+        try push_buf_slice(
+            &mut self.tok_buf,
+            self.stack_buf.as_slice()[s..e],
+            0,
+            self.options.max_name_bytes,
+            .name_too_long,
+            self.cur_line,
+            self.cur_col,
+            self.cur_offset
+        );
+        self.name_start = 0;
+        self.name_end = self.tok_buf.len();
+        self.stack_ends.truncate(depth - 1);
+        self.stack_buf.truncate(s);
+        if (self.stack_ends.len() == 0) {
+            self.phase = PHASE_EPILOG;
+        }
+        self.cur_kind = .end_element;
+        return ok(.end_element);
+    }
+
+    if (self.phase == PHASE_EOF) {
+        self.reset_event_buf();
+        self.cur_kind = .eof;
+        return ok(.eof);
+    }
+
+    try self.check_bom();
+
+    while (true) {
+        if (self.phase == PHASE_START) {
+            let b0 = try self.peek_or(.missing_root);
+            if (chars::is_xml_ws(b0)) {
+                self.phase = PHASE_PROLOG;
+                discard try self.skip_ws();
+                continue;
+            }
+            if (b0 != b'<') {
+                if (b0 >= 0x80) {
+                    var seq: u8[4] = [0; 4];
+                    discard try self.read_utf8_scalar_to(&mut seq);
+                }
+                return err(self.err_here(.unexpected_token));
+            }
+            discard try self.consume_byte();
+            let b1 = try self.peek_or(.unexpected_eof);
+            if (b1 == b'?') {
+                discard try self.consume_byte();
+                return self.read_pi(true);
+            }
+            if (b1 == b'!') {
+                discard try self.consume_byte();
+                if let k = try self.handle_bang_markup() {
+                    return ok(k);
+                }
+                continue;
+            }
+            if (b1 == b'/') {
+                return err(self.err_here(.mismatched_tag));
+            }
+            return self.read_start_element();
+        }
+
+        if (self.phase == PHASE_PROLOG || self.phase == PHASE_EPILOG) {
+            discard try self.skip_ws();
+            var b0: u8 = 0;
+            if let pb = try self.peek_byte() {
+                b0 = pb;
+            } else {
+                if (self.phase == PHASE_PROLOG) {
+                    return err(self.err_here(.missing_root));
+                }
+                self.phase = PHASE_EOF;
+                self.reset_event_buf();
+                self.cur_kind = .eof;
+                return ok(.eof);
+            }
+            if (b0 != b'<') {
+                if (b0 >= 0x80) {
+                    var seq: u8[4] = [0; 4];
+                    discard try self.read_utf8_scalar_to(&mut seq);
+                }
+                if (self.phase == PHASE_EPILOG) {
+                    return err(self.err_here(.multiple_roots));
+                }
+                return err(self.err_here(.unexpected_token));
+            }
+            discard try self.consume_byte();
+            let b1 = try self.peek_or(.unexpected_eof);
+            if (b1 == b'?') {
+                discard try self.consume_byte();
+                return self.read_pi(false);
+            }
+            if (b1 == b'!') {
+                discard try self.consume_byte();
+                if let k = try self.handle_bang_markup() {
+                    return ok(k);
+                }
+                continue;
+            }
+            if (b1 == b'/') {
+                return err(self.err_here(.mismatched_tag));
+            }
+            if (self.phase == PHASE_EPILOG) {
+                return err(self.err_here(.multiple_roots));
+            }
+            return self.read_start_element();
+        }
+
+        // PHASE_CONTENT: inside root element
+        let b0 = try self.peek_or(.unclosed_tag);
+        if (b0 != b'<') {
+            if let tk = try self.read_text() {
+                return ok(tk);
+            }
+            continue;
+        }
+        discard try self.consume_byte();
+        let b1 = try self.peek_or(.unexpected_eof);
+        if (b1 == b'/') {
+            discard try self.consume_byte();
+            return self.read_end_element();
+        }
+        if (b1 == b'?') {
+            discard try self.consume_byte();
+            return self.read_pi(false);
+        }
+        if (b1 == b'!') {
+            discard try self.consume_byte();
+            if let k = try self.handle_bang_markup() {
+                return ok(k);
+            }
+            continue;
+        }
+        return self.read_start_element();
+    }
+}
+
+/// Advances to the next XML event in-place without allocating in steady state, returning its `EventKind`.
+///
+/// Inspect payload via `name()`, `text()`, `attr_count()`, `attr_name()`, `attr_value()`, `attr()`,
+/// `decl_version()`, `decl_encoding()`, `decl_standalone()`. Errors are sticky.
+pub fn Reader.next_event(self: &mut Self): EventKind fails XmlError {
+    if let f = &self.failed {
+        return err(*f);
+    }
+    match self.next_event_inner() {
+        ok(k) => {
+            return ok(k);
+        },
+        err(e) => {
+            self.failed = e;
+            return err(e);
+        },
+    }
+}
+
+fn clone_tok_string(bytes: Slice<u8>, line: u64, col: u64, offset: usize): String fails XmlError {
+    var buf = ArrayList<u8>.new();
+    match collection::try_extend_from_slice(&mut buf, bytes) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_err(.out_of_memory, line, col, offset));
+        },
+    }
+    match String.from_utf8(move buf) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(err_mod::make_err(.invalid_utf8, line, col, offset));
+        },
+    }
+}
+
+/// Advances to the next XML event and returns an owned `Event` (`Event.eof` at end of document).
+pub fn Reader.next(self: &mut Self): Event fails XmlError {
+    let kind = try self.next_event();
+    let tok = self.tok_buf.as_slice();
+    match kind {
+        .xml_decl => {
+            let ver = try clone_tok_string(
+                tok[self.name_start..self.name_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            var enc: String? = null;
+            if (self.decl_has_encoding) {
+                enc = try clone_tok_string(
+                    tok[self.text_start..self.text_end],
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+            }
+            return ok(
+                Event.xml_decl {
+                    version: move ver,
+                    encoding: move enc,
+                    standalone: self.cur_decl_standalone
+                }
+            );
+        },
+        .start_element => {
+            let nm = try clone_tok_string(
+                tok[self.name_start..self.name_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            var attrs = ArrayList<Attribute>.new();
+            var i: usize = 0;
+            while (i < self.attr_spans.len()) {
+                let sp = self.attr_spans[i];
+                let an = try clone_tok_string(
+                    tok[sp.name_start..sp.name_end],
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+                let av = try clone_tok_string(
+                    tok[sp.val_start..sp.val_end],
+                    self.cur_line,
+                    self.cur_col,
+                    self.cur_offset
+                );
+                match attrs.try_push(Attribute { name: move an, value: move av }) {
+                    ok() => {},
+                    err(_) => {
+                        return err(self.err_here(.out_of_memory));
+                    },
+                }
+                i += 1;
+            }
+            return ok(Event.start_element { name: move nm, attributes: move attrs });
+        },
+        .end_element => {
+            let nm = try clone_tok_string(
+                tok[self.name_start..self.name_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            return ok(Event.end_element { name: move nm });
+        },
+        .text => {
+            let c = try clone_tok_string(
+                tok[self.text_start..self.text_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            return ok(Event.text { content: move c });
+        },
+        .cdata => {
+            let c = try clone_tok_string(
+                tok[self.text_start..self.text_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            return ok(Event.cdata { content: move c });
+        },
+        .comment => {
+            let c = try clone_tok_string(
+                tok[self.text_start..self.text_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            return ok(Event.comment { content: move c });
+        },
+        .processing_instruction => {
+            let tgt = try clone_tok_string(
+                tok[self.name_start..self.name_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            let data = try clone_tok_string(
+                tok[self.text_start..self.text_end],
+                self.cur_line,
+                self.cur_col,
+                self.cur_offset
+            );
+            return ok(Event.processing_instruction { target: move tgt, data: move data });
+        },
+        .eof => {
+            return ok(Event.eof);
+        },
+    }
+}
+
+/// Zero-copy `StringView` of the current element name or PI target (empty if not applicable).
+pub fn Reader.name(self: &Self): StringView from self {
+    unsafe {
+        return StringView.from_utf8_unchecked(
+            self.tok_buf.as_slice()[self.name_start..self.name_end]
+        );
+    }
+}
+
+/// Zero-copy `StringView` of the current `text`, `cdata`, `comment`, or `processing_instruction` data.
+pub fn Reader.text(self: &Self): StringView from self {
+    unsafe {
+        return StringView.from_utf8_unchecked(
+            self.tok_buf.as_slice()[self.text_start..self.text_end]
+        );
+    }
+}
+
+/// Number of attributes on the current `start_element` event (`0` otherwise).
+pub fn Reader.attr_count(self: &Self): usize {
+    return self.attr_spans.len();
+}
+
+/// Zero-copy `StringView` of attribute `idx`'s name, or `null` if out of bounds.
+pub fn Reader.attr_name(self: &Self, idx: usize): StringView? from self {
+    if (idx >= self.attr_spans.len()) {
+        return null;
+    }
+    let sp = self.attr_spans[idx];
+    unsafe {
+        return StringView.from_utf8_unchecked(
+            self.tok_buf.as_slice()[sp.name_start..sp.name_end]
+        );
+    }
+}
+
+/// Zero-copy `StringView` of attribute `idx`'s decoded value, or `null` if out of bounds.
+pub fn Reader.attr_value(self: &Self, idx: usize): StringView? from self {
+    if (idx >= self.attr_spans.len()) {
+        return null;
+    }
+    let sp = self.attr_spans[idx];
+    unsafe {
+        return StringView.from_utf8_unchecked(
+            self.tok_buf.as_slice()[sp.val_start..sp.val_end]
+        );
+    }
+}
+
+/// Zero-copy lookup of attribute value by exact attribute `name` on the current `start_element`.
+pub fn Reader.attr(self: &Self, name: StringView): StringView? from self {
+    let nb = name.bytes();
+    let tok = self.tok_buf.as_slice();
+    var i: usize = 0;
+    while (i < self.attr_spans.len()) {
+        let sp = self.attr_spans[i];
+        if (slice::eq<u8>(tok[sp.name_start..sp.name_end], nb)) {
+            unsafe {
+                return StringView.from_utf8_unchecked(tok[sp.val_start..sp.val_end]);
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Zero-copy `StringView` of the `version` attribute on the current `xml_decl` event.
+pub fn Reader.decl_version(self: &Self): StringView from self {
+    return self.name();
+}
+
+/// Zero-copy `StringView` of the optional `encoding` attribute on the current `xml_decl` event.
+pub fn Reader.decl_encoding(self: &Self): StringView? from self {
+    if (!self.decl_has_encoding) {
+        return null;
+    }
+    unsafe {
+        return StringView.from_utf8_unchecked(
+            self.tok_buf.as_slice()[self.text_start..self.text_end]
+        );
+    }
+}
+
+/// Optional `standalone` flag (`true` = `"yes"`, `false` = `"no"`) on the current `xml_decl` event.
+pub fn Reader.decl_standalone(self: &Self): bool? {
+    return self.cur_decl_standalone;
+}
+
+/// Returns `true` when the current `start_element` came from a self-closing tag (`<name .../>`).
+pub fn Reader.is_empty_element(self: &Self): bool {
+    return self.last_was_empty;
+}
+
+/// Current element nesting depth (number of open elements on the stack).
+pub fn Reader.depth(self: &Self): usize {
+    return self.stack_ends.len();
+}
+
+/// Current 1-based physical line number.
+pub fn Reader.line(self: &Self): u64 {
+    return self.cur_line;
+}
+
+/// Current 1-based byte column on the current line.
+pub fn Reader.column(self: &Self): u64 {
+    return self.cur_col;
+}
+
+/// Total raw input bytes consumed so far.
+pub fn Reader.offset(self: &Self): usize {
+    return self.cur_offset;
+}

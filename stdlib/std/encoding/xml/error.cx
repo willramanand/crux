@@ -1,0 +1,252 @@
+/// XML 1.0 error kinds, source positions, and trust-boundary options (`docs/architecture/std-encoding-xml.md`).
+///
+/// Layer: core.
+module std::encoding::xml::error;
+
+import std::fmt;
+import std::io::error::Error as IoError;
+import std::ops;
+import std::string::StringView;
+
+/// Default maximum element nesting depth (128).
+pub const DEFAULT_MAX_DEPTH: u32 = 128;
+/// Default maximum number of attributes allowed on a single element (256).
+pub const DEFAULT_MAX_ATTRIBUTES: usize = 256;
+/// Default maximum decoded byte length of a single text, CDATA, comment, PI data, or attribute value token (4 MiB).
+pub const DEFAULT_MAX_TOKEN_BYTES: usize = 4194304;
+/// Default maximum raw input byte length consumed by `Reader` (64 MiB).
+pub const DEFAULT_MAX_INPUT_BYTES: usize = 67108864;
+/// Default maximum byte length of an element, attribute, or PI target name (4 KiB).
+pub const DEFAULT_MAX_NAME_BYTES: usize = 4096;
+
+/// Trust-boundary bounds and parsing/writing options for `std::encoding::xml`.
+pub struct XmlOptions impl ops::Eq {
+    /// Maximum element nesting depth (default 128).
+    pub max_depth: u32;
+    /// Maximum attributes allowed on a single start element (default 256).
+    pub max_attributes: usize;
+    /// Maximum decoded byte length of a single text, CDATA, comment, PI data, or attribute value (default 4 MiB).
+    pub max_token_bytes: usize;
+    /// Maximum raw input bytes consumed by `Reader` (default 64 MiB).
+    pub max_input_bytes: usize;
+    /// Maximum byte length of an element, attribute, or PI target name (default 4 KiB).
+    pub max_name_bytes: usize;
+    /// Allow a bare `<!DOCTYPE Name>` with no `[...]` internal subset and no `SYSTEM`/`PUBLIC` external DTD (default `false`).
+    pub allow_empty_doctype: bool;
+    /// Skip whitespace-only `text` events inside elements when reading (default `false`).
+    pub ignore_whitespace_text: bool;
+}
+
+/// Default `XmlOptions` with strict security and DoS limits (`allow_empty_doctype: false`).
+pub fn XmlOptions.defaults(): Self {
+    return XmlOptions {
+        max_depth: DEFAULT_MAX_DEPTH,
+        max_attributes: DEFAULT_MAX_ATTRIBUTES,
+        max_token_bytes: DEFAULT_MAX_TOKEN_BYTES,
+        max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
+        max_name_bytes: DEFAULT_MAX_NAME_BYTES,
+        allow_empty_doctype: false,
+        ignore_whitespace_text: false,
+    };
+}
+
+/// Alias for `XmlOptions.defaults()`.
+pub fn XmlOptions.new(): Self {
+    return XmlOptions.defaults();
+}
+
+/// Equality check for `XmlOptions`.
+pub fn XmlOptions.eq(self: &Self, other: &Self): bool {
+    return self.max_depth == other.max_depth && self.max_attributes == other.max_attributes && self.max_token_bytes == other.max_token_bytes && self.max_input_bytes == other.max_input_bytes && self.max_name_bytes == other.max_name_bytes && self.allow_empty_doctype == other.allow_empty_doctype && self.ignore_whitespace_text == other.ignore_whitespace_text;
+}
+
+/// Classification of an XML read or write failure.
+pub enum XmlErrorKind impl ops::Eq, fmt::Describe {
+    /// Underlying `std::io::Read` or `std::io::Write` failure.
+    io_error,
+    /// Invalid `XmlOptions` (zero limit).
+    invalid_config,
+    /// Input bytes were not well-formed UTF-8.
+    invalid_utf8,
+    /// Input ended unexpectedly before completing a tag, comment, PI, CDATA, or attribute.
+    unexpected_eof,
+    /// Unexpected syntax token or byte sequence in XML input.
+    unexpected_token,
+    /// Invalid XML 1.0 Name (empty or illegal `NameStartChar` / `NameChar`).
+    invalid_name,
+    /// Forbidden XML 1.0 character (e.g. NUL, control chars other than `\t`/`\n`/`\r`, `\uFFFE`, `\uFFFF`).
+    invalid_char,
+    /// Unknown, empty, or unterminated entity reference (only 5 XML predefined entities and numeric char refs are permitted).
+    invalid_entity,
+    /// Malformed numeric character reference or code point forbidden by XML 1.0 / Unicode scalar rules.
+    invalid_codepoint,
+    /// Closing tag did not match the innermost open start element (or appeared with no open element).
+    mismatched_tag,
+    /// Document ended while one or more elements remained unclosed.
+    unclosed_tag,
+    /// Duplicate attribute name on the same element.
+    duplicate_attribute,
+    /// Document contained no root element.
+    missing_root,
+    /// Multiple root elements or non-whitespace content outside the root element.
+    multiple_roots,
+    /// Malformed or misplaced XML declaration (`<?xml ...?>`).
+    invalid_xml_decl,
+    /// Malformed comment (`--` or trailing `-` inside `<!-- ... -->`, or unterminated comment).
+    invalid_comment,
+    /// Malformed CDATA section or literal `]]>` inside element text.
+    invalid_cdata,
+    /// Malformed processing instruction or reserved `xml` target after document start.
+    invalid_pi,
+    /// Forbidden DTD, `<!DOCTYPE`, `<!ENTITY`, `SYSTEM`, `PUBLIC`, or internal subset `[...]`.
+    dtd_forbidden,
+    /// Element nesting depth exceeded `XmlOptions.max_depth`.
+    too_deep,
+    /// Element attribute count exceeded `XmlOptions.max_attributes`.
+    too_many_attributes,
+    /// Token byte length exceeded `XmlOptions.max_token_bytes`.
+    token_too_large,
+    /// Name byte length exceeded `XmlOptions.max_name_bytes`.
+    name_too_long,
+    /// Total raw input byte count exceeded `XmlOptions.max_input_bytes`.
+    input_too_large,
+    /// Invalid `Writer` state transition (e.g. `attr()` outside start tag or `write_text()` outside root).
+    writer_state_error,
+    /// Memory allocation failed.
+    out_of_memory,
+}
+
+fn xml_err_id(k: XmlErrorKind): u32 {
+    return match k {
+        .io_error => 0,
+        .invalid_config => 1,
+        .invalid_utf8 => 2,
+        .unexpected_eof => 3,
+        .unexpected_token => 4,
+        .invalid_name => 5,
+        .invalid_char => 6,
+        .invalid_entity => 7,
+        .invalid_codepoint => 8,
+        .mismatched_tag => 9,
+        .unclosed_tag => 10,
+        .duplicate_attribute => 11,
+        .missing_root => 12,
+        .multiple_roots => 13,
+        .invalid_xml_decl => 14,
+        .invalid_comment => 15,
+        .invalid_cdata => 16,
+        .invalid_pi => 17,
+        .dtd_forbidden => 18,
+        .too_deep => 19,
+        .too_many_attributes => 20,
+        .token_too_large => 21,
+        .name_too_long => 22,
+        .input_too_large => 23,
+        .writer_state_error => 24,
+        .out_of_memory => 25,
+    };
+}
+
+/// Equality check for `XmlErrorKind`.
+pub fn XmlErrorKind.eq(self: &Self, other: &Self): bool {
+    return xml_err_id(*self) == xml_err_id(*other);
+}
+
+/// Human-readable description of an `XmlErrorKind`.
+pub fn XmlErrorKind.description(self: &Self): StringView {
+    return match *self {
+        .io_error => "XML underlying I/O error",
+        .invalid_config => "invalid XML options",
+        .invalid_utf8 => "XML input contains invalid UTF-8",
+        .unexpected_eof => "unexpected end of XML input",
+        .unexpected_token => "unexpected token or syntax in XML input",
+        .invalid_name => "invalid XML name",
+        .invalid_char => "forbidden XML 1.0 character",
+        .invalid_entity => "unknown or malformed XML entity reference",
+        .invalid_codepoint => "invalid XML numeric character reference code point",
+        .mismatched_tag => "mismatched XML closing tag",
+        .unclosed_tag => "unclosed XML element at end of input",
+        .duplicate_attribute => "duplicate attribute on XML element",
+        .missing_root => "XML document has no root element",
+        .multiple_roots => "XML document has multiple root elements or trailing content",
+        .invalid_xml_decl => "invalid or misplaced XML declaration",
+        .invalid_comment => "invalid XML comment",
+        .invalid_cdata => "invalid CDATA section or unescaped ']]>' in text",
+        .invalid_pi => "invalid XML processing instruction",
+        .dtd_forbidden => "DTD, DOCTYPE, and custom entities are forbidden",
+        .too_deep => "XML nesting depth exceeds maximum limit",
+        .too_many_attributes => "XML element attribute count exceeds maximum limit",
+        .token_too_large => "XML token exceeds maximum byte length",
+        .name_too_long => "XML name exceeds maximum byte length",
+        .input_too_large => "XML input exceeds maximum byte length",
+        .writer_state_error => "invalid XML writer state",
+        .out_of_memory => "out of memory while processing XML",
+    };
+}
+
+/// XML error carrying kind, 1-based line/column, 0-based byte offset, and optional underlying I/O error.
+pub struct XmlError impl ops::Eq, fmt::Describe {
+    /// Classification of the failure.
+    pub kind: XmlErrorKind;
+    /// 1-based physical line number (`0` when not applicable).
+    pub line: u64;
+    /// 1-based byte column on `line` (`0` when not applicable).
+    pub column: u64;
+    /// 0-based byte offset into input (`0` when not applicable).
+    pub offset: usize;
+    /// Underlying `std::io::Error` when `kind == .io_error`, else `null`.
+    pub io: IoError?;
+}
+
+/// Creates an `XmlError` with `kind` and zeroed location fields.
+pub fn XmlError.from_kind(kind: XmlErrorKind): Self {
+    return XmlError { kind: kind, line: 0, column: 0, offset: 0, io: null };
+}
+
+/// Creates an `XmlError` wrapping an underlying `std::io::Error`.
+pub fn XmlError.from_io(io: IoError): Self {
+    return XmlError { kind: .io_error, line: 0, column: 0, offset: 0, io: io };
+}
+
+/// Equality check for `XmlError`.
+pub fn XmlError.eq(self: &Self, other: &Self): bool {
+    if (self.kind != other.kind || self.line != other.line || self.column != other.column || self.offset != other.offset) {
+        return false;
+    }
+    if let ea = &self.io {
+        if let eb = &other.io {
+            return ea.code == eb.code && ea.description() == eb.description();
+        }
+        return false;
+    }
+    if let _eb = &other.io {
+        return false;
+    }
+    return true;
+}
+
+/// Human-readable description of an `XmlError`.
+pub fn XmlError.description(self: &Self): StringView {
+    if let e = &self.io {
+        return e.description();
+    }
+    return self.kind.description();
+}
+
+/// Constructs an `XmlError` with source location fields.
+pub(std) fn make_err(kind: XmlErrorKind, line: u64, column: u64, offset: usize): XmlError {
+    return XmlError { kind: kind, line: line, column: column, offset: offset, io: null };
+}
+
+/// Constructs an `XmlError` wrapping an `IoError` with source location fields.
+pub(std) fn make_io_err(io: IoError, line: u64, column: u64, offset: usize): XmlError {
+    return XmlError { kind: .io_error, line: line, column: column, offset: offset, io: io };
+}
+
+/// Validates that all `XmlOptions` limits are positive.
+pub(std) fn validate_options(opt: &XmlOptions) fails XmlError {
+    if (opt.max_depth == 0 || opt.max_attributes == 0 || opt.max_token_bytes == 0 || opt.max_input_bytes == 0 || opt.max_name_bytes == 0) {
+        return err(XmlError.from_kind(.invalid_config));
+    }
+    return ok();
+}

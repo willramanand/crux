@@ -1,0 +1,53 @@
+/// XML 1.0 streaming pull parser (`Reader`), well-formedness-checked `Writer`, and security-bounded entity/DTD controls (`docs/architecture/std-encoding-xml.md`).
+///
+/// Layer: coll.
+module std::encoding::xml;
+
+import std::io::stream::SliceReader;
+import std::string::StringView;
+
+pub import std::encoding::escape::escape_text;
+pub import std::encoding::escape::escape_xml_attr as escape_attr;
+pub import std::encoding::escape::write_escaped_text;
+pub import std::encoding::escape::write_escaped_xml_attr as write_escaped_attr;
+
+pub import std::encoding::xml::error::DEFAULT_MAX_ATTRIBUTES;
+pub import std::encoding::xml::error::DEFAULT_MAX_DEPTH;
+pub import std::encoding::xml::error::DEFAULT_MAX_INPUT_BYTES;
+pub import std::encoding::xml::error::DEFAULT_MAX_NAME_BYTES;
+pub import std::encoding::xml::error::DEFAULT_MAX_TOKEN_BYTES;
+pub import std::encoding::xml::error::XmlError;
+pub import std::encoding::xml::error::XmlErrorKind;
+pub import std::encoding::xml::error::XmlOptions;
+
+pub import std::encoding::xml::event::Attribute;
+pub import std::encoding::xml::event::Event;
+pub import std::encoding::xml::event::EventKind;
+
+pub import std::encoding::xml::reader::Reader;
+
+pub import std::encoding::xml::writer::Writer;
+pub import std::encoding::xml::writer::to_string;
+pub import std::encoding::xml::writer::to_string_with;
+pub import std::encoding::xml::writer::writer_to;
+pub import std::encoding::xml::writer::writer_to_with;
+
+/// Creates a streaming XML `Reader` borrowing `src` with `XmlOptions.defaults()`.
+pub fn from_str(src: StringView): Reader<SliceReader> from src {
+    return Reader<SliceReader>.new(SliceReader.new(src.bytes()));
+}
+
+/// Creates a streaming XML `Reader` borrowing `bytes` with `XmlOptions.defaults()`.
+pub fn from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes {
+    return Reader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Creates a streaming XML `Reader` borrowing `src` with validated `options`.
+pub fn from_str_with(src: StringView, options: XmlOptions): Reader<SliceReader> fails XmlError from src {
+    return Reader<SliceReader>.with_options(SliceReader.new(src.bytes()), options);
+}
+
+/// Creates a streaming XML `Reader` borrowing `bytes` with validated `options`.
+pub fn from_bytes_with(bytes: Slice<u8>, options: XmlOptions): Reader<SliceReader> fails XmlError from bytes {
+    return Reader<SliceReader>.with_options(SliceReader.new(bytes), options);
+}

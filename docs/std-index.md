@@ -53,7 +53,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (14 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
-- `std::encoding` (33 items, `stdlib/std/encoding.cx`)
+- `std::encoding` (41 items, `stdlib/std/encoding.cx`)
 - `std::encoding::base32` (25 items, `stdlib/std/encoding/base32.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
 - `std::encoding::csv` (123 items, `stdlib/std/encoding/csv.cx`)
@@ -66,6 +66,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::encoding::toml::typed` (91 items, `stdlib/std/encoding/toml/typed.cx`)
 - `std::encoding::toml::value` (79 items, `stdlib/std/encoding/toml/value.cx`)
 - `std::encoding::toml::writer` (6 items, `stdlib/std/encoding/toml/writer.cx`)
+- `std::encoding::xml` (25 items, `stdlib/std/encoding/xml.cx`)
+- `std::encoding::xml::error` (17 items, `stdlib/std/encoding/xml/error.cx`)
+- `std::encoding::xml::event` (8 items, `stdlib/std/encoding/xml/event.cx`)
+- `std::encoding::xml::reader` (23 items, `stdlib/std/encoding/xml/reader.cx`)
+- `std::encoding::xml::writer` (18 items, `stdlib/std/encoding/xml/writer.cx`)
 - `std::env` (9 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
@@ -1545,6 +1550,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TomlErrorKind` | re-export | `pub import std::encoding::toml::TomlErrorKind` |  |
 | `TomlOptions` | re-export | `pub import std::encoding::toml::TomlOptions` |  |
 | `TomlValue` | re-export | `pub import std::encoding::toml::Value as TomlValue` |  |
+| `XmlAttribute` | re-export | `pub import std::encoding::xml::Attribute as XmlAttribute` |  |
+| `XmlEvent` | re-export | `pub import std::encoding::xml::Event as XmlEvent` |  |
+| `XmlEventKind` | re-export | `pub import std::encoding::xml::EventKind as XmlEventKind` |  |
+| `XmlReader` | re-export | `pub import std::encoding::xml::Reader as XmlReader` |  |
+| `XmlWriter` | re-export | `pub import std::encoding::xml::Writer as XmlWriter` |  |
+| `XmlError` | re-export | `pub import std::encoding::xml::XmlError` |  |
+| `XmlErrorKind` | re-export | `pub import std::encoding::xml::XmlErrorKind` |  |
+| `XmlOptions` | re-export | `pub import std::encoding::xml::XmlOptions` |  |
 
 ## `std::encoding::base32`
 
@@ -2054,6 +2067,122 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `document_to_string` | fn | `pub fn document_to_string(doc: &Document): String fails TomlError` | Serializes `doc` into a TOML v1.0.0 `String`. |
 | `value_to_string` | fn | `pub fn value_to_string(val: &Value): String fails TomlError` | Serializes a standalone `Value` in TOML inline literal syntax into `String`. |
 | `write_value` | fn | `pub fn write_value<ref W: Write>(val: &Value, out: &mut W) fails TomlError` | Serializes a standalone `Value` in TOML inline literal syntax directly to `out`. |
+
+## `std::encoding::xml`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `escape_text` | re-export | `pub import std::encoding::escape::escape_text` |  |
+| `escape_attr` | re-export | `pub import std::encoding::escape::escape_xml_attr as escape_attr` |  |
+| `write_escaped_text` | re-export | `pub import std::encoding::escape::write_escaped_text` |  |
+| `write_escaped_attr` | re-export | `pub import std::encoding::escape::write_escaped_xml_attr as write_escaped_attr` |  |
+| `DEFAULT_MAX_ATTRIBUTES` | re-export | `pub import std::encoding::xml::error::DEFAULT_MAX_ATTRIBUTES` |  |
+| `DEFAULT_MAX_DEPTH` | re-export | `pub import std::encoding::xml::error::DEFAULT_MAX_DEPTH` |  |
+| `DEFAULT_MAX_INPUT_BYTES` | re-export | `pub import std::encoding::xml::error::DEFAULT_MAX_INPUT_BYTES` |  |
+| `DEFAULT_MAX_NAME_BYTES` | re-export | `pub import std::encoding::xml::error::DEFAULT_MAX_NAME_BYTES` |  |
+| `DEFAULT_MAX_TOKEN_BYTES` | re-export | `pub import std::encoding::xml::error::DEFAULT_MAX_TOKEN_BYTES` |  |
+| `XmlError` | re-export | `pub import std::encoding::xml::error::XmlError` |  |
+| `XmlErrorKind` | re-export | `pub import std::encoding::xml::error::XmlErrorKind` |  |
+| `XmlOptions` | re-export | `pub import std::encoding::xml::error::XmlOptions` |  |
+| `Attribute` | re-export | `pub import std::encoding::xml::event::Attribute` |  |
+| `Event` | re-export | `pub import std::encoding::xml::event::Event` |  |
+| `EventKind` | re-export | `pub import std::encoding::xml::event::EventKind` |  |
+| `Reader` | re-export | `pub import std::encoding::xml::reader::Reader` |  |
+| `Writer` | re-export | `pub import std::encoding::xml::writer::Writer` |  |
+| `to_string` | re-export | `pub import std::encoding::xml::writer::to_string` |  |
+| `to_string_with` | re-export | `pub import std::encoding::xml::writer::to_string_with` |  |
+| `writer_to` | re-export | `pub import std::encoding::xml::writer::writer_to` |  |
+| `writer_to_with` | re-export | `pub import std::encoding::xml::writer::writer_to_with` |  |
+| `from_str` | fn | `pub fn from_str(src: StringView): Reader<SliceReader> from src` | Creates a streaming XML `Reader` borrowing `src` with `XmlOptions.defaults()`. |
+| `from_bytes` | fn | `pub fn from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes` | Creates a streaming XML `Reader` borrowing `bytes` with `XmlOptions.defaults()`. |
+| `from_str_with` | fn | `pub fn from_str_with(src: StringView, options: XmlOptions): Reader<SliceReader> fails XmlError from src` | Creates a streaming XML `Reader` borrowing `src` with validated `options`. |
+| `from_bytes_with` | fn | `pub fn from_bytes_with(bytes: Slice<u8>, options: XmlOptions): Reader<SliceReader> fails XmlError from bytes` | Creates a streaming XML `Reader` borrowing `bytes` with validated `options`. |
+
+## `std::encoding::xml::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_DEPTH:` | const | `pub const DEFAULT_MAX_DEPTH: u32 = 128` | Default maximum element nesting depth (128). |
+| `DEFAULT_MAX_ATTRIBUTES:` | const | `pub const DEFAULT_MAX_ATTRIBUTES: usize = 256` | Default maximum number of attributes allowed on a single element (256). |
+| `DEFAULT_MAX_TOKEN_BYTES:` | const | `pub const DEFAULT_MAX_TOKEN_BYTES: usize = 4194304` | Default maximum decoded byte length of a single text, CDATA, comment, PI data, or attribute value token (4 MiB). |
+| `DEFAULT_MAX_INPUT_BYTES:` | const | `pub const DEFAULT_MAX_INPUT_BYTES: usize = 67108864` | Default maximum raw input byte length consumed by `Reader` (64 MiB). |
+| `DEFAULT_MAX_NAME_BYTES:` | const | `pub const DEFAULT_MAX_NAME_BYTES: usize = 4096` | Default maximum byte length of an element, attribute, or PI target name (4 KiB). |
+| `XmlOptions` | struct | `pub struct XmlOptions impl ops::Eq` | Trust-boundary bounds and parsing/writing options for `std::encoding::xml`. |
+| `XmlOptions.defaults` | fn | `pub fn XmlOptions.defaults(): Self` | Default `XmlOptions` with strict security and DoS limits (`allow_empty_doctype: false`). |
+| `XmlOptions.new` | fn | `pub fn XmlOptions.new(): Self` | Alias for `XmlOptions.defaults()`. |
+| `XmlOptions.eq` | fn | `pub fn XmlOptions.eq(self: &Self, other: &Self): bool` | Equality check for `XmlOptions`. |
+| `XmlErrorKind` | enum | `pub enum XmlErrorKind impl ops::Eq, fmt::Describe` | Classification of an XML read or write failure. |
+| `XmlErrorKind.eq` | fn | `pub fn XmlErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `XmlErrorKind`. |
+| `XmlErrorKind.description` | fn | `pub fn XmlErrorKind.description(self: &Self): StringView` | Human-readable description of an `XmlErrorKind`. |
+| `XmlError` | struct | `pub struct XmlError impl ops::Eq, fmt::Describe` | XML error carrying kind, 1-based line/column, 0-based byte offset, and optional underlying I/O error. |
+| `XmlError.from_kind` | fn | `pub fn XmlError.from_kind(kind: XmlErrorKind): Self` | Creates an `XmlError` with `kind` and zeroed location fields. |
+| `XmlError.from_io` | fn | `pub fn XmlError.from_io(io: IoError): Self` | Creates an `XmlError` wrapping an underlying `std::io::Error`. |
+| `XmlError.eq` | fn | `pub fn XmlError.eq(self: &Self, other: &Self): bool` | Equality check for `XmlError`. |
+| `XmlError.description` | fn | `pub fn XmlError.description(self: &Self): StringView` | Human-readable description of an `XmlError`. |
+
+## `std::encoding::xml::event`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Attribute` | struct | `pub struct Attribute impl ops::Eq` | Owned XML element attribute (`name="value"`). |
+| `Attribute.eq` | fn | `pub fn Attribute.eq(self: &Self, other: &Self): bool` | Equality check for `Attribute`. |
+| `EventKind` | enum | `pub enum EventKind impl ops::Eq` | Discriminant for events yielded by `Reader.next_event()` and `Event.kind()`. |
+| `EventKind.eq` | fn | `pub fn EventKind.eq(self: &Self, other: &Self): bool` | Equality check for `EventKind`. |
+| `Event` | enum | `pub enum Event impl ops::Eq` | Owned event yielded by `Reader.next()`. |
+| `Event.kind` | fn | `pub fn Event.kind(self: &Self): EventKind` | Returns the `EventKind` tag of this `Event`. |
+| `Event.is_eof` | fn | `pub fn Event.is_eof(self: &Self): bool` | Returns `true` when this event is `Event.eof`. |
+| `Event.eq` | fn | `pub fn Event.eq(self: &Self, other: &Self): bool` | Equality check for `Event`. |
+
+## `std::encoding::xml::reader`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Reader` | ref struct | `pub ref struct Reader<ref R: Read>` | Streaming XML 1.0 pull reader over any `std::io::Read` byte source. |
+| `Reader.new` | fn | `pub fn Reader.new(inner: R): Self from inner` | Creates a streaming XML `Reader` over `inner` with `XmlOptions.defaults()`. |
+| `Reader.with_options` | fn | `pub fn Reader.with_options(inner: R, options: XmlOptions): Self fails XmlError from inner` | Creates a streaming XML `Reader` over `inner` with validated `options`. |
+| `Reader.from_str` | fn | `pub fn Reader.from_str(src: StringView): Reader<SliceReader> from src` | Creates an XML `Reader` borrowing `src` with `XmlOptions.defaults()`. |
+| `Reader.from_bytes` | fn | `pub fn Reader.from_bytes(bytes: Slice<u8>): Reader<SliceReader> from bytes` | Creates an XML `Reader` borrowing `bytes` with `XmlOptions.defaults()`. |
+| `Reader.from_str_with` | fn | `pub fn Reader.from_str_with(src: StringView, options: XmlOptions): Reader<SliceReader> fails XmlError from src` | Creates an XML `Reader` borrowing `src` with validated `options`. |
+| `Reader.from_bytes_with` | fn | `pub fn Reader.from_bytes_with(bytes: Slice<u8>, options: XmlOptions): Reader<SliceReader> fails XmlError from bytes` | Creates an XML `Reader` borrowing `bytes` with validated `options`. |
+| `Reader.next_event` | fn | `pub fn Reader.next_event(self: &mut Self): EventKind fails XmlError` | Advances to the next XML event in-place without allocating in steady state, returning its `EventKind`. |
+| `Reader.next` | fn | `pub fn Reader.next(self: &mut Self): Event fails XmlError` | Advances to the next XML event and returns an owned `Event` (`Event.eof` at end of document). |
+| `Reader.name` | fn | `pub fn Reader.name(self: &Self): StringView from self` | Zero-copy `StringView` of the current element name or PI target (empty if not applicable). |
+| `Reader.text` | fn | `pub fn Reader.text(self: &Self): StringView from self` | Zero-copy `StringView` of the current `text`, `cdata`, `comment`, or `processing_instruction` data. |
+| `Reader.attr_count` | fn | `pub fn Reader.attr_count(self: &Self): usize` | Number of attributes on the current `start_element` event (`0` otherwise). |
+| `Reader.attr_name` | fn | `pub fn Reader.attr_name(self: &Self, idx: usize): StringView? from self` | Zero-copy `StringView` of attribute `idx`'s name, or `null` if out of bounds. |
+| `Reader.attr_value` | fn | `pub fn Reader.attr_value(self: &Self, idx: usize): StringView? from self` | Zero-copy `StringView` of attribute `idx`'s decoded value, or `null` if out of bounds. |
+| `Reader.attr` | fn | `pub fn Reader.attr(self: &Self, name: StringView): StringView? from self` | Zero-copy lookup of attribute value by exact attribute `name` on the current `start_element`. |
+| `Reader.decl_version` | fn | `pub fn Reader.decl_version(self: &Self): StringView from self` | Zero-copy `StringView` of the `version` attribute on the current `xml_decl` event. |
+| `Reader.decl_encoding` | fn | `pub fn Reader.decl_encoding(self: &Self): StringView? from self` | Zero-copy `StringView` of the optional `encoding` attribute on the current `xml_decl` event. |
+| `Reader.decl_standalone` | fn | `pub fn Reader.decl_standalone(self: &Self): bool?` | Optional `standalone` flag (`true` = `"yes"`, `false` = `"no"`) on the current `xml_decl` event. |
+| `Reader.is_empty_element` | fn | `pub fn Reader.is_empty_element(self: &Self): bool` | Returns `true` when the current `start_element` came from a self-closing tag (`<name .../>`). |
+| `Reader.depth` | fn | `pub fn Reader.depth(self: &Self): usize` | Current element nesting depth (number of open elements on the stack). |
+| `Reader.line` | fn | `pub fn Reader.line(self: &Self): u64` | Current 1-based physical line number. |
+| `Reader.column` | fn | `pub fn Reader.column(self: &Self): u64` | Current 1-based byte column on the current line. |
+| `Reader.offset` | fn | `pub fn Reader.offset(self: &Self): usize` | Total raw input bytes consumed so far. |
+
+## `std::encoding::xml::writer`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Writer` | ref struct | `pub ref struct Writer<ref W: Write>` | Streaming XML 1.0 writer targeting any `std::io::Write` byte sink. |
+| `Writer.new` | fn | `pub fn Writer.new(inner: W): Self from inner` | Creates a streaming XML `Writer` targeting `inner` with `XmlOptions.defaults()`. |
+| `Writer.with_options` | fn | `pub fn Writer.with_options(inner: W, options: XmlOptions): Self fails XmlError from inner` | Creates a streaming XML `Writer` targeting `inner` with validated `options`. |
+| `writer_to` | fn | `pub fn writer_to(out: &mut Write): Writer<WriteRef> from out` | Creates a streaming XML `Writer` borrowing any `std::io::Write` sink via `WriteRef`. |
+| `writer_to_with` | fn | `pub fn writer_to_with(out: &mut Write, options: XmlOptions): Writer<WriteRef> fails XmlError from out` | Creates a streaming XML `Writer` borrowing `out` with validated `options`. |
+| `Writer.write_decl` | fn | `pub fn Writer.write_decl(self: &mut Self, version: StringView, encoding: StringView?, standalone: bool? ) fails XmlError` | Writes an XML declaration (`<?xml version="1.0" encoding="..." standalone="yes\|no"?>`) at document start. |
+| `Writer.start_element` | fn | `pub fn Writer.start_element<ref T: Text>(self: &mut Self, name: T) fails XmlError` | Opens a new XML element `<name`, allowing subsequent `attr()` calls before closing or writing content. |
+| `Writer.attr` | fn | `pub fn Writer.attr<ref K: Text, ref V: Text>(self: &mut Self, name: K, value: V) fails XmlError` | Appends an attribute `name="escaped_value"` to the currently open `start_element`. |
+| `Writer.end_element` | fn | `pub fn Writer.end_element(self: &mut Self) fails XmlError` | Closes the innermost open element (emitting `/>` if empty or `</name>` otherwise). |
+| `Writer.end_element_named` | fn | `pub fn Writer.end_element_named<ref T: Text>(self: &mut Self, expected: T) fails XmlError` | Verifies the innermost open element matches `expected` and closes it. |
+| `Writer.write_text` | fn | `pub fn Writer.write_text<ref T: Text>(self: &mut Self, text: T) fails XmlError` | Writes escaped element text content inside an open element via `std::encoding::escape`. |
+| `Writer.write_cdata` | fn | `pub fn Writer.write_cdata<ref T: Text>(self: &mut Self, text: T) fails XmlError` | Writes a CDATA section `<![CDATA[...]]>` inside an open element, rejecting embedded `]]>`. |
+| `Writer.write_comment` | fn | `pub fn Writer.write_comment<ref T: Text>(self: &mut Self, text: T) fails XmlError` | Writes an XML comment `<!--...-->`, rejecting `--` or trailing `-`. |
+| `Writer.write_pi` | fn | `pub fn Writer.write_pi<ref K: Text, ref V: Text>(self: &mut Self, target: K, data: V) fails XmlError` | Writes a processing instruction `<?target data?>` (or `<?target?>` when `data` is empty). |
+| `Writer.write_event` | fn | `pub fn Writer.write_event(self: &mut Self, ev: &Event) fails XmlError` | Writes a single `Event` to the stream (ignores `.eof`). |
+| `Writer.finish` | fn | `pub fn Writer.finish(self: &Self) fails XmlError` | Verifies a root element was written and all opened elements have been closed. |
+| `to_string` | fn | `pub fn to_string(events: Slice<Event>): String fails XmlError` | Serializes a slice of `Event` values into an owned XML `String` with `XmlOptions.defaults()`. |
+| `to_string_with` | fn | `pub fn to_string_with(events: Slice<Event>, options: &XmlOptions): String fails XmlError` | Serializes a slice of `Event` values into an owned XML `String` using `options`. |
 
 ## `std::env`
 

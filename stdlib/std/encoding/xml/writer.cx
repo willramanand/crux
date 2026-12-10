@@ -1,0 +1,541 @@
+/// Streaming XML 1.0 writer (`Writer<ref W: io::Write>`) with well-formedness validation (`docs/architecture/std-encoding-xml.md`).
+///
+/// Layer: coll.
+module std::encoding::xml::writer;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::encoding::escape;
+import std::encoding::xml::chars;
+import std::encoding::xml::error as err_mod;
+import std::encoding::xml::error::XmlError;
+import std::encoding::xml::error::XmlOptions;
+import std::encoding::xml::event::Event;
+import std::hash::SipHash13;
+import std::io::buffered::ByteWriter;
+import std::io::stream::Write;
+import std::io::stream::WriteRef;
+import std::io::stream::write_all;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+const ATTR_HASH_THRESHOLD: usize = 16;
+
+/// Streaming XML 1.0 writer targeting any `std::io::Write` byte sink.
+///
+/// Validates XML names, characters, attribute uniqueness, tag nesting, and single-root
+/// well-formedness while delegating text and attribute escaping to `std::encoding::escape`.
+pub ref struct Writer<ref W: Write> {
+    inner: W;
+    options: XmlOptions;
+    stack_buf: ArrayList<u8>;
+    stack_ends: ArrayList<usize>;
+    in_start_tag: bool;
+    has_root: bool;
+    root_closed: bool;
+    has_decl: bool;
+    has_prolog_misc: bool;
+    attr_names_buf: ArrayList<u8>;
+    attr_names_ends: ArrayList<usize>;
+    attr_buckets: ArrayList<u32>;
+}
+
+/// Creates a streaming XML `Writer` targeting `inner` with `XmlOptions.defaults()`.
+pub fn Writer.new(inner: W): Self from inner {
+    return Writer<W> {
+        inner: move inner,
+        options: XmlOptions.defaults(),
+        stack_buf: ArrayList<u8>.new(),
+        stack_ends: ArrayList<usize>.new(),
+        in_start_tag: false,
+        has_root: false,
+        root_closed: false,
+        has_decl: false,
+        has_prolog_misc: false,
+        attr_names_buf: ArrayList<u8>.new(),
+        attr_names_ends: ArrayList<usize>.new(),
+        attr_buckets: ArrayList<u32>.new(),
+    };
+}
+
+/// Creates a streaming XML `Writer` targeting `inner` with validated `options`.
+pub fn Writer.with_options(inner: W, options: XmlOptions): Self fails XmlError from inner {
+    try err_mod::validate_options(&options);
+    var w = Writer<W>.new(move inner);
+    w.options = options;
+    return ok(move w);
+}
+
+/// Creates a streaming XML `Writer` borrowing any `std::io::Write` sink via `WriteRef`.
+pub fn writer_to(out: &mut Write): Writer<WriteRef> from out {
+    return Writer<WriteRef>.new(WriteRef.new(move out));
+}
+
+/// Creates a streaming XML `Writer` borrowing `out` with validated `options`.
+pub fn writer_to_with(out: &mut Write, options: XmlOptions): Writer<WriteRef> fails XmlError from out {
+    return Writer<WriteRef>.with_options(WriteRef.new(move out), options);
+}
+
+fn write_raw_to<ref W: Write>(inner: &mut W, bytes: Slice<u8>) fails XmlError {
+    match write_all(inner, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(XmlError.from_io(e));
+        },
+    }
+}
+
+fn Writer.write_raw(self: &mut Self, bytes: Slice<u8>) fails XmlError {
+    return write_raw_to(&mut self.inner, bytes);
+}
+
+fn Writer.close_open_start_tag(self: &mut Self) fails XmlError {
+    if (self.in_start_tag) {
+        try self.write_raw(">".bytes());
+        self.in_start_tag = false;
+    }
+    return ok();
+}
+
+fn Writer.validate_name_slice(self: &Self, bytes: Slice<u8>) fails XmlError {
+    if (bytes.len() > self.options.max_name_bytes) {
+        return err(XmlError.from_kind(.name_too_long));
+    }
+    return chars::validate_xml_name(bytes);
+}
+
+fn Writer.validate_token_slice(self: &Self, bytes: Slice<u8>) fails XmlError {
+    if (bytes.len() > self.options.max_token_bytes) {
+        return err(XmlError.from_kind(.token_too_large));
+    }
+    return chars::validate_xml_bytes(bytes);
+}
+
+fn hash_attr_name(name: Slice<u8>): u64 {
+    var h = SipHash13.with_keys(0x584D4C5F57524954, 0x415454525F484153);
+    h.write(name);
+    return h.finish();
+}
+
+fn rebuild_writer_attr_buckets(
+    attr_buckets: &mut ArrayList<u32>,
+    attr_names_ends: Slice<usize>,
+    attr_names_buf: Slice<u8>,
+    cap: usize
+) fails XmlError {
+    var nb = ArrayList<u32>.new();
+    match nb.try_resize_zeroed(cap) {
+        ok() => {},
+        err(_) => {
+            return err(XmlError.from_kind(.out_of_memory));
+        },
+    }
+    let mask = cap - 1;
+    var i: usize = 0;
+    while (i < attr_names_ends.len()) {
+        let s: usize = if (i == 0) { 0 } else { attr_names_ends[i - 1] };
+        let e = attr_names_ends[i];
+        let h = hash_attr_name(attr_names_buf[s..e]);
+        var slot = (h as usize) & mask;
+        while (nb[slot] != 0) {
+            slot = (slot + 1) & mask;
+        }
+        nb[slot] = (i + 1) as u32;
+        i += 1;
+    }
+    *attr_buckets = move nb;
+    return ok();
+}
+
+fn Writer.record_attr_name(self: &mut Self, name: Slice<u8>) fails XmlError {
+    let n = self.attr_names_ends.len();
+    if (n >= self.options.max_attributes) {
+        return err(XmlError.from_kind(.too_many_attributes));
+    }
+    if (n < ATTR_HASH_THRESHOLD) {
+        let buf = self.attr_names_buf.as_slice();
+        var i: usize = 0;
+        while (i < n) {
+            let s: usize = if (i == 0) { 0 } else { self.attr_names_ends[i - 1] };
+            let e = self.attr_names_ends[i];
+            if (slice::eq<u8>(buf[s..e], name)) {
+                return err(XmlError.from_kind(.duplicate_attribute));
+            }
+            i += 1;
+        }
+    } else {
+        if (self.attr_buckets.len() == 0) {
+            try rebuild_writer_attr_buckets(
+                &mut self.attr_buckets,
+                self.attr_names_ends.as_slice(),
+                self.attr_names_buf.as_slice(),
+                64
+            );
+        } else if ((n + 1) * 2 >= self.attr_buckets.len()) {
+            let next_cap = self.attr_buckets.len() * 2;
+            try rebuild_writer_attr_buckets(
+                &mut self.attr_buckets,
+                self.attr_names_ends.as_slice(),
+                self.attr_names_buf.as_slice(),
+                next_cap
+            );
+        }
+        let buf = self.attr_names_buf.as_slice();
+        let cap = self.attr_buckets.len();
+        let mask = cap - 1;
+        let h = hash_attr_name(name);
+        var slot = (h as usize) & mask;
+        while (true) {
+            let entry = self.attr_buckets[slot];
+            if (entry == 0) {
+                self.attr_buckets[slot] = (n + 1) as u32;
+                break;
+            }
+            let idx = (entry - 1) as usize;
+            let s: usize = if (idx == 0) { 0 } else { self.attr_names_ends[idx - 1] };
+            let e = self.attr_names_ends[idx];
+            if (slice::eq<u8>(buf[s..e], name)) {
+                return err(XmlError.from_kind(.duplicate_attribute));
+            }
+            slot = (slot + 1) & mask;
+        }
+    }
+    match collection::try_extend_from_slice(&mut self.attr_names_buf, name) {
+        ok() => {},
+        err(_) => {
+            return err(XmlError.from_kind(.out_of_memory));
+        },
+    }
+    match self.attr_names_ends.try_push(self.attr_names_buf.len()) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(XmlError.from_kind(.out_of_memory));
+        },
+    }
+}
+
+/// Writes an XML declaration (`<?xml version="1.0" encoding="..." standalone="yes|no"?>`) at document start.
+pub fn Writer.write_decl(
+    self: &mut Self,
+    version: StringView,
+    encoding: StringView?,
+    standalone: bool?
+) fails XmlError {
+    if (self.has_decl || self.has_prolog_misc || self.has_root || self.in_start_tag || self.stack_ends.len() != 0) {
+        return err(XmlError.from_kind(.writer_state_error));
+    }
+    if (!chars::is_valid_version_num(version)) {
+        return err(XmlError.from_kind(.invalid_xml_decl));
+    }
+    if let enc = encoding {
+        if (!chars::is_valid_enc_name(enc)) {
+            return err(XmlError.from_kind(.invalid_xml_decl));
+        }
+    }
+    try self.write_raw("<?xml version=\"".bytes());
+    try self.write_raw(version.bytes());
+    try self.write_raw("\"".bytes());
+    if let enc = encoding {
+        try self.write_raw(" encoding=\"".bytes());
+        try self.write_raw(enc.bytes());
+        try self.write_raw("\"".bytes());
+    }
+    if let st = standalone {
+        if (st) {
+            try self.write_raw(" standalone=\"yes\"".bytes());
+        } else {
+            try self.write_raw(" standalone=\"no\"".bytes());
+        }
+    }
+    try self.write_raw("?>".bytes());
+    self.has_decl = true;
+    return ok();
+}
+
+fn Writer.start_element_view(self: &mut Self, view: StringView) fails XmlError {
+    if (self.root_closed) {
+        return err(XmlError.from_kind(.multiple_roots));
+    }
+    let nb = view.bytes();
+    try self.validate_name_slice(nb);
+    if ((self.stack_ends.len() as u32) >= self.options.max_depth) {
+        return err(XmlError.from_kind(.too_deep));
+    }
+    try self.close_open_start_tag();
+
+    match collection::try_extend_from_slice(&mut self.stack_buf, nb) {
+        ok() => {},
+        err(_) => {
+            return err(XmlError.from_kind(.out_of_memory));
+        },
+    }
+    match self.stack_ends.try_push(self.stack_buf.len()) {
+        ok() => {},
+        err(_) => {
+            return err(XmlError.from_kind(.out_of_memory));
+        },
+    }
+
+    self.attr_names_buf.clear();
+    self.attr_names_ends.clear();
+    self.attr_buckets.clear();
+
+    try self.write_raw("<".bytes());
+    try self.write_raw(nb);
+    self.has_root = true;
+    self.in_start_tag = true;
+    return ok();
+}
+
+/// Opens a new XML element `<name`, allowing subsequent `attr()` calls before closing or writing content.
+pub fn Writer.start_element<ref T: Text>(self: &mut Self, name: T) fails XmlError {
+    return self.start_element_view(name.view());
+}
+
+fn Writer.attr_view(self: &mut Self, nv: StringView, vv: StringView) fails XmlError {
+    if (!self.in_start_tag) {
+        return err(XmlError.from_kind(.writer_state_error));
+    }
+    let nb = nv.bytes();
+    try self.validate_name_slice(nb);
+    try self.validate_token_slice(vv.bytes());
+
+    try self.record_attr_name(nb);
+
+    try self.write_raw(" ".bytes());
+    try self.write_raw(nb);
+    try self.write_raw("=\"".bytes());
+    match escape::write_escaped_xml_attr(&mut self.inner, vv) {
+        ok() => {},
+        err(e) => {
+            return err(XmlError.from_io(e));
+        },
+    }
+    return self.write_raw("\"".bytes());
+}
+
+/// Appends an attribute `name="escaped_value"` to the currently open `start_element`.
+pub fn Writer.attr<ref K: Text, ref V: Text>(self: &mut Self, name: K, value: V) fails XmlError {
+    return self.attr_view(name.view(), value.view());
+}
+
+/// Closes the innermost open element (emitting `/>` if empty or `</name>` otherwise).
+pub fn Writer.end_element(self: &mut Self) fails XmlError {
+    let depth = self.stack_ends.len();
+    if (depth == 0) {
+        return err(XmlError.from_kind(.writer_state_error));
+    }
+    let s: usize = if (depth == 1) { 0 } else { self.stack_ends[depth - 2] };
+    let e = self.stack_ends[depth - 1];
+
+    if (self.in_start_tag) {
+        self.in_start_tag = false;
+        try self.write_raw("/>".bytes());
+    } else {
+        try write_raw_to(&mut self.inner, "</".bytes());
+        try write_raw_to(&mut self.inner, self.stack_buf.as_slice()[s..e]);
+        try write_raw_to(&mut self.inner, ">".bytes());
+    }
+
+    self.stack_ends.truncate(depth - 1);
+    self.stack_buf.truncate(s);
+    if (self.stack_ends.len() == 0) {
+        self.root_closed = true;
+    }
+    return ok();
+}
+
+fn Writer.end_element_named_view(self: &mut Self, expected: StringView) fails XmlError {
+    let depth = self.stack_ends.len();
+    if (depth == 0) {
+        return err(XmlError.from_kind(.mismatched_tag));
+    }
+    let s: usize = if (depth == 1) { 0 } else { self.stack_ends[depth - 2] };
+    let e = self.stack_ends[depth - 1];
+    if (!slice::eq<u8>(self.stack_buf.as_slice()[s..e], expected.bytes())) {
+        return err(XmlError.from_kind(.mismatched_tag));
+    }
+    return self.end_element();
+}
+
+/// Verifies the innermost open element matches `expected` and closes it.
+pub fn Writer.end_element_named<ref T: Text>(self: &mut Self, expected: T) fails XmlError {
+    return self.end_element_named_view(expected.view());
+}
+
+fn Writer.write_text_view(self: &mut Self, tv: StringView) fails XmlError {
+    if (self.stack_ends.len() == 0) {
+        return err(XmlError.from_kind(.writer_state_error));
+    }
+    try self.validate_token_slice(tv.bytes());
+    try self.close_open_start_tag();
+    match escape::write_escaped_text(&mut self.inner, tv) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(XmlError.from_io(e));
+        },
+    }
+}
+
+/// Writes escaped element text content inside an open element via `std::encoding::escape`.
+pub fn Writer.write_text<ref T: Text>(self: &mut Self, text: T) fails XmlError {
+    return self.write_text_view(text.view());
+}
+
+fn Writer.write_cdata_view(self: &mut Self, tv: StringView) fails XmlError {
+    if (self.stack_ends.len() == 0) {
+        return err(XmlError.from_kind(.writer_state_error));
+    }
+    try self.validate_token_slice(tv.bytes());
+    if (tv.contains("]]>")) {
+        return err(XmlError.from_kind(.invalid_cdata));
+    }
+    try self.close_open_start_tag();
+    try self.write_raw("<![CDATA[".bytes());
+    try self.write_raw(tv.bytes());
+    return self.write_raw("]]>".bytes());
+}
+
+/// Writes a CDATA section `<![CDATA[...]]>` inside an open element, rejecting embedded `]]>`.
+pub fn Writer.write_cdata<ref T: Text>(self: &mut Self, text: T) fails XmlError {
+    return self.write_cdata_view(text.view());
+}
+
+fn Writer.write_comment_view(self: &mut Self, tv: StringView) fails XmlError {
+    let tb = tv.bytes();
+    try self.validate_token_slice(tb);
+    if (tv.contains("--") || (tb.len() > 0 && tb[tb.len() - 1] == b'-')) {
+        return err(XmlError.from_kind(.invalid_comment));
+    }
+    try self.close_open_start_tag();
+    if (!self.has_root) {
+        self.has_prolog_misc = true;
+    }
+    try self.write_raw("<!--".bytes());
+    try self.write_raw(tb);
+    return self.write_raw("-->".bytes());
+}
+
+/// Writes an XML comment `<!--...-->`, rejecting `--` or trailing `-`.
+pub fn Writer.write_comment<ref T: Text>(self: &mut Self, text: T) fails XmlError {
+    return self.write_comment_view(text.view());
+}
+
+fn Writer.write_pi_view(self: &mut Self, tv: StringView, dv: StringView) fails XmlError {
+    let tb = tv.bytes();
+    try self.validate_name_slice(tb);
+    if (chars::is_reserved_xml_target(tb)) {
+        return err(XmlError.from_kind(.invalid_pi));
+    }
+    try self.validate_token_slice(dv.bytes());
+    if (dv.contains("?>")) {
+        return err(XmlError.from_kind(.invalid_pi));
+    }
+    try self.close_open_start_tag();
+    if (!self.has_root) {
+        self.has_prolog_misc = true;
+    }
+    try self.write_raw("<?".bytes());
+    try self.write_raw(tb);
+    if (!dv.is_empty()) {
+        try self.write_raw(" ".bytes());
+        try self.write_raw(dv.bytes());
+    }
+    return self.write_raw("?>".bytes());
+}
+
+/// Writes a processing instruction `<?target data?>` (or `<?target?>` when `data` is empty).
+pub fn Writer.write_pi<ref K: Text, ref V: Text>(self: &mut Self, target: K, data: V) fails XmlError {
+    return self.write_pi_view(target.view(), data.view());
+}
+
+/// Writes a single `Event` to the stream (ignores `.eof`).
+pub fn Writer.write_event(self: &mut Self, ev: &Event) fails XmlError {
+    match ev {
+        .xml_decl { version, encoding, standalone } => {
+            var enc_v: StringView? = null;
+            if let es = encoding {
+                enc_v = es.view();
+            }
+            return self.write_decl(version.view(), enc_v, *standalone);
+        },
+        .start_element { name, attributes } => {
+            try self.start_element_view(name.view());
+            var i: usize = 0;
+            while (i < attributes.len()) {
+                try self.attr_view(
+                    attributes[i].name.view(),
+                    attributes[i].value.view()
+                );
+                i += 1;
+            }
+            return ok();
+        },
+        .end_element { name } => {
+            return self.end_element_named_view(name.view());
+        },
+        .text { content } => {
+            return self.write_text_view(content.view());
+        },
+        .cdata { content } => {
+            return self.write_cdata_view(content.view());
+        },
+        .comment { content } => {
+            return self.write_comment_view(content.view());
+        },
+        .processing_instruction { target, data } => {
+            return self.write_pi_view(target.view(), data.view());
+        },
+        .eof => {
+            return ok();
+        },
+    }
+}
+
+/// Verifies a root element was written and all opened elements have been closed.
+pub fn Writer.finish(self: &Self) fails XmlError {
+    if (!self.has_root) {
+        return err(XmlError.from_kind(.missing_root));
+    }
+    if (self.stack_ends.len() > 0) {
+        return err(XmlError.from_kind(.unclosed_tag));
+    }
+    return ok();
+}
+
+/// Serializes a slice of `Event` values into an owned XML `String` with `XmlOptions.defaults()`.
+pub fn to_string(events: Slice<Event>): String fails XmlError {
+    let opts = XmlOptions.defaults();
+    return to_string_with(events, &opts);
+}
+
+/// Serializes a slice of `Event` values into an owned XML `String` using `options`.
+pub fn to_string_with(events: Slice<Event>, options: &XmlOptions): String fails XmlError {
+    var sink = ByteWriter.new();
+    {
+        var w = try Writer<ByteWriter>.with_options(move sink, *options);
+        var i: usize = 0;
+        while (i < events.len()) {
+            try w.write_event(&events[i]);
+            i += 1;
+        }
+        try w.finish();
+        sink = move w.inner;
+    }
+    match String.from_utf8((move sink).into_bytes()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(XmlError.from_kind(.invalid_utf8));
+        },
+    }
+}
