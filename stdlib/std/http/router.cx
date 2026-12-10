@@ -8,6 +8,7 @@ module std::http::router;
 
 import std::collection::ArrayList;
 import std::collection::Map;
+import std::context::Context;
 import std::fmt;
 import std::hash::SipHash13;
 import std::http::events::ServerEvent;
@@ -1482,7 +1483,8 @@ pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    transport::serve_conn_with_shutdown(self, stream, remote_addr, shutdown);
+    let ctx = (*shutdown).context();
+    transport::serve_conn(self, stream, remote_addr, &ctx);
 }
 
 /// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
@@ -1492,7 +1494,7 @@ pub fn App.serve_conn<ref S: io::Read + io::Write>(
     stream: &mut S,
     remote_addr: StringView
 ) {
-    transport::serve_conn(self, stream, remote_addr);
+    transport::serve_conn(self, stream, remote_addr, &Context.none());
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
@@ -1506,7 +1508,8 @@ pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
     remote_addr: StringView,
     shutdown: &ShutdownToken
 ) {
-    transport::serve_h2_conn_with_shutdown(self, stream, remote_addr, shutdown);
+    let ctx = (*shutdown).context();
+    transport::serve_h2_conn(self, stream, remote_addr, &ctx);
 }
 
 /// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
@@ -1515,21 +1518,21 @@ pub fn App.serve_h2_conn<S: io::Read + io::Write>(
     stream: &mut S,
     remote_addr: StringView
 ) {
-    transport::serve_h2_conn(self, stream, remote_addr);
+    transport::serve_h2_conn(self, stream, remote_addr, &Context.none());
 }
 
 /// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
 ///
 /// @fails Returns `io::Error` if `listener.accept()` fails.
 pub fn App.serve_one(self: &Self, listener: &TcpListener) fails IoError {
-    return transport::serve_one(self, listener);
+    return transport::serve_one(self, listener, &Context.none());
 }
 
 /// Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly.
 ///
 /// @fails Returns `TlsError` if accepting TCP or TLS handshake fails.
 pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
-    return transport::serve_one_tls(self, listener, tls_ctx);
+    return transport::serve_one_tls(self, listener, tls_ctx, &Context.none());
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 accept loop until
@@ -1543,7 +1546,7 @@ pub fn App.try_serve_with_drain(
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    return ok(transport::serve_with_drain(app, listener, shutdown, drain_timeout));
+    return ok(transport::serve_with_token(app, listener, shutdown, drain_timeout));
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 server loop until
@@ -1595,7 +1598,9 @@ pub fn App.try_serve_tls_with_drain(
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    return ok(transport::serve_tls_with_drain(app, listener, tls_ctx, shutdown, drain_timeout));
+    return ok(
+        transport::serve_tls_with_token(app, listener, tls_ctx, shutdown, drain_timeout)
+    );
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent HTTPS server loop until
@@ -1662,7 +1667,15 @@ pub fn App.try_serve_tls_reloadable(
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    return ok(transport::serve_tls_reloadable(app, listener, tls_holder, shutdown, drain_timeout));
+    return ok(
+        transport::serve_tls_reloadable_with_token(
+            app,
+            listener,
+            tls_holder,
+            shutdown,
+            drain_timeout
+        )
+    );
 }
 
 /// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder`
@@ -1688,10 +1701,10 @@ pub fn App.serve_tls_reloadable(
 
 /// Runs a sequential accept loop over plaintext TCP `listener`.
 pub fn App.serve_listener(self: &Self, listener: &TcpListener) {
-    transport::serve_listener(self, listener);
+    transport::serve_listener(self, listener, &Context.none());
 }
 
 /// Runs a sequential accept loop over TLS `listener` using `tls_ctx`.
 pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) {
-    transport::serve_tls_listener(self, listener, tls_ctx);
+    transport::serve_tls_listener(self, listener, tls_ctx, &Context.none());
 }

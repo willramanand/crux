@@ -36,6 +36,7 @@ import std::sync::Condvar;
 import std::sync::Mutex;
 import std::sync::Once;
 import std::sys::vendor::nghttp2;
+import std::task::poll;
 import std::thread;
 
 import std::time::Duration;
@@ -1215,6 +1216,7 @@ struct H2AsyncDone impl unsafe Share, unsafe Transfer {
     items: Mutex<ArrayList<H2CompletedResp>>;
     ready: Condvar;
     inflight: Atomic<usize>;
+    waker: poll::PollWaker?;
 }
 
 const H2_FAST_WAIT_US: u64 = 500;
@@ -1271,6 +1273,9 @@ fn dispatch_h2_batch_async<S: io::Read + io::Write, F: Fn(Request): Response + S
                             discard q_ref.get().inflight.fetch_sub_wrapping_explicit(1, .acq_rel);
                         }
                         q_ref.get().ready.notify_one();
+                        if let wk = &q_ref.get().waker {
+                            wk.wake();
+                        }
                     }
                 );
                 if (ok_sub) {
@@ -1373,9 +1378,16 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     &mut S,
     &R,
     &E
-): void, P: FnMut(nghttp2::nghttp2_session*?, &mut H2ConnState, &E): bool, W: FnMut(Duration): void, E: Fn(
-    &ServerEvent
-): void>(
+): void, P: FnMut(nghttp2::nghttp2_session*?, &mut H2ConnState, &E): bool, W: FnMut(Duration): void, Q: FnMut(
+    &mut S,
+    bool,
+    bool,
+    bool,
+    bool,
+    bool,
+    Instant,
+    Instant?
+): bool, E: Fn(&ServerEvent): void>(
     stream: &mut S,
     limits: ServerLimits,
     remote_addr: StringView,
@@ -1384,11 +1396,13 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     dispatch_batch: D,
     drain_ready: P,
     wait_inflight: W,
+    wait_read: Q,
     on_event: E
 ) {
     var dispatch_fn = move dispatch_batch;
     var drain_fn = move drain_ready;
     var wait_fn = move wait_inflight;
+    var wait_read_fn = move wait_read;
     var cbs: nghttp2::nghttp2_session_callbacks*? = null;
     unsafe {
         if (nghttp2::nghttp2_session_callbacks_new(
@@ -1558,6 +1572,29 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         let deferred = has_deferred_body(&*state);
         if (!inflight && want_w == 0 && !deferred && (peer_eof || want_r == 0)) {
             break;
+        }
+
+        if (wait_read_fn(
+            stream,
+            peer_eof,
+            goaway_sent,
+            inflight,
+            deferred,
+            more_out,
+            last_activity,
+            drain_deadline
+        )) {
+            if (!goaway_sent && !is_shutdown() && !more_out && !inflight && !deferred && last_activity.elapsed() >= limits.read_timeout) {
+                emit_h2_event(
+                    &on_event,
+                    remote_addr,
+                    .idle_timeout,
+                    "HTTP/2 idle timeout",
+                    0
+                );
+                break;
+            }
+            continue;
         }
 
         if (peer_eof) {
@@ -1735,6 +1772,18 @@ pub fn serve_h2_conn_with_events<S: io::Read + io::Write, F: Fn(Request): Respon
             return false;
         },
         fn(_timeout: Duration): void {},
+        fn(
+            _s: &mut S,
+            _pe: bool,
+            _ga: bool,
+            _inf: bool,
+            _def: bool,
+            _mo: bool,
+            _la: Instant,
+            _dl: Instant?
+        ): bool {
+            return false;
+        },
         move on_event
     );
 }
@@ -1780,12 +1829,54 @@ pub fn serve_h2_conn_shared_with_events<S: io::Read + io::Write, F: Fn(Request):
     dispatch: F,
     on_event: E
 ) {
+    serve_h2_conn_shared_with_poller(
+        stream,
+        limits,
+        remote_addr,
+        null,
+        move is_shutdown,
+        move input_ready,
+        fn(
+            _s: &mut S,
+            _pe: bool,
+            _ga: bool,
+            _inf: bool,
+            _def: bool,
+            _mo: bool,
+            _la: Instant,
+            _dl: Instant?
+        ): bool {
+            return false;
+        },
+        move dispatch,
+        move on_event
+    );
+}
+
+/// Std-internal shared worker-pool HTTP/2 (`h2`) connection loop woken by `waker` and gated by
+/// `wait_read` (eliminates short `read_timeout` polling in `std::http::server`).
+pub(std) fn serve_h2_conn_shared_with_poller<S: io::Read + io::Write, F: Fn(Request): Response + Share + Transfer, G: Fn(): bool, R: Fn(
+    &mut S
+): bool, Q: FnMut(&mut S, bool, bool, bool, bool, bool, Instant, Instant?): bool, E: Fn(
+    &ServerEvent
+): void>(
+    stream: &mut S,
+    limits: ServerLimits,
+    remote_addr: StringView,
+    waker: poll::PollWaker?,
+    is_shutdown: G,
+    input_ready: R,
+    wait_read: Q,
+    dispatch: F,
+    on_event: E
+) {
     let dispatch_sh = AtomicShared.new(move dispatch);
     let done_sh = AtomicShared.new(
         H2AsyncDone {
             items: Mutex<ArrayList<H2CompletedResp>>.new(ArrayList<H2CompletedResp>.new()),
             ready: Condvar.new(),
             inflight: Atomic<usize>.new(0),
+            waker: move waker,
         }
     );
     let d_sub = dispatch_sh.clone();
@@ -1817,6 +1908,7 @@ pub fn serve_h2_conn_shared_with_events<S: io::Read + io::Write, F: Fn(Request):
         fn [move q_wait](timeout: Duration): void {
             wait_h2_async_done(&q_wait, timeout);
         },
+        move wait_read,
         move on_event
     );
 }

@@ -16,7 +16,9 @@ module std::http::server;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::CancelSource;
 import std::context::Context;
+import std::context::DoneHook;
 import std::http::events::ServerEvent;
 import std::http::events::ServerEventFn;
 import std::http::events::ServerEventKind;
@@ -37,12 +39,15 @@ import std::io;
 import std::io::error::Error as IoError;
 import std::io::error::ErrorKind as IoErrorKind;
 import std::memory::core as memory;
+import std::net::addr::SocketAddr;
 import std::net::tcp::TcpListener;
 import std::net::tcp::TcpStream;
 import std::net::tls::ServerContext;
 import std::net::tls::TlsError;
 import std::net::tls::TlsSession;
 import std::net::tls::TlsStream;
+import std::net::wait as net_wait;
+import std::os::wait::WaitOutcome;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
@@ -142,7 +147,11 @@ struct BodyLink {
 }
 
 // Erases `stream` to the raw parts of its `io::Read` (and, with `expect_100`, `io::Write`) view.
-fn BodyLink.new<ref S: io::Read + io::Write>(reader: &mut HttpReader, stream: &mut S, expect_100: bool): BodyLink {
+fn BodyLink.new<ref S: io::Read + io::Write>(
+    reader: &mut HttpReader,
+    stream: &mut S,
+    expect_100: bool
+): BodyLink {
     var link = BodyLink.read_only(reader, stream);
     if (expect_100) {
         unsafe {
@@ -394,24 +403,47 @@ pub ref struct Exchange {
     /// Incoming HTTP request (with lazy `body_buf` until `read_body()` runs).
     pub req: Request;
     body: BodySource;
+    ctx: Context;
 }
 
 /// An exchange over an in-memory `Request` (its body is `req.body_buf`), as HTTP/2 and
 /// `dispatch_request` build it.
 pub fn Exchange.from_request(req: Request, max_body_bytes: usize): Self {
-    return Exchange { req: move req, body: BodySource.detached(max_body_bytes) };
+    return Exchange {
+        req: move req,
+        body: BodySource.detached(max_body_bytes),
+        ctx: Context.none(),
+    };
+}
+
+pub(std) fn Exchange.from_request_with_context(
+    req: Request,
+    max_body_bytes: usize,
+    ctx: Context
+): Self {
+    return Exchange {
+        req: move req,
+        body: BodySource.detached(max_body_bytes),
+        ctx: move ctx,
+    };
 }
 
 /// Reassembles an exchange from the parts `into_parts` returned.
 pub fn Exchange.from_parts(req: Request, body: BodySource): Self from body {
-    return Exchange { req: move req, body: move body };
+    return Exchange { req: move req, body: move body, ctx: Context.none() };
 }
 
 /// Splits the exchange into the request and its body state, so a framework can wrap both in its
 /// own (`ref struct`) context.
 pub fn Exchange.into_parts(self: Self): (Request, BodySource) from self {
-    let Exchange { req, body } = move self;
+    let Exchange { req, body, ctx: _ } = move self;
     return (move req, move body);
+}
+
+/// Returns the serving context for this request (cancelled when the server shuts down, bounded by
+/// any configured deadline; `Context.none()` for detached / in-memory `Exchange.from_request`).
+pub fn Exchange.context(self: &Self): &Context from self {
+    return &self.ctx;
 }
 
 /// True once `read_body()` or `body_stream*()` succeeded for this request.
@@ -468,6 +500,17 @@ pub interface ExchangeHandler {
 pub fn dispatch_request<H: ExchangeHandler>(h: &H, req: Request): Response {
     let limit = h.limits().max_body_bytes;
     return h.handle(Exchange.from_request(move req, limit));
+}
+
+pub(std) fn dispatch_request_with_context<H: ExchangeHandler>(
+    h: &H,
+    req: Request,
+    ctx: &Context
+): Response {
+    let limit = h.limits().max_body_bytes;
+    return h.handle(
+        Exchange.from_request_with_context(move req, limit, (*ctx).clone())
+    );
 }
 
 /// Anything that answers an in-memory `Request` under some `ServerLimits`: `Server`, and
@@ -575,58 +618,33 @@ pub fn error_response_for_http(e: &HttpError): Response {
     };
 }
 
-struct ShutdownState {
-    triggered: Atomic<bool>;
+struct DrainState {
     active: Mutex<usize>;
     drained: Condvar;
 }
 
-/// Cooperative graceful shutdown coordinator shared across concurrent `Server.serve*` (and
-/// `App.serve*`) accept loops and workers.
-pub struct ShutdownToken {
-    inner: AtomicShared<ShutdownState>;
+struct Drain {
+    inner: AtomicShared<DrainState>;
 }
 
-/// Creates a new active `ShutdownToken`.
-pub fn ShutdownToken.new(): Self {
-    return ShutdownToken {
+fn Drain.new(): Self {
+    return Drain {
         inner: AtomicShared.new(
-            ShutdownState {
-                triggered: Atomic<bool>.new(false),
-                active: Mutex<usize>.new(0),
-                drained: Condvar.new(),
-            }
+            DrainState { active: Mutex<usize>.new(0), drained: Condvar.new(), }
         ),
     };
 }
 
-/// Clones a handle referring to the same underlying shutdown state.
-pub fn ShutdownToken.clone(self: &Self): Self {
-    return ShutdownToken { inner: self.inner.clone() };
+fn Drain.clone(self: &Self): Self {
+    return Drain { inner: self.inner.clone() };
 }
 
-/// Signals workers and accept loops to stop accepting new connections and close keep-alive sessions.
-pub fn ShutdownToken.shutdown(self: &Self) {
-    let state = self.inner.get();
-    state.triggered.store_explicit(true, .release);
-    var guard = state.active.lock();
-    discard guard.get();
-    state.drained.notify_all();
-}
-
-/// Returns `true` once `shutdown()` has been signaled.
-pub fn ShutdownToken.is_shutdown(self: &Self): bool {
-    return self.inner.get().triggered.load_explicit(.acquire);
-}
-
-/// Returns the current number of active worker connections tracked by this token.
-pub fn ShutdownToken.active_connections(self: &Self): usize {
+fn Drain.active_connections(self: &Self): usize {
     let guard = self.inner.get().active.lock();
     return *guard.get();
 }
 
-/// Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`.
-pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool {
+fn Drain.wait_drained(self: &Self, timeout: Duration): bool {
     let state = self.inner.get();
     let started = Instant.now();
     var guard = state.active.lock();
@@ -642,11 +660,11 @@ pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool {
 }
 
 struct ConnSlotGuard {
-    token: ShutdownToken;
+    drain: Drain;
 }
 
 drop fn ConnSlotGuard(self: &mut ConnSlotGuard) {
-    let state = self.token.inner.get();
+    let state = self.drain.inner.get();
     var guard = state.active.lock();
     let count = guard.get_mut();
     if (*count > 0) {
@@ -655,7 +673,7 @@ drop fn ConnSlotGuard(self: &mut ConnSlotGuard) {
     state.drained.notify_all();
 }
 
-fn ShutdownToken.try_acquire_slot(self: &Self, max_connections: usize): ConnSlotGuard? {
+fn Drain.try_acquire_slot(self: &Self, max_connections: usize): ConnSlotGuard? {
     let state = self.inner.get();
     var guard = state.active.lock();
     if (max_connections > 0 && *guard.get() >= max_connections) {
@@ -663,45 +681,69 @@ fn ShutdownToken.try_acquire_slot(self: &Self, max_connections: usize): ConnSlot
     }
     let count = guard.get_mut();
     *count += 1;
-    return ConnSlotGuard { token: self.clone() };
+    return ConnSlotGuard { drain: self.clone() };
 }
 
-fn wait_tcp_ready_or_shutdown(
-    tcp: &TcpStream,
-    wait_timeout: Duration,
-    read_timeout: Duration,
-    shutdown: &ShutdownToken
-): bool {
-    let started = Instant.now();
-    let poll_slice = Duration.from_millis(25);
-    discard tcp.set_read_timeout(poll_slice);
-    var probe: u8[1] = [0; 1];
-    while (!shutdown.is_shutdown()) {
-        match tcp.peek(&mut probe[..]) {
-            ok(_) => {
-                discard tcp.set_read_timeout(read_timeout);
-                return true;
-            },
-            err(e) => {
-                let is_wait = match e.kind {
-                    .timed_out => true,
-                    .would_block => true,
-                    _ => false,
-                };
-                if (is_wait) {
-                    if (started.elapsed() >= wait_timeout) {
-                        discard tcp.set_read_timeout(read_timeout);
-                        return false;
-                    }
-                } else {
-                    discard tcp.set_read_timeout(read_timeout);
-                    return true;
-                }
-            },
-        }
-    }
-    discard tcp.set_read_timeout(read_timeout);
-    return false;
+struct ShutdownState {
+    src: CancelSource;
+    drain: Drain;
+}
+
+/// Cooperative graceful shutdown coordinator shared across concurrent `App.serve*` and `h3`
+/// accept loops and workers (legacy; `Server.serve*` uses `std::context::Context` directly, and
+/// `ShutdownToken` is removed once `App.serve*` and `h3` migrate).
+pub struct ShutdownToken {
+    inner: AtomicShared<ShutdownState>;
+}
+
+/// Creates a new active `ShutdownToken`.
+pub fn ShutdownToken.new(): Self {
+    return ShutdownToken {
+        inner: AtomicShared.new(
+            ShutdownState { src: CancelSource.new(), drain: Drain.new(), }
+        ),
+    };
+}
+
+/// Clones a handle referring to the same underlying shutdown state.
+pub fn ShutdownToken.clone(self: &Self): Self {
+    return ShutdownToken { inner: self.inner.clone() };
+}
+
+/// Signals workers and accept loops to stop accepting new connections and close keep-alive sessions.
+pub fn ShutdownToken.shutdown(self: &Self) {
+    self.inner.get().src.cancel();
+}
+
+/// Returns `true` once `shutdown()` has been signaled.
+pub fn ShutdownToken.is_shutdown(self: &Self): bool {
+    return self.inner.get().src.context().is_done();
+}
+
+/// Returns the current number of active worker connections tracked by this token.
+pub fn ShutdownToken.active_connections(self: &Self): usize {
+    return self.inner.get().drain.active_connections();
+}
+
+/// Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`.
+pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool {
+    return self.inner.get().drain.wait_drained(timeout);
+}
+
+pub(std) fn ShutdownToken.context(self: &Self): Context {
+    return self.inner.get().src.context();
+}
+
+fn wait_tcp_ready_or_cancel(tcp: &TcpStream, wait_timeout: Duration, ctx: &Context): bool {
+    let wait_ctx = (*ctx).with_timeout(wait_timeout);
+    return match net_wait::wait(tcp.raw_socket(), .readable, &wait_ctx) {
+        ok(out) => match out {
+            .ready => true,
+            .timed_out => false,
+            .cancelled => false,
+        },
+        err(_) => true,
+    };
 }
 
 // Emits a transport event through `h`; builds the `ServerEvent` (two `String`s) only when `h` has
@@ -747,11 +789,7 @@ drop fn ServerConnEventGuard(self: &mut ServerConnEventGuard) {
 
 fn open_conn_guard(h: &ExchangeHandler, remote_addr: StringView, detail: StringView): ServerConnEventGuard from h {
     if (!h.has_server_events()) {
-        return ServerConnEventGuard {
-            app: h,
-            remote: String.new(),
-            active: false
-        };
+        return ServerConnEventGuard { app: h, remote: String.new(), active: false };
     }
     emit_event_dyn(h, .conn_opened, remote_addr, detail, 0);
     return ServerConnEventGuard {
@@ -800,12 +838,13 @@ fn check_expect_header(req: &Request): ExpectHeaderState {
 
 // Runs the handler for `head` over a blocking/duplex transport; enforces `Expect` (417 on invalid,
 // lazy 100-continue on body read) and returns `(response, body_unread)`. Takes an interface view:
-// `serve_conn_with_shutdown` calls it with a generic `ref S` (see `serve_conn`).
+// `serve_conn` calls it with a generic `ref S`.
 fn run_parsed_expect<ref S: io::Read + io::Write>(
     h: &ExchangeHandler,
     reader: &mut HttpReader,
     stream: &mut S,
-    head: ParsedHead
+    head: ParsedHead,
+    ctx: &Context
 ): (Response, bool) {
     let expect_state = check_expect_header(&head.request);
     if (expect_state == .invalid) {
@@ -825,6 +864,7 @@ fn run_parsed_expect<ref S: io::Read + io::Write>(
             was_read: false,
             limit: h.limits().max_body_bytes,
         },
+        ctx: (*ctx).clone(),
     };
     let resp = h.handle(move ex);
     var body_unread = has_body && (!link.body_read || !(*reader).is_body_complete());
@@ -834,18 +874,22 @@ fn run_parsed_expect<ref S: io::Read + io::Write>(
     return (move resp, body_unread);
 }
 
-/// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions.
-/// `h` is an interface view for the same reason as `serve_conn`.
-pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
+/// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
+/// lazily reading request bodies only when the handler calls `ex.read_body()` / `ex.body_stream()`,
+/// stopping keep-alive transitions once `ctx` is done.
+///
+/// `h` is an interface view (`&ExchangeHandler`, one indirect call per request): a generic
+/// handler beside a `ref S` stream would make every pass-through caller E0204 (SA.12).
+pub fn serve_conn<ref S: io::Read + io::Write>(
     h: &ExchangeHandler,
     stream: &mut S,
     remote_addr: StringView,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
     let _conn_guard = open_conn_guard(h, remote_addr, "http/1.1");
     var reader = HttpReader.new(h.limits());
     var req_count: usize = 0;
-    while (req_count < h.limits().max_requests_per_conn && !shutdown.is_shutdown()) {
+    while (req_count < h.limits().max_requests_per_conn && !(*ctx).is_done()) {
         req_count += 1;
         match reader.read_head(stream, h.limits(), remote_addr) {
             ok(head_opt) => {
@@ -856,10 +900,11 @@ pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                         h,
                         &mut reader,
                         stream,
-                        move head
+                        move head,
+                        ctx
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < h.limits().max_requests_per_conn);
+                    let keep_alive = head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
@@ -902,13 +947,7 @@ pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
                 match err_resp.write_to(stream, false, false) {
                     ok() => {},
                     err(we) => {
-                        emit_event_dyn(
-                            h,
-                            .write_error,
-                            remote_addr,
-                            we.description(),
-                            0
-                        );
+                        emit_event_dyn(h, .write_error, remote_addr, we.description(), 0);
                     },
                 }
                 return;
@@ -917,25 +956,20 @@ pub fn serve_conn_with_shutdown<ref S: io::Read + io::Write>(
     }
 }
 
-fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
+fn serve_tls_h1_conn<H: ExchangeHandler + Share + Transfer>(
     h: &H,
     tls: &mut TlsStream<TcpStream>,
     remote_addr: StringView,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
     let _conn_guard = open_conn_guard(h, remote_addr, "tls-http/1.1");
     discard tls.get_ref().set_write_timeout(h.limits().write_timeout);
     var reader = HttpReader.new(h.limits());
     var req_count: usize = 0;
-    while (req_count < h.limits().max_requests_per_conn && !shutdown.is_shutdown()) {
+    while (req_count < h.limits().max_requests_per_conn && !(*ctx).is_done()) {
         if (!reader.has_pending_bytes() && !tls.has_buffered_input()) {
-            if (!wait_tcp_ready_or_shutdown(
-                tls.get_ref(),
-                h.limits().idle_timeout,
-                h.limits().read_timeout,
-                shutdown
-            )) {
-                if (!shutdown.is_shutdown()) {
+            if (!wait_tcp_ready_or_cancel(tls.get_ref(), h.limits().idle_timeout, ctx)) {
+                if (!(*ctx).is_done()) {
                     emit_event(h, .idle_timeout, remote_addr, "idle_timeout", 0);
                 }
                 return;
@@ -951,20 +985,15 @@ fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                         h,
                         &mut reader,
                         tls,
-                        move head
+                        move head,
+                        ctx
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < h.limits().max_requests_per_conn);
+                    let keep_alive = head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(tls, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            emit_event(
-                                h,
-                                .write_error,
-                                remote_addr,
-                                we.description(),
-                                0
-                            );
+                            emit_event(h, .write_error, remote_addr, we.description(), 0);
                             return;
                         },
                     }
@@ -997,13 +1026,7 @@ fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                 match err_resp.write_to(tls, false, false) {
                     ok() => {},
                     err(we) => {
-                        emit_event(
-                            h,
-                            .write_error,
-                            remote_addr,
-                            we.description(),
-                            0
-                        );
+                        emit_event(h, .write_error, remote_addr, we.description(), 0);
                     },
                 }
                 return;
@@ -1012,25 +1035,20 @@ fn serve_tls_h1_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
     }
 }
 
-fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
+fn serve_tcp_conn<H: ExchangeHandler + Share + Transfer>(
     h: &H,
     stream: &mut TcpStream,
     remote_addr: StringView,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
     let _conn_guard = open_conn_guard(h, remote_addr, "http/1.1");
     discard stream.set_write_timeout(h.limits().write_timeout);
     var reader = HttpReader.new(h.limits());
     var req_count: usize = 0;
-    while (req_count < h.limits().max_requests_per_conn && !shutdown.is_shutdown()) {
+    while (req_count < h.limits().max_requests_per_conn && !(*ctx).is_done()) {
         if (!reader.has_pending_bytes()) {
-            if (!wait_tcp_ready_or_shutdown(
-                &*stream,
-                h.limits().idle_timeout,
-                h.limits().read_timeout,
-                shutdown
-            )) {
-                if (!shutdown.is_shutdown()) {
+            if (!wait_tcp_ready_or_cancel(&*stream, h.limits().idle_timeout, ctx)) {
+                if (!(*ctx).is_done()) {
                     emit_event(h, .idle_timeout, remote_addr, "idle_timeout", 0);
                 }
                 return;
@@ -1046,20 +1064,15 @@ fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                         h,
                         &mut reader,
                         stream,
-                        move head
+                        move head,
+                        ctx
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !shutdown.is_shutdown() && (req_count < h.limits().max_requests_per_conn);
+                    let keep_alive = head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
-                            emit_event(
-                                h,
-                                .write_error,
-                                remote_addr,
-                                we.description(),
-                                0
-                            );
+                            emit_event(h, .write_error, remote_addr, we.description(), 0);
                             return;
                         },
                     }
@@ -1092,13 +1105,7 @@ fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
                 match err_resp.write_to(stream, false, false) {
                     ok() => {},
                     err(we) => {
-                        emit_event(
-                            h,
-                            .write_error,
-                            remote_addr,
-                            we.description(),
-                            0
-                        );
+                        emit_event(h, .write_error, remote_addr, we.description(), 0);
                     },
                 }
                 return;
@@ -1107,40 +1114,27 @@ fn serve_tcp_conn_with_shutdown<H: ExchangeHandler + Share + Transfer>(
     }
 }
 
-/// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
-/// lazily reading request bodies only when the handler calls `ex.read_body()` / `ex.body_stream()`.
-///
-/// `h` is an interface view (`&ExchangeHandler`, one indirect call per request): a generic
-/// handler beside a `ref S` stream would make every pass-through caller E0204 (SA.12).
-pub fn serve_conn<ref S: io::Read + io::Write>(
-    h: &ExchangeHandler,
-    stream: &mut S,
-    remote_addr: StringView
-) {
-    let tok = ShutdownToken.new();
-    serve_conn_with_shutdown(h, stream, remote_addr, &tok);
-}
-
-/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
+/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown
+/// when `ctx` is done.
 ///
 /// A generic `S` has no readiness probe, so during a bulk send peer frames (RST_STREAM,
 /// WINDOW_UPDATE) are read only once the send stalls; the built-in TCP / TLS servers probe the
 /// socket and read them between bounded flushes.
-pub fn serve_h2_conn_with_shutdown<H: ExchangeHandler + Share + Transfer, S: io::Read + io::Write>(
+pub fn serve_h2_conn<H: ExchangeHandler + Share + Transfer, S: io::Read + io::Write>(
     h: &H,
     stream: &mut S,
     remote_addr: StringView,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
     let _conn_guard = open_conn_guard(h, remote_addr, "h2");
     let app_ref = h;
-    let tok_ref = shutdown;
+    let ctx_ref = ctx;
     h2::serve_h2_conn_with_events(
         stream,
         h.limits(),
         remote_addr,
         fn(): bool {
-            return tok_ref.is_shutdown();
+            return (*ctx_ref).is_done();
         },
         // A generic transport cannot be probed: peer frames wait until a bulk send stalls.
         fn(s: &mut S): bool {
@@ -1148,7 +1142,7 @@ pub fn serve_h2_conn_with_shutdown<H: ExchangeHandler + Share + Transfer, S: io:
             return false;
         },
         fn(req: Request): Response {
-            return dispatch_request(app_ref, move req);
+            return dispatch_request_with_context(app_ref, move req, ctx_ref);
         },
         fn(ev: &ServerEvent) {
             emit_event(
@@ -1174,27 +1168,188 @@ fn tls_tcp_input_ready(s: &mut TlsStream<TcpStream>): bool {
     };
 }
 
-fn serve_h2_shared_with_shutdown<H: ExchangeHandler + Share + Transfer>(
+struct H2PollerWait {
+    poller: poll::Poller;
+    reg: usize;
+    deregistered: bool;
+    events: ArrayList<poll::PollEvent>;
+    ctx: Context;
+    limits: ServerLimits;
+}
+
+fn H2PollerWait.step(
+    self: &mut Self,
+    stream: &mut TlsStream<TcpStream>,
+    peer_eof: bool,
+    goaway_sent: bool,
+    inflight: bool,
+    deferred: bool,
+    more_out: bool,
+    last_activity: Instant,
+    drain_deadline: Instant?
+): bool {
+    if (peer_eof) {
+        if (!self.deregistered) {
+            self.poller.deregister(self.reg);
+            self.deregistered = true;
+        }
+        var wait_lim: Duration? = null;
+        if (goaway_sent) {
+            if let dl = drain_deadline {
+                wait_lim = dl.duration_since(Instant.now());
+            } else {
+                wait_lim = self.ctx.remaining();
+            }
+        } else if (deferred) {
+            wait_lim = Duration.from_millis(25);
+        } else if (inflight) {
+            wait_lim = self.ctx.remaining();
+        } else {
+            wait_lim = Duration.from_millis(1);
+        }
+        match self.poller.wait(&mut self.events, wait_lim) {
+            ok(_) => {},
+            err(_) => {
+                thread::sleep(Duration.from_millis(1));
+            },
+        }
+        return true;
+    }
+    if (tls_tcp_input_ready(stream)) {
+        return false;
+    }
+    if (!goaway_sent && self.ctx.is_done()) {
+        return true;
+    }
+    var wait_lim: Duration? = null;
+    if (goaway_sent) {
+        if let dl = drain_deadline {
+            wait_lim = dl.duration_since(Instant.now());
+        } else {
+            wait_lim = self.ctx.remaining();
+        }
+    } else if (deferred) {
+        wait_lim = Duration.from_millis(25);
+    } else if (!inflight && !more_out) {
+        let el = last_activity.elapsed();
+        if (el >= self.limits.read_timeout) {
+            return true;
+        }
+        var rem = self.limits.read_timeout - el;
+        if let cr = self.ctx.remaining() {
+            if (cr < rem) {
+                rem = cr;
+            }
+        }
+        wait_lim = rem;
+    } else {
+        wait_lim = self.ctx.remaining();
+    }
+    match self.poller.wait(&mut self.events, wait_lim) {
+        ok(_) => {
+            if (!self.events.is_empty()) {
+                return false;
+            }
+            return true;
+        },
+        err(_) => {
+            thread::sleep(Duration.from_millis(1));
+            return true;
+        },
+    }
+}
+
+fn serve_h2_shared<H: ExchangeHandler + Share + Transfer>(
     app: &AtomicShared<H>,
     stream: &mut TlsStream<TcpStream>,
     remote_addr: StringView,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
     let _conn_guard = open_conn_guard((*app).get(), remote_addr, "h2");
     let app_d = (*app).clone();
     let app_ev = (*app).clone();
-    let tok_d = (*shutdown).clone();
+    let ctx_s = (*ctx).clone();
+    let ctx_d = (*ctx).clone();
     let limits = (*app).get().limits();
+    let sock = (*stream).get_ref().raw_socket();
+    let poller_opt: poll::Poller? = match poll::Poller.new() {
+        ok(pl) => move pl,
+        err(_) => null,
+    };
+    if let p = move poller_opt {
+        var poller = move p;
+        let reg_opt: usize? = match poller.register(sock, 1, poll::READABLE) {
+            ok(r) => r,
+            err(_) => null,
+        };
+        if let reg = reg_opt {
+            let waker = poller.waker();
+            let _ctx_hook = (*ctx).hook_waker(waker.to_waker());
+            var waiter = H2PollerWait {
+                poller: move poller,
+                reg: reg,
+                deregistered: false,
+                events: ArrayList<poll::PollEvent>.new(),
+                ctx: (*ctx).clone(),
+                limits: limits,
+            };
+            h2::serve_h2_conn_shared_with_poller(
+                stream,
+                limits,
+                remote_addr,
+                move waker,
+                fn [move ctx_s](): bool {
+                    return ctx_s.is_done();
+                },
+                tls_tcp_input_ready,
+                fn [move waiter](
+                    s: &mut TlsStream<TcpStream>,
+                    peer_eof: bool,
+                    goaway_sent: bool,
+                    inflight: bool,
+                    deferred: bool,
+                    more_out: bool,
+                    last_activity: Instant,
+                    drain_deadline: Instant?
+                ): bool {
+                    return waiter.step(
+                        s,
+                        peer_eof,
+                        goaway_sent,
+                        inflight,
+                        deferred,
+                        more_out,
+                        last_activity,
+                        drain_deadline
+                    );
+                },
+                fn [move app_d, move ctx_d](req: Request): Response {
+                    return dispatch_request_with_context(app_d.get(), move req, &ctx_d);
+                },
+                fn [move app_ev](ev: &ServerEvent) {
+                    emit_event(
+                        app_ev.get(),
+                        ev.kind,
+                        ev.remote_addr.view(),
+                        ev.detail.view(),
+                        ev.status_code
+                    );
+                }
+            );
+            return;
+        }
+    }
+    discard (*stream).get_ref().set_read_timeout(Duration.from_millis(25));
     h2::serve_h2_conn_shared_with_events(
         stream,
         limits,
         remote_addr,
-        fn [move tok_d](): bool {
-            return tok_d.is_shutdown();
+        fn [move ctx_s](): bool {
+            return ctx_s.is_done();
         },
         tls_tcp_input_ready,
-        fn [move app_d](req: Request): Response {
-            return dispatch_request(app_d.get(), move req);
+        fn [move app_d, move ctx_d](req: Request): Response {
+            return dispatch_request_with_context(app_d.get(), move req, &ctx_d);
         },
         fn [move app_ev](ev: &ServerEvent) {
             emit_event(
@@ -1206,16 +1361,6 @@ fn serve_h2_shared_with_shutdown<H: ExchangeHandler + Share + Transfer>(
             );
         }
     );
-}
-
-/// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
-pub fn serve_h2_conn<H: ExchangeHandler + Share + Transfer, S: io::Read + io::Write>(
-    h: &H,
-    stream: &mut S,
-    remote_addr: StringView
-) {
-    let tok = ShutdownToken.new();
-    serve_h2_conn_with_shutdown(h, stream, remote_addr, &tok);
 }
 
 fn tls_negotiated_h2(alpn: String?): bool {
@@ -1240,12 +1385,40 @@ fn flush_sess_wbio(sess: &mut TlsSession, tcp: &mut TcpStream) fails IoError {
     }
 }
 
-fn accept_tls_with_deadline(ctx: &ServerContext, stream: TcpStream, limits: ServerLimits): TlsStream<TcpStream> fails TlsError {
+fn accept_tls_with_deadline(
+    ctx: &ServerContext,
+    stream: TcpStream,
+    limits: ServerLimits,
+    cancel_ctx: &Context
+): TlsStream<TcpStream> fails TlsError {
     var tcp = move stream;
     var sess = try ctx.new_session();
+    let hs_ctx = (*cancel_ctx).with_timeout(limits.handshake_timeout);
+    match tcp.set_context(&hs_ctx) {
+        ok() => {},
+        err(e) => {
+            return err(
+                TlsError {
+                    kind: .io,
+                    io_kind: e.kind,
+                    detail: String.from(e.description()),
+                }
+            );
+        },
+    }
     let deadline = Instant.now().checked_add(limits.handshake_timeout);
     var rbuf: u8[16384] = [0; 16384];
     while (true) {
+        if let r = (*cancel_ctx).reason() {
+            let io_k = r.to_io_error().kind;
+            return err(
+                TlsError {
+                    kind: .io,
+                    io_kind: io_k,
+                    detail: String.from("TLS handshake cancelled"),
+                }
+            );
+        }
         if let dl = deadline {
             let now = Instant.now();
             if (now >= dl) {
@@ -1278,6 +1451,7 @@ fn accept_tls_with_deadline(ctx: &ServerContext, stream: TcpStream, limits: Serv
             },
         }
         if (done) {
+            tcp.clear_context();
             discard tcp.set_read_timeout(limits.read_timeout);
             discard tcp.set_write_timeout(limits.write_timeout);
             return TlsStream<TcpStream>.from_session(move tcp, move sess);
@@ -1312,58 +1486,114 @@ fn accept_tls_with_deadline(ctx: &ServerContext, stream: TcpStream, limits: Serv
     return err(TlsError.of(.handshake_failed));
 }
 
-/// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
+fn accept_one_with_context(listener: &TcpListener, ctx: &Context): (TcpStream, SocketAddr) fails IoError {
+    try (*ctx).check();
+    if ((*ctx).never_done()) {
+        return (*listener).accept();
+    }
+    try (*listener).set_nonblocking(true);
+    while (true) {
+        match (*listener).accept() {
+            ok(pair) => {
+                discard (*listener).set_nonblocking(false);
+                return ok(move pair);
+            },
+            err(e) => {
+                let again = match e.kind {
+                    .would_block => true,
+                    _ => false,
+                };
+                if (again) {
+                    match (*listener).wait_readable(ctx) {
+                        ok(w) => {
+                            match w {
+                                .ready => {},
+                                .cancelled => {
+                                    discard (*listener).set_nonblocking(false);
+                                    return err(IoError { kind: .cancelled, code: 0 });
+                                },
+                                .timed_out => {
+                                    discard (*listener).set_nonblocking(false);
+                                    return err(IoError { kind: .timed_out, code: 0 });
+                                },
+                            }
+                        },
+                        err(we) => {
+                            discard (*listener).set_nonblocking(false);
+                            return err(we);
+                        },
+                    }
+                } else {
+                    discard (*listener).set_nonblocking(false);
+                    return err(e);
+                }
+            },
+        }
+    }
+    discard (*listener).set_nonblocking(false);
+    return err(IoError { kind: .other, code: 0 });
+}
+
+/// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests),
+/// bounded by `ctx`.
 ///
-/// @fails Returns `io::Error` if `listener.accept()` fails.
-pub fn serve_one<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener) fails IoError {
-    let accepted = try listener.accept();
+/// @fails Returns `io::Error` if `listener.accept()` fails or `ctx` is done before accept.
+pub fn serve_one<H: ExchangeHandler + Share + Transfer>(
+    h: &H,
+    listener: &TcpListener,
+    ctx: &Context
+) fails IoError {
+    let accepted = try accept_one_with_context(listener, ctx);
     var stream = move accepted.0;
     let peer = accepted.1;
+    discard stream.set_nonblocking(false);
     discard stream.set_read_timeout(h.limits().read_timeout);
     discard stream.set_write_timeout(h.limits().write_timeout);
     discard stream.set_nodelay(true);
     let peer_txt = peer.to_string();
-    serve_conn(h, &mut stream, peer_txt.view());
+    serve_conn(h, &mut stream, peer_txt.view(), ctx);
     return ok();
 }
 
-/// Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly.
+/// Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly,
+/// bounded by `ctx`.
 ///
-/// @fails Returns `TlsError` if accepting TCP or TLS handshake fails.
-pub fn serve_one_tls<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
-    var accepted = match listener.accept() {
+/// @fails Returns `TlsError` if accepting TCP or TLS handshake fails or `ctx` is done.
+pub fn serve_one_tls<H: ExchangeHandler + Share + Transfer>(
+    h: &H,
+    listener: &TcpListener,
+    tls_ctx: &ServerContext,
+    ctx: &Context
+) fails TlsError {
+    var accepted = match accept_one_with_context(listener, ctx) {
         ok(pair) => move pair,
         err(e) => {
-            return err(TlsError.with_detail(.io, e.description()));
+            return err(
+                TlsError {
+                    kind: .io,
+                    io_kind: e.kind,
+                    detail: String.from(e.description()),
+                }
+            );
         },
     };
     var raw_stream = move accepted.0;
     let peer_txt = accepted.1.to_string();
+    discard raw_stream.set_nonblocking(false);
     discard raw_stream.set_read_timeout(h.limits().read_timeout);
     discard raw_stream.set_write_timeout(h.limits().write_timeout);
     discard raw_stream.set_nodelay(true);
-    var tls = match accept_tls_with_deadline(tls_ctx, move raw_stream, h.limits()) {
+    var tls = match accept_tls_with_deadline(tls_ctx, move raw_stream, h.limits(), ctx) {
         ok(t) => move t,
         err(te) => {
-            emit_event(
-                h,
-                .tls_handshake_failed,
-                peer_txt.view(),
-                te.description(),
-                0
-            );
+            emit_event(h, .tls_handshake_failed, peer_txt.view(), te.description(), 0);
             return err(move te);
         },
     };
     if (tls_negotiated_h2(tls.alpn_protocol())) {
-        serve_h2_conn(h, &mut tls, peer_txt.view());
+        serve_h2_conn(h, &mut tls, peer_txt.view(), ctx);
     } else {
-        serve_tls_h1_conn_with_shutdown(
-            h,
-            &mut tls,
-            peer_txt.view(),
-            &ShutdownToken.new()
-        );
+        serve_tls_h1_conn(h, &mut tls, peer_txt.view(), ctx);
     }
     discard tls.shutdown();
     return ok();
@@ -1374,7 +1604,7 @@ struct ConnTask<H: ExchangeHandler + Share + Transfer> {
     tls_ctx: AtomicShared<ServerContext>?;
     stream: TcpStream;
     peer_txt: String;
-    token: ShutdownToken;
+    ctx: Context;
     slot: ConnSlotGuard;
 }
 
@@ -1392,7 +1622,9 @@ struct ConnWorkerPoolShared<H: ExchangeHandler + Share + Transfer> {
     ready: Condvar;
 }
 
-fn conn_worker_loop<H: ExchangeHandler + Share + Transfer>(shared: AtomicShared<ConnWorkerPoolShared<H>>): i32 {
+fn conn_worker_loop<H: ExchangeHandler + Share + Transfer>(
+    shared: AtomicShared<ConnWorkerPoolShared<H>>
+): i32 {
     let st = shared.get();
     while (true) {
         var task_opt: ConnTask<H>? = null;
@@ -1427,31 +1659,28 @@ fn conn_worker_loop<H: ExchangeHandler + Share + Transfer>(shared: AtomicShared<
                 tls_ctx: tls_opt,
                 stream: raw_s,
                 peer_txt,
-                token: tok_c,
+                ctx: ctx_c,
                 slot: _held,
             } = move task;
             var tcp_s = move raw_s;
             if let tls_c = move tls_opt {
                 let limits = app_c.get().limits();
-                match accept_tls_with_deadline(tls_c.get(), move tcp_s, limits) {
+                match accept_tls_with_deadline(tls_c.get(), move tcp_s, limits, &ctx_c) {
                     ok(tls) => {
                         var tls_stream = move tls;
                         if (tls_negotiated_h2(tls_stream.alpn_protocol())) {
-                            discard tls_stream.get_ref().set_read_timeout(
-                                Duration.from_millis(25)
-                            );
-                            serve_h2_shared_with_shutdown(
+                            serve_h2_shared(
                                 &app_c,
                                 &mut tls_stream,
                                 peer_txt.view(),
-                                &tok_c
+                                &ctx_c
                             );
                         } else {
-                            serve_tls_h1_conn_with_shutdown(
+                            serve_tls_h1_conn(
                                 app_c.get(),
                                 &mut tls_stream,
                                 peer_txt.view(),
-                                &tok_c
+                                &ctx_c
                             );
                         }
                         discard tls_stream.shutdown();
@@ -1467,12 +1696,7 @@ fn conn_worker_loop<H: ExchangeHandler + Share + Transfer>(shared: AtomicShared<
                     },
                 }
             } else {
-                serve_tcp_conn_with_shutdown(
-                    app_c.get(),
-                    &mut tcp_s,
-                    peer_txt.view(),
-                    &tok_c
-                );
+                serve_tcp_conn(app_c.get(), &mut tcp_s, peer_txt.view(), &ctx_c);
             }
         }
     }
@@ -1575,7 +1799,8 @@ fn run_parsed<H: ExchangeHandler + Share + Transfer, ref S: io::Read>(
     h: &H,
     reader: &mut HttpReader,
     body_src: &mut S,
-    head: ParsedHead
+    head: ParsedHead,
+    ctx: &Context
 ): (Response, bool) {
     let has_body = head.has_body;
     var link = BodyLink.read_only(reader, body_src);
@@ -1587,6 +1812,7 @@ fn run_parsed<H: ExchangeHandler + Share + Transfer, ref S: io::Read>(
             was_read: false,
             limit: h.limits().max_body_bytes,
         },
+        ctx: (*ctx).clone(),
     };
     let resp = h.handle(move ex);
     let body_unread = has_body && (!link.body_read || !(*reader).is_body_complete());
@@ -1682,13 +1908,7 @@ fn H1Conn.write_unbounded<H: ExchangeHandler + Share + Transfer>(
         match io::write_all(&mut self.stream, all[self.out_pos..all.len()]) {
             ok() => {},
             err(we) => {
-                emit_event(
-                    app,
-                    .write_error,
-                    self.peer.view(),
-                    we.description(),
-                    0
-                );
+                emit_event(app, .write_error, self.peer.view(), we.description(), 0);
                 good = false;
             },
         }
@@ -1699,13 +1919,7 @@ fn H1Conn.write_unbounded<H: ExchangeHandler + Share + Transfer>(
         match resp.write_to(&mut self.stream, keep_alive, is_head) {
             ok() => {},
             err(we) => {
-                emit_event(
-                    app,
-                    .write_error,
-                    self.peer.view(),
-                    we.description(),
-                    0
-                );
+                emit_event(app, .write_error, self.peer.view(), we.description(), 0);
                 good = false;
             },
         }
@@ -1722,13 +1936,13 @@ fn H1Conn.finish<H: ExchangeHandler + Share + Transfer>(
     unread_body: bool,
     head_keep_alive: bool,
     is_head: bool,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     limits: ServerLimits
 ) {
     var resp = move resp_in;
     // Never reuse a connection with skipped body bytes (403 / 415 before read_body), or after
     // shutdown was signaled.
-    let keep_alive = head_keep_alive && !unread_body && !shutdown.is_shutdown() && self.req_count < limits.max_requests_per_conn;
+    let keep_alive = head_keep_alive && !unread_body && !(*ctx).is_done() && self.req_count < limits.max_requests_per_conn;
     if (response_is_unbounded(&resp)) {
         if (!self.write_unbounded(app, &mut resp, keep_alive, is_head, limits)) {
             self.closing = true;
@@ -1737,13 +1951,7 @@ fn H1Conn.finish<H: ExchangeHandler + Share + Transfer>(
         match resp.write_to(&mut self.out, keep_alive, is_head) {
             ok() => {},
             err(we) => {
-                emit_event(
-                    app,
-                    .write_error,
-                    self.peer.view(),
-                    we.description(),
-                    0
-                );
+                emit_event(app, .write_error, self.peer.view(), we.description(), 0);
                 self.closing = true;
             },
         }
@@ -1757,15 +1965,15 @@ fn H1Conn.finish<H: ExchangeHandler + Share + Transfer>(
 fn H1Conn.dispatch<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
     app: &H,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     limits: ServerLimits,
     head: ParsedHead
 ) {
     let is_head = head.request.method == Method.head;
     let ka = head.keep_alive;
     var nb = NoMoreBytes { unused: 0 };
-    let (resp, unread) = run_parsed(app, &mut self.reader, &mut nb, move head);
-    self.finish(app, move resp, unread, ka, is_head, shutdown, limits);
+    let (resp, unread) = run_parsed(app, &mut self.reader, &mut nb, move head, ctx);
+    self.finish(app, move resp, unread, ka, is_head, ctx, limits);
 }
 
 // Chunked, oversized Content-Length, or Expect: 100-continue body: run with blocking socket reads
@@ -1773,7 +1981,7 @@ fn H1Conn.dispatch<H: ExchangeHandler + Share + Transfer>(
 fn H1Conn.dispatch_blocking<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
     app: &H,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     limits: ServerLimits,
     head: ParsedHead
 ) {
@@ -1801,18 +2009,19 @@ fn H1Conn.dispatch_blocking<H: ExchangeHandler + Share + Transfer>(
         app,
         &mut self.reader,
         &mut self.stream,
-        move head
+        move head,
+        ctx
     );
     discard self.stream.set_nonblocking(true);
     self.last_io = Instant.now();
-    self.finish(app, move resp, unread, ka, is_head, shutdown, limits);
+    self.finish(app, move resp, unread, ka, is_head, ctx, limits);
 }
 
 // Parses and serves every complete request in the buffer (pipelining: responses batch in `out`).
 fn H1Conn.run_ready<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
     app: &H,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     limits: ServerLimits
 ) {
     while (!self.closing && self.out.bytes.len() - self.out_pos < SHARD_OUT_HIGH) {
@@ -1824,7 +2033,7 @@ fn H1Conn.run_ready<H: ExchangeHandler + Share + Transfer>(
             }
             self.body_started = null;
             self.body_recv_bytes = 0;
-            self.dispatch(app, shutdown, limits, move h);
+            self.dispatch(app, ctx, limits, move h);
             continue;
         }
         if (self.reader.buffered() == 0) {
@@ -1864,7 +2073,7 @@ fn H1Conn.run_ready<H: ExchangeHandler + Share + Transfer>(
                     let has_expect_100 = expect_state == .continue_100 && h.request.version_minor >= 1;
                     if (has_expect_100) {
                         // Never pre-buffer Expect: 100-continue bodies before middleware/policy/handler dispatch.
-                        self.dispatch_blocking(app, shutdown, limits, move h);
+                        self.dispatch_blocking(app, ctx, limits, move h);
                         continue;
                     }
                     if (h.has_body) {
@@ -1880,14 +2089,14 @@ fn H1Conn.run_ready<H: ExchangeHandler + Share + Transfer>(
                             // Content-Length > max_body_bytes: do not pre-buffer ahead of dispatch;
                             // handlers may reject early, stream via body_stream_with_limit, or call
                             // read_body() (which enforces limits.max_body_bytes -> 413).
-                            self.dispatch_blocking(app, shutdown, limits, move h);
+                            self.dispatch_blocking(app, ctx, limits, move h);
                             continue;
                         }
-                        self.dispatch_blocking(app, shutdown, limits, move h);
+                        self.dispatch_blocking(app, ctx, limits, move h);
                         continue;
                     }
                     self.body_need = 0;
-                    self.dispatch(app, shutdown, limits, move h);
+                    self.dispatch(app, ctx, limits, move h);
                 } else {
                     return;
                 }
@@ -1923,7 +2132,7 @@ fn H1Conn.run_ready<H: ExchangeHandler + Share + Transfer>(
 fn H1Conn.step<H: ExchangeHandler + Share + Transfer>(
     self: &mut Self,
     app: &H,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     limits: ServerLimits
 ): bool {
     if (!self.flush(app)) {
@@ -1961,7 +2170,7 @@ fn H1Conn.step<H: ExchangeHandler + Share + Transfer>(
     // Serve, flush, repeat while requests progress (SHARD_OUT_HIGH may pause a pipelined batch).
     while (true) {
         let served = self.req_count;
-        self.run_ready(app, shutdown, limits);
+        self.run_ready(app, ctx, limits);
         if (!self.flush(app)) {
             return false;
         }
@@ -1976,7 +2185,11 @@ fn H1Conn.step<H: ExchangeHandler + Share + Transfer>(
 }
 
 // Deadline check; false = close now.
-fn H1Conn.check_deadlines<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H, limits: ServerLimits): bool {
+fn H1Conn.check_deadlines<H: ExchangeHandler + Share + Transfer>(
+    self: &mut Self,
+    app: &H,
+    limits: ServerLimits
+): bool {
     if (self.has_out()) {
         if (self.last_io.elapsed() >= limits.write_timeout) {
             emit_event(app, .write_error, self.peer.view(), "write_timeout", 0);
@@ -2118,11 +2331,16 @@ struct ShardShared<H: ExchangeHandler + Share + Transfer> {
     spare_ready: Condvar;
     waker: poll::PollWaker;
     app: AtomicShared<H>;
-    shutdown: ShutdownToken;
+    ctx: Context;
+    drain: Drain;
     finished: Atomic<bool>;
 }
 
-fn ShardCore.close_at<H: ExchangeHandler + Share + Transfer>(self: &mut Self, idx: usize, app: &H) {
+fn ShardCore.close_at<H: ExchangeHandler + Share + Transfer>(
+    self: &mut Self,
+    idx: usize,
+    app: &H
+) {
     if let c = memory::replace(&mut self.conns[idx], null) {
         self.poller.deregister(c.reg);
         emit_event(app, .conn_closed, c.peer.view(), "", 0);
@@ -2134,7 +2352,12 @@ fn ShardCore.close_at<H: ExchangeHandler + Share + Transfer>(self: &mut Self, id
     self.live -= 1;
 }
 
-fn ShardCore.add<H: ExchangeHandler + Share + Transfer>(self: &mut Self, nc: NewConn, app: &H, limits: ServerLimits) {
+fn ShardCore.add<H: ExchangeHandler + Share + Transfer>(
+    self: &mut Self,
+    nc: NewConn,
+    app: &H,
+    limits: ServerLimits
+) {
     let NewConn { stream: st, peer: p, slot: sl } = move nc;
     discard st.set_nonblocking(true);
     discard st.set_nodelay(true);
@@ -2208,7 +2431,12 @@ fn ShardCore.put_back<H: ExchangeHandler + Share + Transfer>(
 }
 
 // Takes new connections from the acceptor and connections back from handed-off runners.
-fn ShardCore.adopt<H: ExchangeHandler + Share + Transfer>(self: &mut Self, s: &ShardShared<H>, app: &H, limits: ServerLimits) {
+fn ShardCore.adopt<H: ExchangeHandler + Share + Transfer>(
+    self: &mut Self,
+    s: &ShardShared<H>,
+    app: &H,
+    limits: ServerLimits
+) {
     var fresh = ArrayList<NewConn>.new();
     {
         var g = s.inbox.lock();
@@ -2236,7 +2464,12 @@ fn ShardCore.adopt<H: ExchangeHandler + Share + Transfer>(self: &mut Self, s: &S
     }
 }
 
-fn ShardCore.sweep<H: ExchangeHandler + Share + Transfer>(self: &mut Self, app: &H, limits: ServerLimits, shutting_down: bool) {
+fn ShardCore.sweep<H: ExchangeHandler + Share + Transfer>(
+    self: &mut Self,
+    app: &H,
+    limits: ServerLimits,
+    shutting_down: bool
+) {
     var i: usize = 0;
     while (i < self.conns.len()) {
         var close = false;
@@ -2258,19 +2491,22 @@ fn shard_try_finish<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>): 
     if (!g.get().is_empty()) {
         return false;
     }
-    s.finished.store_explicit(true, .release);
+    s.finished.store(true);
     return true;
 }
 
 // Runs the shard while this thread owns `core`. Returns true if the core was handed to a spare
 // (this thread becomes a spare), false once the shard finished (shutdown, no connections).
-fn shard_drive<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>, core_in: own ShardCore): bool {
+fn shard_drive<H: ExchangeHandler + Share + Transfer>(
+    s: &ShardShared<H>,
+    core_in: own ShardCore
+): bool {
     var core = move core_in;
     let app = s.app.get();
     let limits = app.limits();
     var ready = ArrayList<usize>.new();
     while (true) {
-        let stopping = s.shutdown.is_shutdown();
+        let stopping = s.ctx.is_done();
         core.adopt(s, app, limits);
         if (stopping || core.last_sweep.elapsed() >= Duration.from_millis(SHARD_SWEEP_MS)) {
             core.sweep(app, limits, stopping);
@@ -2284,9 +2520,22 @@ fn shard_drive<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>, core_i
             s.spare_ready.notify_all();
             return false;
         }
-        var wait = Duration.from_millis(SHARD_SWEEP_MS);
-        if (stopping) {
-            wait = Duration.from_millis(10);
+        var wait: Duration? = null;
+        if (core.live > 0) {
+            var w = Duration.from_millis(SHARD_SWEEP_MS);
+            if (stopping) {
+                w = Duration.from_millis(10);
+            }
+            if let cr = s.ctx.remaining() {
+                if (cr < w) {
+                    w = cr;
+                }
+            }
+            wait = w;
+        } else if (!stopping) {
+            wait = s.ctx.remaining();
+        } else {
+            wait = Duration.from_millis(0);
         }
         match core.poller.wait(&mut core.events, wait) {
             ok(_) => {},
@@ -2317,7 +2566,7 @@ fn shard_drive<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>, core_i
                     *g.get_mut() = move core;
                 }
                 s.park.get().wake();
-                let keep = c.step(app, &s.shutdown, limits);
+                let keep = c.step(app, &s.ctx, limits);
                 var back: (own ShardCore)? = null;
                 {
                     var g = s.slot.lock();
@@ -2349,6 +2598,7 @@ fn shard_drive<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>, core_i
 // Spare runner: waits for a handed-off core; null once the shard finished or after idling.
 fn shard_wait_spare<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>): (own ShardCore)? {
     let started = Instant.now();
+    let idle_limit = Duration.from_millis(SHARD_SPARE_IDLE_MS);
     var g = s.spares.lock();
     g.get_mut().idle += 1;
     while (true) {
@@ -2357,18 +2607,20 @@ fn shard_wait_spare<H: ExchangeHandler + Share + Transfer>(s: &ShardShared<H>): 
             q.idle -= 1;
             return move core;
         }
-        if (s.finished.load_explicit(.acquire) || started.elapsed() >= Duration.from_millis(
-            SHARD_SPARE_IDLE_MS
-        )) {
+        let elapsed = started.elapsed();
+        if (s.finished.load() || elapsed >= idle_limit) {
             q.idle -= 1;
             return null;
         }
-        discard s.spare_ready.wait_timeout(&mut g, Duration.from_millis(500));
+        discard s.spare_ready.wait_timeout(&mut g, idle_limit - elapsed);
     }
     return null;
 }
 
-fn shard_runner<H: ExchangeHandler + Share + Transfer>(sh: AtomicShared<ShardShared<H>>, first: (own ShardCore)?): i32 {
+fn shard_runner<H: ExchangeHandler + Share + Transfer>(
+    sh: AtomicShared<ShardShared<H>>,
+    first: (own ShardCore)?
+): i32 {
     let s = sh.get();
     var next = move first;
     while (true) {
@@ -2399,7 +2651,7 @@ fn shard_monitor<H: ExchangeHandler + Share + Transfer>(
         while (i < shards.len()) {
             let s = shards[i].get();
             i += 1;
-            if (!s.finished.load_explicit(.acquire)) {
+            if (!s.finished.load()) {
                 all_done = false;
             }
             let since = s.busy_since.load_explicit(.acquire);
@@ -2441,20 +2693,25 @@ fn shard_monitor<H: ExchangeHandler + Share + Transfer>(
             return 0;
         }
         if (!any_busy) {
-            // Sleep until a runner parks a core (or a shard finishes). `sleeping` is stored
-            // before re-reading `busy_since` and runners store `busy_since` before reading
-            // `sleeping` (both seq_cst), so one side always sees the other.
+            // Sleep until a runner parks a core or a shard finishes. `sleeping` is stored before
+            // re-reading `busy_since` and `finished`, and runners store those before reading
+            // `sleeping` (all seq_cst), so one side always sees the other.
             park.sleeping.store(true);
-            var busy_now = false;
+            var wake_early = false;
+            var all_done_now = true;
             for (j in 0..shards.len()) {
-                if (shards[j].get().busy_since.load() != 0) {
-                    busy_now = true;
+                let sj = shards[j].get();
+                if (sj.busy_since.load() != 0) {
+                    wake_early = true;
+                }
+                if (!sj.finished.load()) {
+                    all_done_now = false;
                 }
             }
-            if (!busy_now) {
+            if (!wake_early && !all_done_now) {
                 var g = park.woken.lock();
                 if (!*g.get()) {
-                    discard park.cv.wait_timeout(&mut g, Duration.from_millis(1000));
+                    park.cv.wait(&mut g);
                 }
                 *g.get_mut() = false;
             }
@@ -2471,7 +2728,8 @@ fn shard_monitor<H: ExchangeHandler + Share + Transfer>(
 fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
     app: &AtomicShared<H>,
     listener: &TcpListener,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
+    drain: &Drain,
     drain_timeout: Duration
 ): bool? {
     let limits_init = (*app).get().limits();
@@ -2484,6 +2742,7 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
     }
     var shards = ArrayList<AtomicShared<ShardShared<H>>>.new();
     var cores = ArrayList<own ShardCore>.new();
+    var hooks = ArrayList<DoneHook>.new();
     let park = AtomicShared.new(
         MonitorPark {
             sleeping: Atomic<bool>.new(false),
@@ -2501,6 +2760,7 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
             },
         };
         let waker = poller.waker();
+        hooks.push((*ctx).hook_waker(waker.to_waker()));
         cores.push(
             new ShardCore {
                 poller: move poller,
@@ -2528,7 +2788,8 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
                     spare_ready: Condvar.new(),
                     waker: move waker,
                     app: (*app).clone(),
-                    shutdown: (*shutdown).clone(),
+                    ctx: (*ctx).clone(),
+                    drain: (*drain).clone(),
                     finished: Atomic<bool>.new(false),
                 }
             )
@@ -2537,10 +2798,10 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
     discard limits_init;
     poll::request_fine_timer();
     var runners = ArrayList<thread::JoinHandle<i32>>.new();
-    i = 0;
-    while (i < n) {
+    i = n;
+    while (i > 0) {
+        i -= 1;
         let sc = shards[i].clone();
-        i += 1;
         if let core = cores.pop() {
             runners.push(
                 thread::start(
@@ -2566,12 +2827,12 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
 
     discard (*listener).set_nonblocking(true);
     var rr: usize = 0;
-    while (!(*shutdown).is_shutdown()) {
+    while (!(*ctx).is_done()) {
         match (*listener).accept() {
             ok((raw_stream, peer)) => {
                 var conn_stream = move raw_stream;
                 let limits = (*app).get().limits();
-                if let slot = (*shutdown).try_acquire_slot(limits.max_connections) {
+                if let slot = (*drain).try_acquire_slot(limits.max_connections) {
                     let s = shards[rr % n].get();
                     rr += 1;
                     var wake = false;
@@ -2636,7 +2897,19 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
                     _ => false,
                 };
                 if (again) {
-                    discard (*listener).wait_readable(&Context.timeout(Duration.from_millis(50)));
+                    match (*listener).wait_readable(ctx) {
+                        ok(w) => {
+                            match w {
+                                .ready => {},
+                                _ => {
+                                    break;
+                                },
+                            }
+                        },
+                        err(_) => {
+                            break;
+                        },
+                    }
                 } else {
                     break;
                 }
@@ -2649,8 +2922,8 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
         shards[i].get().waker.wake();
         i += 1;
     }
-    let drained = (*shutdown).wait_drained(drain_timeout);
-    if (drained && (*shutdown).is_shutdown()) {
+    let drained = (*drain).wait_drained(drain_timeout);
+    if (drained && (*ctx).is_done()) {
         while (!runners.is_empty()) {
             if let h = runners.pop() {
                 discard (move h).join();
@@ -2658,6 +2931,7 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
         }
         discard (move monitor).join();
     }
+    hooks.clear();
     return drained;
 }
 
@@ -2710,7 +2984,8 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
     app: &AtomicShared<H>,
     listener: &TcpListener,
     tls_src: TlsSource,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
+    drain: &Drain,
     drain_timeout: Duration
 ): bool {
     let is_plain = match &tls_src {
@@ -2718,7 +2993,7 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
         _ => false,
     };
     if (is_plain) {
-        if let drained = serve_h1_sharded(app, listener, shutdown, drain_timeout) {
+        if let drained = serve_h1_sharded(app, listener, ctx, drain, drain_timeout) {
             return drained;
         }
     }
@@ -2741,7 +3016,7 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
     var handles = ArrayList<thread::JoinHandle<i32>>.new();
 
     discard (*listener).set_nonblocking(true);
-    while (!(*shutdown).is_shutdown()) {
+    while (!(*ctx).is_done()) {
         match (*listener).accept() {
             ok((raw_stream, peer)) => {
                 var conn_stream = move raw_stream;
@@ -2750,10 +3025,10 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
                 discard conn_stream.set_read_timeout(limits.read_timeout);
                 discard conn_stream.set_write_timeout(limits.write_timeout);
                 discard conn_stream.set_nodelay(true);
-                if let slot = (*shutdown).try_acquire_slot(limits.max_connections) {
+                if let slot = (*drain).try_acquire_slot(limits.max_connections) {
                     var req_tls: AtomicShared<ServerContext>? = match &tls_src {
                         .none => null,
-                        .fixed { ctx } => (*ctx).clone(),
+                        .fixed { ctx: tls_c } => (*tls_c).clone(),
                         .reloadable { holder } => (*holder).current(),
                     };
                     enqueue_conn_task(
@@ -2764,7 +3039,7 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
                             tls_ctx: move req_tls,
                             stream: move conn_stream,
                             peer_txt: peer.to_string(),
-                            token: (*shutdown).clone(),
+                            ctx: (*ctx).clone(),
                             slot: move slot,
                         }
                     );
@@ -2790,7 +3065,19 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
                     _ => false,
                 };
                 if (again) {
-                    discard (*listener).wait_readable(&Context.timeout(Duration.from_millis(50)));
+                    match (*listener).wait_readable(ctx) {
+                        ok(w) => {
+                            match w {
+                                .ready => {},
+                                _ => {
+                                    break;
+                                },
+                            }
+                        },
+                        err(_) => {
+                            break;
+                        },
+                    }
                 } else {
                     break;
                 }
@@ -2805,7 +3092,7 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
     }
     pool_shared.get().ready.notify_all();
 
-    let drained = (*shutdown).wait_drained(drain_timeout);
+    let drained = (*drain).wait_drained(drain_timeout);
     if (drained) {
         while (!handles.is_empty()) {
             if let h = handles.pop() {
@@ -2817,87 +3104,138 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
 }
 
 /// Runs a bounded concurrent plaintext HTTP/1.1 accept loop (h1 shards when the platform has a
-/// poller, else a connection worker pool) until `shutdown.shutdown()` is signaled, then waits up
-/// to `drain_timeout` for active connections to finish. Returns `true` if all active connections
-/// drained in time.
+/// poller, else a connection worker pool) until `ctx` is done, then waits up to `drain_timeout`
+/// for active connections to finish. Returns `true` if all active connections drained in time.
 pub fn serve_with_drain<H: ExchangeHandler + Share + Transfer>(
     server: &AtomicShared<H>,
     listener: &TcpListener,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
-    return serve_accept_loop(server, listener, .none, shutdown, drain_timeout);
+    let drain = Drain.new();
+    return serve_accept_loop(server, listener, .none, ctx, &drain, drain_timeout);
 }
 
-/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
-/// draining in-flight connections for up to 10 seconds.
+/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `ctx` is done, draining
+/// in-flight connections for up to 10 seconds.
 pub fn serve<H: ExchangeHandler + Share + Transfer>(
     server: &AtomicShared<H>,
     listener: &TcpListener,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
-    discard serve_with_drain(server, listener, shutdown, Duration.from_secs(10));
+    discard serve_with_drain(server, listener, ctx, Duration.from_secs(10));
 }
 
-/// Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until
-/// `shutdown.shutdown()` is signaled, then waits up to `drain_timeout` for active connections to
-/// finish. Returns `true` if all active connections drained in time.
+/// Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until `ctx` is done,
+/// then waits up to `drain_timeout` for active connections to finish. Returns `true` if all
+/// active connections drained in time.
 pub fn serve_tls_with_drain<H: ExchangeHandler + Share + Transfer>(
     server: &AtomicShared<H>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
+    let drain = Drain.new();
     return serve_accept_loop(
         server,
         listener,
         TlsSource.fixed { ctx: (*tls_ctx).clone() },
-        shutdown,
+        ctx,
+        &drain,
         drain_timeout
     );
 }
 
-/// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`,
-/// draining in-flight connections for up to 10 seconds.
+/// Runs a bounded concurrent HTTPS server loop until `ctx` is done, draining in-flight
+/// connections for up to 10 seconds.
 pub fn serve_tls<H: ExchangeHandler + Share + Transfer>(
     server: &AtomicShared<H>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
-    discard serve_tls_with_drain(
-        server,
-        listener,
-        tls_ctx,
-        shutdown,
-        Duration.from_secs(10)
-    );
+    discard serve_tls_with_drain(server, listener, tls_ctx, ctx, Duration.from_secs(10));
 }
 
 /// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from
-/// `tls_holder` on each accepted connection, draining up to `drain_timeout`. Returns `true` if
-/// all active connections drained in time.
+/// `tls_holder` on each accepted connection until `ctx` is done, draining up to `drain_timeout`.
+/// Returns `true` if all active connections drained in time.
 pub fn serve_tls_reloadable<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
+    listener: &TcpListener,
+    tls_holder: &ReloadableTls,
+    ctx: &Context,
+    drain_timeout: Duration
+): bool {
+    let drain = Drain.new();
+    return serve_accept_loop(
+        server,
+        listener,
+        TlsSource.reloadable { holder: (*tls_holder).clone() },
+        ctx,
+        &drain,
+        drain_timeout
+    );
+}
+
+pub(std) fn serve_with_token<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
+    listener: &TcpListener,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    let st = (*shutdown).inner.get();
+    let ctx = st.src.context();
+    return serve_accept_loop(server, listener, .none, &ctx, &st.drain, drain_timeout);
+}
+
+pub(std) fn serve_tls_with_token<H: ExchangeHandler + Share + Transfer>(
+    server: &AtomicShared<H>,
+    listener: &TcpListener,
+    tls_ctx: &AtomicShared<ServerContext>,
+    shutdown: &ShutdownToken,
+    drain_timeout: Duration
+): bool {
+    let st = (*shutdown).inner.get();
+    let ctx = st.src.context();
+    return serve_accept_loop(
+        server,
+        listener,
+        TlsSource.fixed { ctx: (*tls_ctx).clone() },
+        &ctx,
+        &st.drain,
+        drain_timeout
+    );
+}
+
+pub(std) fn serve_tls_reloadable_with_token<H: ExchangeHandler + Share + Transfer>(
     server: &AtomicShared<H>,
     listener: &TcpListener,
     tls_holder: &ReloadableTls,
     shutdown: &ShutdownToken,
     drain_timeout: Duration
 ): bool {
+    let st = (*shutdown).inner.get();
+    let ctx = st.src.context();
     return serve_accept_loop(
         server,
         listener,
         TlsSource.reloadable { holder: (*tls_holder).clone() },
-        shutdown,
+        &ctx,
+        &st.drain,
         drain_timeout
     );
 }
 
-/// Runs a sequential accept loop over plaintext TCP `listener`.
-pub fn serve_listener<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener) {
-    while (true) {
-        match serve_one(h, listener) {
+/// Runs a sequential accept loop over plaintext TCP `listener` until `ctx` is done or accept fails.
+pub fn serve_listener<H: ExchangeHandler + Share + Transfer>(
+    h: &H,
+    listener: &TcpListener,
+    ctx: &Context
+) {
+    while (!(*ctx).is_done()) {
+        match serve_one(h, listener, ctx) {
             ok() => {},
             err(_) => { // fallback: error translated to domain error type
                 return;
@@ -2906,10 +3244,15 @@ pub fn serve_listener<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &T
     }
 }
 
-/// Runs a sequential accept loop over TLS `listener` using `tls_ctx`.
-pub fn serve_tls_listener<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener, tls_ctx: &ServerContext) {
-    while (true) {
-        match serve_one_tls(h, listener, tls_ctx) {
+/// Runs a sequential accept loop over TLS `listener` using `tls_ctx` until `ctx` is done or accept fails.
+pub fn serve_tls_listener<H: ExchangeHandler + Share + Transfer>(
+    h: &H,
+    listener: &TcpListener,
+    tls_ctx: &ServerContext,
+    ctx: &Context
+) {
+    while (!(*ctx).is_done()) {
+        match serve_one_tls(h, listener, tls_ctx, ctx) {
             ok() => {},
             err(_) => { // fallback: error translated to domain error type
                 return;
@@ -2921,118 +3264,116 @@ pub fn serve_tls_listener<H: ExchangeHandler + Share + Transfer>(h: &H, listener
 // ---------------------------------------------------------------- `Server` entry points
 // Thin wrappers over the generic transport fns above (`H = Server`).
 
-/// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive
-/// transitions.
-pub fn Server.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
-    self: &Self,
-    stream: &mut S,
-    remote_addr: StringView,
-    shutdown: &ShutdownToken
-) {
-    serve_conn_with_shutdown(self, stream, remote_addr, shutdown);
-}
-
 /// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to
-/// `limits.max_requests_per_conn`).
+/// `limits.max_requests_per_conn`), stopping keep-alive transitions once `ctx` is done.
 pub fn Server.serve_conn<ref S: io::Read + io::Write>(
     self: &Self,
     stream: &mut S,
-    remote_addr: StringView
-) {
-    serve_conn(self, stream, remote_addr);
-}
-
-/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
-pub fn Server.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
-    self: &Self,
-    stream: &mut S,
     remote_addr: StringView,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
-    serve_h2_conn_with_shutdown(self, stream, remote_addr, shutdown);
+    serve_conn(self, stream, remote_addr, ctx);
 }
 
-/// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
+/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown
+/// when `ctx` is done.
 pub fn Server.serve_h2_conn<S: io::Read + io::Write>(
     self: &Self,
     stream: &mut S,
-    remote_addr: StringView
+    remote_addr: StringView,
+    ctx: &Context
 ) {
-    serve_h2_conn(self, stream, remote_addr);
+    serve_h2_conn(self, stream, remote_addr, ctx);
 }
 
-/// Accepts one plaintext TCP connection from `listener` and serves it to completion.
+/// Accepts one plaintext TCP connection from `listener` and serves it to completion, bounded by `ctx`.
 ///
-/// @fails Returns `IoError` if `accept` fails.
-pub fn Server.serve_one(self: &Self, listener: &TcpListener) fails IoError {
-    return serve_one(self, listener);
+/// @fails Returns `IoError` if `accept` fails or `ctx` is done before accept.
+pub fn Server.serve_one(self: &Self, listener: &TcpListener, ctx: &Context) fails IoError {
+    return serve_one(self, listener, ctx);
 }
 
-/// Accepts one TLS connection from `listener`, negotiates ALPN (`h2` / `http/1.1`) and serves it.
+/// Accepts one TLS connection from `listener`, negotiates ALPN (`h2` / `http/1.1`) and serves it,
+/// bounded by `ctx`.
 ///
-/// @fails Returns `TlsError` if `accept` or the TLS handshake fails.
-pub fn Server.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
-    return serve_one_tls(self, listener, tls_ctx);
+/// @fails Returns `TlsError` if `accept` or the TLS handshake fails or `ctx` is done.
+pub fn Server.serve_one_tls(
+    self: &Self,
+    listener: &TcpListener,
+    tls_ctx: &ServerContext,
+    ctx: &Context
+) fails TlsError {
+    return serve_one_tls(self, listener, tls_ctx, ctx);
 }
 
-/// Runs a sequential accept loop over plaintext TCP `listener`.
-pub fn Server.serve_listener(self: &Self, listener: &TcpListener) {
-    serve_listener(self, listener);
+/// Runs a sequential accept loop over plaintext TCP `listener` until `ctx` is done.
+pub fn Server.serve_listener(self: &Self, listener: &TcpListener, ctx: &Context) {
+    serve_listener(self, listener, ctx);
 }
 
-/// Runs a sequential accept loop over TLS `listener` using `tls_ctx`.
-pub fn Server.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) {
-    serve_tls_listener(self, listener, tls_ctx);
+/// Runs a sequential accept loop over TLS `listener` using `tls_ctx` until `ctx` is done.
+pub fn Server.serve_tls_listener(
+    self: &Self,
+    listener: &TcpListener,
+    tls_ctx: &ServerContext,
+    ctx: &Context
+) {
+    serve_tls_listener(self, listener, tls_ctx, ctx);
 }
 
-/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()`, then
-/// waits up to `drain_timeout` for active connections. Returns `true` if all drained in time.
+/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `ctx` is done, then waits up
+/// to `drain_timeout` for active connections. Returns `true` if all drained in time.
 pub fn Server.serve_with_drain(
     server: &AtomicShared<Server>,
     listener: &TcpListener,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
-    return serve_with_drain(server, listener, shutdown, drain_timeout);
+    return serve_with_drain(server, listener, ctx, drain_timeout);
 }
 
-/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
-/// draining in-flight connections for up to 10 seconds.
-pub fn Server.serve(server: &AtomicShared<Server>, listener: &TcpListener, shutdown: &ShutdownToken) {
-    serve(server, listener, shutdown);
+/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `ctx` is done, draining
+/// in-flight connections for up to 10 seconds.
+pub fn Server.serve(
+    server: &AtomicShared<Server>,
+    listener: &TcpListener,
+    ctx: &Context
+) {
+    serve(server, listener, ctx);
 }
 
-/// Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until
-/// `shutdown.shutdown()`, then waits up to `drain_timeout`. Returns `true` if all drained in time.
+/// Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until `ctx` is done,
+/// then waits up to `drain_timeout`. Returns `true` if all drained in time.
 pub fn Server.serve_tls_with_drain(
     server: &AtomicShared<Server>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
-    return serve_tls_with_drain(server, listener, tls_ctx, shutdown, drain_timeout);
+    return serve_tls_with_drain(server, listener, tls_ctx, ctx, drain_timeout);
 }
 
-/// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`, draining in-flight
+/// Runs a bounded concurrent HTTPS server loop until `ctx` is done, draining in-flight
 /// connections for up to 10 seconds.
 pub fn Server.serve_tls(
     server: &AtomicShared<Server>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
-    serve_tls(server, listener, tls_ctx, shutdown);
+    serve_tls(server, listener, tls_ctx, ctx);
 }
 
 /// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from
-/// `tls_holder` per connection, draining up to `drain_timeout`. Returns `true` if all drained.
+/// `tls_holder` per connection until `ctx` is done, draining up to `drain_timeout`. Returns
+/// `true` if all drained.
 pub fn Server.serve_tls_reloadable(
     server: &AtomicShared<Server>,
     listener: &TcpListener,
     tls_holder: &ReloadableTls,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
-    return serve_tls_reloadable(server, listener, tls_holder, shutdown, drain_timeout);
+    return serve_tls_reloadable(server, listener, tls_holder, ctx, drain_timeout);
 }

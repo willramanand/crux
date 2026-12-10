@@ -11,6 +11,7 @@ module test_server_raw;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::CancelSource;
 import std::context::Context;
 import std::http;
 import std::http::h3;
@@ -152,6 +153,15 @@ fn handle(ex: &mut http::Exchange): http::Response {
         }
         return http::Response.text(200, "streamed:10");
     }
+    if (sv_eq(path.view(), "/ctx")) {
+        if (ex.context().is_done()) {
+            return http::Response.text(500, "ctx:done");
+        }
+        if (ex.context().is_cancellable()) {
+            return http::Response.text(200, "ctx:cancellable");
+        }
+        return http::Response.text(200, "ctx:none");
+    }
     var t = String.from("hello ");
     t.push_str(path.view());
     return http::Response.text(200, t.view());
@@ -203,26 +213,39 @@ fn main(): i32 {
         },
     };
     let shared = sync::AtomicShared.new(move server);
-    let shutdown = http::ShutdownToken.new();
+    let src = CancelSource.new();
     let ss = shared.clone();
-    let stok = shutdown.clone();
+    let sctx = src.context();
     let h_srv = thread::start(
-        fn [move ss, move listener, move stok](): bool {
-            return http::Server.serve_with_drain(&ss, &listener, &stok, Duration.from_secs(3));
+        fn [move ss, move listener, move sctx](): bool {
+            return http::Server.serve_with_drain(
+                &ss,
+                &listener,
+                &sctx,
+                Duration.from_secs(3)
+            );
         }
     );
 
-    var conn = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var conn = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
         ok(c) => move c,
         err(_) => {
             return 102;
         },
     };
 
-    // Case 2: plain GET.
+    // Case 2: plain GET + Exchange.context() is live and cancellable inside handler.
     discard send(&mut conn, "GET /hi HTTP/1.1\r\nHost: x\r\n\r\n");
     let r2 = read_until(&mut conn, "hello /hi", 3000);
     if (!contains(&r2, "HTTP/1.1 200") || !contains(&r2, "hello /hi")) {
+        bad = bad | 2;
+    }
+    discard send(&mut conn, "GET /ctx HTTP/1.1\r\nHost: x\r\n\r\n");
+    let r2c = read_until(&mut conn, "ctx:cancellable", 3000);
+    if (!contains(&r2c, "HTTP/1.1 200") || !contains(&r2c, "ctx:cancellable")) {
         bad = bad | 2;
     }
 
@@ -261,7 +284,10 @@ fn main(): i32 {
 
     // Case 10: `Expect: 100-continue` + Content-Length to a handler that never reads the body:
     // the final response comes with no interim `100 Continue` (laziness).
-    var c10 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var c10 = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
         ok(c) => move c,
         err(_) => {
             return 103;
@@ -278,7 +304,7 @@ fn main(): i32 {
     discard move c10;
 
     discard move conn;
-    shutdown.shutdown();
+    src.cancel();
     if (!(move h_srv).join()) {
         bad = bad | 32;
     }
@@ -327,17 +353,25 @@ fn saturation_case(): i32 {
         },
     };
     let shared = sync::AtomicShared.new(raw_server(limits));
-    let tok = http::ShutdownToken.new();
+    let src = CancelSource.new();
     let ss = shared.clone();
-    let stok = tok.clone();
+    let sctx = src.context();
     let h_srv = thread::start(
-        fn [move ss, move listener, move stok](): bool {
-            return http::Server.serve_with_drain(&ss, &listener, &stok, Duration.from_secs(3));
+        fn [move ss, move listener, move sctx](): bool {
+            return http::Server.serve_with_drain(
+                &ss,
+                &listener,
+                &sctx,
+                Duration.from_secs(3)
+            );
         }
     );
     var bad: i32 = 0;
     // The first connection holds the only slot (keep-alive, served once to be sure it is open).
-    var c1 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var c1 = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
         ok(c) => move c,
         err(_) => {
             return 2048;
@@ -348,7 +382,10 @@ fn saturation_case(): i32 {
     if (!contains(&r1, "hello /one")) {
         bad = 2048;
     }
-    var c2 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var c2 = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
         ok(c) => move c,
         err(_) => {
             return 2048;
@@ -360,7 +397,7 @@ fn saturation_case(): i32 {
     }
     discard move c2;
     discard move c1;
-    tok.shutdown();
+    src.cancel();
     discard (move h_srv).join();
     return bad;
 }
@@ -404,17 +441,17 @@ fn tls_case(): i32 {
         },
     };
     let shared = sync::AtomicShared.new(raw_server(limits));
-    let tok = http::ShutdownToken.new();
+    let src = CancelSource.new();
     let ss = shared.clone();
     let stls = shared_tls.clone();
-    let stok = tok.clone();
+    let cctx = src.context();
     let h_srv = thread::start(
-        fn [move ss, move stls, move listener, move stok](): bool {
+        fn [move ss, move stls, move listener, move cctx](): bool {
             return http::Server.serve_tls_with_drain(
                 &ss,
                 &listener,
                 &stls,
-                &stok,
+                &cctx,
                 Duration.from_secs(3)
             );
         }
@@ -464,7 +501,7 @@ fn tls_case(): i32 {
             bad = 4096;
         },
     }
-    tok.shutdown();
+    src.cancel();
     if (!(move h_srv).join()) {
         bad = 4096;
     }
@@ -537,7 +574,10 @@ fn conditional_case(): i32 {
     }
     if let r = req_with("/a/b/", "X", "y") {
         if let p = http::parse_safe_path(&r) {
-            if (p.segments.len() != 2 || !p.trailing_slash || !sv_eq(p.clean_url.view(), "/a/b/")) {
+            if (p.segments.len() != 2 || !p.trailing_slash || !sv_eq(
+                p.clean_url.view(),
+                "/a/b/"
+            )) {
                 return 512;
             }
             let joined = http::safe_join("root", &p);
@@ -577,7 +617,10 @@ fn h3_case(via_service: bool): i32 {
             return fail_bit;
         },
     };
-    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+    var ep = match quic::Endpoint.server(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        move scfg
+    ) {
         ok(e) => move e,
         err(_) => {
             return fail_bit;
@@ -602,7 +645,12 @@ fn h3_case(via_service: bool): i32 {
         fn [move ep, move stok, move shared, move via_service](): bool {
             var srv_ep = move ep;
             if (via_service) {
-                return match h3::serve_endpoint_with_drain(&shared, &mut srv_ep, &stok, Duration.from_secs(2)) {
+                return match h3::serve_endpoint_with_drain(
+                    &shared,
+                    &mut srv_ep,
+                    &stok,
+                    Duration.from_secs(2)
+                ) {
                     ok(d) => d,
                     err(_) => false,
                 };
@@ -623,7 +671,11 @@ fn h3_case(via_service: bool): i32 {
         }
     );
     var bad: i32 = 0;
-    match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+    match h3::H3Client.connect(
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
         ok(c) => {
             var client = move c;
             match http::Request.new(.post, "/echo") {
