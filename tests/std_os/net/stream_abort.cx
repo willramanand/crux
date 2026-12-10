@@ -271,7 +271,7 @@ fn check_drop_fd_reuse(): bool {
     }
     src.cancel();
     for (var j: usize = 0; j < listeners.len(); j += 1) {
-        match listeners[j].wait_readable(&Context.timeout(ms(0))) {
+        match listeners[j].wait_readable(&Context.timeout(ms(1))) {
             ok(o) => {
                 if (o != WaitOutcome.timed_out) {
                     discard io::println($"FAIL listener {j} hit by cancel");
@@ -301,7 +301,7 @@ fn check_replace_clear_and_deadline(): bool {
     var cli = move pair.0;
     var srv = move pair.1;
 
-    // 1. Replace c1 with c2: cancelling c1 must NOT affect cli; cancelling c2 DOES abort read.
+    // 1. Replace s1 with s2: cancelling s1 must NOT affect cli (s2 remains bound until clear_context below).
     let s1 = CancelSource.new();
     let s2 = CancelSource.new();
     match cli.set_context(&s1.context()) {

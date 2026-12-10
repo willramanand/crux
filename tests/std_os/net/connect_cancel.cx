@@ -302,6 +302,8 @@ fn check_addrs_cancel(bh: &Blackhole): bool {
 }
 
 // Bit 32: connect_host ("localhost" -> the black hole port) ends on a cancel mid-connect.
+// Note: "localhost" may resolve to `::1` first (failing with connection refused) before hitting
+// the IPv4 black hole, or hit `::1` if dual-stack isn't involved; either way a cancel ends it.
 fn check_host_cancel(bh: &Blackhole): bool {
     let src = CancelSource.new();
     let h = cancel_later(&src, 100);

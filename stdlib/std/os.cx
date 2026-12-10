@@ -2,7 +2,8 @@
 /// process/console signals (`SignalListener`; `signal::cancel_on` cancels a `context` scope), and
 /// Windows-specific interop modules under `std::os::windows::*` (including
 /// `std::os::windows::service` for native Win32 SCM hosting, `std::os::windows::eventlog` for
-/// Windows Event Log reporting via `advapi32`, `com`, `ole`, and `bstr`; imported directly so only callers pay for their OS libraries).
+/// Windows Event Log reporting via `advapi32`, `com`, `ole`, and `bstr`; imported directly so
+/// only callers pay for their OS libraries).
 ///
 /// `WaitHandle` owns one waitable OS object: a Win32 `HANDLE` (event, waitable timer, process,
 /// thread, DXGI frame-latency object) or a POSIX file descriptor (eventfd, pipe, timerfd,
