@@ -67760,6 +67760,618 @@ fn main(): i32 {
         self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
         self.assertTrue(out_json.exists())
 
+    def test_std_encoding_toml_parser_and_writer(self):
+        code = r"""module test_std_encoding_toml_parser_and_writer;
+import std::collection::ArrayList;
+import std::encoding;
+import std::encoding::toml;
+import std::io::buffered::ByteWriter;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Write;
+import std::memory::core as memory;
+import std::string::String;
+import std::string::StringView;
+
+fn view_utf8(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+struct FailingWriter impl Write {
+    limit: usize;
+    written: usize;
+}
+
+fn FailingWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    if (self.written + bytes.len() > self.limit) {
+        return err(IoError { kind: IoErrorKind.broken_pipe, code: 32 });
+    }
+    self.written += bytes.len();
+    return ok(bytes.len());
+}
+
+fn path_str(doc: &toml::Document, path: StringView): StringView from doc {
+    if let v = doc.get_path(path) {
+        return v.as_str() ?? "";
+    }
+    return "";
+}
+
+fn path_i64(doc: &toml::Document, path: StringView): i64 {
+    if let v = doc.get_path(path) {
+        return v.as_i64() ?? -999999;
+    }
+    return -999999;
+}
+
+fn main(): i32 {
+    // 1. Empty document.
+    let empty_doc = match toml::parse("") { ok(d) => move d, err(_) => { return 10; } };
+    if (!empty_doc.root().is_empty()) { return 11; }
+
+    // 2. Comprehensive valid TOML v1.0.0 manifest + all value types.
+    let manifest = "# clynx.toml manifest\r\n"
+        + "title = \"hello \\\"world\\\" \\u00E9 \\U0001F680\"\r\n"
+        + "lit = 'C:\\Users\\willr\\no\\escape'\n"
+        + "ml_basic = \"\"\"\r\nline1\r\nline2 \\\r\n   \t  line3\n\"quote\" \"\"two\"\" \"\"\"\"\"\n"
+        + "ml_lit = '''\nraw\\n'single' ''double'' '''''\n"
+        + "flag = true\n"
+        + "off_flag = false\n"
+        + "dec_pos = +1_000\n"
+        + "dec_min = -9223372036854775808\n"
+        + "dec_max = 9223372036854775807\n"
+        + "hex_v = 0xdead_beef\n"
+        + "oct_v = 0o755\n"
+        + "bin_v = 0b1010_0101\n"
+        + "flt_v = 1_2.3_4e+1_0\n"
+        + "flt_inf = inf\n"
+        + "flt_ninf = -inf\n"
+        + "flt_nan = nan\n"
+        + "odt = 1979-05-27T07:32:00Z\n"
+        + "odt2 = 1979-05-27 00:32:00.500-07:00\n"
+        + "ldt = 1979-05-27T07:32:00\n"
+        + "ld = 1979-05-27\n"
+        + "lt = 07:32:00.125\n"
+        + "mixed_arr = [ 1, \"two\", true, [3, 4], ]\n"
+        + "1.2 = \"dotted-num\"\n"
+        + "\"\" = \"empty-key\"\n"
+        + "\n"
+        + "[package]\n"
+        + "name = \"weft\"\n"
+        + "version = \"0.1.0\"\n"
+        + "\n"
+        + "[dependencies]\n"
+        + "syn = { git = \"https://example.com/syn\", tag = \"v0.1.0\" }\n"
+        + "\n"
+        + "[a.b]\n"
+        + "inner = 10\n"
+        + "[a]\n"
+        + "outer = 20\n"
+        + "\n"
+        + "[[bin]]\n"
+        + "name = \"app\"\n"
+        + "[bin.env]\n"
+        + "MODE = \"prod\"\n"
+        + "[[bin]]\n"
+        + "name = \"cli\"\n";
+
+    let doc = match toml::parse(manifest) { ok(d) => move d, err(_) => { return 20; } };
+    if ((doc.root().get_str("title") ?? "") != "hello \"world\" \u{00E9} \u{1F680}") { return 21; }
+    if ((doc.root().get_str("lit") ?? "") != "C:\\Users\\willr\\no\\escape") { return 22; }
+    if ((doc.root().get_str("ml_basic") ?? "") != "line1\nline2 line3\n\"quote\" \"\"two\"\" \"\"") { return 23; }
+    if ((doc.root().get_str("ml_lit") ?? "") != "raw\\n'single' ''double'' ''") { return 24; }
+    if ((doc.root().get_bool("flag") ?? false) != true) { return 25; }
+    if ((doc.root().get_bool("off_flag") ?? true) != false) { return 26; }
+    if ((doc.root().get_i64("dec_pos") ?? 0) != 1000) { return 27; }
+    if ((doc.root().get_i64("dec_min") ?? 0) != -9223372036854775808) { return 28; }
+    if ((doc.root().get_i64("dec_max") ?? 0) != 9223372036854775807) { return 29; }
+    if ((doc.root().get_i64("hex_v") ?? 0) != 3735928559) { return 30; }
+    if ((doc.root().get_i64("oct_v") ?? 0) != 493) { return 31; }
+    if ((doc.root().get_i64("bin_v") ?? 0) != 165) { return 32; }
+    if ((doc.root().get_str("") ?? "") != "empty-key") { return 33; }
+
+    let fv = doc.root().get_f64("flt_v") ?? 0.0;
+    if (fv < 1.233e11 || fv > 1.235e11) { return 34; }
+    let inf_bits = memory::bitcast<u64>(doc.root().get_f64("flt_inf") ?? 0.0);
+    if (inf_bits != 0x7FF0000000000000) { return 35; }
+    let ninf_bits = memory::bitcast<u64>(doc.root().get_f64("flt_ninf") ?? 0.0);
+    if (ninf_bits != 0xFFF0000000000000) { return 36; }
+    let nan_v = doc.root().get_f64("flt_nan") ?? 0.0;
+    if (nan_v == nan_v) { return 37; }
+
+    if let odt_v = doc.get("odt") {
+        if (odt_v.kind() != .offset_datetime) { return 38; }
+        if let dt = odt_v.as_datetime() {
+            if (dt.date.year != 1979 || dt.date.month != 5 || dt.date.day != 27 || (dt.offset_minutes ?? 1) != 0) {
+                return 39;
+            }
+        } else { return 40; }
+    } else { return 41; }
+
+    if let odt2_v = doc.get("odt2") {
+        if let dt = odt2_v.as_datetime() {
+            if ((dt.offset_minutes ?? 0) != -420 || dt.time.nanosecond != 500000000) { return 42; }
+        } else { return 43; }
+    } else { return 44; }
+
+    if let ldt_v = doc.get("ldt") {
+        if (ldt_v.kind() != .local_datetime) { return 45; }
+        if let dt = ldt_v.as_datetime() {
+            if (!dt.is_local() || dt.time.hour != 7) { return 46; }
+        } else { return 47; }
+    } else { return 48; }
+
+    if let ld_v = doc.get("ld") {
+        if (ld_v.kind() != .local_date) { return 49; }
+        if let d = ld_v.as_date() {
+            if (d.year != 1979 || d.month != 5 || d.day != 27) { return 50; }
+        } else { return 51; }
+    } else { return 52; }
+
+    if let lt_v = doc.get("lt") {
+        if (lt_v.kind() != .local_time) { return 53; }
+        if let t = lt_v.as_time() {
+            if (t.hour != 7 || t.minute != 32 || t.second != 0 || t.nanosecond != 125000000) { return 54; }
+        } else { return 55; }
+    } else { return 56; }
+
+    if let arr = doc.root().get_array("mixed_arr") {
+        if (arr.len() != 4 || (arr[0].as_i64() ?? 0) != 1 || (arr[1].as_str() ?? "") != "two") { return 57; }
+        if let inner_arr = arr[3].as_array() {
+            if ((inner_arr[1].as_i64() ?? 0) != 4) { return 58; }
+        } else { return 58; }
+    } else { return 59; }
+
+    if (path_str(&doc, "1.2") != "dotted-num") { return 60; }
+    if (path_str(&doc, "package.name") != "weft") { return 61; }
+    if (path_str(&doc, "dependencies.syn.tag") != "v0.1.0") { return 62; }
+    if (path_i64(&doc, "a.b.inner") != 10 || path_i64(&doc, "a.outer") != 20) { return 63; }
+
+    if let bins = doc.root().get_array("bin") {
+        if (bins.len() != 2) { return 64; }
+        if let n0 = bins[0].get("name") {
+            if ((n0.as_str() ?? "") != "app") { return 65; }
+        } else { return 65; }
+        if let env0 = bins[0].get("env") {
+            if let mode0 = env0.get("MODE") {
+                if ((mode0.as_str() ?? "") != "prod") { return 66; }
+            } else { return 66; }
+        } else { return 66; }
+        if let n1 = bins[1].get("name") {
+            if ((n1.as_str() ?? "") != "cli") { return 67; }
+        } else { return 67; }
+    } else { return 68; }
+
+    // 3. Round-trip serialization (writer emits scalars before [table], handles NaN/Inf, re-parses identically except NaN != NaN).
+    var bw = ByteWriter.new();
+    match toml::write_to(&doc, &mut bw) { ok() => {}, err(_) => { return 70; } };
+    let ser_text = match toml::to_string(&doc) { ok(s) => move s, err(_) => { return 71; } };
+    if (ser_text.view() != view_utf8(bw.as_bytes())) { return 72; }
+
+    let reparsed = match toml::parse(ser_text.view()) { ok(d) => move d, err(_) => { return 73; } };
+    if (path_str(&reparsed, "package.name") != "weft") { return 74; }
+    if (path_str(&reparsed, "dependencies.syn.git") != "https://example.com/syn") { return 75; }
+    if let rbins = reparsed.root().get_array("bin") {
+        if (rbins.len() != 2) { return 76; }
+    } else { return 76; }
+    let r_nan = reparsed.root().get_f64("flt_nan") ?? 0.0;
+    if (r_nan == r_nan) { return 77; }
+
+    // Order-independent Table equality & hash-bucket path (> 8 entries) + remove.
+    var t1 = encoding::TomlTable.new();
+    var t2 = encoding::TomlTable.new();
+    var idx_k: i64 = 0;
+    while (idx_k < 20) {
+        var k1 = String.from("key_");
+        k1.push(char.from_u32(97 + (idx_k as u32)) ?? 'a');
+        let v1 = toml::Value.integer { value: idx_k };
+        discard t1.insert(move k1, move v1);
+        idx_k += 1;
+    }
+    var idx_rev: i64 = 19;
+    while (idx_rev >= 0) {
+        var k2 = String.from("key_");
+        k2.push(char.from_u32(97 + (idx_rev as u32)) ?? 'a');
+        let v2 = toml::Value.integer { value: idx_rev };
+        discard t2.insert(move k2, move v2);
+        idx_rev -= 1;
+    }
+    if (t1 != t2 || (t1.get_i64("key_r") ?? -1) != 17) { return 80; }
+    discard t1.remove("key_r");
+    if (t1.contains_key("key_r") || t1 == t2 || t1.len() != 19) { return 81; }
+
+    // Writer scalars-before-[subtable] ordering check even when table inserted first.
+    var order_tbl = toml::Table.new();
+    var sub_tbl = toml::Table.new();
+    discard sub_tbl.insert(String.from("x"), toml::Value.integer { value: 1 });
+    discard order_tbl.insert(String.from("sub"), toml::Value.table { entries: move sub_tbl });
+    discard order_tbl.insert(String.from("top"), toml::Value.integer { value: 2 });
+    let order_s = match toml::table_to_string(&order_tbl) { ok(s) => move s, err(_) => { return 82; } };
+    let order_doc = match toml::parse(order_s.view()) { ok(d) => move d, err(_) => { return 83; } };
+    if ((order_doc.root().get_i64("top") ?? 0) != 2 || path_i64(&order_doc, "sub.x") != 1) { return 84; }
+
+    // FailingWriter I/O error propagation.
+    var fw = FailingWriter { limit: 4, written: 0 };
+    match toml::write_to(&doc, &mut fw) {
+        ok() => { return 85; },
+        err(e) => {
+            if (e.kind != .io_error || e.io == null) { return 86; }
+        },
+    }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        pfwyu_src = self.fixture(
+            "module toml_pfwyu;\n"
+            "import std::encoding::toml;\n"
+            "fn main(): i32 {\n"
+            "    let doc = match toml::parse(\"[pkg]\\nname = \\\"x\\\"\\n\") { ok(d) => move d, err(_) => { return 1; } };\n"
+            "    if let v = doc.get_path(\"pkg.name\") {\n"
+            "        if ((v.as_str() ?? \"\") != \"x\") { return 2; }\n"
+            "        return 0;\n"
+            "    }\n"
+            "    return 3;\n"
+            "}\n",
+            name="toml_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("toml_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"toml_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("OPENSSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+        self.assertNotIn("crux_rt_os_random", ir_text)
+
+    def test_std_encoding_toml_invalid_and_bounds(self):
+        code = r"""module test_std_encoding_toml_invalid_and_bounds;
+import std::encoding::toml;
+import std::string::String;
+import std::string::StringView;
+
+fn expect_err(src: StringView, expected: toml::TomlErrorKind, expected_line: u64): i32 {
+    match toml::parse(src) {
+        ok(_) => { return 1; },
+        err(e) => {
+            if (e.kind != expected) { return 2; }
+            if (expected_line > 0 && e.line != expected_line) { return 3; }
+            if (e.description().is_empty()) { return 4; }
+        },
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    // Duplicate keys, table redefinition, dotted-key conflict, inline-table immutability, AoT conflicts.
+    if (expect_err("a = 1\na = 2\n", .duplicate_key, 2) != 0) { return 10; }
+    if (expect_err("a.b = 1\na.b = 2\n", .duplicate_key, 2) != 0) { return 11; }
+    if (expect_err("x = { a = 1, a = 2 }", .duplicate_key, 1) != 0) { return 12; }
+    if (expect_err("[a]\nx = 1\n[a]\ny = 2\n", .table_redefined, 3) != 0) { return 13; }
+    if (expect_err("a.b = 1\n[a]\nc = 2\n", .dotted_key_conflict, 2) != 0) { return 14; }
+    if (expect_err("[a.b]\nx = 1\n[a]\nb.y = 2\n", .dotted_key_conflict, 4) != 0) { return 15; }
+    if (expect_err("a = 1\na.b = 2\n", .dotted_key_conflict, 2) != 0) { return 16; }
+    if (expect_err("a = { b = 1 }\na.c = 2\n", .inline_table_immutable, 2) != 0) { return 17; }
+    if (expect_err("a = { b = 1 }\n[a.c]\nd = 2\n", .inline_table_immutable, 2) != 0) { return 18; }
+    if (expect_err("a = [{ b = 1 }]\n[[a]]\nb = 2\n", .table_redefined, 2) != 0) { return 19; }
+    if (expect_err("[[a]]\nb = 1\n[a]\nc = 2\n", .table_redefined, 3) != 0) { return 20; }
+
+    // Inline table v1.0.0 syntax rejections: trailing comma, newline inside braces.
+    if (expect_err("a = { x = 1, }", .unexpected_byte, 1) != 0) { return 21; }
+    if (expect_err("a = {\nx = 1\n}", .invalid_key, 1) != 0) { return 22; }
+    if (expect_err("[ [a] ]\n", .invalid_key, 1) != 0) { return 23; }
+    if (expect_err("[[a] ]\n", .unexpected_byte, 1) != 0) { return 24; }
+    if (expect_err("a = 1 b = 2\n", .expected_newline, 1) != 0) { return 25; }
+    if (expect_err("a = { x = 1\ny = 2 }", .unexpected_byte, 1) != 0) { return 26; }
+
+    // Strings, escapes, unicode scalars, control chars, bare CR.
+    if (expect_err("s = \"line1\nline2\"", .invalid_string, 1) != 0) { return 30; }
+    if (expect_err("s = \"\\x20\"", .invalid_escape, 1) != 0) { return 31; }
+    if (expect_err("s = \"\\uD800\"", .invalid_unicode_scalar, 1) != 0) { return 32; }
+    if (expect_err("s = \"\\U00110000\"", .invalid_unicode_scalar, 1) != 0) { return 33; }
+    if (expect_err("s = \"\"\"too many\"\"\"\"\"\"", .invalid_string, 1) != 0) { return 34; }
+    if (expect_err("s = \"\"\"unterminated", .unexpected_end, 1) != 0) { return 35; }
+    if (expect_err("a = 1\rb = 2", .unexpected_byte, 1) != 0) { return 36; }
+    if (expect_err("a = 1 # bad\u{0001}comment\n", .unexpected_byte, 1) != 0) { return 37; }
+    if (expect_err("[\"\"\"\na\"\"\"] = 1", .invalid_key, 1) != 0) { return 38; }
+
+    // Numbers & special floats.
+    if (expect_err("n = 01", .invalid_number, 1) != 0) { return 40; }
+    if (expect_err("n = -01", .invalid_number, 1) != 0) { return 41; }
+    if (expect_err("n = 1.", .invalid_number, 1) != 0) { return 42; }
+    if (expect_err("n = .5", .unexpected_byte, 1) != 0) { return 43; }
+    if (expect_err("n = 1.e5", .invalid_number, 1) != 0) { return 44; }
+    if (expect_err("n = 1__2", .invalid_number, 1) != 0) { return 45; }
+    if (expect_err("n = 1_", .invalid_number, 1) != 0) { return 46; }
+    if (expect_err("n = 0x_1", .invalid_number, 1) != 0) { return 47; }
+    if (expect_err("n = 0X10", .invalid_number, 1) != 0) { return 48; }
+    if (expect_err("n = 9223372036854775808", .number_out_of_range, 1) != 0) { return 49; }
+    if (expect_err("n = -9223372036854775809", .number_out_of_range, 1) != 0) { return 50; }
+    if (expect_err("n = 0x8000000000000000", .number_out_of_range, 1) != 0) { return 51; }
+    if (expect_err("n = Inf", .unexpected_byte, 1) != 0) { return 52; }
+    if (expect_err("n = NaN", .unexpected_byte, 1) != 0) { return 53; }
+
+    // Datetimes & UTF-8 / BOM.
+    if (expect_err("d = 2021-02-29", .invalid_datetime, 1) != 0) { return 60; }
+    if (expect_err("d = 2020-13-01", .invalid_datetime, 1) != 0) { return 61; }
+    if (expect_err("t = 24:00:00", .invalid_datetime, 1) != 0) { return 62; }
+    if (expect_err("t = 12:00:60", .invalid_datetime, 1) != 0) { return 63; }
+    if (expect_err("d = 2020-01-01T00:00:00+24:00", .invalid_datetime, 1) != 0) { return 64; }
+    if (expect_err("d = 2020-01-01T00:00", .invalid_datetime, 1) != 0) { return 65; }
+
+    let bad_utf8: u8[5] = [b'a', b'=', b'"', 0xFF, b'"'];
+    match toml::parse_bytes(&bad_utf8) {
+        ok(_) => { return 66; },
+        err(e) => { if (e.kind != .invalid_utf8) { return 67; } },
+    }
+    let bom_toml: u8[7] = [0xEF, 0xBB, 0xBF, b'a', b'=', b'1', b'\n'];
+    match toml::parse_bytes(&bom_toml) {
+        ok(_) => { return 68; },
+        err(e) => { if (e.kind != .invalid_key) { return 69; } },
+    }
+
+    // Security DoS bounds.
+    var bad_opt = toml::TomlOptions.defaults();
+    bad_opt.max_depth = 0;
+    match toml::parse_with("a = 1", &bad_opt) {
+        ok(_) => { return 70; },
+        err(e) => { if (e.kind != .invalid_config) { return 71; } },
+    }
+
+    var lim_depth = toml::TomlOptions.defaults();
+    lim_depth.max_depth = 2;
+    match toml::parse_with("a = [[[1]]]", &lim_depth) {
+        ok(_) => { return 72; },
+        err(e) => { if (e.kind != .too_deep) { return 73; } },
+    }
+    match toml::parse_with("a = { b = { c = { d = 1 } } }", &lim_depth) {
+        ok(_) => { return 74; },
+        err(e) => { if (e.kind != .too_deep) { return 75; } },
+    }
+    match toml::parse_with("a.b.c = [1]", &lim_depth) {
+        ok(_) => { return 76; },
+        err(e) => { if (e.kind != .too_deep) { return 77; } },
+    }
+
+    var lim_keys = toml::TomlOptions.defaults();
+    lim_keys.max_keys = 3;
+    match toml::parse_with("a = 1\nb = 2\nc = 3\nd = 4\n", &lim_keys) {
+        ok(_) => { return 78; },
+        err(e) => { if (e.kind != .too_many_keys) { return 79; } },
+    }
+
+    var lim_bytes = toml::TomlOptions.defaults();
+    lim_bytes.max_input_bytes = 5;
+    match toml::parse_with("a = 1234", &lim_bytes) {
+        ok(_) => { return 80; },
+        err(e) => { if (e.kind != .input_too_large) { return 81; } },
+    }
+
+    var lim_str = toml::TomlOptions.defaults();
+    lim_str.max_string_bytes = 3;
+    match toml::parse_with("a = \"abcd\"", &lim_str) {
+        ok(_) => { return 82; },
+        err(e) => { if (e.kind != .string_too_long) { return 83; } },
+    }
+
+    var lim_num = toml::TomlOptions.defaults();
+    lim_num.max_number_bytes = 3;
+    match toml::parse_with("a = 1234", &lim_num) {
+        ok(_) => { return 84; },
+        err(e) => { if (e.kind != .invalid_number) { return 85; } },
+    }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_encoding_toml_typed_meta(self):
+        code = r"""module test_std_encoding_toml_typed_meta;
+import std::collection::ArrayList;
+import std::collection::OrderedMap;
+import std::encoding::toml;
+import std::io::buffered::ByteWriter;
+import std::string::String;
+import std::string::StringView;
+
+fn view_utf8(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+struct DepSpec impl toml::Decode, toml::Encode {
+    pub git: String?;
+    pub tag: String?;
+    pub path: String?;
+}
+
+struct BinTarget impl toml::Decode, toml::Encode {
+    pub name: String;
+    pub path: String;
+}
+
+@toml::DenyUnknown
+struct PackageInfo impl toml::Decode, toml::Encode {
+    pub name: String;
+    pub version: String;
+    @toml::Rename { name: "crux-edition" }
+    pub edition: String;
+    pub description: String?;
+    @toml::Default
+    pub publish: bool;
+    @toml::Skip
+    pub cached_hash: i32;
+}
+
+struct ClynxManifest impl toml::Decode, toml::Encode {
+    pub package: PackageInfo;
+    pub dependencies: OrderedMap<String, DepSpec>;
+    pub bin: ArrayList<BinTarget>;
+    pub created: toml::DateTime?;
+}
+
+struct AllWidths impl toml::Decode, toml::Encode {
+    pub b: bool;
+    pub i8v: i8;
+    pub i16v: i16;
+    pub i32v: i32;
+    pub i64v: i64;
+    pub u8v: u8;
+    pub u16v: u16;
+    pub u32v: u32;
+    pub u64v: u64;
+    pub f32v: f32;
+    pub f64v: f64;
+    pub d: toml::Date;
+    pub t: toml::Time;
+}
+
+fn main(): i32 {
+    let raw = "created = 2026-12-09T10:20:30Z\n"
+        + "\n"
+        + "[package]\n"
+        + "name = \"weft\"\n"
+        + "version = \"0.2.0\"\n"
+        + "crux-edition = \"2026\"\n"
+        + "\n"
+        + "[dependencies]\n"
+        + "syn = { git = \"https://github.com/willramanand/clynx-packages\", tag = \"syn-v0.1.0\" }\n"
+        + "local = { path = \"../local\" }\n"
+        + "\n"
+        + "[[bin]]\n"
+        + "name = \"weft-cli\"\n"
+        + "path = \"src/main.cx\"\n";
+
+    var m = match toml::from_str<ClynxManifest>(raw) { ok(v) => move v, err(_) => { return 10; } };
+    if (m.package.name != "weft" || m.package.version != "0.2.0" || m.package.edition != "2026") { return 11; }
+    if (m.package.description != null || m.package.publish != false || m.package.cached_hash != 0) { return 12; }
+    if (m.dependencies.len() != 2 || m.bin.len() != 1) { return 13; }
+    if (m.bin[0].name != "weft-cli" || m.bin[0].path != "src/main.cx") { return 14; }
+    if let dt = m.created {
+        if (dt.date.year != 2026 || dt.time.hour != 10 || (dt.offset_minutes ?? -1) != 0) { return 15; }
+    } else { return 16; }
+
+    // Mutate @Skip field and encode; verify round-trip omits @Skip & null Option<T>.
+    m.package.cached_hash = 12345;
+    let encoded = match toml::to_string(&m) { ok(s) => move s, err(_) => { return 20; } };
+    let rt = match toml::from_str<ClynxManifest>(encoded.view()) { ok(v) => move v, err(_) => { return 21; } };
+    if (rt.package.name != "weft" || rt.package.cached_hash != 0 || rt.package.description != null) { return 22; }
+    if (rt.dependencies.len() != 2 || rt.bin.len() != 1) { return 23; }
+
+    // encode_to streaming writer check.
+    var bw = ByteWriter.new();
+    match toml::encode_to(&rt, &mut bw) { ok() => {}, err(_) => { return 24; } };
+    if (view_utf8(bw.as_bytes()) != encoded.view()) { return 25; }
+
+    // All primitive numeric + temporal widths round-trip.
+    let w = AllWidths {
+        b: true,
+        i8v: -128,
+        i16v: -32768,
+        i32v: -100000,
+        i64v: -9000000000,
+        u8v: 255,
+        u16v: 65535,
+        u32v: 4000000000,
+        u64v: 9223372036854775807,
+        f32v: 1.25,
+        f64v: -3.5,
+        d: toml::Date { year: 2026, month: 12, day: 9 },
+        t: toml::Time { hour: 21, minute: 30, second: 5, nanosecond: 0 },
+    };
+    let w_toml = match toml::to_string(&w) { ok(s) => move s, err(_) => { return 30; } };
+    let w_rt = match toml::from_str<AllWidths>(w_toml.view()) { ok(v) => move v, err(_) => { return 31; } };
+    if (!w_rt.b || w_rt.i8v != -128 || w_rt.u64v != 9223372036854775807 || w_rt.d.day != 9 || w_rt.t.hour != 21) {
+        return 32;
+    }
+
+    // Error cases: missing_field, unknown_field (@DenyUnknown), type_mismatch, number_out_of_range, partial cleanup.
+    match toml::from_str<PackageInfo>("name = \"a\"\n") {
+        ok(_) => { return 40; },
+        err(e) => { if (e.kind != .missing_field) { return 41; } },
+    }
+    match toml::from_str<PackageInfo>("name = \"a\"\nversion = \"1\"\ncrux-edition = \"2026\"\nextra = 1\n") {
+        ok(_) => { return 42; },
+        err(e) => { if (e.kind != .unknown_field) { return 43; } },
+    }
+    match toml::from_str<PackageInfo>("name = 123\nversion = \"1\"\ncrux-edition = \"2026\"\n") {
+        ok(_) => { return 44; },
+        err(e) => { if (e.kind != .type_mismatch) { return 45; } },
+    }
+    // Partial cleanup check: `name` and `version` allocate Strings before `publish` fails type_mismatch.
+    match toml::from_str<PackageInfo>("name = \"AllocatedStringOne\"\nversion = \"AllocatedStringTwo\"\ncrux-edition = \"2026\"\npublish = \"not_bool\"\n") {
+        ok(_) => { return 46; },
+        err(e) => { if (e.kind != .type_mismatch) { return 47; } },
+    }
+
+    // u64 > i64::MAX rejected on encode and negative on decode.
+    var bad_u64 = AllWidths {
+        b: false, i8v: 0, i16v: 0, i32v: 0, i64v: 0,
+        u8v: 0, u16v: 0, u32v: 0, u64v: 9223372036854775808,
+        f32v: 0.0, f64v: 0.0,
+        d: toml::Date { year: 2026, month: 1, day: 1 },
+        t: toml::Time { hour: 0, minute: 0, second: 0, nanosecond: 0 },
+    };
+    match toml::to_string(&bad_u64) {
+        ok(_) => { return 48; },
+        err(e) => { if (e.kind != .number_out_of_range) { return 49; } },
+    }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_encoding_toml_doc_check(self):
+        """Downstream doc-check and `cruxc doc` on std::encoding::toml emit zero errors."""
+        src = self.fixture(
+            "module toml_doc_user;\n"
+            "import std::encoding::toml;\n"
+            "/// Entry point.\n"
+            "pub fn run(): i32 {\n"
+            "    let opts = toml::TomlOptions.defaults();\n"
+            "    if (opts.max_depth == 0) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="toml_doc_user.cx",
+        )
+        res = self.invoke("check", src, "--format", "json", "--doc-check")
+        data = self.envelope(res)
+        self.assertEqual(res.returncode, 0, data)
+        errors = [d for d in data.get("diagnostics", []) if d.get("severity") == "error"]
+        self.assertEqual(errors, [], errors)
+
+        toml_files = [
+            ROOT / "stdlib" / "std" / "encoding" / "toml.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "toml" / "error.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "toml" / "value.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "toml" / "parser.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "toml" / "writer.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "toml" / "typed.cx",
+        ]
+        for mod_path in toml_files:
+            with self.subTest(mod=mod_path.name):
+                out_json = src.with_name(f"{mod_path.name}.doc.json")
+                doc_res = self.invoke("doc", mod_path, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
+
     def test_std_http_percent_and_form_encode(self):
         code = """module test_std_http_percent_and_form_encode;
 import std::collection::ArrayList;

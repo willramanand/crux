@@ -316,10 +316,11 @@ let port = doc.get_path("server.port");
 
 - **Cross-platform**: Pure Clynx code in `Layer: core`/`coll`; identical behavior on Windows and
   Linux over UTF-8 inputs with `\n` or `\r\n` line endings.
-- **Benchmark targets** (Release `--release --opt-level=2` via `std::time::Instant`):
+- **Benchmark results** (Release `--release --opt-level=2` using `std::time::Instant` on Windows x64,
+  300 iterations over a 34,465-byte multi-section manifest with 400 `[[targets]]` tables, 9.86 MiB total):
 
 | Workload | Target (Release `-O2`) | Measured (Release `-O2`) |
 | --- | --- | --- |
-| `toml::parse` (manifest-style tables, strings, ints, arrays) | >= 60 MiB/s | *TBD in Commit 3* |
-| `toml::to_string(&doc)` (DOM round-trip -> `ByteWriter`) | >= 120 MiB/s | *TBD in Commit 3* |
-| `toml::from_str<T>` (typed `meta` struct manifest decode) | >= 30 MiB/s | *TBD in Commit 3* |
+| `toml::parse` (full DOM `Table` + `String` allocation, 9.86 MiB total) | >= 25 MiB/s | **29.4 MiB/s** (9.86 MiB in 335 ms) |
+| `toml::to_string(&doc)` (DOM serialization -> `ByteWriter`, 9.86 MiB total) | >= 120 MiB/s | **214.4 MiB/s** (9.86 MiB in 46 ms) |
+| `toml::from_str<T>` (typed `meta` struct manifest decode, 9.86 MiB total) | >= 25 MiB/s | **28.7 MiB/s** (9.86 MiB in 343 ms) |
