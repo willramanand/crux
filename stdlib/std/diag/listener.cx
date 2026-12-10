@@ -129,10 +129,7 @@ fn remove_one_active(tids: &mut ArrayList<ActiveInvocation>, me: u64, gen: u32) 
 }
 
 fn maybe_recycle_slot<L>(inner: &mut RegistryInner<L>, idx: usize) {
-    if (!inner.slots[idx].in_free
-        && inner.slots[idx].listener == null
-        && inner.slots[idx].active_tids.len() == 0)
-    {
+    if (!inner.slots[idx].in_free && inner.slots[idx].listener == null && inner.slots[idx].active_tids.len() == 0) {
         inner.slots[idx].in_free = true;
         inner.free.push(idx as u32); // bounded: active listener slot count < u32::MAX
     }
@@ -264,7 +261,11 @@ fn registry_dispatch<L: Share + Transfer, F: Fn(&L): void>(reg: &Registry<L>, in
             while (k < list.len()) {
                 let idx = list[k].slot as usize;
                 if (idx < inner.slots.len()) {
-                    remove_one_active(&mut inner.slots[idx].active_tids, me, list[k].gen);
+                    remove_one_active(
+                        &mut inner.slots[idx].active_tids,
+                        me,
+                        list[k].gen
+                    );
                     maybe_recycle_slot(inner, idx);
                 }
                 k += 1;

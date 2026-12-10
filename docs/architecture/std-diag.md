@@ -9,7 +9,7 @@ Model: `.NET System.Diagnostics` (`Meter` / instruments / `MeterListener`, `Acti
 
 - **Vendor-neutral instrumentation API in `std`**: HTTP servers, SQL drivers, task runtimes, and packages can emit metrics and trace spans using canonical std types without depending on any exporter, serialization format, or network transport (OTLP, Prometheus, OpenMetrics, StatsD, etc. live in packages such as `tally`).
 - **Zero-cost no-op default**: When no `MetricListener` is registered, counter/gauge/histogram recording performs a single atomic load + predicted-not-taken branch and returns with **zero heap allocations** (target `<= 2-3 ns` in Release `-O2`). When no `TraceListener` is registered, `Tracer.start_span` returns an inert **zero-alloc** `Span` without reading clocks or OS CSPRNG.
-- **Explicit context propagation (C6)**: Consistent with `docs/architecture/std-context.md` §10 C6, there is no Go-style `Context` value bag and no hidden thread-local ambient span stack. Callers pass `parent: &SpanContext?` explicitly.
+- **Explicit context propagation (C6)**: Consistent with clynx-packages std-context §10 C6, there is no Go-style `Context` value bag and no hidden thread-local ambient span stack. Callers pass `parent: &SpanContext?` explicitly.
 - **Safe listener lifecycle**: Registering a `MetricListener` or `TraceListener` returns an RAII `ListenerGuard` whose `drop fn` unregisters the listener and waits for any in-flight invocation on other threads to finish (matching `std::context::DoneHook` lifetime safety), while allowing same-thread self-drop without deadlocking.
 - **Backward compatibility**: `std::log` (`JsonLogger`, `Level`, `Field`) remains unchanged and independent.
 
