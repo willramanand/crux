@@ -77351,6 +77351,26 @@ fn main(): i32 {
             "    unsafe { return StringView.from_utf8_unchecked(self.buf[0..self.used]); }\n"
             "}\n"
             "\n"
+            "// Custom io::Write sink accepting arbitrarily large chunks (counts write calls for inline batching).\n"
+            "struct FullSink impl Write {\n"
+            "    buf: u8[1024];\n"
+            "    used: usize;\n"
+            "    calls: usize;\n"
+            "}\n"
+            "fn FullSink.new(): Self {\n"
+            "    return FullSink { buf: [0; 1024], used: 0, calls: 0 };\n"
+            "}\n"
+            "fn FullSink.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {\n"
+            "    self.calls += 1;\n"
+            "    let dst: SliceMut<u8> = &mut self.buf;\n"
+            "    slice::copy_from(dst[self.used..self.used + bytes.len()], bytes);\n"
+            "    self.used += bytes.len();\n"
+            "    return ok(bytes.len());\n"
+            "}\n"
+            "fn FullSink.view(self: &Self): StringView {\n"
+            "    unsafe { return StringView.from_utf8_unchecked(self.buf[0..self.used]); }\n"
+            "}\n"
+            "\n"
             "fn bw_view(bw: &ByteWriter): StringView {\n"
             "    unsafe { return StringView.from_utf8_unchecked(bw.as_bytes()); }\n"
             "}\n"
@@ -77434,7 +77454,21 @@ fn main(): i32 {
             "    match painted.write_to_if_colored(&mut bw_if, false) { ok() => {}, err(_) => { return 37; } }\n"
             "    if (bw_view(&bw_if) != \"v\") { return 38; }\n"
             "\n"
-            "    // 6. Long payload (> 256 bytes) exercises non-batched zero-alloc streaming path\n"
+            "    // 6. Medium (220 B, total 229 <= 256) batches into 1 write; boundary/long (> 256 total) streams in 3 writes\n"
+            "    var med_s = String.new();\n"
+            "    var mi: usize = 0;\n"
+            "    while (mi < 220) { med_s.push('M'); mi += 1; }\n"
+            "    var fs_med = FullSink.new();\n"
+            "    match Style.new().fg(.red).write_styled_text(&mut fs_med, &med_s) { ok() => {}, err(_) => { return 39; } }\n"
+            "    if (fs_med.calls != 1 || fs_med.view().byte_len() != 5 + 220 + 4) { return 43; }\n"
+            "\n"
+            "    var over_s = String.new();\n"
+            "    var oi: usize = 0;\n"
+            "    while (oi < 250) { over_s.push('O'); oi += 1; }\n"
+            "    var fs_over = FullSink.new();\n"
+            "    match Style.new().fg(.red).write_styled_text(&mut fs_over, &over_s) { ok() => {}, err(_) => { return 44; } }\n"
+            "    if (fs_over.calls != 3 || fs_over.view().byte_len() != 5 + 250 + 4) { return 45; }\n"
+            "\n"
             "    var long_s = String.new();\n"
             "    var li: usize = 0;\n"
             "    while (li < 300) { long_s.push('A'); li += 1; }\n"
@@ -77865,15 +77899,20 @@ fn main(): i32 {
                 objects = sorted(out_dir.glob("cgu-*.o"))
                 self.assertTrue(objects and all(o.stat().st_size > 0 for o in objects), objects)
 
-        # 3. Downstream --doc-check and cruxc doc across std::term modules.
-        doc_chk = self.invoke("check", full_prog, "--format", "json", "--doc-check")
-        data = self.envelope(doc_chk)
-        self.assertEqual(doc_chk.returncode, 0, data)
-        term_diags = [
-            d for d in data.get("diagnostics", [])
-            if "std/term" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
-        ]
-        self.assertEqual(term_diags, [], term_diags)
+        # 3. Downstream --doc-check, --lint, and cruxc doc across std::term modules (host + POSIX targets).
+        for check_target in (None, "linux-x64", "macos-arm64"):
+            with self.subTest(doc_lint_target=check_target or "host"):
+                args = ["check", full_prog, "--format", "json", "--doc-check", "--lint"]
+                if check_target:
+                    args.extend(["--target", check_target])
+                doc_chk = self.invoke(*args)
+                data = self.envelope(doc_chk)
+                self.assertEqual(doc_chk.returncode, 0, data)
+                term_diags = [
+                    d for d in data.get("diagnostics", [])
+                    if "std/term" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+                ]
+                self.assertEqual(term_diags, [], term_diags)
 
         for mod_path in (
             ROOT / "stdlib" / "std" / "term.cx",

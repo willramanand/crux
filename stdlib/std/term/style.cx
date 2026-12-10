@@ -15,8 +15,7 @@ import std::string::StringView;
 import std::string::view::Text;
 import std::term::ansi;
 
-// Worst-case SGR prefix: "\x1b[1;2;3;4;5;7;9;38;2;255;255;255;48;2;255;255;255m" = 54 bytes.
-const MAX_SGR_PREFIX: usize = 64;
+// Worst-case SGR prefix: "\x1b[1;2;3;4;5;7;9;38;2;255;255;255;48;2;255;255;255m" = 54 bytes (fits in 64 B).
 const INLINE_WRITE_CAP: usize = 256;
 
 /// Terminal color supporting standard 16 ANSI colors, 256-color palette, and 24-bit RGB.
@@ -306,7 +305,7 @@ fn push_sgr_color(
     return ansi::push_u8_dec(dst, p, code);
 }
 
-// Formats the SGR opening sequence into a `>= MAX_SGR_PREFIX` byte buffer and returns byte count.
+// Formats the SGR opening sequence into a `>= 64`-byte buffer and returns byte count.
 fn encode_prefix_unchecked(style: &Style, dst: SliceMut<u8>): usize {
     if (style.is_empty()) {
         return 0;
@@ -400,12 +399,14 @@ pub fn Style.write_styled<ref W: Write>(self: &Self, w: &mut W, text: StringView
     var stack: u8[256] = [0; 256];
     let prefix_len = encode_prefix_unchecked(self, &mut stack);
     let reset = ansi::RESET.bytes();
-    let total = prefix_len + bytes.len() + reset.len();
-    if (bytes.len() <= INLINE_WRITE_CAP - MAX_SGR_PREFIX - 4 && total <= INLINE_WRITE_CAP) {
-        let dst: SliceMut<u8> = &mut stack;
-        slice::copy_from(dst[prefix_len..prefix_len + bytes.len()], bytes);
-        slice::copy_from(dst[prefix_len + bytes.len()..total], reset);
-        return write_all(w, stack[0..total]);
+    if (bytes.len() <= INLINE_WRITE_CAP) {
+        let total = prefix_len + bytes.len() + reset.len();
+        if (total <= INLINE_WRITE_CAP) {
+            let dst: SliceMut<u8> = &mut stack;
+            slice::copy_from(dst[prefix_len..prefix_len + bytes.len()], bytes);
+            slice::copy_from(dst[prefix_len + bytes.len()..total], reset);
+            return write_all(w, stack[0..total]);
+        }
     }
     try write_all(w, stack[0..prefix_len]);
     try write_all(w, bytes);
@@ -473,6 +474,7 @@ pub fn StyledText.to_string(self: &Self): String {
         ok(s) => {
             return move s;
         },
+        // Safe to ignore: wrapping valid UTF-8 with ASCII SGR sequences preserves UTF-8.
         err(_) => {
             assert(false, "unreachable: wrapping valid UTF-8 with ASCII SGR preserves UTF-8");
             return String.new();

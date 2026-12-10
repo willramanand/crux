@@ -6,7 +6,6 @@ module std::term::tty;
 import std::env;
 import std::fmt;
 import std::io::error::Error as IoError;
-import std::io::error::ErrorKind as IoErrorKind;
 import std::ops::Eq;
 import std::string::StringView;
 @target::os("windows")
@@ -176,6 +175,21 @@ pub fn should_color_with(
     return is_tty;
 }
 
+fn bytes_eq_sv(bytes: Slice<u8>, expected: StringView): bool {
+    let target = expected.bytes();
+    if (bytes.len() != target.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (bytes[i] != target[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
 fn env_is_nonempty(name: StringView): bool {
     match env::var_os(name) {
         ok(maybe) => {
@@ -184,6 +198,23 @@ fn env_is_nonempty(name: StringView): bool {
             }
             return false;
         },
+        // Ignore env read errors (e.g. non-UTF-8/inaccessible) and fallback to false.
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+fn env_is_force_color(): bool {
+    match env::var_os("FORCE_COLOR") {
+        ok(maybe) => {
+            if let v = &maybe {
+                let bytes = v.as_bytes();
+                return bytes.len() > 0 && !bytes_eq_sv(bytes, "0");
+            }
+            return false;
+        },
+        // Ignore env read errors and fallback to TERM/TTY detection.
         err(_) => {
             return false;
         },
@@ -194,22 +225,11 @@ fn env_equals(name: StringView, expected: StringView): bool {
     match env::var_os(name) {
         ok(maybe) => {
             if let v = &maybe {
-                let bytes = v.as_bytes();
-                let target = expected.bytes();
-                if (bytes.len() != target.len()) {
-                    return false;
-                }
-                var i: usize = 0;
-                while (i < bytes.len()) {
-                    if (bytes[i] != target[i]) {
-                        return false;
-                    }
-                    i += 1;
-                }
-                return true;
+                return bytes_eq_sv(v.as_bytes(), expected);
             }
             return false;
         },
+        // Ignore env read errors and fallback to false.
         err(_) => {
             return false;
         },
@@ -222,7 +242,7 @@ pub fn should_color(stream: Stream): bool {
     if (env_is_nonempty("NO_COLOR")) {
         return false;
     }
-    if (env_is_nonempty("FORCE_COLOR") && !env_equals("FORCE_COLOR", "0")) {
+    if (env_is_force_color()) {
         return true;
     }
     if (env_equals("TERM", "dumb")) {
@@ -288,6 +308,7 @@ drop fn RawModeGuard(self: &mut RawModeGuard) {
         self.active = false;
         match sys::restore_raw(&self.state) {
             ok() => {},
+            // Best-effort cleanup in drop cannot propagate errors; `active` is already cleared.
             err(_) => {},
         }
     }

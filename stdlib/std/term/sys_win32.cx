@@ -52,7 +52,7 @@ pub(std) fn std_handle(which: u32): usize {
     unsafe {
         h = GetStdHandle(id);
     }
-    return h as usize;
+    return h;
 }
 
 /// Returns `true` when `handle` is a character device with a valid Win32 console mode.
@@ -65,11 +65,11 @@ pub(std) fn is_terminal_handle(handle: usize): bool {
     var ok_mode: c_int = 0;
     // SAFETY: GetFileType and GetConsoleMode only inspect `handle` and write `mode`.
     unsafe {
-        file_type = GetFileType(handle as c_size);
+        file_type = GetFileType(handle);
         if (file_type != FILE_TYPE_CHAR) {
             return false;
         }
-        ok_mode = GetConsoleMode(handle as c_size, &raw mut mode);
+        ok_mode = GetConsoleMode(handle, &raw mut mode);
     }
     return ok_mode != 0;
 }
@@ -81,7 +81,15 @@ fn read_i16_le(b: Slice<u8>, at: usize): i32 {
     if (raw >= 32768) {
         return (raw as i32) - 65536;
     }
-    return raw as i32;
+    return raw;
+}
+
+// A Win32 error code as i32 (all fit; anything larger keeps its bits as a negative).
+fn win32_code(code: u32): i32 {
+    if (code > 2147483647) {
+        return (code - 2147483648) as i32 - 2147483647 - 1; // ffi: range checked for C ABI / wire boundary
+    }
+    return code as i32; // ffi: range checked for C ABI / wire boundary
 }
 
 /// Queries visible console window dimensions (`srWindow` width and height) for `handle`.
@@ -95,7 +103,7 @@ pub(std) fn size_handle(handle: usize): (u16, u16)? {
         let into: SliceMut<u8> = &mut csbi.bytes;
         // SAFETY: `CsbiBuf` is 22 bytes, 2-byte aligned, matching CONSOLE_SCREEN_BUFFER_INFO.
         unsafe {
-            ok_info = GetConsoleScreenBufferInfo(handle as c_size, into.as_mut_ptr());
+            ok_info = GetConsoleScreenBufferInfo(handle, into.as_mut_ptr());
         }
     }
     if (ok_info == 0) {
@@ -128,13 +136,13 @@ pub(std) fn enable_vt_stream(which: u32): bool fails IoError {
     var err_code: u32 = 0;
     // SAFETY: `handle` was validated as a console and `mode` outlives the call.
     unsafe {
-        got = GetConsoleMode(handle as c_size, &raw mut mode);
+        got = GetConsoleMode(handle, &raw mut mode);
         if (got == 0) {
             err_code = GetLastError();
         }
     }
     if (got == 0) {
-        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+        return err(IoError.from_os(win32_code(err_code)));
     }
     let flag = if (which == 0) {
         ENABLE_VIRTUAL_TERMINAL_INPUT
@@ -148,13 +156,13 @@ pub(std) fn enable_vt_stream(which: u32): bool fails IoError {
     var set_ok: c_int = 0;
     // SAFETY: `handle` is a valid console handle.
     unsafe {
-        set_ok = SetConsoleMode(handle as c_size, next_mode);
+        set_ok = SetConsoleMode(handle, next_mode);
         if (set_ok == 0) {
             err_code = GetLastError();
         }
     }
     if (set_ok == 0) {
-        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+        return err(IoError.from_os(win32_code(err_code)));
     }
     return ok(true);
 }
@@ -170,26 +178,26 @@ pub(std) fn enter_raw_handle(handle: usize): RawState fails IoError {
     var err_code: u32 = 0;
     // SAFETY: `handle` is a validated console handle and `orig` outlives the call.
     unsafe {
-        got = GetConsoleMode(handle as c_size, &raw mut orig);
+        got = GetConsoleMode(handle, &raw mut orig);
         if (got == 0) {
             err_code = GetLastError();
         }
     }
     if (got == 0) {
-        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+        return err(IoError.from_os(win32_code(err_code)));
     }
     let clear_mask = ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
     let raw_mode = (orig & (~clear_mask)) | ENABLE_VIRTUAL_TERMINAL_INPUT;
     var set_ok: c_int = 0;
     // SAFETY: `handle` is a validated console handle.
     unsafe {
-        set_ok = SetConsoleMode(handle as c_size, raw_mode);
+        set_ok = SetConsoleMode(handle, raw_mode);
         if (set_ok == 0) {
             err_code = GetLastError();
         }
     }
     if (set_ok == 0) {
-        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+        return err(IoError.from_os(win32_code(err_code)));
     }
     return ok(RawState { handle: handle, orig_mode: orig });
 }
@@ -201,13 +209,13 @@ pub(std) fn restore_raw(state: &RawState) fails IoError {
     var err_code: u32 = 0;
     // SAFETY: `state.handle` was a valid console handle when `RawState` was captured.
     unsafe {
-        set_ok = SetConsoleMode(state.handle as c_size, state.orig_mode);
+        set_ok = SetConsoleMode(state.handle, state.orig_mode);
         if (set_ok == 0) {
             err_code = GetLastError();
         }
     }
     if (set_ok == 0) {
-        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+        return err(IoError.from_os(win32_code(err_code)));
     }
     return ok();
 }

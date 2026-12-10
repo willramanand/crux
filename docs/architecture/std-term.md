@@ -15,7 +15,7 @@ stdlib/std/term/ansi.cx         # pure ANSI/VT SGR & CSI constants and zero-allo
 stdlib/std/term/style.cx        # Color, Style, StyledText, write_styled, to_string (Layer: coll)
 stdlib/std/term/tty.cx          # Stream, TermSize, is_terminal, size, enable_virtual_terminal, RawModeGuard, should_color (Layer: os)
 stdlib/std/term/sys_win32.cx    # @target::os("windows") Win32 console FFI (GetFileType, GetConsoleMode, SetConsoleMode, GetConsoleScreenBufferInfo)
-stdlib/std/term/sys_posix.cx    # @target::family("posix") POSIX FFI (isatty, ioctl(TIOCGWINSZ), tcgetattr, cfmakeraw, tcsetattr) + TermiosLayout
+stdlib/std/term/sys_posix.cx    # @target::family("posix") POSIX FFI (isatty, ioctl(TIOCGWINSZ), tcgetattr, cfmakeraw, tcsetattr)
 ```
 
 ### Linkage Isolation
@@ -124,11 +124,11 @@ pub fn enable_raw_mode(): RawModeGuard fails io::Error
 - **Windows raw mode**: Saves original `stdin` console mode via `GetConsoleMode`; clears `ENABLE_PROCESSED_INPUT` (`0x0001`), `ENABLE_LINE_INPUT` (`0x0002`), and `ENABLE_ECHO_INPUT` (`0x0004`); sets `ENABLE_VIRTUAL_TERMINAL_INPUT` (`0x0200`) via `SetConsoleMode`.
 - **POSIX raw mode**:
   - Saves original `struct termios` via `tcgetattr(fd, &orig)`.
-  - Copies `orig` to `raw`, transforms `raw` (via `cfmakeraw` / `TermiosLayout` flag transform: clears `IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON`, clears `OPOST`, clears `ECHO | ECHONL | ICANON | ISIG | IEXTEN`, sets `CS8` without parity, sets `c_cc[VMIN] = 1`, `c_cc[VTIME] = 0`), and applies via `tcsetattr(fd, TCSAFLUSH, &raw)` (`TCSAFLUSH = 2` on both Linux and macOS, retrying `EINTR`).
+  - Copies `orig` to `raw`, transforms `raw` (via libc `cfmakeraw`: clears `IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL | IXON`, clears `OPOST`, clears `ECHO | ECHONL | ICANON | ISIG | IEXTEN`, sets `CS8` without parity, sets `c_cc[VMIN] = 1`, `c_cc[VTIME] = 0`), and applies via `tcsetattr(fd, TCSAFLUSH, &raw)` (`TCSAFLUSH = 2` on both Linux and macOS, retrying `EINTR`).
 
-### 3.3 POSIX `struct termios` ABI Layout
+### 3.3 POSIX `struct termios` Storage
 
-`TermiosBuf` is an `@layout::align(8)` 80-byte buffer (`u8[80]`), large enough and suitably aligned for both 64-bit Linux and 64-bit macOS:
+`TermiosBuf` is an 80-byte (`u64[10]`, 8-byte aligned) buffer, large enough and suitably aligned for both 64-bit Linux and 64-bit macOS:
 
 | Target | `sizeof(termios)` | `tcflag_t` / `speed_t` | `c_iflag`, `c_oflag`, `c_cflag`, `c_lflag` | `c_line` | `c_cc` (`NCCS`) | `VMIN` / `VTIME` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -136,7 +136,7 @@ pub fn enable_raw_mode(): RawModeGuard fails io::Error
 | Linux `aarch64` (glibc) | `60` bytes | `u32` (4 B) | offsets `0, 4, 8, 12` | offset `16` (1 B) | offset `17` (`32` B) | `6` / `5` |
 | macOS `aarch64` / `x86_64` | `72` bytes | `u64` (8 B) | offsets `0, 8, 16, 24` | none | offset `32` (`20` B) | `16` / `17` |
 
-Flag values also differ between Linux and macOS (for example `IXON` is `0x0400` on Linux vs `0x0200` on macOS; `ICANON` is `0x0002` on Linux vs `0x0100` on macOS; `ISIG` is `0x0001` on Linux vs `0x0080` on macOS; `IEXTEN` is `0x8000` on Linux vs `0x0400` on macOS; `ECHONL` is `0x0040` on Linux vs `0x0010` on macOS). `sys_posix` models both `TermiosLayout` tables explicitly (tested directly in unit tests) and uses libc `cfmakeraw` on live TTYs.
+Flag values also differ between Linux and macOS (for example `IXON` is `0x0400` on Linux vs `0x0200` on macOS; `ICANON` is `0x0002` on Linux vs `0x0100` on macOS; `ISIG` is `0x0001` on Linux vs `0x0080` on macOS; `IEXTEN` is `0x8000` on Linux vs `0x0400` on macOS; `ECHONL` is `0x0040` on Linux vs `0x0010` on macOS), so `sys_posix` delegates raw-mode flag transformation directly to libc `cfmakeraw` on live TTYs.
 
 ---
 
