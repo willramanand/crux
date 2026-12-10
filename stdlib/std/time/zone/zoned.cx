@@ -890,7 +890,18 @@ pub fn ZonedDateTime.parse_rfc9557(text: StringView): ZonedDateTime fails ZonedE
     let instant = SystemTime.from_unix_secs(unix_secs, hms.nanosecond);
 
     if let zid = zone_id_opt {
-        let zone = try TimeZone.get(zid);
+        let zbytes = zid.bytes();
+        let zone = if (zbytes.len() > 0 && (zbytes[0] == b'+' || zbytes[0] == b'-')) {
+            let bracket_off = match UtcOffset.parse_rfc3339(zid) {
+                ok(o) => o,
+                err(e) => {
+                    return err(map_time_parse_err(e));
+                },
+            };
+            TimeZone.fixed(bracket_off)
+        } else {
+            try TimeZone.get(zid)
+        };
         if (!is_z_or_neg_zero) {
             let actual_offset = zone.offset_at(instant);
             if (actual_offset != parsed_offset) {

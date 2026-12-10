@@ -20,8 +20,8 @@ const SECS_PER_DAY_I64: i64 = 86400;
 const NANOS_PER_DAY_U64: u64 = 86400000000000;
 const MIN_YEAR: i32 = -999999999;
 const MAX_YEAR: i32 = 999999999;
-const MIN_DAYS: i64 = -365242500000;
-const MAX_DAYS: i64 = 365242500000;
+const MIN_DAYS: i64 = -365243219163;
+const MAX_DAYS: i64 = 365241780471;
 
 /// Day of the week (`monday` through `sunday`).
 ///

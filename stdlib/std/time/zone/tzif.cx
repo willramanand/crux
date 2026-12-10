@@ -27,6 +27,8 @@ pub const MAX_POSIX_TZ_LEN: usize = 256;
 const I64_MIN: i64 = -9223372036854775808;
 const I64_MAX: i64 = 9223372036854775807;
 const SECS_PER_DAY: i64 = 86400;
+const MIN_POSIX_DAYS: i64 = -365243218798;
+const MAX_POSIX_DAYS: i64 = 365241780106;
 
 /// Error returned by time-zone lookup, TZif parsing, civil disambiguation, and RFC 9557 parsing.
 pub enum ZonedError impl ops::Eq, fmt::Describe {
@@ -833,6 +835,17 @@ fn collect_posix_transitions(
         }
         y += 1;
     }
+    var i: usize = 1;
+    while (i < out.len()) {
+        var j = i;
+        while (j > 0 && out[j - 1].utc_secs > out[j].utc_secs) {
+            let tmp = out[j];
+            out[j] = out[j - 1];
+            out[j - 1] = tmp;
+            j -= 1;
+        }
+        i += 1;
+    }
 }
 
 fn eval_posix_at(posix: &PosixTz, unix_secs: i64): ResolvedOffset {
@@ -846,11 +859,25 @@ fn eval_posix_at(posix: &PosixTz, unix_secs: i64): ResolvedOffset {
     var days: i64 = 0;
     var sod: i64 = 0;
     civil::split_unix_secs(unix_secs, &mut days, &mut sod);
+    if (days < MIN_POSIX_DAYS || days > MAX_POSIX_DAYS) {
+        return ResolvedOffset {
+            utoff: posix.std_offset_secs,
+            is_dst: false,
+            abbr: String.from(&posix.std_abbr),
+        };
+    }
     var ymd: i32[3] = [0, 0, 0];
     civil::civil_from_days(days, &mut ymd);
 
     var trs = ArrayList<YearTransition>.with_capacity(6);
     collect_posix_transitions(posix, ymd[0], &mut trs);
+    if (trs.is_empty()) {
+        return ResolvedOffset {
+            utoff: posix.std_offset_secs,
+            is_dst: false,
+            abbr: String.from(&posix.std_abbr),
+        };
+    }
 
     // Before first collected transition: if first transition enters DST, prior state is std, else dst.
     var active_off = if (trs[0].after_dst) {
@@ -1017,11 +1044,35 @@ pub(std) fn TzifData.intervals_in_window(
             var days: i64 = 0;
             var sod: i64 = 0;
             civil::split_unix_secs(mid_secs, &mut days, &mut sod);
+            if (days < MIN_POSIX_DAYS || days > MAX_POSIX_DAYS) {
+                out.push(
+                    OffsetInterval {
+                        start_utc: tail_start,
+                        end_utc: I64_MAX,
+                        utoff: px.std_offset_secs,
+                        is_dst: false,
+                        abbr: String.from(&px.std_abbr),
+                    }
+                );
+                return;
+            }
             var ymd: i32[3] = [0, 0, 0];
             civil::civil_from_days(days, &mut ymd);
 
             var trs = ArrayList<YearTransition>.with_capacity(6);
             collect_posix_transitions(px, ymd[0], &mut trs);
+            if (trs.is_empty()) {
+                out.push(
+                    OffsetInterval {
+                        start_utc: tail_start,
+                        end_utc: I64_MAX,
+                        utoff: px.std_offset_secs,
+                        is_dst: false,
+                        abbr: String.from(&px.std_abbr),
+                    }
+                );
+                return;
+            }
 
             var cur_start = tail_start;
             var cur_off = if (trs[0].after_dst) {

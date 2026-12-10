@@ -392,7 +392,7 @@ pub(std) fn load_zone_by_id(id: StringView): LoadedZone fails ZonedError {
 pub(std) fn load_local_zone(): LoadedZone {
     var key_buf = ArrayList<u8>.new();
     if let info = sys::dynamic_timezone_info(&mut key_buf) {
-        if (key_buf.len() > 0) {
+        if (!info.dynamic_dst_disabled && key_buf.len() > 0) {
             if let iana = lookup_windows_iana_id(key_buf.as_slice()) {
                 match load_zone_by_id(iana) {
                     ok(lz) => {
@@ -494,7 +494,9 @@ pub(std) fn load_local_zone(): LoadedZone {
                 let bytes = raw_tz.as_bytes();
                 if (bytes.len() > 0 && !has_nul_byte(bytes)) {
                     var spec = raw_tz.view();
+                    var has_colon = false;
                     if (bytes[0] == b':') {
+                        has_colon = true;
                         spec = match utf8::view(bytes[1..bytes.len()]) {
                             ok(s) => s,
                             err(_) => "",
@@ -508,7 +510,8 @@ pub(std) fn load_local_zone(): LoadedZone {
                                 },
                                 err(_) => {},
                             }
-                        } else {
+                        }
+                        if (!has_colon) {
                             match tzif::parse_posix_tz(spec) {
                                 ok(px) => {
                                     var types = ArrayList<TtInfo>.with_capacity(1);

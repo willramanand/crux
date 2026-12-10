@@ -41588,6 +41588,30 @@ fn main(): i32 {
                 if (shifted.to_system_time() != dt_bridged.to_system_time() || shifted.hour != 13) {
                     return 42;
                 }
+
+                // Exact calendar bounds: add_days(0) at MIN_YEAR / MAX_YEAR and +/-1 overflow
+                if let min_d = Date.new(-999999999, 1, 1) {
+                    if let d0 = min_d.add_days(0) {
+                        if (d0 != min_d) { return 43; }
+                    } else { return 43; }
+                    if (min_d.add_days(-1) != null) { return 43; }
+                    let min_days = min_d.to_days_since_epoch();
+                    if let dm = Date.from_days_since_epoch(min_days) {
+                        if (dm != min_d) { return 44; }
+                    } else { return 44; }
+                    if (Date.from_days_since_epoch(min_days - 1) != null) { return 44; }
+                } else { return 45; }
+                if let max_d = Date.new(999999999, 12, 31) {
+                    if let d0 = max_d.add_days(0) {
+                        if (d0 != max_d) { return 46; }
+                    } else { return 46; }
+                    if (max_d.add_days(1) != null) { return 46; }
+                    let max_days = max_d.to_days_since_epoch();
+                    if let dm = Date.from_days_since_epoch(max_days) {
+                        if (dm != max_d) { return 47; }
+                    } else { return 47; }
+                    if (Date.from_days_since_epoch(max_days + 1) != null) { return 47; }
+                } else { return 48; }
                 return 0;
             }
             """)
@@ -41814,6 +41838,52 @@ fn main(): i32 {
                     };
                     if (!z_neg.is_dst()) { return 28; }
                 } else { return 29; }
+
+                // Extended /time crossing Dec/Jan boundary must sort across center_year +/- 1
+                let p_cross = match TimeZone.from_posix_tz("AAA0BBB-1,M1.1.0/-167,M12.5.0/167") {
+                    ok(z) => move z,
+                    err(_) => { return 58; },
+                };
+                if let jun2040 = LocalDateTime.from_ymd_hms(2040, 6, 15, 12, 0, 0, 0) {
+                    let z_jun = match ZonedDateTime.from_local(jun2040, p_cross.clone(), .reject) {
+                        ok(z) => move z,
+                        err(_) => { return 59; },
+                    };
+                    if (z_jun.is_dst() || z_jun.offset().total_seconds() != 0) { return 60; }
+                } else { return 61; }
+                if let dec2040 = LocalDateTime.from_ymd_hms(2040, 12, 31, 12, 0, 0, 0) {
+                    let z_dec = match ZonedDateTime.from_local(dec2040, move p_cross, .reject) {
+                        ok(z) => move z,
+                        err(_) => { return 62; },
+                    };
+                    if (!z_dec.is_dst() || z_dec.offset().total_seconds() != 3600) { return 63; }
+                } else { return 64; }
+
+                // Extreme unix_secs & calendar bounds on DST-bearing POSIX TZ (no i32 truncation)
+                let p_est = match TimeZone.from_posix_tz("EST5EDT,M3.2.0,M11.1.0") {
+                    ok(z) => move z,
+                    err(_) => { return 65; },
+                };
+                if (p_est.offset_at(SystemTime.from_unix_secs(-9223372036854775808, 0)).total_seconds() != -18000) {
+                    return 66;
+                }
+                if (p_est.offset_at(SystemTime.from_unix_secs(9223372036854775807, 0)).total_seconds() != -18000) {
+                    return 67;
+                }
+                if let min_ldt = LocalDateTime.from_ymd_hms(-999999999, 1, 1, 0, 0, 0, 0) {
+                    let z_min = match ZonedDateTime.from_local(min_ldt, p_est.clone(), .compatible) {
+                        ok(z) => move z,
+                        err(_) => { return 68; },
+                    };
+                    if (z_min.offset().total_seconds() != -18000) { return 69; }
+                } else { return 70; }
+                if let max_ldt = LocalDateTime.from_ymd_hms(999999999, 12, 31, 23, 59, 59, 0) {
+                    let z_max = match ZonedDateTime.from_local(max_ldt, move p_est, .compatible) {
+                        ok(z) => move z,
+                        err(_) => { return 71; },
+                    };
+                    if (z_max.offset().total_seconds() != -18000) { return 72; }
+                } else { return 73; }
 
                 // 3. Corrupt / truncated / invalid TZif -> invalid_tzif (zero panics)
                 let bad_magic: u8[4] = [b'B', b'A', b'D', b'!'];
@@ -42130,6 +42200,37 @@ fn main(): i32 {
                 match ZonedDateTime.parse_rfc9557("2026-07-01T12:00:00Z[Mars/Olympus_Mons]") {
                     ok(_) => { return 80; },
                     err(e) => { if (e != .unknown_zone) { return 81; } },
+                }
+
+                // Fixed-offset [±HH:MM] bracket round-trip & validation
+                let fixed_samples: String[2] = [
+                    String.from("2026-12-09T19:30:00+05:30[+05:30]"),
+                    String.from("2026-12-09T19:30:00-04:00[-04:00]"),
+                ];
+                for (fsamp in fixed_samples[..]) {
+                    let zf = match ZonedDateTime.parse_rfc9557(fsamp.view()) {
+                        ok(z) => move z,
+                        err(_) => { return 85; },
+                    };
+                    if (zf.format_rfc9557() != fsamp.view()) { return 86; }
+                }
+                match ZonedDateTime.parse_rfc9557("2026-12-09T19:30:00Z[+05:30]") {
+                    ok(z) => {
+                        if (z.format_rfc9557() != "2026-12-10T01:00:00+05:30[+05:30]") { return 87; }
+                    },
+                    err(_) => { return 88; },
+                }
+                match ZonedDateTime.parse_rfc9557("2026-12-09T19:30:00+04:00[+05:30]") {
+                    ok(_) => { return 89; },
+                    err(e) => { if (e != .invalid_format) { return 90; } },
+                }
+                match ZonedDateTime.parse_rfc9557("2026-12-09T19:30:00+05:30[+25:00]") {
+                    ok(_) => { return 91; },
+                    err(e) => { if (e != .out_of_range) { return 92; } },
+                }
+                match ZonedDateTime.parse_rfc9557("2026-12-09T19:30:00+05:30[+bad]") {
+                    ok(_) => { return 93; },
+                    err(e) => { if (e != .invalid_format) { return 94; } },
                 }
                 return 0;
             }

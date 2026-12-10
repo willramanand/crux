@@ -2592,6 +2592,8 @@ pub(std) struct DynamicTzInfo {
     pub dst_offset_secs: i32;
     /// True when Windows reports active dynamic DST rules (`StandardDate` and `DaylightDate` set).
     pub has_dst: bool;
+    /// True when `DynamicDaylightTimeDisabled` is non-zero in `DYNAMIC_TIME_ZONE_INFORMATION`.
+    pub dynamic_dst_disabled: bool;
     /// `StandardDate` month (`1..=12`).
     pub std_month: u8;
     /// `StandardDate` weekday (`0..=6`, Sunday = 0).
@@ -2662,6 +2664,7 @@ pub(std) fn dynamic_timezone_info(key_name_out: &mut ArrayList<u8>): DynamicTzIn
 
     let std_off = -((bias + std_bias) * 60);
     let dst_off = -((bias + dlt_bias) * 60);
+    let std_year = read_u16_from_u32(slice, 68);
     let std_month = read_u16_from_u32(slice, 68 + 2);
     let std_dow = read_u16_from_u32(slice, 68 + 4);
     let std_week = read_u16_from_u32(slice, 68 + 6);
@@ -2669,6 +2672,7 @@ pub(std) fn dynamic_timezone_info(key_name_out: &mut ArrayList<u8>): DynamicTzIn
     let std_min = read_u16_from_u32(slice, 68 + 10);
     let std_sec = read_u16_from_u32(slice, 68 + 12);
 
+    let dst_year = read_u16_from_u32(slice, 152);
     let dst_month = read_u16_from_u32(slice, 152 + 2);
     let dst_dow = read_u16_from_u32(slice, 152 + 4);
     let dst_week = read_u16_from_u32(slice, 152 + 6);
@@ -2676,12 +2680,13 @@ pub(std) fn dynamic_timezone_info(key_name_out: &mut ArrayList<u8>): DynamicTzIn
     let dst_min = read_u16_from_u32(slice, 152 + 10);
     let dst_sec = read_u16_from_u32(slice, 152 + 12);
 
-    let has_dst = !disabled && rc != 0 && std_month >= 1 && std_month <= 12 && dst_month >= 1 && dst_month <= 12 && std_week >= 1 && std_week <= 5 && dst_week >= 1 && dst_week <= 5 && std_dow <= 6 && dst_dow <= 6;
+    let has_dst = !disabled && rc != 0 && std_year == 0 && dst_year == 0 && std_month >= 1 && std_month <= 12 && dst_month >= 1 && dst_month <= 12 && std_week >= 1 && std_week <= 5 && dst_week >= 1 && dst_week <= 5 && std_dow <= 6 && dst_dow <= 6;
 
     return DynamicTzInfo {
         std_offset_secs: std_off,
         dst_offset_secs: dst_off,
         has_dst: has_dst,
+        dynamic_dst_disabled: disabled,
         std_month: std_month as u8, // bounded: <= 12 when has_dst
         std_dow: std_dow as u8, // bounded: <= 6 when has_dst
         std_week: std_week as u8, // bounded: <= 5 when has_dst
