@@ -65393,6 +65393,10 @@ fn main(): i32 {
         """h1 shards: slow handler handoff, pipelining, buffered + chunked bodies, idle timeout (http-perf S5)."""
         self.run_std_os_http_program("h1_shards.cx")
 
+    def test_http_shutdown_latency(self):
+        """Idle plain & TLS Server shutdown latency < 5 ms median x 20, zero/minimal idle wakeups, Exchange.context() cancel (std-context 3.1)."""
+        self.run_std_os_http_program("shutdown_latency.cx")
+
     def test_http3_shards(self):
         """h3 shards: slow handler handoff on one connection, one max_connections budget across shards, drain (http-perf S13)."""
         self.run_std_os_http_program("h3_shards.cx")
