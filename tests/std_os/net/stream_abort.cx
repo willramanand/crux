@@ -1,0 +1,761 @@
+// std-context step 2.2: TcpListener/UdpSocket.wait_readable(&ctx) and TcpStream/UnixStream
+// set_context / clear_context (in-flight read/write abort, deadline min(timeout, remaining),
+// hook replacement, and drop-before-close fd-reuse safety).
+// Exit = bitmask of failed cases; stdout notes latencies and counts.
+module test_stream_abort;
+
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::env;
+import std::fs;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::udp;
+import std::net::unix;
+import std::os::wait::WaitOutcome;
+import std::string::String;
+import std::string::StringView;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn scaled_ms(n: u64): u64 {
+    return n * scale_pct() / 100;
+}
+
+fn kind_id(e: &io::Error): u8 {
+    return match e.kind {
+        .cancelled => 1,
+        .timed_out => 2,
+        _ => 3,
+    };
+}
+
+fn tcp_pair(): (tcp::TcpStream, tcp::TcpStream) fails io::Error {
+    let l = try tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0));
+    let at = try l.local_addr();
+    let h = thread::start(
+        fn [move at](): tcp::TcpStream? {
+            match tcp::TcpStream.connect(&Context.timeout(ms(5000)), at) {
+                ok(s) => {
+                    return move s;
+                },
+                err(_) => {
+                    return null;
+                },
+            }
+        }
+    );
+    let acc = try l.accept();
+    let cli_opt = (move h).join();
+    if let cli = move cli_opt {
+        return ok((move cli, move acc.0));
+    }
+    return err(io::Error { kind: .other, code: 0 });
+}
+
+fn cancel_later(src: &CancelSource, delay_ms: u64): thread::JoinHandle<Instant> {
+    let c = src.canceller();
+    return thread::start(
+        fn [move c, move delay_ms](): Instant {
+            thread::sleep(ms(delay_ms));
+            let fired = Instant.now();
+            c.cancel();
+            return fired;
+        }
+    );
+}
+
+// Bit 1: Thread A blocked in TcpStream.read, Thread B cancels -> A gets cancelled < 50 ms
+// (scaled), 100 runs. Also moves the bound TcpStream to a thread to verify hook pointer stability.
+fn check_tcp_read_abort_100(): bool {
+    let bound_us = scaled_ms(50) * 1000;
+    var worst: u64 = 0;
+    var total: u64 = 0;
+    var bad: u32 = 0;
+    var runs: u64 = 0;
+    for (var run: u32 = 0; run < 100; run += 1) {
+        var pair = match tcp_pair() {
+            ok(p) => move p,
+            err(_) => {
+                return false;
+            },
+        };
+        var cli = move pair.0;
+        let _srv = move pair.1;
+        let src = CancelSource.new();
+        let ctx = src.context().with_timeout(ms(5000));
+        match cli.set_context(&ctx) {
+            ok() => {},
+            err(_) => {
+                return false;
+            },
+        }
+        let c = src.canceller();
+        // Move the bound stream into Thread A so `StreamAbort` address stability across moves is exercised.
+        let reader = thread::start(
+            fn [move cli](): (u8, Instant) {
+                var s = move cli;
+                var buf: u8[16] = [0; 16];
+                let res = s.read(&mut buf[..]);
+                let back = Instant.now();
+                match res {
+                    ok(_) => {
+                        return (0, back);
+                    },
+                    err(e) => {
+                        return (kind_id(&e), back);
+                    },
+                }
+            }
+        );
+        thread::sleep(ms(8));
+        let fired = Instant.now();
+        c.cancel();
+        let out = (move reader).join();
+        let us = out.1.duration_since(fired).as_micros();
+        runs += 1;
+        total += us;
+        if (us > worst) {
+            worst = us;
+        }
+        if (out.0 != 1 || us >= bound_us) {
+            discard io::println($"FAIL tcp read abort run {run}: kind {out.0}, {us} us");
+            bad += 1;
+            if (bad >= 3) {
+                break;
+            }
+        }
+    }
+    discard io::println(
+        $"tcp read abort x{runs}: mean {total / runs} us, worst {worst} us, {bad} bad (bound {bound_us} us)"
+    );
+    return bad == 0;
+}
+
+// Bit 2: Stream dropped while bound -> open 1000 sockets after drop, then cancel -> all 1000
+// sockets remain usable (no abort hits a reused fd/handle).
+fn check_drop_fd_reuse(): bool {
+    let src = CancelSource.new();
+    {
+        var pair = match tcp_pair() {
+            ok(p) => move p,
+            err(_) => {
+                return false;
+            },
+        };
+        match pair.0.set_context(&src.context()) {
+            ok() => {},
+            err(_) => {
+                return false;
+            },
+        }
+        // Both `pair.0` and `pair.1` drop here while `src` is still live.
+    }
+    // Open 1000 sockets (500 connected TCP pairs = 1000 TcpStream sockets; or fallback to listeners if fd cap < 1024).
+    var listeners = ArrayList<tcp::TcpListener>.new();
+    var clients = ArrayList<tcp::TcpStream>.new();
+    var servers = ArrayList<tcp::TcpStream>.new();
+    var count: usize = 0;
+    while (count < 500) {
+        match tcp_pair() {
+            ok(p) => {
+                clients.push(move p.0);
+                servers.push(move p.1);
+                count += 1;
+            },
+            err(_) => {
+                break;
+            },
+        }
+    }
+    if (count == 500) {
+        // Now fire the old dropped stream's cancel source.
+        src.cancel();
+        // Verify all 1000 sockets are still alive and readable only when data is written.
+        for (var i: usize = 0; i < 500; i += 1) {
+            match clients[i].read_ready() {
+                ok(r) => {
+                    if (r) {
+                        discard io::println($"FAIL reused client {i} became readable after cancel");
+                        return false;
+                    }
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+            match servers[i].read_ready() {
+                ok(r) => {
+                    if (r) {
+                        discard io::println($"FAIL reused server {i} became readable after cancel");
+                        return false;
+                    }
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        }
+        // Spot-check bidirectional I/O on first, middle, and last pairs.
+        let picks: usize[3] = [0, 249, 499];
+        for (var k: usize = 0; k < 3; k += 1) {
+            let idx = picks[k];
+            let msg: u8[2] = [65, 66];
+            var rbuf: u8[2] = [0; 2];
+            match clients[idx].write(msg[..]) {
+                ok(n) => {
+                    if (n != 2) {
+                        return false;
+                    }
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+            match servers[idx].read(&mut rbuf[..]) {
+                ok(n) => {
+                    if (n != 2 || rbuf[0] != 65 || rbuf[1] != 66) {
+                        return false;
+                    }
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        }
+        discard io::println("drop fd reuse: 1000 TcpStream sockets usable after cancel");
+        return true;
+    }
+    // Tight fd limit fallback: clear pairs and open 1000 TcpListeners (or as many as allowed, expecting 1000).
+    clients.clear();
+    servers.clear();
+    while (listeners.len() < 1000) {
+        match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+            ok(l) => {
+                listeners.push(move l);
+            },
+            err(_) => {
+                break;
+            },
+        }
+    }
+    if (listeners.len() < 1000) {
+        discard io::println($"FAIL fd reuse: only opened {listeners.len()} listeners");
+        return false;
+    }
+    src.cancel();
+    for (var j: usize = 0; j < listeners.len(); j += 1) {
+        match listeners[j].wait_readable(&Context.timeout(ms(0))) {
+            ok(o) => {
+                if (o != WaitOutcome.timed_out) {
+                    discard io::println($"FAIL listener {j} hit by cancel");
+                    return false;
+                }
+            },
+            err(_) => {
+                return false;
+            },
+        }
+    }
+    discard io::println(
+        $"drop fd reuse: {listeners.len()} TcpListener sockets usable after cancel"
+    );
+    return true;
+}
+
+// Bit 4: set_context replacement (prior hook cleared), clear_context restores read_timeout,
+// deadline min(read_timeout, remaining) -> timed_out.
+fn check_replace_clear_and_deadline(): bool {
+    var pair = match tcp_pair() {
+        ok(p) => move p,
+        err(_) => {
+            return false;
+        },
+    };
+    var cli = move pair.0;
+    var srv = move pair.1;
+
+    // 1. Replace c1 with c2: cancelling c1 must NOT affect cli; cancelling c2 DOES abort read.
+    let s1 = CancelSource.new();
+    let s2 = CancelSource.new();
+    match cli.set_context(&s1.context()) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    match cli.set_context(&s2.context()) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    s1.cancel();
+    let msg1: u8[3] = [1, 2, 3];
+    match srv.write(msg1[..]) {
+        ok(n) => {
+            if (n != 3) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    var buf: u8[8] = [0; 8];
+    match cli.read(&mut buf[..]) {
+        ok(n) => {
+            if (n != 3 || buf[0] != 1 || buf[2] != 3) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+
+    // 2. clear_context detaches s2 and restores read_timeout.
+    match cli.set_read_timeout(ms(60)) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    cli.clear_context();
+    s2.cancel();
+    let t0 = Instant.now();
+    match cli.read(&mut buf[..]) {
+        ok(_) => {
+            return false;
+        },
+        err(e) => {
+            if (kind_id(&e) != 2) {
+                discard io::println(
+                    $"FAIL clear_context timeout kind: {kind_id(&e)} code {e.code}"
+                );
+                return false;
+            }
+        },
+    }
+    let took0 = t0.elapsed().as_millis();
+    if (took0 < 30) {
+        discard io::println($"FAIL clear_context timeout too fast: {took0} ms");
+        return false;
+    }
+
+    // 3. Deadline min(read_timeout=5s, ctx remaining=80ms) -> timed_out in ~80 ms.
+    match cli.set_read_timeout(ms(5000)) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    let dl_ctx = Context.timeout(ms(80));
+    match cli.set_context(&dl_ctx) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    let t1 = Instant.now();
+    match cli.read(&mut buf[..]) {
+        ok(_) => {
+            return false;
+        },
+        err(e) => {
+            if (kind_id(&e) != 2) {
+                discard io::println($"FAIL ctx deadline kind: {kind_id(&e)} code {e.code}");
+                return false;
+            }
+        },
+    }
+    let took1 = t1.elapsed().as_millis();
+    if (took1 >= scaled_ms(1000)) {
+        discard io::println($"FAIL ctx deadline took {took1} ms (used 5s instead of 80ms)");
+        return false;
+    }
+
+    // 4. clear_context after deadline restores 5s read_timeout (verify with a 120ms write from srv).
+    cli.clear_context();
+    let h_srv = thread::start(
+        fn [move srv](): bool {
+            var s = move srv;
+            thread::sleep(ms(120));
+            let b: u8[1] = [99];
+            match s.write(b[..]) {
+                ok(n) => {
+                    return n == 1;
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        }
+    );
+    match cli.read(&mut buf[..]) {
+        ok(n) => {
+            if (n != 1 || buf[0] != 99) {
+                return false;
+            }
+        },
+        err(_) => {
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+    if (!(move h_srv).join()) {
+        return false;
+    }
+
+    // 5. set_context on an already-done ctx fails with cancelled / timed_out.
+    let s_done = CancelSource.new();
+    s_done.cancel();
+    match cli.set_context(&s_done.context()) {
+        ok() => {
+            return false;
+        },
+        err(e) => {
+            if (kind_id(&e) != 1) {
+                return false;
+            }
+        },
+    }
+    match cli.set_context(&Context.timeout(ms(0))) {
+        ok() => {
+            return false;
+        },
+        err(e) => {
+            if (kind_id(&e) != 2) {
+                return false;
+            }
+        },
+    }
+    discard io::println($"replace/clear/deadline ok (clear_to={took0}ms, ctx_dl={took1}ms)");
+    return true;
+}
+
+// Bit 8: TcpListener.wait_readable(&ctx) and UdpSocket.wait_readable(&ctx) (ready, timed_out, cancelled).
+fn check_wait_readable(): bool {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let lat = match l.local_addr() {
+        ok(a) => a,
+        err(_) => {
+            return false;
+        },
+    };
+    // TcpListener timed_out
+    match l.wait_readable(&Context.timeout(ms(25))) {
+        ok(o) => {
+            if (o != WaitOutcome.timed_out) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    // TcpListener cancelled
+    let lsrc = CancelSource.new();
+    let lh = cancel_later(&lsrc, 20);
+    let lw = l.wait_readable(&lsrc.context().with_timeout(ms(5000)));
+    let lback = Instant.now();
+    let lfired = (move lh).join();
+    match lw {
+        ok(o) => {
+            if (o != WaitOutcome.cancelled || lback.duration_since(lfired).as_millis() >= scaled_ms(
+                50
+            )) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    // TcpListener ready
+    let c_h = thread::start(
+        fn [move lat](): tcp::TcpStream? {
+            match tcp::TcpStream.connect(&Context.timeout(ms(5000)), lat) {
+                ok(s) => {
+                    return move s;
+                },
+                err(_) => {
+                    return null;
+                },
+            }
+        }
+    );
+    match l.wait_readable(&Context.timeout(ms(5000))) {
+        ok(o) => {
+            if (o != WaitOutcome.ready) {
+                discard (move c_h).join();
+                return false;
+            }
+        },
+        err(_) => {
+            discard (move c_h).join();
+            return false;
+        },
+    }
+    discard (move c_h).join();
+
+    // UdpSocket
+    let u1 = match udp::UdpSocket.bind(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        udp::UdpOptions.default()
+    ) {
+        ok(u) => move u,
+        err(_) => {
+            return false;
+        },
+    };
+    let u2 = match udp::UdpSocket.bind(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        udp::UdpOptions.default()
+    ) {
+        ok(u) => move u,
+        err(_) => {
+            return false;
+        },
+    };
+    let u1_addr = match u1.local_addr() {
+        ok(a) => a,
+        err(_) => {
+            return false;
+        },
+    };
+    // UdpSocket timed_out
+    match u1.wait_readable(&Context.timeout(ms(25))) {
+        ok(o) => {
+            if (o != WaitOutcome.timed_out) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    // UdpSocket cancelled
+    let usrc = CancelSource.new();
+    let uh = cancel_later(&usrc, 20);
+    let uw = u1.wait_readable(&usrc.context().with_timeout(ms(5000)));
+    let uback = Instant.now();
+    let ufired = (move uh).join();
+    match uw {
+        ok(o) => {
+            if (o != WaitOutcome.cancelled || uback.duration_since(ufired).as_millis() >= scaled_ms(
+                50
+            )) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    // UdpSocket ready
+    let ping: u8[4] = [1, 2, 3, 4];
+    match u2.send_to(ping[..], u1_addr) {
+        ok(n) => {
+            if (n != 4) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    match u1.wait_readable(&Context.timeout(ms(5000))) {
+        ok(o) => {
+            if (o != WaitOutcome.ready) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    discard io::println("wait_readable (TcpListener + UdpSocket): ready/timed_out/cancelled ok");
+    return true;
+}
+
+fn sock_path(name: StringView): String {
+    var dir = match env::temp_dir() {
+        ok(d) => d.to_string_lossy(),
+        err(_) => String.from("/tmp"),
+    };
+    @target::os("windows") {
+        dir.push_str("\\");
+    }
+    @target::family("posix") {
+        dir.push_str("/");
+    }
+    dir.push_str(name);
+    discard fs::remove_file(dir.view());
+    return move dir;
+}
+
+// Bit 16: UnixStream.set_context abort + drop-while-bound + deadline.
+fn check_unix_abort(): bool {
+    let spath_str = sock_path("crux_stream_abort_test.sock");
+    let spath_cli = String.from(spath_str.view());
+    let ul = match unix::UnixListener.bind(spath_str.view()) {
+        ok(l) => move l,
+        err(_) => {
+            return false;
+        },
+    };
+    let h_cli = thread::start(
+        fn [move spath_cli](): unix::UnixStream? {
+            match unix::UnixStream.connect(
+                &Context.timeout(ms(5000)),
+                spath_cli.view()
+            ) {
+                ok(s) => {
+                    return move s;
+                },
+                err(_) => {
+                    return null;
+                },
+            }
+        }
+    );
+    let acc = match ul.accept() {
+        ok(p) => move p,
+        err(_) => {
+            discard (move h_cli).join();
+            discard fs::remove_file(spath_str.view());
+            return false;
+        },
+    };
+    let cli_opt = (move h_cli).join();
+    if let c = move cli_opt {
+        let ok = check_unix_abort_inner(move c, move acc.0, spath_str.view());
+        discard fs::remove_file(spath_str.view());
+        return ok;
+    }
+    discard fs::remove_file(spath_str.view());
+    return false;
+}
+
+fn check_unix_abort_inner(
+    var cli: unix::UnixStream,
+    var srv: unix::UnixStream,
+    spath: StringView
+): bool {
+    var buf: u8[16] = [0; 16];
+
+    // 1. UnixStream deadline min(read_timeout=5s, remaining=60ms) -> timed_out (while peer is silent).
+    match srv.set_read_timeout(ms(5000)) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    match srv.set_context(&Context.timeout(ms(60))) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    let t0 = Instant.now();
+    let r2 = srv.read(&mut buf[..]);
+    let took = t0.elapsed().as_millis();
+    let ok_dl = match r2 {
+        ok(_) => false,
+        err(e) => kind_id(&e) == 2 && took >= 30 && took < scaled_ms(1000),
+    };
+    if (!ok_dl) {
+        discard io::println($"FAIL unix deadline: took {took} ms");
+        return false;
+    }
+
+    // 2. Cross-thread cancel during UnixStream.read.
+    let src = CancelSource.new();
+    let ctx = src.context().with_timeout(ms(5000));
+    match cli.set_context(&ctx) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    let ch = cancel_later(&src, 15);
+    let r = cli.read(&mut buf[..]);
+    let back = Instant.now();
+    let fired = (move ch).join();
+    let us = back.duration_since(fired).as_micros();
+    let bound_us = scaled_ms(50) * 1000;
+    let ok_cancel = match r {
+        ok(_) => false,
+        err(e) => kind_id(&e) == 1 && us < bound_us,
+    };
+    if (!ok_cancel) {
+        discard io::println($"FAIL unix read abort: {us} us");
+        return false;
+    }
+
+    // 3. Drop UnixStream while bound, then cancel.
+    let src_drop = CancelSource.new();
+    match srv.set_context(&src_drop.context()) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    discard move srv;
+    src_drop.cancel();
+
+    discard io::println($"unix read abort: {us} us, deadline: {took} ms");
+    return true;
+}
+
+fn main(): i32 {
+    var fail: i32 = 0;
+    if (!check_tcp_read_abort_100()) {
+        fail = fail | 1;
+    }
+    if (!check_drop_fd_reuse()) {
+        fail = fail | 2;
+    }
+    if (!check_replace_clear_and_deadline()) {
+        fail = fail | 4;
+    }
+    if (!check_wait_readable()) {
+        fail = fail | 8;
+    }
+    if (!check_unix_abort()) {
+        fail = fail | 16;
+    }
+    return fail;
+}

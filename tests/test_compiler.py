@@ -65302,6 +65302,10 @@ fn main(): i32 {
         """TcpStream / UnixStream connect over &Context: a cancel from another thread ends a connect stuck on a full-backlog loopback black hole < 50 ms x 20, ctx deadline -> timed_out, a done ctx fails before any connect reaches the listener, connect_host checks ctx before DNS, connect_addrs stops on cancel (no fall-through), live connects via Context.none() and a cancellable scope (std-context 2.1)."""
         self.run_std_os_program("net", "connect_cancel.cx", "net_connect_cancel")
 
+    def test_net_stream_abort(self):
+        """TcpStream / UnixStream set_context & clear_context, TcpListener / UdpSocket wait_readable(&ctx): cross-thread cancel aborts blocked read < 50 ms x 100, dropped bound stream leaves 1000 new sockets usable on later cancel, replace/clear_context/deadline min(timeout, remaining), wait_readable ready/timed_out/cancelled (std-context 2.2)."""
+        self.run_std_os_program("net", "stream_abort.cx", "net_stream_abort")
+
     def test_net_wait_only_links_alone(self):
         """std::net::wait imported without tcp / udp links (its own ws2_32 row) and runs (one real poll on a live scope makes the wake object)."""
         self.run_std_os_program("net", "wait_only.cx", "net_wait_only")
