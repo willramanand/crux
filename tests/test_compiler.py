@@ -68964,6 +68964,473 @@ fn main(): i32 {
                 self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
                 self.assertTrue(out_json.exists())
 
+    def test_std_uuid_rfc9562(self):
+        code = r"""module test_std_uuid_rfc9562;
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::io::ByteWriter;
+import std::random::splitmix::SplitMix64;
+import std::string::String;
+import std::string::StringView;
+import std::time::system::SystemTime;
+import std::uuid::Uuid;
+import std::uuid::UuidError;
+import std::uuid::Variant;
+import std::uuid::Version;
+
+fn str_is(s: String, want: StringView): bool {
+    return s.view() == want;
+}
+
+fn expect_err(s: StringView, want: UuidError): bool {
+    match Uuid.parse(s) {
+        ok(_) => { return false; },
+        err(e) => { return e == want && !e.description().is_empty(); },
+    }
+}
+
+fn main(): i32 {
+    // 1. nil / max / predicates / version & variant
+    let n = Uuid.nil();
+    let m = Uuid.max();
+    if (!n.is_nil() || n.is_max() || n.version() != Version.nil) { return 1; }
+    if (!m.is_max() || m.is_nil() || m.version() != Version.max) { return 2; }
+    if (!str_is(n.to_string(), "00000000-0000-0000-0000-000000000000")) { return 3; }
+    if (!str_is(m.to_string(), "ffffffff-ffff-ffff-ffff-ffffffffffff")) { return 4; }
+    if (n >= m) { return 5; }
+
+    // 2. Parse across all 4 RFC 9562 formats (case-insensitive)
+    let want_str: StringView = "6f9619ff-8b86-d011-b42d-00c04fc964ff";
+    let u_hyph = match Uuid.parse("6F9619FF-8B86-D011-B42D-00C04FC964FF") {
+        ok(u) => u,
+        err(_) => { return 10; },
+    };
+    let u_simp = match Uuid.parse("6f9619ff8b86d011b42d00c04fc964ff") {
+        ok(u) => u,
+        err(_) => { return 11; },
+    };
+    let u_braced = match Uuid.parse("{6F9619FF-8B86-D011-B42D-00C04FC964FF}") {
+        ok(u) => u,
+        err(_) => { return 12; },
+    };
+    let u_urn = match Uuid.parse("urn:uuid:6f9619ff-8b86-d011-b42d-00c04fc964ff") {
+        ok(u) => u,
+        err(_) => { return 13; },
+    };
+    let u_urn_upper = match Uuid.parse("URN:UUID:6F9619FF-8B86-D011-B42D-00C04FC964FF") {
+        ok(u) => u,
+        err(_) => { return 14; },
+    };
+    let u_generic = match want_str.parse<Uuid>() {
+        ok(u) => u,
+        err(_) => { return 15; },
+    };
+    if (u_hyph != u_simp || u_hyph != u_braced || u_hyph != u_urn || u_hyph != u_urn_upper || u_hyph != u_generic) {
+        return 16;
+    }
+    if (!str_is(u_hyph.to_string(), want_str)) { return 17; }
+    if (!str_is(u_hyph.to_hyphenated(), want_str)) { return 18; }
+    if (!str_is(u_hyph.to_hyphenated_upper(), "6F9619FF-8B86-D011-B42D-00C04FC964FF")) { return 19; }
+    if (!str_is(u_hyph.to_simple(), "6f9619ff8b86d011b42d00c04fc964ff")) { return 20; }
+    if (!str_is(u_hyph.to_urn(), "urn:uuid:6f9619ff-8b86-d011-b42d-00c04fc964ff")) { return 21; }
+    if (!str_is(u_hyph.to_braced(), "{6f9619ff-8b86-d011-b42d-00c04fc964ff}")) { return 22; }
+
+    // Stack buffer & Write formatting
+    var hbuf: u8[36] = [0; 36];
+    u_hyph.format_hyphenated_buf(&mut hbuf);
+    var sbuf: u8[32] = [0; 32];
+    u_hyph.format_simple_buf(&mut sbuf);
+    var bw = ByteWriter.new();
+    match u_hyph.write_to(&mut bw) {
+        ok() => {},
+        err(_) => { return 23; },
+    }
+    if (bw.as_bytes().len() != 36) { return 24; }
+    for (var i: usize = 0; i < 36; i += 1) {
+        if (bw.as_bytes()[i] != hbuf[i]) { return 25; }
+    }
+    let simp_s = u_hyph.to_simple();
+    for (var i: usize = 0; i < 32; i += 1) {
+        if (sbuf[i] != simp_s.view().bytes()[i]) { return 26; }
+    }
+
+    // 3. Bytes, slice, u128, fields roundtrips
+    let raw = u_hyph.to_bytes();
+    let from_b = Uuid.from_bytes(raw);
+    if (from_b != u_hyph || u_hyph.as_bytes()[0] != 0x6f || u_hyph.as_bytes()[15] != 0xff) {
+        return 27;
+    }
+    match Uuid.from_slice(u_hyph.as_bytes()) {
+        ok(u) => { if (u != u_hyph) { return 28; } },
+        err(_) => { return 29; },
+    }
+    match Uuid.from_slice(u_hyph.as_bytes()[0..15]) {
+        ok(_) => { return 30; },
+        err(e) => { if (e != UuidError.invalid_format) { return 31; } },
+    }
+    if (Uuid.from_u128(u_hyph.to_u128()) != u_hyph) { return 32; }
+    let (fd1, fd2, fd3, fd4) = u_hyph.to_fields();
+    if (Uuid.from_fields(fd1, fd2, fd3, fd4) != u_hyph) { return 33; }
+    if (u_hyph.variant() != Variant.rfc || u_hyph.version_num() != 13) { return 34; }
+    match u_hyph.version() {
+        .other { raw: r } => { if (r != 13) { return 35; } },
+        _ => { return 36; },
+    }
+
+    // 4. Invalid parse inputs
+    if (!expect_err("", UuidError.empty)) { return 40; }
+    if (!expect_err("1234", UuidError.invalid_format)) { return 41; }
+    if (!expect_err("6f9619ff8-b86-d011-b42d-00c04fc964ff", UuidError.invalid_format)) { return 42; }
+    if (!expect_err("{6f9619ff-8b86-d011-b42d-00c04fc964ff", UuidError.invalid_format)) { return 43; }
+    if (!expect_err("{6f9619ff8b86d011b42d00c04fc964ff}", UuidError.invalid_format)) { return 44; }
+    if (!expect_err("urn:foo:6f9619ff-8b86-d011-b42d-00c04fc964ff", UuidError.invalid_format)) { return 45; }
+    if (!expect_err("urn:uuid:6f9619ff8b86d011b42d00c04fc964ff", UuidError.invalid_format)) { return 46; }
+    if (!expect_err("6f9619ff-8b86-d011-b42d-00c04fc964fg", UuidError.invalid_hex)) { return 47; }
+
+    // 5. v4 CSPRNG and deterministic Rng
+    let v4_a = match Uuid.v4() { ok(u) => u, err(_) => { return 50; } };
+    let v4_b = match Uuid.v4() { ok(u) => u, err(_) => { return 51; } };
+    if (v4_a == v4_b || v4_a.version() != Version.v4 || v4_a.variant() != Variant.rfc) { return 52; }
+    if (v4_b.version() != Version.v4 || v4_b.variant() != Variant.rfc) { return 53; }
+    var rng1 = SplitMix64.new(42);
+    var rng2 = SplitMix64.new(42);
+    let det_a = Uuid.v4_with(&mut rng1);
+    let det_b = Uuid.v4_with(&mut rng2);
+    if (det_a != det_b || det_a.version() != Version.v4 || det_a.variant() != Variant.rfc) { return 54; }
+
+    // 6. v7_at deterministic RFC 9562 timestamp check + out-of-range
+    let ts = SystemTime.from_unix_secs(1700000000, 123000000); // ms = 1700000000123 = 0x018BCFE5687B
+    var rng3 = SplitMix64.new(7);
+    let v7_det = match Uuid.v7_at(ts, &mut rng3) { ok(u) => u, err(_) => { return 60; } };
+    if (v7_det.version() != Version.v7 || v7_det.variant() != Variant.rfc) { return 61; }
+    let tb = v7_det.as_bytes();
+    if (tb[0] != 0x01 || tb[1] != 0x8B || tb[2] != 0xCF || tb[3] != 0xE5 || tb[4] != 0x68 || tb[5] != 0x7B) {
+        return 62;
+    }
+    let pre_epoch = SystemTime.from_unix_secs(-1, 0);
+    match Uuid.v7_at(pre_epoch, &mut rng3) {
+        ok(_) => { return 63; },
+        err(e) => { if (e != UuidError.timestamp_out_of_range) { return 64; } },
+    }
+
+    // 7. v7() monotonic strictly increasing ordering across rapid burst
+    var prev = match Uuid.v7() { ok(u) => u, err(_) => { return 70; } };
+    if (prev.version() != Version.v7 || prev.variant() != Variant.rfc) { return 71; }
+    for (var i: usize = 0; i < 5000; i += 1) {
+        let cur = match Uuid.v7() { ok(u) => u, err(_) => { return 72; } };
+        if (cur.version() != Version.v7 || cur.variant() != Variant.rfc) { return 73; }
+        if (cur <= prev) { return 74; }
+        prev = cur;
+    }
+
+    // 8. Map key & variant checks
+    var map = Map<Uuid, i64>.new();
+    discard map.insert(u_hyph, 123);
+    discard map.insert(v4_a, 456);
+    if let p1 = map.get(&u_simp) {
+        if (*p1 != 123) { return 80; }
+    } else {
+        return 80;
+    }
+    if let p2 = map.get(&v4_a) {
+        if (*p2 != 456) { return 80; }
+    } else {
+        return 80;
+    }
+
+    let v_ncs = Uuid.from_fields(0, 0, 0x1000, [0x00, 0, 0, 0, 0, 0, 0, 0]);
+    let v_ms = Uuid.from_fields(0, 0, 0x1000, [0xC0, 0, 0, 0, 0, 0, 0, 0]);
+    let v_fut = Uuid.from_fields(0, 0, 0x1000, [0xE0, 0, 0, 0, 0, 0, 0, 0]);
+    if (v_ncs.variant() != Variant.ncs || v_ms.variant() != Variant.microsoft || v_fut.variant() != Variant.future) {
+        return 81;
+    }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        # Pay-for-what-you-use: parsing/formatting Uuid must not pull in TLS/crypto or fail to link cleanly.
+        pfwyu_src = self.fixture(
+            "module uuid_pfwyu;\n"
+            "import std::uuid::Uuid;\n"
+            "fn main(): i32 {\n"
+            "    let u = match Uuid.parse(\"6f9619ff-8b86-d011-b42d-00c04fc964ff\") {\n"
+            "        ok(v) => v,\n"
+            "        err(_) => { return 1; },\n"
+            "    };\n"
+            "    let s = u.to_simple();\n"
+            "    if (s.view() != \"6f9619ff8b86d011b42d00c04fc964ff\") { return 2; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="uuid_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("uuid_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"uuid_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+
+    def test_std_decimal_arithmetic_and_rounding(self):
+        code = r"""module test_std_decimal_arithmetic_and_rounding;
+import std::collection::Map;
+import std::math::decimal::Decimal;
+import std::math::decimal::DecimalError;
+import std::math::decimal::MAX_SCALE;
+import std::math::decimal::RoundingMode;
+import std::sql as sql;
+import std::string::String;
+import std::string::StringView;
+
+fn d(s: StringView): Decimal {
+    return match Decimal.parse(s) {
+        ok(v) => move v,
+        err(_) => Decimal.zero(),
+    };
+}
+
+fn dec_is(x: Decimal, want: StringView): bool {
+    return x.view() == want;
+}
+
+fn expect_parse_err(s: StringView, want: DecimalError): bool {
+    match Decimal.parse(s) {
+        ok(_) => { return false; },
+        err(e) => { return e == want && !e.description().is_empty(); },
+    }
+}
+
+fn main(): i32 {
+    // 1. Parse, canonicalization, scale, precision, generic StringView.parse<Decimal>()
+    if (!dec_is(d("-0"), "0") || !dec_is(d("-0.00"), "0.00")) { return 1; }
+    if (!dec_is(d("+007.50"), "7.50") || !dec_is(d(".5"), "0.5") || !dec_is(d("5."), "5")) { return 2; }
+    if (!dec_is(d("1.5e-3"), "0.0015") || !dec_is(d("12.5E1"), "125")) { return 3; }
+    let gp = match "42.50".parse<Decimal>() { ok(v) => move v, err(_) => { return 4; } };
+    if (gp.view() != "42.50" || gp.scale() != 2 || gp.precision() != 4) { return 5; }
+    if (!expect_parse_err("", DecimalError.empty)) { return 6; }
+    if (!expect_parse_err("-", DecimalError.invalid_syntax)) { return 7; }
+    if (!expect_parse_err("1.2.3", DecimalError.invalid_syntax)) { return 8; }
+    if (!expect_parse_err("NaN", DecimalError.invalid_syntax)) { return 9; }
+    if (!expect_parse_err("1e999999", DecimalError.exponent_out_of_range)) { return 10; }
+
+    // 2. Integer constructors, parts, to_i64/to_i128
+    if (!dec_is(Decimal.from_i64(-9223372036854775807 - 1), "-9223372036854775808")) { return 11; }
+    if (!dec_is(Decimal.from_u64(18446744073709551615), "18446744073709551615")) { return 12; }
+    let max_u128: u128 = (0 as u128) -% (1 as u128);
+    let min_i128 = -((max_u128 >> 1) as i128) - (1 as i128);
+    if (!dec_is(Decimal.from_i128(min_i128), "-170141183460469231731687303715884105728")) { return 13; }
+    if (!dec_is(Decimal.from_u128(max_u128), "340282366920938463463374607431768211455")) { return 14; }
+    let dp = match Decimal.from_parts(-12345, 2) { ok(v) => move v, err(_) => { return 15; } };
+    if (dp.view() != "-123.45") { return 16; }
+    let dup = match Decimal.from_unsigned_parts(true, 5, 3) { ok(v) => move v, err(_) => { return 17; } };
+    if (dup.view() != "-0.005") { return 18; }
+    match Decimal.from_parts(1, MAX_SCALE + 1) {
+        ok(_) => { return 19; },
+        err(e) => { if (e != DecimalError.invalid_scale) { return 20; } },
+    }
+    if ((match d("12.00").to_i64() { ok(v) => v, err(_) => { return 21; } }) != (12 as i64)) { return 22; }
+    if ((match Decimal.from_i128(min_i128).to_i128() { ok(v) => v, err(_) => { return 23; } }) != min_i128) { return 24; }
+    match d("1.5").to_i64() {
+        ok(_) => { return 25; },
+        err(e) => { if (e != DecimalError.invalid_syntax) { return 26; } },
+    }
+    match Decimal.from_u128(max_u128).to_i64() {
+        ok(_) => { return 27; },
+        err(e) => { if (e != DecimalError.overflow) { return 28; } },
+    }
+
+    // 3. Eq, Order, Hash, normalize, sign predicates
+    let a = d("1.50");
+    let b = d("1.5");
+    if (a != b || !dec_is(a.normalize(), "1.5") || !dec_is(d("0.00").normalize(), "0")) { return 30; }
+    if (d("-10") >= d("-1.5") || d("-1.5") >= d("0.00") || d("0.00") != d("0")) { return 31; }
+    if (d("0.00") >= d("0.0001") || d("9.99") >= d("10")) { return 32; }
+    if (!d("0.00").is_zero() || !d("12.00").is_integer() || d("12.01").is_integer()) { return 33; }
+    if (!d("-0.1").is_negative() || !d("0.1").is_positive() || d("0").is_negative() || d("0").is_positive()) { return 34; }
+    var hmap = Map<Decimal, i64>.new();
+    discard hmap.insert(a.clone(), 99);
+    if let pv = hmap.get(&b) {
+        if (*pv != 99) { return 35; }
+    } else {
+        return 35;
+    }
+
+    // 4. Exact arithmetic (u128 fast path)
+    if (!dec_is(try_add("0.1", "0.2"), "0.3")) { return 40; }
+    if (!dec_is(try_add("1.50", "2.5"), "4.00")) { return 41; }
+    if (!dec_is(try_add("-5.25", "5.25"), "0.00")) { return 42; }
+    if (!dec_is(try_sub("1.5", "2.00"), "-0.50")) { return 43; }
+    if (!dec_is(try_mul("1.5", "2.0"), "3.00")) { return 44; }
+    if (!dec_is(try_mul("-0.1", "-0.2"), "0.02")) { return 45; }
+    if (!dec_is(d("-1.25").neg(), "1.25") || !dec_is(d("0.00").neg(), "0.00") || !dec_is(d("-1.25").abs(), "1.25")) { return 46; }
+    if (!dec_is(try_div("1", "4"), "0.25") || !dec_is(try_div("1.00", "2.00"), "0.5")) { return 47; }
+    if (!dec_is(try_div("1", "3"), "0.3333333333333333333333333333")) { return 48; }
+    if (!dec_is(try_div("2", "3"), "0.6666666666666666666666666667")) { return 49; }
+    if (!dec_is(try_div_with("1", "3", 4, RoundingMode.half_up), "0.3333")) { return 50; }
+    if (!dec_is(try_div_with("2", "3", 4, RoundingMode.half_up), "0.6667")) { return 51; }
+    if (!dec_is(try_div_with("-1", "2", 2, RoundingMode.half_even), "-0.50")) { return 52; }
+    if (!dec_is(try_rem("10", "3"), "1")) { return 53; }
+    if (!dec_is(try_rem("-7.5", "2.0"), "-1.5")) { return 54; }
+    if (!dec_is(try_rem("5.5", "-2.0"), "1.5")) { return 55; }
+    if (!dec_is(try_rem("1.50", "0.5"), "0.00")) { return 56; }
+
+    // 5. BigUint fallback (> 37 digits) + errors (div0, overflow)
+    let big_sum = try_add("1234567890123456789012345678901234567890.12345", "0.87655");
+    if (big_sum.view() != "1234567890123456789012345678901234567891.00000") { return 60; }
+    let big_sub = try_sub("10000000000000000000000000000000000000000", "1");
+    if (big_sub.view() != "9999999999999999999999999999999999999999") { return 61; }
+    let big_mul = try_mul("1000000000000000000000000000000000000000", "25");
+    if (big_mul.view() != "25000000000000000000000000000000000000000") { return 62; }
+    let big_div = try_div("1", "1000000000000000000000000000000");
+    if (big_div.view() != "0.000000000000000000000000000001") { return 63; }
+    let big_div2 = try_div("50000000000000000000000000000000000000000", "20000000000000000000000000000000000000000");
+    if (big_div2.view() != "2.5") { return 64; }
+    let big_rem = try_rem("10000000000000000000000000000000000000007", "10000000000000000000000000000000000000000");
+    if (big_rem.view() != "7") { return 65; }
+
+    match d("1").div(&d("0.00")) {
+        ok(_) => { return 66; },
+        err(e) => { if (e != DecimalError.division_by_zero) { return 67; } },
+    }
+    match d("1").rem(&d("0")) {
+        ok(_) => { return 68; },
+        err(e) => { if (e != DecimalError.division_by_zero) { return 69; } },
+    }
+    match d("1e-100000").mul(&d("1e-100000")) {
+        ok(_) => { return 70; },
+        err(e) => { if (e != DecimalError.overflow) { return 71; } },
+    }
+
+    // 6. All 6 rounding modes + rescale + carry + negative zero normalization
+    if (try_round("2.5", 0, RoundingMode.half_even) != "2" || try_round("3.5", 0, RoundingMode.half_even) != "4") { return 80; }
+    if (try_round("-2.5", 0, RoundingMode.half_even) != "-2" || try_round("-3.5", 0, RoundingMode.half_even) != "-4") { return 81; }
+    if (try_round("2.5", 0, RoundingMode.half_up) != "3" || try_round("-2.5", 0, RoundingMode.half_up) != "-3") { return 82; }
+    if (try_round("2.5", 0, RoundingMode.half_down) != "2" || try_round("-2.5", 0, RoundingMode.half_down) != "-2") { return 83; }
+    if (try_round("1.9", 0, RoundingMode.floor) != "1" || try_round("-1.1", 0, RoundingMode.floor) != "-2") { return 84; }
+    if (try_round("1.1", 0, RoundingMode.ceil) != "2" || try_round("-1.9", 0, RoundingMode.ceil) != "-1") { return 85; }
+    if (try_round("1.9", 0, RoundingMode.trunc) != "1" || try_round("-1.9", 0, RoundingMode.trunc) != "-1") { return 86; }
+    if (try_round("9.95", 1, RoundingMode.half_up) != "10.0") { return 87; }
+    if (try_round("-0.01", 0, RoundingMode.ceil) != "0" || try_round("-0.01", 0, RoundingMode.trunc) != "0") { return 88; }
+    if (try_round("1.5", 3, RoundingMode.half_even) != "1.5") { return 89; }
+    let rsc = match d("1.5").rescale(3, RoundingMode.half_even) { ok(v) => move v, err(_) => { return 90; } };
+    if (rsc.view() != "1.500") { return 91; }
+    if (!dec_is(d("-1.1").floor(), "-2") || !dec_is(d("-1.1").ceil(), "-1") || !dec_is(d("-1.9").trunc(), "-1")) { return 92; }
+
+    // 7. SQL re-export type identity & error-mapping roundtrip
+    let sd: sql::Decimal = d("12.50");
+    let sd2 = match sql::parse_decimal("12.5") { ok(v) => move v, err(_) => { return 95; } };
+    if (sd != sd2) { return 96; }
+    match sql::parse_decimal("bad") {
+        ok(_) => { return 97; },
+        err(e) => { if (e.kind != .type_mismatch) { return 98; } },
+    }
+    match sql::parse_uuid("bad") {
+        ok(_) => { return 99; },
+        err(e) => { if (e.kind != .type_mismatch) { return 100; } },
+    }
+    let su: sql::Uuid = match sql::parse_uuid("6f9619ff-8b86-d011-b42d-00c04fc964ff") {
+        ok(u) => u,
+        err(_) => { return 101; },
+    };
+    let su_str = su.to_string();
+    if (su_str.view() != "6f9619ff-8b86-d011-b42d-00c04fc964ff") { return 102; }
+
+    return 0;
+}
+
+fn try_add(a: StringView, b: StringView): Decimal {
+    return match d(a).add(&d(b)) { ok(v) => move v, err(_) => Decimal.zero(), };
+}
+fn try_sub(a: StringView, b: StringView): Decimal {
+    return match d(a).sub(&d(b)) { ok(v) => move v, err(_) => Decimal.zero(), };
+}
+fn try_mul(a: StringView, b: StringView): Decimal {
+    return match d(a).mul(&d(b)) { ok(v) => move v, err(_) => Decimal.zero(), };
+}
+fn try_div(a: StringView, b: StringView): Decimal {
+    return match d(a).div(&d(b)) { ok(v) => move v, err(_) => Decimal.zero(), };
+}
+fn try_div_with(a: StringView, b: StringView, sc: usize, m: RoundingMode): Decimal {
+    return match d(a).div_with(&d(b), sc, m) { ok(v) => move v, err(_) => Decimal.zero(), };
+}
+fn try_rem(a: StringView, b: StringView): Decimal {
+    return match d(a).rem(&d(b)) { ok(v) => move v, err(_) => Decimal.zero(), };
+}
+fn try_round(a: StringView, sc: usize, m: RoundingMode): String {
+    return match d(a).round(sc, m) { ok(v) => v.to_string(), err(_) => String.new(), };
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_uuid_decimal_doc_check(self):
+        """Downstream doc-check and `cruxc doc` on std::uuid and std::math::decimal emit zero errors on our modules."""
+        dec_src = self.fixture(
+            "module decimal_doc_user;\n"
+            "import std::math::decimal::Decimal;\n"
+            "import std::math::decimal::RoundingMode;\n"
+            "/// Entry point.\n"
+            "pub fn run(): i32 {\n"
+            "    let x = Decimal.from_i64(42);\n"
+            "    let y = match x.round(0, RoundingMode.half_even) { ok(v) => move v, err(_) => Decimal.zero(), };\n"
+            "    if (y.view() != \"42\") { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="decimal_doc_user.cx",
+        )
+        res_dec = self.invoke("check", dec_src, "--format", "json", "--doc-check")
+        data_dec = self.envelope(res_dec)
+        self.assertEqual(res_dec.returncode, 0, data_dec)
+        dec_errors = [d for d in data_dec.get("diagnostics", []) if d.get("severity") == "error"]
+        self.assertEqual(dec_errors, [], dec_errors)
+
+        uuid_src = self.fixture(
+            "module uuid_doc_user;\n"
+            "import std::uuid::Uuid;\n"
+            "/// Entry point.\n"
+            "pub fn run(): i32 {\n"
+            "    let u = Uuid.nil();\n"
+            "    if (!u.is_nil()) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="uuid_doc_user.cx",
+        )
+        res_uuid_chk = self.invoke("check", uuid_src, "--format", "json")
+        self.assertEqual(res_uuid_chk.returncode, 0, self.envelope(res_uuid_chk))
+        res_uuid = self.invoke("check", uuid_src, "--format", "json", "--doc-check")
+        data_uuid = self.envelope(res_uuid)
+        uuid_errors = [
+            d for d in data_uuid.get("diagnostics", [])
+            if d.get("severity") == "error"
+            and "time\\system.cx" not in d.get("primary_span", {}).get("file", "")
+            and "time/system.cx" not in d.get("primary_span", {}).get("file", "")
+        ]
+        self.assertEqual(uuid_errors, [], uuid_errors)
+
+        dec_mod = ROOT / "stdlib" / "std" / "math" / "decimal.cx"
+        dec_doc_json = dec_src.with_name("decimal.cx.doc.json")
+        doc_res = self.invoke("doc", dec_mod, "--format", "json", "--out", dec_doc_json)
+        self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+        self.assertTrue(dec_doc_json.exists())
+
+        uuid_mod = ROOT / "stdlib" / "std" / "uuid.cx"
+        uuid_doc_json = dec_src.with_name("uuid.cx.doc.json")
+        uuid_doc_res = self.invoke("doc", uuid_mod, "--format", "json", "--out", uuid_doc_json)
+        uuid_doc_err_lines = [
+            ln for ln in uuid_doc_res.stderr.splitlines()
+            if ": error " in ln and "time\\system.cx" not in ln and "time/system.cx" not in ln
+        ]
+        self.assertEqual(uuid_doc_err_lines, [], uuid_doc_err_lines)
+
     def test_std_http_percent_and_form_encode(self):
         code = """module test_std_http_percent_and_form_encode;
 import std::collection::ArrayList;

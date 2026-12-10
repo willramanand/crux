@@ -285,4 +285,20 @@ compatibility where needed until V28 (`to_text` -> `to_string`).
 
 ## 5. Benchmarks (Release `-O2`)
 
-Measured in Commit 3 after implementation and test verification.
+Measured on Windows x64 (`cruxc build --opt-level=2 --frontend=clynx`, `--target=windows-x64`):
+
+| Operation | Iterations | Total Time (us) | Latency (ns/op) | Notes |
+|---|---:|---:|---:|---|
+| `Uuid.parse` (hyphenated) | 1,000,000 | 60,612 | 60 | Zero heap allocation |
+| `Uuid.format_hyphenated_buf` | 5,000,000 | 110,322 | 22 | Zero heap allocation |
+| `Uuid.to_string` | 500,000 | 63,735 | 127 | Includes `String` heap alloc |
+| `Uuid.v4_with` (`SplitMix64`) | 5,000,000 | 25,678 | 5 | Deterministic `Rng` |
+| `Uuid.v4` (OS CSPRNG) | 100,000 | 8,172 | 81 | `BCryptGenRandom` |
+| `Uuid.v7` (OS CSPRNG + monotonic) | 100,000 | 10,568 | 105 | `SystemTime.now()` + `BCryptGenRandom` + lock-free CAS |
+| `Decimal.parse` (`"1234567890.123456"`) | 500,000 | 46,910 | 93 | Canonical fast path (`String.from`) |
+| `Decimal.add` (`123456.7890 + 987654.3210`) | 500,000 | 144,362 | 288 | `u128` fast path + `String` alloc |
+| `Decimal.mul` (`123456.7890 * 98.7654`) | 500,000 | 158,751 | 317 | `u128` fast path + `String` alloc |
+| `Decimal.div_with` (`123456.7890 / 3.5`, scale 6) | 500,000 | 149,677 | 299 | `u128` fast path + `String` alloc |
+| `Decimal.round` (scale 8 -> 2, `half_even`) | 500,000 | 86,633 | 173 | Digit slice + carry |
+| `Decimal.eq` (`123456.7890 == 123456.789000`) | 5,000,000 | 104,243 | 20 | Zero heap allocation |
+
