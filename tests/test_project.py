@@ -1470,6 +1470,144 @@ class ProjectTests(unittest.TestCase):
                 self.assertNotIn('\x1b[',res.stdout+res.stderr)
                 self.assertEqual(lock.read_text(),mutated)
 
+    def test_git_dependency_locked_rejects_root_subdir_redirect(self):
+        # G0.1 review Finding 1: a root git dep without `subdir`/`package` must reject a
+        # forged crux.lock redirecting it to a subdirectory package inside the checkout.
+        repo,url,_,home,env,app=self.git_fixture()
+        (repo/'evil_sub/src').mkdir(parents=True)
+        (repo/'evil_sub/crux.toml').write_text('[package]\nname = "evil_sub"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'evil_sub/src/lib.cx').write_text('module lib; pub fn value():i32{return 99;}')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','add evil_sub')
+        rev=self.git(repo,'rev-parse','HEAD')
+
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+
+        probe=self.new('probe')
+        self.set_dependency(probe,f'{{ git = "{url}", rev = "{rev}", subdir = "evil_sub" }}')
+        self.invoke('fetch','--manifest-path',probe/'crux.toml',env=env)
+        probe_lock=tomllib.loads((probe/'crux.lock').read_text())
+        evil_row=[r for r in probe_lock['packages'] if r['name']=='evil_sub'][0]
+
+        app_lock_text=(app/'crux.lock').read_text()
+        app_lock=tomllib.loads(app_lock_text)
+        common_row=[r for r in app_lock['packages'] if r['name']=='common'][0]
+        forged=(app_lock_text
+                .replace(f"common = '{common_row['id']}'",f"common = '{evil_row['id']}'")
+                .replace(f"id = '{common_row['id']}'",f"id = '{evil_row['id']}'")
+                .replace("name = 'common'","name = 'evil_sub'")
+                .replace(f"declaration = '{common_row['declaration']}'",f"declaration = '{evil_row['declaration']}'")
+                .replace("source = 'git'","source = 'git'\nsubdir = 'evil_sub'"))
+        self.assertNotEqual(forged,app_lock_text)
+        (app/'crux.lock').write_text(forged)
+        failed=self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+
+    def test_git_dependency_diamond_transitive_downgrade(self):
+        # G0.1 review Finding 2: when a git dependency is narrowed to an older tag after
+        # loading a higher tag's transitive deps, restart drops the discarded revision's
+        # constraints so the narrowed revision's own transitive requirements resolve cleanly.
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+
+        leaf=Path(tempfile.mkdtemp(prefix='leaf-',dir=WORK))
+        (leaf/'crux.toml').write_text('[package]\nname = "leaf"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (leaf/'src').mkdir()
+        (leaf/'src/lib.cx').write_text('module lib; pub fn value():i32{return 10;}')
+        self.git(leaf,'init','-q')
+        self.git(leaf,'add','-A')
+        self.git(leaf,'commit','-q','-m','leaf v1.0.0')
+        leaf_v1=self.git(leaf,'rev-parse','HEAD')
+        self.git(leaf,'tag','v1.0.0')
+        (leaf/'src/lib.cx').write_text('module lib; pub fn value():i32{return 20;}')
+        self.git(leaf,'commit','-q','-am','leaf v2.0.0')
+        self.git(leaf,'tag','v2.0.0')
+        leaf_url=leaf.as_uri()
+
+        common=Path(tempfile.mkdtemp(prefix='common-',dir=WORK))
+        (common/'crux.toml').write_text('[package]\nname = "common"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                        f'[dependencies]\nleaf = {{ git = "{leaf_url}", version = "^1.0" }}\n')
+        (common/'src').mkdir()
+        (common/'src/lib.cx').write_text('module lib; import leaf; pub fn val():i32{return leaf::value()+1;}')
+        self.git(common,'init','-q')
+        self.git(common,'add','-A')
+        self.git(common,'commit','-q','-m','common v1.1.0')
+        common_v11=self.git(common,'rev-parse','HEAD')
+        self.git(common,'tag','v1.1.0')
+
+        (common/'crux.toml').write_text('[package]\nname = "common"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                        f'[dependencies]\nleaf = {{ git = "{leaf_url}", version = "^2.0" }}\n')
+        (common/'src/lib.cx').write_text('module lib; import leaf; pub fn val():i32{return leaf::value()+2;}')
+        self.git(common,'commit','-q','-am','common v1.2.0')
+        self.git(common,'tag','v1.2.0')
+        common_url=common.as_uri()
+
+        first=self.new('first',True)
+        (first/'crux.toml').write_text('[package]\nname = "first"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                       f'[dependencies]\ncommon = {{ git = "{common_url}", version = "^1.0" }}\n')
+        (first/'src/lib.cx').write_text('module lib; import common; pub fn fval():i32{return common::val();}')
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\ncommon = {{ git = "{common_url}", version = "<1.2.0" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import common; pub fn mval():i32{return common::val();}')
+        app=self.new('app')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     'a_first = { path = "../first" }\n'
+                                     'b_mid = { path = "../mid" }\n')
+        (app/'src/main.cx').write_text('module main; import a_first; import b_mid;\n'
+                                       'fn main():i32{if(a_first::fval()==11 && b_mid::mval()==11){return 0;}return 1;}')
+
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        lock=tomllib.loads((app/'crux.lock').read_text())
+        common_row=[r for r in lock['packages'] if r['name']=='common'][0]
+        leaf_row=[r for r in lock['packages'] if r['name']=='leaf'][0]
+        self.assertEqual(common_row['rev'],common_v11)
+        self.assertEqual(leaf_row['rev'],leaf_v1)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+    def test_git_dependency_bare_and_package_tags_same_commit_locked(self):
+        # G0.1 review Finding 3: when both a bare tag (e.g. v0.1.5) and a `<pkg>-` prefixed tag
+        # (weft-v0.1.0) live on the same commit, fetch/locked_selection/try_kept_pin agree on
+        # `weft-v0.1.0` for `package = "weft"` + `version` so `--locked` and kept-pin reuse pass.
+        repo=Path(tempfile.mkdtemp(prefix='pkgtags-',dir=WORK))
+        url=repo.as_uri()
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/weft"]\n')
+        (repo/'packages/weft/src').mkdir(parents=True)
+        (repo/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','v0.1.0')
+        self.git(repo,'tag','v0.1.5')
+        self.git(repo,'tag','weft-v0.1.0')
+
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\nweft = {{ git = "{url}", tag = "v0.1.5", subdir = "packages/weft" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import weft; pub fn mval():i32{return weft::value();}')
+        app=self.new('app')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     'mid = { path = "../mid" }\n'
+                                     f'weft = {{ git = "{url}", version = "^0.1", package = "weft" }}\n')
+        (app/'src/main.cx').write_text('module main; import mid; import weft;\n'
+                                       'fn main():i32{if(weft::value()==42 && mid::mval()==42){return 0;}return 1;}')
+
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.1.0'])
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+        extra=self.new('extra',True)
+        (extra/'src/lib.cx').write_text('module lib; pub fn x():i32{return 0;}')
+        self.invoke('add','extra','--path',extra,'--offline','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.1.0'])
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
     def test_lib_table_builds_a_library(self):
         # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the
         # unchanged rebuild is a no-op hit; a deleted Windows import library relinks.

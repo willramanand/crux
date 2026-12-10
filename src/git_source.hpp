@@ -72,6 +72,7 @@ std::optional<GitTagRef> select_semver_tag(const std::vector<GitTagRef>& tags,
 bool tag_matches_semver_reqs(std::string_view tag, const std::vector<std::string>& reqs,
                              std::string_view package = {}, bool has_pkg_prefixed_tags = false);
 bool has_package_semver_tags(const std::vector<GitTagRef>& tags, std::string_view package);
+bool has_package_semver_tags(const std::vector<std::string>& tags, std::string_view package);
 // `$CRUX_HOME/git` when CRUX_HOME is set (absolute), else `%LOCALAPPDATA%\crux\git` on Windows
 // and `$XDG_CACHE_HOME/crux/git` (else `~/.cache/crux/git`) elsewhere.
 fs::path git_cache_root();

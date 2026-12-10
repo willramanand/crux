@@ -1857,15 +1857,16 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                   const std::map<std::pair<std::string, std::string>, GitKeepPin>* kept_pins =
                       nullptr) {
     struct RecordedConstraint {
+        fs::path requirer_root;
         std::string requirer;
         std::string alias;
         GitDepSpec spec;
         bool operator==(const RecordedConstraint& other) const {
-            return requirer == other.requirer && alias == other.alias &&
-                   spec.url == other.spec.url && spec.rev == other.spec.rev &&
-                   spec.tag == other.spec.tag && spec.branch == other.spec.branch &&
-                   spec.version == other.spec.version && spec.subdir == other.spec.subdir &&
-                   spec.package == other.spec.package;
+            return requirer_root == other.requirer_root && requirer == other.requirer &&
+                   alias == other.alias && spec.url == other.spec.url &&
+                   spec.rev == other.spec.rev && spec.tag == other.spec.tag &&
+                   spec.branch == other.spec.branch && spec.version == other.spec.version &&
+                   spec.subdir == other.spec.subdir && spec.package == other.spec.package;
         }
     };
     struct GroupState {
@@ -1941,8 +1942,11 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             }
             std::string version_tag;
             if (!version_reqs.empty()) {
+                const bool fixed_pkg_only =
+                    !fixed_tag.empty() && !pkg_name.empty() &&
+                    has_package_semver_tags(repo_cache.list_tags(url), pkg_name);
                 if (!fixed_tag.empty() &&
-                    tag_matches_semver_reqs(fixed_tag, version_reqs, pkg_name, false)) {
+                    tag_matches_semver_reqs(fixed_tag, version_reqs, pkg_name, fixed_pkg_only)) {
                     version_tag = fixed_tag;
                 } else {
                     const auto& tags = repo_cache.list_tags(url);
@@ -1963,7 +1967,7 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                             const bool ok =
                                 (!fixed_tag.empty() &&
                                  tag_matches_semver_reqs(fixed_tag, {c.spec.version}, pkg_name,
-                                                         false)) ||
+                                                         pkg_only)) ||
                                 std::any_of(tags.begin(), tags.end(), [&](const GitTagRef& item) {
                                     return item.rev == fixed_rev &&
                                            tag_matches_semver_reqs(item.tag, {c.spec.version},
@@ -2050,8 +2054,9 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                    pin.branches.end();
         }
         const std::string& pkg_hint = spec.package.empty() ? pin.name : spec.package;
+        const bool pkg_only = !spec.package.empty() && has_package_semver_tags(pin.tags, pkg_hint);
         return std::any_of(pin.tags.begin(), pin.tags.end(), [&](const std::string& t) {
-            return tag_matches_semver_reqs(t, {spec.version}, pkg_hint, false);
+            return tag_matches_semver_reqs(t, {spec.version}, pkg_hint, pkg_only);
         });
     };
     const auto try_kept_pin = [&](GroupState& group) -> bool {
@@ -2060,6 +2065,7 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         }
         std::vector<std::string> version_reqs;
         std::string pkg_hint = group.kept_pin->name;
+        bool has_pkg_selector = false;
         for (const auto& c : group.constraints) {
             if (!matches_kept_pin(*group.kept_pin, c.spec)) {
                 group.kept_pin.reset();
@@ -2069,15 +2075,34 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                 version_reqs.push_back(c.spec.version);
                 if (!c.spec.package.empty()) {
                     pkg_hint = c.spec.package;
+                    has_pkg_selector = true;
                 }
             }
         }
         std::string version_tag;
         if (!version_reqs.empty()) {
-            for (const auto& t : group.kept_pin->tags) {
-                if (tag_matches_semver_reqs(t, version_reqs, pkg_hint, false)) {
-                    version_tag = t;
-                    break;
+            const bool pkg_only = has_package_semver_tags(group.kept_pin->tags, pkg_hint);
+            if (has_pkg_selector) {
+                for (const auto& t : group.kept_pin->tags) {
+                    if (tag_matches_semver_reqs(t, version_reqs, pkg_hint, pkg_only)) {
+                        version_tag = t;
+                        break;
+                    }
+                }
+            } else {
+                for (const auto& t : group.kept_pin->tags) {
+                    if (tag_matches_semver_reqs(t, version_reqs, "", false)) {
+                        version_tag = t;
+                        break;
+                    }
+                }
+                if (version_tag.empty()) {
+                    for (const auto& t : group.kept_pin->tags) {
+                        if (tag_matches_semver_reqs(t, version_reqs, pkg_hint, pkg_only)) {
+                            version_tag = t;
+                            break;
+                        }
+                    }
                 }
             }
             if (version_tag.empty()) {
@@ -2088,6 +2113,109 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         group.chosen_rev = group.kept_pin->rev;
         group.chosen_tag = version_tag;
         return true;
+    };
+    const auto prune_inactive_constraints = [&](const Graph& graph,
+                                                const std::string& partial_parent_id,
+                                                const Dependency* partial_edge,
+                                                const fs::path& partial_child_root) {
+        for (;;) {
+            std::set<fs::path> active_roots;
+            std::set<std::string> visited;
+            std::vector<std::string> queue;
+            if (!graph.members.empty()) {
+                for (const auto& m : graph.members) {
+                    if (visited.insert(m).second) {
+                        queue.push_back(m);
+                    }
+                }
+            } else if (!graph.entry.empty()) {
+                visited.insert(graph.entry);
+                queue.push_back(graph.entry);
+            }
+            const auto git_edge_active = [&](const Dependency& dep) {
+                if (!dep.is_git_source) {
+                    return true;
+                }
+                GitDepSpec spec{dep.git,
+                                dep.git_rev_spec,
+                                dep.git_tag,
+                                dep.git_branch,
+                                dep.version,
+                                dep.git_package.empty() ? dep.subdir : std::string{},
+                                dep.git_package};
+                const auto raw = raw_key_of(spec);
+                const auto key = canonical_key(raw.first, raw.second);
+                const auto git_it = groups.find(key);
+                return git_it != groups.end() && dep.rev == git_it->second.chosen_rev &&
+                       (dep.version.empty() || dep.resolved_tag == git_it->second.chosen_tag);
+            };
+            while (!queue.empty()) {
+                const auto pkg_id = std::move(queue.back());
+                queue.pop_back();
+                const auto& pkg = graph.packages.at(pkg_id);
+                active_roots.insert(pkg.root);
+                for (const auto& [alias, dep] : pkg.requirements) {
+                    const auto dep_it = pkg.dependencies.find(alias);
+                    if (dep_it == pkg.dependencies.end() || !git_edge_active(dep)) {
+                        continue;
+                    }
+                    if (visited.insert(dep_it->second).second) {
+                        queue.push_back(dep_it->second);
+                    }
+                }
+            }
+            if (!partial_child_root.empty() &&
+                (partial_parent_id.empty() ||
+                 (visited.contains(partial_parent_id) &&
+                  (!partial_edge || git_edge_active(*partial_edge))))) {
+                active_roots.insert(partial_child_root);
+            }
+            bool changed_choice = false;
+            for (auto it = groups.begin(); it != groups.end();) {
+                auto& group = it->second;
+                const size_t before = group.constraints.size();
+                group.constraints.erase(
+                    std::remove_if(group.constraints.begin(), group.constraints.end(),
+                                   [&](const RecordedConstraint& rc) {
+                                       return !active_roots.contains(rc.requirer_root);
+                                   }),
+                    group.constraints.end());
+                if (group.constraints.size() == before) {
+                    ++it;
+                    continue;
+                }
+                if (group.constraints.empty()) {
+                    it = groups.erase(it);
+                    continue;
+                }
+                const std::string prev_rev = group.chosen_rev;
+                const std::string prev_tag = group.chosen_tag;
+                const std::string url = group.constraints.front().spec.url;
+                group.chosen_rev.clear();
+                group.chosen_tag.clear();
+                group.kept_pin.reset();
+                if (kept_pins) {
+                    const auto raw = raw_key_of(group.constraints.front().spec);
+                    auto pin = kept_pins->find(raw);
+                    if (pin == kept_pins->end() && it->first != raw) {
+                        pin = kept_pins->find(it->first);
+                    }
+                    if (pin != kept_pins->end()) {
+                        group.kept_pin = pin->second;
+                    }
+                }
+                if (!try_kept_pin(group)) {
+                    resolve_group(url, group);
+                }
+                if (group.chosen_rev != prev_rev || group.chosen_tag != prev_tag) {
+                    changed_choice = true;
+                }
+                ++it;
+            }
+            if (!changed_choice) {
+                break;
+            }
+        }
     };
 
     const auto& replaced_root = replaced.empty() ? root : replaced;
@@ -2104,14 +2232,21 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         graph.logical_root =
             logical_root.empty() ? normalize_logical(root) : normalize_logical(logical_root);
         std::map<fs::path, std::string> loaded;
+        fs::path current_requirer_root;
+        std::string partial_parent_id;
+        const Dependency* partial_edge = nullptr;
+        fs::path partial_child_root;
 
         const GitResolverFn resolver = [&](const std::string& requirer_name,
                                            const std::string& alias,
                                            const GitDepSpec& spec) -> std::optional<GitResolvedChoice> {
+            if (need_restart) {
+                return std::nullopt;
+            }
             const auto raw = raw_key_of(spec);
             const auto key = canonical_key(raw.first, raw.second);
             auto& group = groups[key];
-            const RecordedConstraint rc{requirer_name, alias, spec};
+            const RecordedConstraint rc{current_requirer_root, requirer_name, alias, spec};
             if (group.chosen_rev.empty()) {
                 group.constraints.push_back(rc);
                 if (kept_pins) {
@@ -2143,6 +2278,7 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                 }
                 if (group.chosen_rev != prev_rev || group.chosen_tag != prev_tag) {
                     need_restart = true;
+                    return std::nullopt;
                 }
             }
             return GitResolvedChoice{group.chosen_rev, {}, false,
@@ -2157,8 +2293,13 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             }
             const auto eff_logical =
                 pkg_logical.empty() ? normalize_logical(canonical) : normalize_logical(pkg_logical);
+            current_requirer_root = canonical;
             auto package = package_at(canonical, root, eff_logical, graph.logical_root,
                                       canonical == replaced_root ? replacement : nullptr, &resolver);
+            if (need_restart) {
+                partial_child_root = canonical;
+                return {{}, false};
+            }
             const auto id = package.id;
             loaded[canonical] = id;
             if (!graph.packages.emplace(id, package).second) {
@@ -2181,8 +2322,6 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         struct Frame {
             std::string id;
             std::map<std::string, Dependency>::const_iterator next;
-            const Requirement* pending = nullptr;
-            std::string pending_target;
         };
         std::vector<Frame> stack;
         for (size_t i = 0; i < entry_roots.size(); ++i) {
@@ -2190,6 +2329,9 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             const auto member_logical =
                 i < entry_logicals.size() ? entry_logicals[i] : normalize_logical(member);
             const auto [id, member_fresh] = load(member, member_logical);
+            if (need_restart) {
+                break;
+            }
             if (!entries.empty()) {
                 graph.members.push_back(id);
             }
@@ -2197,31 +2339,32 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                 graph.entry = id;
             }
             if (member_fresh) {
-                stack.push_back({id, graph.packages.at(id).requirements.begin(), nullptr, {}});
+                stack.push_back({id, graph.packages.at(id).requirements.begin()});
             }
             while (!stack.empty()) {
                 auto& frame = stack.back();
-                if (frame.pending) {
-                    link(frame.id, *frame.pending, frame.pending_target);
-                    frame.pending = nullptr;
-                }
                 if (frame.next == graph.packages.at(frame.id).requirements.end()) {
                     stack.pop_back();
                     continue;
                 }
                 const auto& edge = *frame.next++;
                 const auto [target, fresh] = load(edge.second.path, edge.second.logical_path);
-                if (!fresh) {
-                    link(frame.id, edge, target);
-                    continue;
+                if (need_restart) {
+                    partial_parent_id = frame.id;
+                    partial_edge = &edge.second;
+                    break;
                 }
-                frame.pending = &edge;
-                frame.pending_target = target;
-                stack.push_back(
-                    {target, graph.packages.at(target).requirements.begin(), nullptr, {}});
+                link(frame.id, edge, target);
+                if (fresh) {
+                    stack.push_back({target, graph.packages.at(target).requirements.begin()});
+                }
+            }
+            if (need_restart) {
+                break;
             }
         }
         if (need_restart) {
+            prune_inactive_constraints(graph, partial_parent_id, partial_edge, partial_child_root);
             continue;
         }
         // Unify distinct selector forms (e.g., `subdir = "packages/weft"` vs `package = "weft"`)
@@ -2336,6 +2479,7 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             }
         }
         if (need_restart) {
+            prune_inactive_constraints(graph, {}, nullptr, {});
             continue;
         }
         populate_git_package_selectors(graph);
@@ -2680,15 +2824,16 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             std::string matched_version_tag;
             if (!spec.version.empty()) {
                 const std::string& pkg_hint = spec.package.empty() ? target.name : spec.package;
+                const bool pkg_only = has_package_semver_tags(target.git_tags, pkg_hint);
                 for (const auto& t : target.git_tags) {
-                    if (tag_matches_semver_reqs(t, {spec.version}, pkg_hint, false)) {
+                    if (tag_matches_semver_reqs(t, {spec.version}, pkg_hint, pkg_only)) {
                         matched_version_tag = t;
                         break;
                     }
                 }
             }
             if (target.git != spec.url ||
-                (!spec.subdir.empty() && target.subdir != spec.subdir) ||
+                (spec.package.empty() && target.subdir != spec.subdir) ||
                 (!spec.rev.empty() && !target.rev.starts_with(spec.rev)) ||
                 (!spec.tag.empty() && !has_tag(spec.tag)) ||
                 (!spec.branch.empty() && !has_branch(spec.branch)) ||
@@ -2739,13 +2884,25 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             }
         }
     }
-    for (const auto& [pkg_id, pkg] : graph.packages) {
+    for (auto& [pkg_id, pkg] : graph.packages) {
         (void)pkg_id;
-        for (const auto& [alias, dep] : pkg.requirements) {
-            if (dep.is_git_source && !dep.version.empty() && dep.git_package.empty() &&
-                !has_package_selector.contains(pkg.dependencies.at(alias)) &&
-                !tag_matches_semver_reqs(dep.resolved_tag, {dep.version}, "", false)) {
-                return {};
+        for (auto& [alias, dep] : pkg.requirements) {
+            if (dep.is_git_source && !dep.version.empty() && dep.git_package.empty()) {
+                const auto& target_id = pkg.dependencies.at(alias);
+                if (!has_package_selector.contains(target_id) &&
+                    !tag_matches_semver_reqs(dep.resolved_tag, {dep.version}, "", false)) {
+                    std::string bare_tag;
+                    for (const auto& t : entries.at(target_id).git_tags) {
+                        if (tag_matches_semver_reqs(t, {dep.version}, "", false)) {
+                            bare_tag = t;
+                            break;
+                        }
+                    }
+                    if (bare_tag.empty()) {
+                        return {};
+                    }
+                    dep.resolved_tag = std::move(bare_tag);
+                }
             }
         }
     }

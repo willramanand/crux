@@ -960,6 +960,15 @@ bool has_package_semver_tags(const std::vector<GitTagRef>& tags, std::string_vie
         return parsed && parsed->second;
     });
 }
+bool has_package_semver_tags(const std::vector<std::string>& tags, std::string_view package) {
+    if (package.empty()) {
+        return false;
+    }
+    return std::any_of(tags.begin(), tags.end(), [&](const std::string& tag) {
+        const auto parsed = parse_tag_version(tag, package);
+        return parsed && parsed->second;
+    });
+}
 bool tag_matches_semver_reqs(std::string_view tag, const std::vector<std::string>& reqs,
                              std::string_view package, bool has_pkg_prefixed_tags) {
     const auto parsed = parse_tag_version(tag, package);
