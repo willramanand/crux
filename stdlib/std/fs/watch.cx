@@ -17,8 +17,8 @@ import std::sys::posix as sys;
 import std::sys::windows as sys;
 import std::task;
 import std::thread;
-import std::time::Duration;
-import std::time::Instant;
+import std::time::duration::Duration;
+import std::time::instant::Instant;
 
 pub import std::fs::debounce::Debouncer;
 pub import std::fs::debounce::WatchEvent;

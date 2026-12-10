@@ -1,0 +1,1104 @@
+/// Bounded RFC 8536 / RFC 9636 TZif v1/v2/v3 and POSIX TZ rule parser + evaluator (G1.2).
+/// Layer: coll.
+module std::time::zone::tzif;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::memory::core as memory;
+import std::ops;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::time::civil;
+
+/// Maximum accepted TZif payload size in bytes (1 MiB DoS cap).
+pub const MAX_TZIF_BYTES: usize = 1048576;
+/// Maximum transition timestamps accepted in a single TZif file.
+pub const MAX_TRANSITIONS: usize = 16384;
+/// Maximum local time types (`ttinfo` entries; `u8` index limits to 256).
+pub const MAX_TYPES: usize = 256;
+/// Maximum abbreviation string pool size in bytes.
+pub const MAX_CHARS: usize = 8192;
+/// Maximum leap-second records accepted in a single TZif file.
+pub const MAX_LEAPS: usize = 256;
+/// Maximum POSIX TZ footer string length in bytes.
+pub const MAX_POSIX_TZ_LEN: usize = 256;
+
+const I64_MIN: i64 = -9223372036854775808;
+const I64_MAX: i64 = 9223372036854775807;
+const SECS_PER_DAY: i64 = 86400;
+
+/// Error returned by time-zone lookup, TZif parsing, civil disambiguation, and RFC 9557 parsing.
+pub enum ZonedError impl ops::Eq, fmt::Describe {
+    /// Local wall-clock time occurs twice during a fall-back DST transition.
+    ambiguous_local_time,
+    /// Local wall-clock time does not exist during a spring-forward DST transition.
+    nonexistent_local_time,
+    /// Named IANA time zone was not found or failed zone-ID validation.
+    unknown_zone,
+    /// TZif binary data or POSIX TZ rule was malformed, truncated, or inconsistent.
+    invalid_tzif,
+    /// RFC 3339 / RFC 9557 date-time text was syntactically invalid or had mismatched offset.
+    invalid_format,
+    /// TZif input exceeded a configured size or count safety bound.
+    limit_exceeded,
+    /// Timestamp or calendar value exceeded representable bounds.
+    out_of_range,
+    /// Underlying filesystem error while reading a system zoneinfo file.
+    io_error,
+}
+
+fn zoned_err_id(e: ZonedError): u8 {
+    return match e {
+        .ambiguous_local_time => 0,
+        .nonexistent_local_time => 1,
+        .unknown_zone => 2,
+        .invalid_tzif => 3,
+        .invalid_format => 4,
+        .limit_exceeded => 5,
+        .out_of_range => 6,
+        .io_error => 7,
+    };
+}
+
+/// Equality check for `ZonedError`.
+pub fn ZonedError.eq(self: &Self, other: &Self): bool {
+    return zoned_err_id(*self) == zoned_err_id(*other);
+}
+
+/// Human-readable description of a `ZonedError`.
+pub fn ZonedError.description(self: &Self): StringView {
+    return match *self {
+        .ambiguous_local_time => "ambiguous local time during DST fall-back transition",
+        .nonexistent_local_time => "nonexistent local time during DST spring-forward gap",
+        .unknown_zone => "unknown or invalid time zone identifier",
+        .invalid_tzif => "invalid or corrupt TZif time zone data",
+        .invalid_format => "invalid RFC 3339 / RFC 9557 zoned date-time format",
+        .limit_exceeded => "time zone data exceeded safety bounds",
+        .out_of_range => "timestamp or calendar value out of range",
+        .io_error => "I/O error reading time zone database",
+    };
+}
+
+/// Strategy for resolving ambiguous (fall-back) or nonexistent (spring-forward) local times.
+pub enum Disambiguation impl ops::Eq, fmt::Describe {
+    /// Gaps advance forward into the later offset; folds choose the earlier occurrence.
+    compatible,
+    /// Gaps step backward into the earlier offset; folds choose the earlier occurrence.
+    earlier,
+    /// Gaps advance forward into the later offset; folds choose the later occurrence.
+    later,
+    /// Any gap fails `nonexistent_local_time`; any fold fails `ambiguous_local_time`.
+    reject,
+}
+
+fn disambig_id(d: Disambiguation): u8 {
+    return match d {
+        .compatible => 0,
+        .earlier => 1,
+        .later => 2,
+        .reject => 3,
+    };
+}
+
+/// Equality check for `Disambiguation`.
+pub fn Disambiguation.eq(self: &Self, other: &Self): bool {
+    return disambig_id(*self) == disambig_id(*other);
+}
+
+/// Human-readable description of a `Disambiguation` mode.
+pub fn Disambiguation.description(self: &Self): StringView {
+    return match *self {
+        .compatible => "compatible",
+        .earlier => "earlier",
+        .later => "later",
+        .reject => "reject",
+    };
+}
+
+/// One local time type (`ttinfo`) entry from TZif.
+pub(std) struct TtInfo {
+    /// Offset east of UTC in seconds.
+    pub utoff: i32;
+    /// True when Daylight Saving Time is active.
+    pub is_dst: bool;
+    /// Short zone abbreviation (e.g. `"EST"`, `"EDT"`).
+    pub abbr: String;
+}
+
+/// Clones a `TtInfo`.
+pub(std) fn TtInfo.clone(self: &Self): TtInfo {
+    return TtInfo {
+        utoff: self.utoff,
+        is_dst: self.is_dst,
+        abbr: String.from(&self.abbr),
+    };
+}
+
+/// POSIX TZ rule date specification kind.
+pub(std) enum PosixRuleKind {
+    /// `Mm.n.d` month, week, and day-of-week rule.
+    month_week_day,
+    /// `Jn` 1-based Julian day (`1..=365`, skipping Feb 29).
+    julian_one,
+    /// `n` 0-based Julian day (`0..=365`, including Feb 29).
+    julian_zero,
+}
+
+/// One DST transition date+time rule from a POSIX TZ string.
+pub(std) struct PosixRule {
+    /// Rule encoding kind.
+    pub kind: PosixRuleKind;
+    /// Month (`1..=12`) for `month_week_day`.
+    pub month: u8;
+    /// Week (`1..=5`) for `month_week_day`.
+    pub week: u8;
+    /// Day of week (`0..=6`, Sunday = 0) for `month_week_day`.
+    pub dow: u8;
+    /// Day number for Julian rule forms.
+    pub day: u16;
+    /// Transition wall-clock time in seconds (`-601200..=601200`).
+    pub time_secs: i32;
+}
+
+/// Parsed POSIX TZ rule string (for post-table future transitions).
+pub(std) struct PosixTz {
+    /// Standard time abbreviation.
+    pub std_abbr: String;
+    /// Standard time UTC offset in seconds.
+    pub std_offset_secs: i32;
+    /// True if DST transitions are specified.
+    pub has_dst: bool;
+    /// Daylight saving time abbreviation.
+    pub dst_abbr: String;
+    /// Daylight saving time UTC offset in seconds.
+    pub dst_offset_secs: i32;
+    /// Rule when DST starts.
+    pub start: PosixRule;
+    /// Rule when DST ends.
+    pub end: PosixRule;
+}
+
+/// Clones a `PosixTz`.
+pub(std) fn PosixTz.clone(self: &Self): PosixTz {
+    return PosixTz {
+        std_abbr: String.from(&self.std_abbr),
+        std_offset_secs: self.std_offset_secs,
+        has_dst: self.has_dst,
+        dst_abbr: String.from(&self.dst_abbr),
+        dst_offset_secs: self.dst_offset_secs,
+        start: self.start,
+        end: self.end,
+    };
+}
+
+/// Parsed TZif time zone transition table plus optional POSIX TZ footer rule.
+pub(std) struct TzifData {
+    /// Sorted UTC transition timestamps in seconds.
+    pub transitions: ArrayList<i64>;
+    /// Index into `types` for each entry in `transitions`.
+    pub type_indices: ArrayList<u8>;
+    /// Local time type table.
+    pub types: ArrayList<TtInfo>;
+    /// Optional trailing POSIX TZ rule for post-table transitions.
+    pub posix: PosixTz?;
+}
+
+/// Clones a `TzifData`.
+pub(std) fn TzifData.clone(self: &Self): TzifData {
+    var tr = ArrayList<i64>.with_capacity(self.transitions.len());
+    for (v in self.transitions.as_slice()) {
+        tr.push(*v);
+    }
+    var ti = ArrayList<u8>.with_capacity(self.type_indices.len());
+    for (v in self.type_indices.as_slice()) {
+        ti.push(*v);
+    }
+    var ty = ArrayList<TtInfo>.with_capacity(self.types.len());
+    for (t in self.types.as_slice()) {
+        ty.push(t.clone());
+    }
+    var px: PosixTz? = null;
+    if let p = &self.posix {
+        px = p.clone();
+    }
+    return TzifData {
+        transitions: move tr,
+        type_indices: move ti,
+        types: move ty,
+        posix: move px,
+    };
+}
+
+/// Resolved local time type at a given instant.
+pub(std) struct ResolvedOffset {
+    /// Offset east of UTC in seconds.
+    pub utoff: i32;
+    /// True if DST is active.
+    pub is_dst: bool;
+    /// Active zone abbreviation.
+    pub abbr: String;
+}
+
+/// Constant-offset half-open UTC interval `[start_utc, end_utc)`.
+pub(std) struct OffsetInterval {
+    /// Inclusive UTC start timestamp in seconds.
+    pub start_utc: i64;
+    /// Exclusive UTC end timestamp in seconds.
+    pub end_utc: i64;
+    /// Offset east of UTC in seconds.
+    pub utoff: i32;
+    /// True if DST is active in this interval.
+    pub is_dst: bool;
+    /// Active zone abbreviation.
+    pub abbr: String;
+}
+
+// ---------------------------------------------------------------- Binary helpers
+
+fn read_be_u32(bytes: Slice<u8>, off: usize): u32 {
+    return ((bytes[off] as u32) << 24) | ((bytes[off + 1] as u32) << 16) | ((bytes[off + 2] as u32) << 8) | (bytes[off + 3] as u32);
+}
+
+fn read_be_i32(bytes: Slice<u8>, off: usize): i32 {
+    return memory::bitcast<i32>(read_be_u32(bytes, off));
+}
+
+fn read_be_i64(bytes: Slice<u8>, off: usize): i64 {
+    let hi = read_be_u32(bytes, off) as u64;
+    let lo = read_be_u32(bytes, off + 4) as u64;
+    return memory::bitcast<i64>((hi << 32) | lo);
+}
+
+fn header_version_valid(b: u8): bool {
+    return b == 0 || b == b'2' || b == b'3';
+}
+
+struct TzifHeader {
+    version: u8;
+    isutcnt: usize;
+    isstdcnt: usize;
+    leapcnt: usize;
+    timecnt: usize;
+    typecnt: usize;
+    charcnt: usize;
+}
+
+fn parse_header(bytes: Slice<u8>, off: usize): TzifHeader fails ZonedError {
+    if (off > bytes.len() || bytes.len() - off < 44) {
+        return err(.invalid_tzif);
+    }
+    if (bytes[off] != b'T' || bytes[off + 1] != b'Z' || bytes[off + 2] != b'i' || bytes[off + 3] != b'f') {
+        return err(.invalid_tzif);
+    }
+    let ver = bytes[off + 4];
+    if (!header_version_valid(ver)) {
+        return err(.invalid_tzif);
+    }
+    let isut = read_be_u32(bytes, off + 20) as usize;
+    let isstd = read_be_u32(bytes, off + 24) as usize;
+    let leap = read_be_u32(bytes, off + 28) as usize;
+    let timecnt = read_be_u32(bytes, off + 32) as usize;
+    let typecnt = read_be_u32(bytes, off + 36) as usize;
+    let charcnt = read_be_u32(bytes, off + 40) as usize;
+
+    if (timecnt > MAX_TRANSITIONS || typecnt > MAX_TYPES || charcnt > MAX_CHARS || leap > MAX_LEAPS || isut > MAX_TYPES || isstd > MAX_TYPES) {
+        return err(.limit_exceeded);
+    }
+    if (typecnt == 0 || charcnt == 0) {
+        return err(.invalid_tzif);
+    }
+    if ((isut != 0 && isut != typecnt) || (isstd != 0 && isstd != typecnt)) {
+        return err(.invalid_tzif);
+    }
+    return ok(
+        TzifHeader {
+            version: ver,
+            isutcnt: isut,
+            isstdcnt: isstd,
+            leapcnt: leap,
+            timecnt: timecnt,
+            typecnt: typecnt,
+            charcnt: charcnt,
+        }
+    );
+}
+
+fn body_byte_size(h: &TzifHeader, time_bytes: usize, leap_bytes: usize): usize {
+    return (h.timecnt * (time_bytes + 1)) + (h.typecnt * 6) + h.charcnt + (h.leapcnt * leap_bytes) + h.isstdcnt + h.isutcnt;
+}
+
+fn extract_abbr(chars: Slice<u8>, idx: usize): String fails ZonedError {
+    if (idx >= chars.len()) {
+        return err(.invalid_tzif);
+    }
+    var end = idx;
+    while (end < chars.len() && chars[end] != 0) {
+        end += 1;
+    }
+    if (end >= chars.len()) {
+        return err(.invalid_tzif);
+    }
+    var out = ArrayList<u8>.with_capacity(end - idx);
+    for (i in idx..end) {
+        out.push(chars[i]);
+    }
+    return match String.from_utf8(move out) {
+        ok(s) => ok(move s),
+        err(_) => err(.invalid_tzif),
+    };
+}
+
+fn parse_data_block(bytes: Slice<u8>, off: usize, h: &TzifHeader, is_64: bool,): TzifData fails ZonedError {
+    let time_sz: usize = if (is_64) { 8 } else { 4 };
+    let leap_sz: usize = if (is_64) { 12 } else { 8 };
+    let need = body_byte_size(h, time_sz, leap_sz);
+    if (off > bytes.len() || bytes.len() - off < need) {
+        return err(.invalid_tzif);
+    }
+
+    var transitions = ArrayList<i64>.with_capacity(h.timecnt);
+    var pos = off;
+    var prev_t: i64 = I64_MIN;
+    for (i in 0..h.timecnt) {
+        let t: i64 = if (is_64) {
+            read_be_i64(bytes, pos)
+        } else {
+            read_be_i32(bytes, pos) as i64
+        };
+        if (i > 0 && t <= prev_t) {
+            return err(.invalid_tzif);
+        }
+        prev_t = t;
+        transitions.push(t);
+        pos += time_sz;
+    }
+
+    var type_indices = ArrayList<u8>.with_capacity(h.timecnt);
+    for (i in 0..h.timecnt) {
+        let idx = bytes[pos + i];
+        if ((idx as usize) >= h.typecnt) {
+            return err(.invalid_tzif);
+        }
+        type_indices.push(idx);
+    }
+    pos += h.timecnt;
+
+    let tt_off = pos;
+    let chars_off = tt_off + (h.typecnt * 6);
+    let chars_slice = bytes[chars_off..(chars_off + h.charcnt)];
+
+    var types = ArrayList<TtInfo>.with_capacity(h.typecnt);
+    for (i in 0..h.typecnt) {
+        let rec_off = tt_off + (i * 6);
+        let utoff = read_be_i32(bytes, rec_off);
+        if (utoff < -86399 || utoff > 86399) {
+            return err(.invalid_tzif);
+        }
+        let dst_byte = bytes[rec_off + 4];
+        if (dst_byte > 1) {
+            return err(.invalid_tzif);
+        }
+        let abbr_idx = bytes[rec_off + 5] as usize;
+        let abbr = try extract_abbr(chars_slice, abbr_idx);
+        types.push(TtInfo { utoff: utoff, is_dst: dst_byte == 1, abbr: move abbr });
+    }
+
+    return ok(
+        TzifData {
+            transitions: move transitions,
+            type_indices: move type_indices,
+            types: move types,
+            posix: null,
+        }
+    );
+}
+
+// ---------------------------------------------------------------- POSIX TZ parser
+
+fn is_posix_abbr_char(b: u8): bool {
+    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z');
+}
+
+fn is_posix_quoted_char(b: u8): bool {
+    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'+' || b == b'-';
+}
+
+fn parse_posix_abbr(bytes: Slice<u8>, pos: &mut usize): String fails ZonedError {
+    let len = bytes.len();
+    if (*pos >= len) {
+        return err(.invalid_tzif);
+    }
+    var out = ArrayList<u8>.new();
+    if (bytes[*pos] == b'<') {
+        *pos += 1;
+        while (*pos < len && bytes[*pos] != b'>') {
+            let c = bytes[*pos];
+            if (!is_posix_quoted_char(c) || out.len() >= 16) {
+                return err(.invalid_tzif);
+            }
+            out.push(c);
+            *pos += 1;
+        }
+        if (*pos >= len || bytes[*pos] != b'>' || out.len() < 3) {
+            return err(.invalid_tzif);
+        }
+        *pos += 1;
+    } else {
+        while (*pos < len && is_posix_abbr_char(bytes[*pos])) {
+            if (out.len() >= 16) {
+                return err(.invalid_tzif);
+            }
+            out.push(bytes[*pos]);
+            *pos += 1;
+        }
+        if (out.len() < 3) {
+            return err(.invalid_tzif);
+        }
+    }
+    return match String.from_utf8(move out) {
+        ok(s) => ok(move s),
+        err(_) => err(.invalid_tzif),
+    };
+}
+
+fn parse_uint_max(bytes: Slice<u8>, pos: &mut usize, max_digits: usize): u32? {
+    let len = bytes.len();
+    var count: usize = 0;
+    var val: u32 = 0;
+    while (*pos < len && count < max_digits && bytes[*pos] >= b'0' && bytes[*pos] <= b'9') {
+        val = val * 10 + ((bytes[*pos] - b'0') as u32);
+        *pos += 1;
+        count += 1;
+    }
+    if (count == 0) {
+        return null;
+    }
+    return val;
+}
+
+/// Parses POSIX `[+|-]hh[:mm[:ss]]` into signed seconds east of UTC (if `invert_sign` is true,
+/// POSIX `EST5` -> `-18000`) or raw signed duration seconds (`invert_sign` false for `/time`).
+fn parse_posix_hms(
+    bytes: Slice<u8>,
+    pos: &mut usize,
+    max_hours: u32,
+    invert_sign: bool,
+): i32 fails ZonedError {
+    let len = bytes.len();
+    if (*pos >= len) {
+        return err(.invalid_tzif);
+    }
+    var sign: i32 = 1;
+    if (bytes[*pos] == b'-') {
+        sign = -1;
+        *pos += 1;
+    } else if (bytes[*pos] == b'+') {
+        *pos += 1;
+    }
+    var hours: u32 = 0;
+    if let h = parse_uint_max(bytes, pos, 3) {
+        hours = h;
+    } else {
+        return err(.invalid_tzif);
+    }
+    if (hours > max_hours) {
+        return err(.invalid_tzif);
+    }
+    var mins: u32 = 0;
+    var secs: u32 = 0;
+    if (*pos < len && bytes[*pos] == b':') {
+        *pos += 1;
+        if let m = parse_uint_max(bytes, pos, 2) {
+            if (m > 59) {
+                return err(.invalid_tzif);
+            }
+            mins = m;
+        } else {
+            return err(.invalid_tzif);
+        }
+        if (*pos < len && bytes[*pos] == b':') {
+            *pos += 1;
+            if let s = parse_uint_max(bytes, pos, 2) {
+                if (s > 59) {
+                    return err(.invalid_tzif);
+                }
+                secs = s;
+            } else {
+                return err(.invalid_tzif);
+            }
+        }
+    }
+    let mag = ((hours * 3600) + (mins * 60) + secs) as i32; // bounded: <= 167*3600+3599
+    let raw = sign * mag;
+    return ok(if (invert_sign) { -raw } else { raw });
+}
+
+fn parse_posix_rule(bytes: Slice<u8>, pos: &mut usize): PosixRule fails ZonedError {
+    let len = bytes.len();
+    if (*pos >= len) {
+        return err(.invalid_tzif);
+    }
+    var kind = PosixRuleKind.month_week_day;
+    var month: u8 = 0;
+    var week: u8 = 0;
+    var dow: u8 = 0;
+    var day: u16 = 0;
+
+    if (bytes[*pos] == b'M' || bytes[*pos] == b'm') {
+        *pos += 1;
+        kind = PosixRuleKind.month_week_day;
+        if let m = parse_uint_max(bytes, pos, 2) {
+            if (m < 1 || m > 12) {
+                return err(.invalid_tzif);
+            }
+            month = m as u8; // bounded: 1..=12
+        } else {
+            return err(.invalid_tzif);
+        }
+        if (*pos >= len || bytes[*pos] != b'.') {
+            return err(.invalid_tzif);
+        }
+        *pos += 1;
+        if let w = parse_uint_max(bytes, pos, 1) {
+            if (w < 1 || w > 5) {
+                return err(.invalid_tzif);
+            }
+            week = w as u8; // bounded: 1..=5
+        } else {
+            return err(.invalid_tzif);
+        }
+        if (*pos >= len || bytes[*pos] != b'.') {
+            return err(.invalid_tzif);
+        }
+        *pos += 1;
+        if let d = parse_uint_max(bytes, pos, 1) {
+            if (d > 6) {
+                return err(.invalid_tzif);
+            }
+            dow = d as u8; // bounded: 0..=6
+        } else {
+            return err(.invalid_tzif);
+        }
+    } else if (bytes[*pos] == b'J') {
+        *pos += 1;
+        kind = PosixRuleKind.julian_one;
+        if let d = parse_uint_max(bytes, pos, 3) {
+            if (d < 1 || d > 365) {
+                return err(.invalid_tzif);
+            }
+            day = d as u16; // bounded: 1..=365
+        } else {
+            return err(.invalid_tzif);
+        }
+    } else {
+        kind = PosixRuleKind.julian_zero;
+        if let d = parse_uint_max(bytes, pos, 3) {
+            if (d > 365) {
+                return err(.invalid_tzif);
+            }
+            day = d as u16; // bounded: 0..=365
+        } else {
+            return err(.invalid_tzif);
+        }
+    }
+
+    var time_secs: i32 = 7200; // default 02:00:00
+    if (*pos < len && bytes[*pos] == b'/') {
+        *pos += 1;
+        time_secs = try parse_posix_hms(bytes, pos, 167, false);
+    }
+    return ok(
+        PosixRule {
+            kind: kind,
+            month: month,
+            week: week,
+            dow: dow,
+            day: day,
+            time_secs: time_secs,
+        }
+    );
+}
+
+/// Parses a POSIX TZ specification string (for example `"EST5EDT,M3.2.0,M11.1.0"` or
+/// `"<+0530>-5:30"`).
+/// @fails invalid_tzif if syntax or offset range is invalid.
+/// @fails limit_exceeded if longer than `MAX_POSIX_TZ_LEN`.
+pub(std) fn parse_posix_tz(text: StringView): PosixTz fails ZonedError {
+    let bytes = text.bytes();
+    let len = bytes.len();
+    if (len == 0) {
+        return err(.invalid_tzif);
+    }
+    if (len > MAX_POSIX_TZ_LEN) {
+        return err(.limit_exceeded);
+    }
+    var pos: usize = 0;
+    let std_abbr = try parse_posix_abbr(bytes, &mut pos);
+    let std_off = try parse_posix_hms(bytes, &mut pos, 23, true);
+    if (std_off < -86399 || std_off > 86399) {
+        return err(.invalid_tzif);
+    }
+
+    let zero_rule = PosixRule {
+        kind: PosixRuleKind.julian_zero,
+        month: 0,
+        week: 0,
+        dow: 0,
+        day: 0,
+        time_secs: 0,
+    };
+    if (pos == len) {
+        return ok(
+            PosixTz {
+                std_abbr: move std_abbr,
+                std_offset_secs: std_off,
+                has_dst: false,
+                dst_abbr: String.new(),
+                dst_offset_secs: std_off,
+                start: zero_rule,
+                end: zero_rule,
+            }
+        );
+    }
+
+    let dst_abbr = try parse_posix_abbr(bytes, &mut pos);
+    var dst_off = std_off + 3600;
+    if (pos < len && bytes[pos] != b',') {
+        dst_off = try parse_posix_hms(bytes, &mut pos, 23, true);
+        if (dst_off < -86399 || dst_off > 86399) {
+            return err(.invalid_tzif);
+        }
+    }
+    if (dst_off < -86399 || dst_off > 86399) {
+        return err(.invalid_tzif);
+    }
+    if (pos >= len || bytes[pos] != b',') {
+        return err(.invalid_tzif);
+    }
+    pos += 1;
+    let start_rule = try parse_posix_rule(bytes, &mut pos);
+    if (pos >= len || bytes[pos] != b',') {
+        return err(.invalid_tzif);
+    }
+    pos += 1;
+    let end_rule = try parse_posix_rule(bytes, &mut pos);
+    if (pos != len) {
+        return err(.invalid_tzif);
+    }
+    return ok(
+        PosixTz {
+            std_abbr: move std_abbr,
+            std_offset_secs: std_off,
+            has_dst: true,
+            dst_abbr: move dst_abbr,
+            dst_offset_secs: dst_off,
+            start: start_rule,
+            end: end_rule,
+        }
+    );
+}
+
+/// Parses a complete TZif v1/v2/v3 byte payload (with optional trailing POSIX TZ footer).
+/// @fails limit_exceeded if payload or header counts exceed caps.
+/// @fails invalid_tzif on malformed, truncated, or inconsistent TZif data.
+pub(std) fn parse_tzif(bytes: Slice<u8>): TzifData fails ZonedError {
+    if (bytes.len() > MAX_TZIF_BYTES) {
+        return err(.limit_exceeded);
+    }
+    let h1 = try parse_header(bytes, 0);
+    if (h1.version == 0) {
+        let data = try parse_data_block(bytes, 44, &h1, false);
+        let expected_end = 44 + body_byte_size(&h1, 4, 8);
+        if (bytes.len() != expected_end) {
+            return err(.invalid_tzif);
+        }
+        return ok(move data);
+    }
+
+    let v1_body = body_byte_size(&h1, 4, 8);
+    if (bytes.len() < 44 || bytes.len() - 44 < v1_body) {
+        return err(.invalid_tzif);
+    }
+    let v2_off = 44 + v1_body;
+    let h2 = try parse_header(bytes, v2_off);
+    if (h2.version != h1.version) {
+        return err(.invalid_tzif);
+    }
+    var data = try parse_data_block(bytes, v2_off + 44, &h2, true);
+    let footer_off = v2_off + 44 + body_byte_size(&h2, 8, 12);
+    if (footer_off > bytes.len() || bytes.len() - footer_off < 2) {
+        return err(.invalid_tzif);
+    }
+    if (bytes[footer_off] != b'\n' || bytes[bytes.len() - 1] != b'\n') {
+        return err(.invalid_tzif);
+    }
+    let tz_slice = bytes[(footer_off + 1)..(bytes.len() - 1)];
+    if (tz_slice.len() > 0) {
+        let tz_text = match utf8::view(tz_slice) {
+            ok(s) => s,
+            err(_) => {
+                return err(.invalid_tzif);
+            },
+        };
+        data.posix = try parse_posix_tz(tz_text);
+    }
+    return ok(move data);
+}
+
+// ---------------------------------------------------------------- POSIX TZ evaluator
+
+fn rule_day_since_epoch(year: i32, rule: &PosixRule): i64 {
+    match rule.kind {
+        .month_week_day => {
+            let first_days = civil::days_from_civil(year, rule.month, 1);
+            // 0 = Sunday .. 6 = Saturday
+            let first_dow = (((first_days + 4) % 7) + 7) % 7;
+            let target_dow = rule.dow as i64;
+            var offset_days = (target_dow - first_dow + 7) % 7;
+            let dim = civil::days_in_month(year, rule.month) as i64;
+            offset_days += ((rule.week as i64) - 1) * 7;
+            while (1 + offset_days > dim) {
+                offset_days -= 7;
+            }
+            return first_days + offset_days;
+        },
+        .julian_one => {
+            // 1..=365 skipping Feb 29
+            let jan1 = civil::days_from_civil(year, 1, 1);
+            var d = (rule.day as i64) - 1;
+            if (civil::is_leap_year(year) && d >= 59) {
+                d += 1;
+            }
+            return jan1 + d;
+        },
+        .julian_zero => {
+            // 0..=365 including Feb 29
+            let jan1 = civil::days_from_civil(year, 1, 1);
+            return jan1 + (rule.day as i64);
+        },
+    }
+}
+
+fn rule_to_utc_secs(year: i32, rule: &PosixRule, active_offset_secs: i32): i64 {
+    let day = rule_day_since_epoch(year, rule);
+    return (day * SECS_PER_DAY) + (rule.time_secs as i64) - (active_offset_secs as i64);
+}
+
+struct YearTransition {
+    utc_secs: i64;
+    after_offset: i32;
+    after_dst: bool;
+}
+
+fn collect_posix_transitions(
+    posix: &PosixTz,
+    center_year: i32,
+    out: &mut ArrayList<YearTransition>
+) {
+    var y = center_year - 1;
+    while (y <= center_year + 1) {
+        let t_start = rule_to_utc_secs(y, &posix.start, posix.std_offset_secs);
+        let t_end = rule_to_utc_secs(y, &posix.end, posix.dst_offset_secs);
+        if (t_start < t_end) {
+            out.push(
+                YearTransition {
+                    utc_secs: t_start,
+                    after_offset: posix.dst_offset_secs,
+                    after_dst: true,
+                }
+            );
+            out.push(
+                YearTransition {
+                    utc_secs: t_end,
+                    after_offset: posix.std_offset_secs,
+                    after_dst: false,
+                }
+            );
+        } else {
+            out.push(
+                YearTransition {
+                    utc_secs: t_end,
+                    after_offset: posix.std_offset_secs,
+                    after_dst: false,
+                }
+            );
+            out.push(
+                YearTransition {
+                    utc_secs: t_start,
+                    after_offset: posix.dst_offset_secs,
+                    after_dst: true,
+                }
+            );
+        }
+        y += 1;
+    }
+}
+
+fn eval_posix_at(posix: &PosixTz, unix_secs: i64): ResolvedOffset {
+    if (!posix.has_dst) {
+        return ResolvedOffset {
+            utoff: posix.std_offset_secs,
+            is_dst: false,
+            abbr: String.from(&posix.std_abbr),
+        };
+    }
+    var days: i64 = 0;
+    var sod: i64 = 0;
+    civil::split_unix_secs(unix_secs, &mut days, &mut sod);
+    var ymd: i32[3] = [0, 0, 0];
+    civil::civil_from_days(days, &mut ymd);
+
+    var trs = ArrayList<YearTransition>.with_capacity(6);
+    collect_posix_transitions(posix, ymd[0], &mut trs);
+
+    // Before first collected transition: if first transition enters DST, prior state is std, else dst.
+    var active_off = if (trs[0].after_dst) {
+        posix.std_offset_secs
+    } else {
+        posix.dst_offset_secs
+    };
+    var active_dst = !trs[0].after_dst;
+    for (tr in trs.as_slice()) {
+        if (unix_secs >= tr.utc_secs) {
+            active_off = tr.after_offset;
+            active_dst = tr.after_dst;
+        } else {
+            break;
+        }
+    }
+    return ResolvedOffset {
+        utoff: active_off,
+        is_dst: active_dst,
+        abbr: if (active_dst) {
+            String.from(&posix.dst_abbr)
+        } else {
+            String.from(&posix.std_abbr)
+        },
+    };
+}
+
+/// Resolves the UTC offset, DST flag, and zone abbreviation at `unix_secs`.
+pub(std) fn TzifData.lookup_instant(self: &Self, unix_secs: i64): ResolvedOffset {
+    let n = self.transitions.len();
+    if (n == 0) {
+        if let px = &self.posix {
+            return eval_posix_at(px, unix_secs);
+        }
+        let t0 = &self.types[0];
+        return ResolvedOffset {
+            utoff: t0.utoff,
+            is_dst: t0.is_dst,
+            abbr: String.from(&t0.abbr)
+        };
+    }
+    if (unix_secs < self.transitions[0]) {
+        let t0 = &self.types[0];
+        return ResolvedOffset {
+            utoff: t0.utoff,
+            is_dst: t0.is_dst,
+            abbr: String.from(&t0.abbr)
+        };
+    }
+    if (unix_secs >= self.transitions[n - 1]) {
+        if let px = &self.posix {
+            return eval_posix_at(px, unix_secs);
+        }
+        let tidx = self.type_indices[n - 1] as usize;
+        let t = &self.types[tidx];
+        return ResolvedOffset {
+            utoff: t.utoff,
+            is_dst: t.is_dst,
+            abbr: String.from(&t.abbr)
+        };
+    }
+
+    // Binary search for largest idx with transitions[idx] <= unix_secs.
+    var lo: usize = 0;
+    var hi: usize = n - 1;
+    while (lo < hi) {
+        let mid = lo + ((hi - lo + 1) / 2);
+        if (self.transitions[mid] <= unix_secs) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    let tidx = self.type_indices[lo] as usize;
+    let t = &self.types[tidx];
+    return ResolvedOffset {
+        utoff: t.utoff,
+        is_dst: t.is_dst,
+        abbr: String.from(&t.abbr)
+    };
+}
+
+/// Collects constant-offset UTC intervals overlapping `[win_lo, win_hi]` in chronological order.
+pub(std) fn TzifData.intervals_in_window(
+    self: &Self,
+    win_lo: i64,
+    win_hi: i64,
+    out: &mut ArrayList<OffsetInterval>,
+) {
+    let n = self.transitions.len();
+    var tail_start: i64 = I64_MIN;
+    var entered_tail = n == 0;
+    if (n > 0) {
+        // Binary search first transition > win_lo.
+        var lo: usize = 0;
+        var hi: usize = n;
+        while (lo < hi) {
+            let mid = lo + ((hi - lo) / 2);
+            if (self.transitions[mid] <= win_lo) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        // Interval preceding transitions[lo] (if lo == 0, types[0] over [I64_MIN, transitions[0]);
+        // if 0 < lo <= n, type_indices[lo-1] over [transitions[lo-1], transitions[lo] or tail)).
+        var idx = lo;
+        while (idx <= n) {
+            let start_utc = if (idx == 0) { I64_MIN } else { self.transitions[idx - 1] };
+            let end_utc = if (idx < n) { self.transitions[idx] } else { I64_MAX };
+            if (start_utc > win_hi) {
+                break;
+            }
+            if (idx == n) {
+                tail_start = start_utc;
+                entered_tail = true;
+                if (self.posix == null) {
+                    let t = &self.types[self.type_indices[n - 1] as usize];
+                    out.push(
+                        OffsetInterval {
+                            start_utc: start_utc,
+                            end_utc: I64_MAX,
+                            utoff: t.utoff,
+                            is_dst: t.is_dst,
+                            abbr: String.from(&t.abbr),
+                        }
+                    );
+                }
+                break;
+            }
+            let t = if (idx == 0) {
+                &self.types[0]
+            } else {
+                &self.types[self.type_indices[idx - 1] as usize]
+            };
+            out.push(
+                OffsetInterval {
+                    start_utc: start_utc,
+                    end_utc: end_utc,
+                    utoff: t.utoff,
+                    is_dst: t.is_dst,
+                    abbr: String.from(&t.abbr),
+                }
+            );
+            idx += 1;
+        }
+    }
+
+    if (entered_tail && win_hi >= tail_start) {
+        if let px = &self.posix {
+            if (!px.has_dst) {
+                out.push(
+                    OffsetInterval {
+                        start_utc: tail_start,
+                        end_utc: I64_MAX,
+                        utoff: px.std_offset_secs,
+                        is_dst: false,
+                        abbr: String.from(&px.std_abbr),
+                    }
+                );
+                return;
+            }
+            let mid_secs = if (win_lo < tail_start) { tail_start } else { win_lo };
+            var days: i64 = 0;
+            var sod: i64 = 0;
+            civil::split_unix_secs(mid_secs, &mut days, &mut sod);
+            var ymd: i32[3] = [0, 0, 0];
+            civil::civil_from_days(days, &mut ymd);
+
+            var trs = ArrayList<YearTransition>.with_capacity(6);
+            collect_posix_transitions(px, ymd[0], &mut trs);
+
+            var cur_start = tail_start;
+            var cur_off = if (trs[0].after_dst) {
+                px.std_offset_secs
+            } else {
+                px.dst_offset_secs
+            };
+            var cur_dst = !trs[0].after_dst;
+            for (tr in trs.as_slice()) {
+                if (tr.utc_secs <= tail_start) {
+                    cur_off = tr.after_offset;
+                    cur_dst = tr.after_dst;
+                    continue;
+                }
+                if (tr.utc_secs > win_hi) {
+                    if (cur_start <= win_hi) {
+                        out.push(
+                            OffsetInterval {
+                                start_utc: cur_start,
+                                end_utc: tr.utc_secs,
+                                utoff: cur_off,
+                                is_dst: cur_dst,
+                                abbr: if (cur_dst) {
+                                    String.from(&px.dst_abbr)
+                                } else {
+                                    String.from(&px.std_abbr)
+                                },
+                            }
+                        );
+                    }
+                    return;
+                }
+                if (tr.utc_secs > win_lo) {
+                    out.push(
+                        OffsetInterval {
+                            start_utc: cur_start,
+                            end_utc: tr.utc_secs,
+                            utoff: cur_off,
+                            is_dst: cur_dst,
+                            abbr: if (cur_dst) {
+                                String.from(&px.dst_abbr)
+                            } else {
+                                String.from(&px.std_abbr)
+                            },
+                        }
+                    );
+                }
+                cur_start = tr.utc_secs;
+                cur_off = tr.after_offset;
+                cur_dst = tr.after_dst;
+            }
+            if (cur_start <= win_hi) {
+                out.push(
+                    OffsetInterval {
+                        start_utc: cur_start,
+                        end_utc: I64_MAX,
+                        utoff: cur_off,
+                        is_dst: cur_dst,
+                        abbr: if (cur_dst) {
+                            String.from(&px.dst_abbr)
+                        } else {
+                            String.from(&px.std_abbr)
+                        },
+                    }
+                );
+            }
+        } else if (n == 0) {
+            let t0 = &self.types[0];
+            out.push(
+                OffsetInterval {
+                    start_utc: I64_MIN,
+                    end_utc: I64_MAX,
+                    utoff: t0.utoff,
+                    is_dst: t0.is_dst,
+                    abbr: String.from(&t0.abbr),
+                }
+            );
+        }
+    }
+}

@@ -3,11 +3,19 @@
 module std::time::system;
 
 import std::collection::ArrayList;
-import std::fmt as fmt;
 import std::hash as hash;
 import std::ops as ops;
 import std::string::String;
 import std::string::StringView;
+import std::time::civil;
+pub import std::time::civil::Date;
+pub import std::time::civil::LocalDateTime;
+pub import std::time::civil::TimeOfDay;
+pub import std::time::civil::TimeParseError;
+pub import std::time::civil::UtcOffset;
+pub import std::time::civil::Weekday;
+pub import std::time::civil::days_in_month;
+pub import std::time::civil::is_leap_year;
 import std::time::duration::Duration;
 @target::os("windows")
 import std::sys::windows as sys;
@@ -18,52 +26,6 @@ const NANOS_PER_SEC_U32: u32 = 1000000000;
 const NANOS_PER_MILLI_U32: u32 = 1000000;
 const I64_MAX: i64 = 9223372036854775807;
 const I64_MIN: i64 = -9223372036854775808;
-
-fn split_unix_secs(secs: i64, out_days: &mut i64, out_sec_of_day: &mut i64) {
-    var days = secs / 86400;
-    var rem = secs % 86400;
-    if (rem < 0) {
-        rem += 86400;
-        days -= 1;
-    }
-    *out_days = days;
-    *out_sec_of_day = rem;
-}
-
-// Howard Hinnant's civil calendar conversions (days relative to 1970-01-01).
-fn civil_from_days(z_in: i64, out: &mut i32[3]) {
-    let z = z_in + 719468;
-    let era_num: i64 = if (z >= 0) { z } else { z - 146096 };
-    let era = era_num / 146097;
-    let doe = z - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let y0 = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m: i64 = if (mp < 10) { mp + 3 } else { mp - 9 };
-    let y_off: i64 = if (m <= 2) { 1 } else { 0 };
-    let y = y0 + y_off;
-    out[0] = y as i32; // bounded: calendar component / timestamp range checked
-    out[1] = m as i32; // bounded: calendar component / timestamp range checked
-    out[2] = d as i32; // bounded: calendar component / timestamp range checked
-}
-
-fn days_from_civil(y_in: i32, m_in: u8, d_in: u8): i64 {
-    var y = y_in as i64;
-    let m = m_in as i64;
-    let d = d_in as i64;
-    if (m <= 2) {
-        y -= 1;
-    }
-    let era_num: i64 = if (y >= 0) { y } else { y - 399 };
-    let era = era_num / 400;
-    let yoe = y - era * 400;
-    let m_adj: i64 = if (m > 2) { m - 3 } else { m + 9 };
-    let doy = (153 * m_adj + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    return era * 146097 + doe - 719468;
-}
 
 /// A measurement of the system wall clock, relative to the Unix epoch (`1970-01-01T00:00:00Z`).
 ///
@@ -241,7 +203,7 @@ pub fn SystemTime.to_local(self: &Self): DateTime {
     )) {
         return utc;
     }
-    let local_days = days_from_civil(
+    let local_days = civil::days_from_civil(
         local_cal[0],
         local_cal[1] as u8, // bounded: calendar component / timestamp range checked
         local_cal[2] as u8 // bounded: calendar component / timestamp range checked
@@ -325,9 +287,9 @@ pub fn DateTime.from_unix_secs(secs: i64, nanos: u32): DateTime {
     let normalized = SystemTime.from_unix_secs(secs, nanos);
     var days: i64 = 0;
     var sec_of_day: i64 = 0;
-    split_unix_secs(normalized.unix_secs(), &mut days, &mut sec_of_day);
+    civil::split_unix_secs(normalized.unix_secs(), &mut days, &mut sec_of_day);
     var ymd: i32[3] = [0, 0, 0];
-    civil_from_days(days, &mut ymd);
+    civil::civil_from_days(days, &mut ymd);
     let hour = (sec_of_day / 3600) as u8; // bounded: calendar component / timestamp range checked
     let rem_min = sec_of_day % 3600;
     let minute = (rem_min / 60) as u8; // bounded: calendar component / timestamp range checked
@@ -346,7 +308,7 @@ pub fn DateTime.from_unix_secs(secs: i64, nanos: u32): DateTime {
 
 /// Converts this calendar date-time back to whole Unix seconds (accounting for `utc_offset_secs`).
 pub fn DateTime.to_unix_secs(self: &Self): i64 {
-    let days = days_from_civil(self.year, self.month, self.day);
+    let days = civil::days_from_civil(self.year, self.month, self.day);
     let hms = (self.hour as i64) * 3600 + (self.minute as i64) * 60 + (self.second as i64);
     return (days * 86400 + hms) - (self.utc_offset_secs as i64);
 }
@@ -391,115 +353,6 @@ pub fn DateTime.hash(self: &Self, state: &mut hash::SipHash13) {
     state.write_u8(self.second);
     state.write_u32(self.nanosecond);
     state.write_u32(self.utc_offset_secs as u32); // wrap: two's-complement bit or magnitude conversion
-}
-
-/// Day of the week (`monday` through `sunday`).
-///
-/// Users import it through `std::time::Weekday`.
-pub enum Weekday impl ops::Eq, fmt::Describe {
-    monday,
-    tuesday,
-    wednesday,
-    thursday,
-    friday,
-    saturday,
-    sunday,
-}
-
-/// 1-based day number starting at Monday (`monday = 1` ..= `sunday = 7`).
-pub fn Weekday.number_from_monday(self: Self): u8 {
-    return match self {
-        .monday => 1,
-        .tuesday => 2,
-        .wednesday => 3,
-        .thursday => 4,
-        .friday => 5,
-        .saturday => 6,
-        .sunday => 7,
-    };
-}
-
-/// 1-based day number starting at Sunday (`sunday = 1`, `monday = 2` ..= `saturday = 7`).
-pub fn Weekday.number_from_sunday(self: Self): u8 {
-    return match self {
-        .sunday => 1,
-        .monday => 2,
-        .tuesday => 3,
-        .wednesday => 4,
-        .thursday => 5,
-        .friday => 6,
-        .saturday => 7,
-    };
-}
-
-/// Equality check between two weekdays.
-pub fn Weekday.eq(self: &Self, other: &Self): bool {
-    return self.number_from_monday() == other.number_from_monday();
-}
-
-/// English weekday name (`"Monday"` ..= `"Sunday"`) for `fmt::Describe`.
-pub fn Weekday.description(self: &Self): StringView {
-    return match *self {
-        .monday => "Monday",
-        .tuesday => "Tuesday",
-        .wednesday => "Wednesday",
-        .thursday => "Thursday",
-        .friday => "Friday",
-        .saturday => "Saturday",
-        .sunday => "Sunday",
-    };
-}
-
-/// Error returned when parsing an RFC 3339 date-time string fails.
-///
-/// Users import it through `std::time::TimeParseError`.
-pub enum TimeParseError impl ops::Eq, fmt::Describe {
-    /// Input text did not conform to RFC 3339 grammar.
-    invalid_format,
-    /// Calendar, time-of-day, or UTC offset component was out of valid bounds.
-    out_of_range,
-}
-
-/// Equality check between two `TimeParseError` values.
-pub fn TimeParseError.eq(self: &Self, other: &Self): bool {
-    return match *self {
-        .invalid_format => match *other {
-            .invalid_format => true,
-            .out_of_range => false,
-        },
-        .out_of_range => match *other {
-            .invalid_format => false,
-            .out_of_range => true,
-        },
-    };
-}
-
-/// Human-readable error message for `fmt::Describe`.
-pub fn TimeParseError.description(self: &Self): StringView {
-    return match *self {
-        .invalid_format => "invalid RFC 3339 date-time format",
-        .out_of_range => "RFC 3339 date-time component out of range",
-    };
-}
-
-/// Returns `true` if `year` is a leap year in the proleptic Gregorian calendar.
-pub fn is_leap_year(year: i32): bool {
-    let y = year as i64;
-    return (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0);
-}
-
-/// Returns the number of days in `month` (`1..=12`) of `year`, or `0` when `month` is invalid.
-pub fn days_in_month(year: i32, month: u8): u8 {
-    if (month < 1 || month > 12) {
-        return 0;
-    }
-    if (month == 2) {
-        return if (is_leap_year(year)) { 29 } else { 28 };
-    }
-    if (month == 4 || month == 6 || month == 9 || month == 11) {
-        return 30;
-    }
-    return 31;
 }
 
 /// Returns `true` if `self.year` is a leap year in the proleptic Gregorian calendar.
@@ -565,9 +418,71 @@ pub fn DateTime.from_ymd_hms_offset(
     };
 }
 
+/// Constructs a `DateTime` from a `LocalDateTime` and a `UtcOffset`.
+pub fn DateTime.from_local_offset(local: LocalDateTime, offset: UtcOffset): DateTime {
+    return DateTime {
+        year: local.year(),
+        month: local.month(),
+        day: local.day(),
+        hour: local.hour(),
+        minute: local.minute(),
+        second: local.second(),
+        nanosecond: local.nanosecond(),
+        utc_offset_secs: offset.total_seconds(),
+    };
+}
+
+/// Returns this `DateTime`'s UTC offset as a `UtcOffset` (clamped if out of bounds).
+pub fn DateTime.offset(self: &Self): UtcOffset {
+    if let o = UtcOffset.from_seconds(self.utc_offset_secs) {
+        return o;
+    }
+    return UtcOffset.utc();
+}
+
+/// Returns the calendar `Date` component of this `DateTime` (or `null` if invalid).
+pub fn DateTime.date(self: &Self): Date? {
+    return Date.new(self.year, self.month, self.day);
+}
+
+/// Returns the `TimeOfDay` component of this `DateTime` (or `null` if invalid).
+pub fn DateTime.time(self: &Self): TimeOfDay? {
+    return TimeOfDay.new(self.hour, self.minute, self.second, self.nanosecond);
+}
+
+/// Returns the `LocalDateTime` component of this `DateTime` (or `null` if invalid).
+pub fn DateTime.local(self: &Self): LocalDateTime? {
+    return LocalDateTime.from_ymd_hms(
+        self.year,
+        self.month,
+        self.day,
+        self.hour,
+        self.minute,
+        self.second,
+        self.nanosecond
+    );
+}
+
+/// Projects the same instant as `self` into `offset`.
+pub fn DateTime.with_offset(self: &Self, offset: UtcOffset): DateTime {
+    let unix_secs = self.to_unix_secs();
+    let local_secs = unix_secs + (offset.total_seconds() as i64);
+    let norm = DateTime.from_unix_secs(local_secs, self.nanosecond);
+    return DateTime {
+        year: norm.year,
+        month: norm.month,
+        day: norm.day,
+        hour: norm.hour,
+        minute: norm.minute,
+        second: norm.second,
+        nanosecond: norm.nanosecond,
+        utc_offset_secs: offset.total_seconds(),
+    };
+}
+
 /// Returns the day of the week for `self`'s calendar date.
 pub fn DateTime.weekday(self: &Self): Weekday {
-    let days = days_from_civil(self.year, self.month, self.day);
+    let days = civil::days_from_civil(self.year, self.month, self.day);
     let idx = (((days + 3) % 7) + 7) % 7;
     return match idx {
         0 => Weekday.monday,
@@ -596,47 +511,14 @@ pub fn DateTime.to_system_time(self: &Self): SystemTime {
     return SystemTime.from_unix_secs(self.to_unix_secs(), self.nanosecond);
 }
 
-fn push_padded_u64(out: &mut ArrayList<u8>, v: u64, width: usize) {
-    var digits: u8[20] = [0; 20];
-    var n: usize = 0;
-    var x = v;
-    while (true) {
-        digits[n] = b'0' + ((x % 10) as u8); // bounded: single decimal digit 0..=9
-        n += 1;
-        x /= 10;
-        if (x == 0) {
-            break;
-        }
-    }
-    var pad = n;
-    while (pad < width) {
-        out.push(b'0');
-        pad += 1;
-    }
-    while (n > 0) {
-        n -= 1;
-        out.push(digits[n]);
-    }
-}
-
-fn push_iso_year(out: &mut ArrayList<u8>, year: i32) {
-    let y64 = year as i64;
-    if (y64 < 0) {
-        out.push(b'-');
-        push_padded_u64(out, (-y64) as u64, 4); // bounded: negated negative i32 widened to i64
-    } else {
-        push_padded_u64(out, y64 as u64, 4); // bounded: non-negative year widened to u64
-    }
-}
-
 /// Formats the calendar date of this `DateTime` as an ISO-8601 `YYYY-MM-DD` string.
 pub fn DateTime.format_iso_date(self: &Self): String {
     var out = ArrayList<u8>.with_capacity(12);
-    push_iso_year(&mut out, self.year);
+    civil::push_iso_year(&mut out, self.year);
     out.push(b'-');
-    push_padded_u64(&mut out, self.month as u64, 2);
+    civil::push_padded_u64(&mut out, self.month as u64, 2);
     out.push(b'-');
-    push_padded_u64(&mut out, self.day as u64, 2);
+    civil::push_padded_u64(&mut out, self.day as u64, 2);
     return match String.from_utf8(move out) {
         ok(s) => move s,
         err(_) => String.new(),
@@ -655,7 +537,7 @@ pub fn DateTime.format_rfc3339(self: &Self): String {
     if (frac_nanos >= NANOS_PER_SEC_U32) {
         let extra_secs = (frac_nanos / NANOS_PER_SEC_U32) as i64;
         frac_nanos = frac_nanos % NANOS_PER_SEC_U32;
-        let local_secs = days_from_civil(year, month, day) * 86400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) + extra_secs;
+        let local_secs = civil::days_from_civil(year, month, day) * 86400 + (hour as i64) * 3600 + (minute as i64) * 60 + (second as i64) + extra_secs;
         let norm = DateTime.from_unix_secs(local_secs, frac_nanos);
         year = norm.year;
         month = norm.month;
@@ -666,17 +548,17 @@ pub fn DateTime.format_rfc3339(self: &Self): String {
     }
 
     var out = ArrayList<u8>.with_capacity(35);
-    push_iso_year(&mut out, year);
+    civil::push_iso_year(&mut out, year);
     out.push(b'-');
-    push_padded_u64(&mut out, month as u64, 2);
+    civil::push_padded_u64(&mut out, month as u64, 2);
     out.push(b'-');
-    push_padded_u64(&mut out, day as u64, 2);
+    civil::push_padded_u64(&mut out, day as u64, 2);
     out.push(b'T');
-    push_padded_u64(&mut out, hour as u64, 2);
+    civil::push_padded_u64(&mut out, hour as u64, 2);
     out.push(b':');
-    push_padded_u64(&mut out, minute as u64, 2);
+    civil::push_padded_u64(&mut out, minute as u64, 2);
     out.push(b':');
-    push_padded_u64(&mut out, second as u64, 2);
+    civil::push_padded_u64(&mut out, second as u64, 2);
     if (frac_nanos > 0) {
         var frac = frac_nanos;
         var width: usize = 9;
@@ -685,7 +567,7 @@ pub fn DateTime.format_rfc3339(self: &Self): String {
             width -= 1;
         }
         out.push(b'.');
-        push_padded_u64(&mut out, frac as u64, width);
+        civil::push_padded_u64(&mut out, frac as u64, width);
     }
     let off = self.utc_offset_secs as i64;
     let abs_off: u64 = if (off < 0) {
@@ -702,9 +584,9 @@ pub fn DateTime.format_rfc3339(self: &Self): String {
         } else {
             out.push(b'+');
         }
-        push_padded_u64(&mut out, total_mins / 60, 2);
+        civil::push_padded_u64(&mut out, total_mins / 60, 2);
         out.push(b':');
-        push_padded_u64(&mut out, total_mins % 60, 2);
+        civil::push_padded_u64(&mut out, total_mins % 60, 2);
     }
     return match String.from_utf8(move out) {
         ok(s) => move s,
@@ -717,70 +599,16 @@ pub fn SystemTime.format_rfc3339(self: &Self): String {
     return self.to_utc().format_rfc3339();
 }
 
-fn parse_fixed_digits(bytes: Slice<u8>, pos: &mut usize, count: usize): u32? {
-    if (bytes.len() - *pos < count) {
-        return null;
-    }
-    var val: u32 = 0;
-    var i: usize = 0;
-    while (i < count) {
-        let c = bytes[*pos + i];
-        if (c < b'0' || c > b'9') {
-            return null;
-        }
-        val = val * 10 + ((c - b'0') as u32);
-        i += 1;
-    }
-    *pos += count;
-    return val;
-}
-
-fn parse_u8_field(bytes: Slice<u8>, pos: &mut usize, sep: u8): u8 fails TimeParseError {
-    if let val = parse_fixed_digits(bytes, pos, 2) {
-        if (sep != 0) {
-            if (*pos >= bytes.len() || bytes[*pos] != sep) {
-                return err(.invalid_format);
-            }
-            *pos += 1;
-        }
-        return ok(val as u8); // bounded: 2 decimal digits 0..=99
-    }
-    return err(.invalid_format);
-}
-
-struct ParsedYmd {
-    year: i32;
-    month: u8;
-    day: u8;
-}
-
-fn parse_ymd_fields(bytes: Slice<u8>, pos: &mut usize): ParsedYmd fails TimeParseError {
-    var year: i32 = 0;
-    if let y = parse_fixed_digits(bytes, pos, 4) {
-        year = y as i32; // bounded: 4 decimal digits 0..=9999
-    } else {
-        return err(.invalid_format);
-    }
-    if (*pos >= bytes.len() || bytes[*pos] != b'-') {
-        return err(.invalid_format);
-    }
-    *pos += 1;
-
-    let month = try parse_u8_field(bytes, pos, b'-');
-    let day = try parse_u8_field(bytes, pos, 0);
-    return ok(ParsedYmd { year: year, month: month, day: day });
-}
-
 /// Parses a strict ISO-8601 calendar date (`YYYY-MM-DD`) into a UTC midnight `DateTime`.
-/// @fails TimeParseError `invalid_format` on syntax errors or trailing bytes, `out_of_range` on
-/// invalid calendar month or day values.
+/// @fails invalid_format on syntax errors or trailing bytes.
+/// @fails out_of_range on invalid calendar month or day values.
 pub fn DateTime.parse_iso_date(text: StringView): DateTime fails TimeParseError {
     let bytes = text.bytes();
     if (bytes.len() != 10) {
         return err(.invalid_format);
     }
     var pos: usize = 0;
-    let ymd = try parse_ymd_fields(bytes, &mut pos);
+    let ymd = try civil::parse_ymd_fields(bytes, &mut pos);
     if (pos != bytes.len()) {
         return err(.invalid_format);
     }
@@ -791,14 +619,14 @@ pub fn DateTime.parse_iso_date(text: StringView): DateTime fails TimeParseError 
 }
 
 /// Parses a strict RFC 3339 date-time string into a `DateTime`.
-/// @fails TimeParseError `invalid_format` on syntax errors or trailing bytes, `out_of_range` on
-/// invalid calendar, time-of-day, or UTC offset values.
+/// @fails invalid_format on syntax errors or trailing bytes.
+/// @fails out_of_range on invalid calendar, time-of-day, or UTC offset values.
 pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError {
     let bytes = text.bytes();
     let len = bytes.len();
     var pos: usize = 0;
 
-    let ymd = try parse_ymd_fields(bytes, &mut pos);
+    let ymd = try civil::parse_ymd_fields(bytes, &mut pos);
     let year = ymd.year;
     let month = ymd.month;
     let day = ymd.day;
@@ -812,9 +640,9 @@ pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError {
     }
     pos += 1;
 
-    let hour = try parse_u8_field(bytes, &mut pos, b':');
-    let minute = try parse_u8_field(bytes, &mut pos, b':');
-    let second = try parse_u8_field(bytes, &mut pos, 0);
+    let hour = try civil::parse_u8_field(bytes, &mut pos, b':');
+    let minute = try civil::parse_u8_field(bytes, &mut pos, b':');
+    let second = try civil::parse_u8_field(bytes, &mut pos, 0);
 
     var nanos: u32 = 0;
     if (pos < len && bytes[pos] == b'.') {
@@ -849,8 +677,8 @@ pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError {
     } else if (tz == b'+' || tz == b'-') {
         off_sign = if (tz == b'+') { 1 } else { -1 };
         pos += 1;
-        off_hour = (try parse_u8_field(bytes, &mut pos, b':')) as u32;
-        off_min = (try parse_u8_field(bytes, &mut pos, 0)) as u32;
+        off_hour = (try civil::parse_u8_field(bytes, &mut pos, b':')) as u32;
+        off_min = (try civil::parse_u8_field(bytes, &mut pos, 0)) as u32;
     } else {
         return err(.invalid_format);
     }
@@ -880,8 +708,8 @@ pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError {
 }
 
 /// Parses a strict RFC 3339 date-time string into a `SystemTime`.
-/// @fails TimeParseError `invalid_format` on syntax errors or trailing bytes, `out_of_range` on
-/// invalid calendar, time-of-day, or UTC offset values.
+/// @fails invalid_format on syntax errors or trailing bytes.
+/// @fails out_of_range on invalid calendar, time-of-day, or UTC offset values.
 pub fn SystemTime.parse_rfc3339(text: StringView): SystemTime fails TimeParseError {
     let dt = try DateTime.parse_rfc3339(text);
     return ok(dt.to_system_time());

@@ -20,7 +20,7 @@ import std::path::PathView;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
-import std::time::SystemTime;
+import std::time::system::SystemTime;
 @target::os("windows")
 import std::sys::windows as sys;
 @target::family("posix")

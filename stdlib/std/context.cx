@@ -31,8 +31,8 @@ import std::sync::Mutex;
 import std::task;
 import std::task::timer;
 import std::thread;
-import std::time::Duration;
-import std::time::Instant;
+import std::time::duration::Duration;
+import std::time::instant::Instant;
 
 /// Why a context is done.
 pub enum Reason impl Eq {

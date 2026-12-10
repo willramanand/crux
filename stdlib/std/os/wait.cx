@@ -8,7 +8,7 @@ import std::sys::windows as sys;
 import std::sys::posix as sys;
 import std::io;
 import std::ops::Eq;
-import std::time::Duration;
+import std::time::duration::Duration;
 
 /// How a `wait` ended.
 pub enum WaitResult impl Eq {

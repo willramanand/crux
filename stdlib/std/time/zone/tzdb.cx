@@ -1,0 +1,583 @@
+/// Time zone database lookup helpers: embedded IANA snapshot, confined POSIX system loader
+/// (`TZDIR`, `/usr/share/zoneinfo`, `/etc/localtime`), and Windows local mapping (G1.2).
+/// Layer: os.
+module std::time::zone::tzdb;
+
+import std::collection::ArrayList;
+import std::env;
+import std::ffi::OsString;
+import std::fs;
+import std::io;
+import std::ops;
+import std::path::Path;
+import std::path::PathLike;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+@target::os("windows")
+import std::sys::windows as sys;
+import std::time::zone::tzdb_data as data;
+import std::time::zone::tzif;
+import std::time::zone::tzif::MAX_TZIF_BYTES;
+import std::time::zone::tzif::PosixRule;
+import std::time::zone::tzif::PosixRuleKind;
+import std::time::zone::tzif::PosixTz;
+import std::time::zone::tzif::TtInfo;
+import std::time::zone::tzif::TzifData;
+import std::time::zone::tzif::ZonedError;
+
+/// Maximum accepted IANA zone identifier length.
+pub const MAX_ZONE_ID_LEN: usize = 255;
+
+/// Internal loaded time zone record constructed by `tzdb` loaders.
+pub(std) struct LoadedZone {
+    /// Canonical or assigned zone identifier.
+    pub id_str: String;
+    /// Fixed UTC offset in seconds if fixed zone, else `null`.
+    pub fixed_offset: i32?;
+    /// Parsed TZif data if rule-based zone, else `null`.
+    pub tzif: TzifData?;
+}
+
+fn read_le_u32(bytes: Slice<u8>, off: usize): u32 {
+    return (bytes[off] as u32) | ((bytes[off + 1] as u32) << 8) | ((bytes[off + 2] as u32) << 16) | ((bytes[off + 3] as u32) << 24);
+}
+
+fn compare_bytes(a: Slice<u8>, b: Slice<u8>): ops::Ordering {
+    let min_len = if (a.len() < b.len()) { a.len() } else { b.len() };
+    for (i in 0..min_len) {
+        if (a[i] < b[i]) {
+            return .less;
+        }
+        if (a[i] > b[i]) {
+            return .greater;
+        }
+    }
+    if (a.len() < b.len()) {
+        return .less;
+    }
+    if (a.len() > b.len()) {
+        return .greater;
+    }
+    return .equal;
+}
+
+/// Validates an IANA time zone identifier against path traversal and illegal characters.
+///
+/// Permits non-empty relative slash-separated segments of `[A-Za-z0-9_+\-]` (rejecting leading
+/// or trailing `/`, `//`, `.`, `..`, `\`, `:`, and NUL bytes).
+pub(std) fn validate_zone_id(id: StringView): bool {
+    let bytes = id.bytes();
+    let len = bytes.len();
+    if (len == 0 || len > MAX_ZONE_ID_LEN) {
+        return false;
+    }
+    if (bytes[0] == b'/' || bytes[len - 1] == b'/') {
+        return false;
+    }
+    var seg_start: usize = 0;
+    for (i in 0..=len) {
+        if (i == len || bytes[i] == b'/') {
+            let seg_len = i - seg_start;
+            if (seg_len == 0) {
+                return false;
+            }
+            if (seg_len == 1 && bytes[seg_start] == b'.') {
+                return false;
+            }
+            if (seg_len == 2 && bytes[seg_start] == b'.' && bytes[seg_start + 1] == b'.') {
+                return false;
+            }
+            seg_start = i + 1;
+        } else {
+            let b = bytes[i];
+            let ok_char = (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'+' || b == b'-';
+            if (!ok_char) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+fn lookup_embedded_zone_index(id: Slice<u8>): usize? {
+    let count = data::ZONE_COUNT;
+    if (count == 0) {
+        return null;
+    }
+    let names = data::zone_names();
+    let index = data::zone_index();
+    var lo: usize = 0;
+    var hi: usize = count;
+    while (lo < hi) {
+        let mid = lo + ((hi - lo) / 2);
+        let rec = mid * 12;
+        let off = read_le_u32(index, rec) as usize;
+        let nlen = read_le_u32(index, rec + 4) as usize;
+        let entry = names[off..(off + nlen)];
+        match compare_bytes(entry, id) {
+            .less => {
+                lo = mid + 1;
+            },
+            .greater => {
+                hi = mid;
+            },
+            .equal => {
+                return mid;
+            },
+        }
+    }
+    return null;
+}
+
+fn embedded_zone_payload(zidx: usize): Slice<u8> {
+    let zindex = data::zone_index();
+    let pidx = read_le_u32(zindex, (zidx * 12) + 8) as usize;
+    let pindex = data::payload_index();
+    let poff = read_le_u32(pindex, pidx * 8) as usize;
+    let plen = read_le_u32(pindex, (pidx * 8) + 4) as usize;
+    return data::payload_bytes()[poff..(poff + plen)];
+}
+
+/// Returns the IANA zone name at embedded snapshot index `zidx`.
+pub(std) fn embedded_zone_name(zidx: usize): StringView {
+    let zindex = data::zone_index();
+    let rec = zidx * 12;
+    let off = read_le_u32(zindex, rec) as usize;
+    let nlen = read_le_u32(zindex, rec + 4) as usize;
+    let slice = data::zone_names()[off..(off + nlen)];
+    return match utf8::view(slice) {
+        ok(s) => s,
+        err(_) => "",
+    };
+}
+
+/// Returns total embedded IANA zone count.
+pub(std) fn embedded_zone_count(): usize {
+    return data::ZONE_COUNT;
+}
+
+fn load_embedded_zone(id: StringView): LoadedZone? fails ZonedError {
+    if let zidx = lookup_embedded_zone_index(id.bytes()) {
+        let payload = embedded_zone_payload(zidx);
+        let parsed = try tzif::parse_tzif(payload);
+        return ok(
+            LoadedZone { id_str: String.from(id), fixed_offset: null, tzif: move parsed, }
+        );
+    }
+    return ok(null);
+}
+
+fn lookup_windows_iana_id(win_key: Slice<u8>): StringView? {
+    let count = data::WIN_ZONE_COUNT;
+    if (count == 0) {
+        return null;
+    }
+    let names = data::win_names();
+    let index = data::win_index();
+    var lo: usize = 0;
+    var hi: usize = count;
+    while (lo < hi) {
+        let mid = lo + ((hi - lo) / 2);
+        let rec = mid * 12;
+        let off = read_le_u32(index, rec) as usize;
+        let nlen = read_le_u32(index, rec + 4) as usize;
+        let entry = names[off..(off + nlen)];
+        match compare_bytes(entry, win_key) {
+            .less => {
+                lo = mid + 1;
+            },
+            .greater => {
+                hi = mid;
+            },
+            .equal => {
+                let zidx = read_le_u32(index, rec + 8) as usize;
+                return embedded_zone_name(zidx);
+            },
+        }
+    }
+    return null;
+}
+
+/// Reads up to `MAX_TZIF_BYTES` from `file`, rejecting directories/non-files and oversized files.
+pub(std) fn read_bounded_tzif_file(file: &mut fs::File): ArrayList<u8> fails ZonedError {
+    let meta = match file.metadata() {
+        ok(m) => m,
+        err(_) => {
+            return err(.io_error);
+        },
+    };
+    if (!meta.is_file()) {
+        return err(.invalid_tzif);
+    }
+    if (meta.size > (MAX_TZIF_BYTES as u64)) {
+        return err(.limit_exceeded);
+    }
+    var out = ArrayList<u8>.with_capacity(
+        if (meta.size > 0 && meta.size <= 65536) { meta.size as usize } else { 4096 }
+    );
+    var chunk: u8[4096] = [0; 4096];
+    while (true) {
+        var n: usize = 0;
+        var retry = false;
+        match file.read((&mut chunk)[0..4096]) {
+            ok(k) => {
+                n = k;
+            },
+            err(e) => {
+                match (e.kind) {
+                    .interrupted => {
+                        retry = true;
+                    },
+                    _ => {
+                        return err(.io_error);
+                    },
+                }
+            },
+        }
+        if (retry) {
+            continue;
+        }
+        if (n == 0) {
+            break;
+        }
+        if (out.len() + n > MAX_TZIF_BYTES) {
+            return err(.limit_exceeded);
+        }
+        for (i in 0..n) {
+            out.push(chunk[i]);
+        }
+    }
+    return ok(move out);
+}
+
+fn path_is_strictly_inside(root: Slice<u8>, target: Slice<u8>): bool {
+    if (root.len() == 0) {
+        return false;
+    }
+    if (root.len() == 1 && root[0] == b'/') {
+        return target.len() > 1 && target[0] == b'/';
+    }
+    if (target.len() <= root.len()) {
+        return false;
+    }
+    if (!slice::eq<u8>(target[0..root.len()], root)) {
+        return false;
+    }
+    let sep = target[root.len()];
+    return sep == b'/' || sep == b'\\';
+}
+
+fn has_nul_byte(bytes: Slice<u8>): bool {
+    for (b in bytes) {
+        if (*b == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn copy_path(p: &Path): Path {
+    let src = p.as_bytes();
+    var buf = ArrayList<u8>.with_capacity(src.len());
+    for (b in src) {
+        buf.push(*b);
+    }
+    return Path.from_os(OsString.from_bytes(move buf));
+}
+
+fn load_confined_from_dir(root_dir: StringView, id: StringView): LoadedZone? fails ZonedError {
+    if (!validate_zone_id(id) || root_dir.bytes().len() == 0 || has_nul_byte(root_dir.bytes())) {
+        return err(.unknown_zone);
+    }
+    let root_canon = match fs::canonical(root_dir) {
+        ok(p) => move p,
+        err(_) => {
+            return ok(null);
+        },
+    };
+    var joined = copy_path(&root_canon);
+    joined.push(id);
+    var open_res = fs::File.open(&joined);
+    match move open_res {
+        ok(opened) => {
+            var file = move opened;
+            let final_p = match file.final_path() {
+                ok(p) => move p,
+                err(_) => {
+                    return err(.io_error);
+                },
+            };
+            if (!path_is_strictly_inside(root_canon.as_bytes(), final_p.as_bytes())) {
+                return err(.unknown_zone);
+            }
+            let bytes = try read_bounded_tzif_file(&mut file);
+            let parsed = try tzif::parse_tzif(bytes.as_slice());
+            return ok(
+                LoadedZone {
+                    id_str: String.from(id),
+                    fixed_offset: null,
+                    tzif: move parsed,
+                }
+            );
+        },
+        err(e) => {
+            match (e.kind) {
+                .not_found => {
+                    return ok(null);
+                },
+                _ => {
+                    return err(.io_error);
+                },
+            }
+        },
+    }
+}
+
+/// Loads `id` strictly from `TZDIR` or `/usr/share/zoneinfo` with symlink confinement.
+pub(std) fn load_system_zone(id: StringView): LoadedZone fails ZonedError {
+    if (!validate_zone_id(id)) {
+        return err(.unknown_zone);
+    }
+    match env::var_str("TZDIR") {
+        ok(maybe_dir) => {
+            if let tzdir = move maybe_dir {
+                if (tzdir.len() > 0) {
+                    if let lz = try load_confined_from_dir(tzdir.view(), id) {
+                        return ok(move lz);
+                    }
+                }
+            }
+        },
+        err(_) => {},
+    }
+    if let lz = try load_confined_from_dir("/usr/share/zoneinfo", id) {
+        return ok(move lz);
+    }
+    return err(.unknown_zone);
+}
+
+/// Loads `id` via `TZDIR` (if set), embedded compact IANA snapshot, or `/usr/share/zoneinfo`.
+pub(std) fn load_zone_by_id(id: StringView): LoadedZone fails ZonedError {
+    if (id == "UTC" || id == "Z") {
+        return ok(LoadedZone { id_str: String.from("UTC"), fixed_offset: 0, tzif: null });
+    }
+    if (!validate_zone_id(id)) {
+        return err(.unknown_zone);
+    }
+    match env::var_str("TZDIR") {
+        ok(maybe_dir) => {
+            if let tzdir = move maybe_dir {
+                if (tzdir.len() > 0) {
+                    if let lz = try load_confined_from_dir(tzdir.view(), id) {
+                        return ok(move lz);
+                    }
+                }
+            }
+        },
+        err(_) => {},
+    }
+    if let embedded = try load_embedded_zone(id) {
+        return ok(move embedded);
+    }
+    if let sys_tz = try load_confined_from_dir("/usr/share/zoneinfo", id) {
+        return ok(move sys_tz);
+    }
+    return err(.unknown_zone);
+}
+
+/// Queries OS local time zone (`GetDynamicTimeZoneInformation` on Windows).
+@target::os("windows")
+pub(std) fn load_local_zone(): LoadedZone {
+    var key_buf = ArrayList<u8>.new();
+    if let info = sys::dynamic_timezone_info(&mut key_buf) {
+        if (key_buf.len() > 0) {
+            if let iana = lookup_windows_iana_id(key_buf.as_slice()) {
+                match load_zone_by_id(iana) {
+                    ok(lz) => {
+                        return move lz;
+                    },
+                    err(_) => {},
+                }
+            }
+        }
+        let std_off = if (info.std_offset_secs >= -86399 && info.std_offset_secs <= 86399) {
+            info.std_offset_secs
+        } else {
+            0
+        };
+        let dst_off = if (info.dst_offset_secs >= -86399 && info.dst_offset_secs <= 86399) {
+            info.dst_offset_secs
+        } else {
+            std_off
+        };
+        let zone_name = if (key_buf.len() > 0) {
+            match String.from_utf8(move key_buf) {
+                ok(s) => move s,
+                err(_) => String.from("local"),
+            }
+        } else {
+            String.from("local")
+        };
+        if (!info.has_dst) {
+            return LoadedZone { id_str: move zone_name, fixed_offset: std_off, tzif: null, };
+        }
+        let px = PosixTz {
+            std_abbr: String.from("STD"),
+            std_offset_secs: std_off,
+            has_dst: true,
+            dst_abbr: String.from("DST"),
+            dst_offset_secs: dst_off,
+            start: PosixRule {
+                kind: PosixRuleKind.month_week_day,
+                month: info.dst_month,
+                week: info.dst_week,
+                dow: info.dst_dow,
+                day: 0,
+                time_secs: ((info.dst_hour as i32) * 3600) + ((info.dst_min as i32) * 60) + (info.dst_sec as i32),
+            },
+            end: PosixRule {
+                kind: PosixRuleKind.month_week_day,
+                month: info.std_month,
+                week: info.std_week,
+                dow: info.std_dow,
+                day: 0,
+                time_secs: ((info.std_hour as i32) * 3600) + ((info.std_min as i32) * 60) + (info.std_sec as i32),
+            },
+        };
+        var types = ArrayList<TtInfo>.with_capacity(1);
+        types.push(TtInfo { utoff: std_off, is_dst: false, abbr: String.from("STD") });
+        return LoadedZone {
+            id_str: move zone_name,
+            fixed_offset: null,
+            tzif: TzifData {
+                transitions: ArrayList<i64>.new(),
+                type_indices: ArrayList<u8>.new(),
+                types: move types,
+                posix: move px,
+            },
+        };
+    }
+    return LoadedZone { id_str: String.from("UTC"), fixed_offset: 0, tzif: null };
+}
+
+fn extract_zoneinfo_suffix(path_bytes: Slice<u8>): StringView? {
+    let needle = "zoneinfo/".bytes();
+    if (path_bytes.len() <= needle.len()) {
+        return null;
+    }
+    var i: usize = 0;
+    while (i + needle.len() <= path_bytes.len()) {
+        if (slice::eq<u8>(path_bytes[i..(i + needle.len())], needle)) {
+            let tail = path_bytes[(i + needle.len())..path_bytes.len()];
+            match utf8::view(tail) {
+                ok(sv) => {
+                    if (validate_zone_id(sv)) {
+                        return sv;
+                    }
+                },
+                err(_) => {},
+            }
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Queries OS local time zone (`TZ` env var or `/etc/localtime` on POSIX).
+@target::family("posix")
+pub(std) fn load_local_zone(): LoadedZone {
+    match env::var_str("TZ") {
+        ok(maybe_tz) => {
+            if let raw_tz = move maybe_tz {
+                let bytes = raw_tz.as_bytes();
+                if (bytes.len() > 0 && !has_nul_byte(bytes)) {
+                    var spec = raw_tz.view();
+                    if (bytes[0] == b':') {
+                        spec = match utf8::view(bytes[1..bytes.len()]) {
+                            ok(s) => s,
+                            err(_) => "",
+                        };
+                    }
+                    if (spec.bytes().len() > 0) {
+                        if (validate_zone_id(spec)) {
+                            match load_zone_by_id(spec) {
+                                ok(lz) => {
+                                    return move lz;
+                                },
+                                err(_) => {},
+                            }
+                        } else {
+                            match tzif::parse_posix_tz(spec) {
+                                ok(px) => {
+                                    var types = ArrayList<TtInfo>.with_capacity(1);
+                                    types.push(
+                                        TtInfo {
+                                            utoff: px.std_offset_secs,
+                                            is_dst: false,
+                                            abbr: String.from(&px.std_abbr),
+                                        }
+                                    );
+                                    return LoadedZone {
+                                        id_str: String.from(spec),
+                                        fixed_offset: null,
+                                        tzif: TzifData {
+                                            transitions: ArrayList<i64>.new(),
+                                            type_indices: ArrayList<u8>.new(),
+                                            types: move types,
+                                            posix: move px,
+                                        },
+                                    };
+                                },
+                                err(_) => {},
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        err(_) => {},
+    }
+
+    var local_id = String.from("local");
+    match fs::read_link("/etc/localtime") {
+        ok(target) => {
+            if let suffix = extract_zoneinfo_suffix(target.as_bytes()) {
+                local_id = String.from(suffix);
+            }
+        },
+        err(_) => {
+            match fs::canonical("/etc/localtime") {
+                ok(canon) => {
+                    if let suffix = extract_zoneinfo_suffix(canon.as_bytes()) {
+                        local_id = String.from(suffix);
+                    }
+                },
+                err(_) => {},
+            }
+        },
+    }
+    match fs::File.open("/etc/localtime") {
+        ok(file) => {
+            var f = move file;
+            match read_bounded_tzif_file(&mut f) {
+                ok(bytes) => {
+                    match tzif::parse_tzif(bytes.as_slice()) {
+                        ok(parsed) => {
+                            return LoadedZone {
+                                id_str: move local_id,
+                                fixed_offset: null,
+                                tzif: move parsed,
+                            };
+                        },
+                        err(_) => {},
+                    }
+                },
+                err(_) => {},
+            }
+        },
+        err(_) => {},
+    }
+    return LoadedZone { id_str: String.from("UTC"), fixed_offset: 0, tzif: null };
+}

@@ -8,6 +8,7 @@ import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::collection;
 import std::ffi::OsString;
+import std::memory::core as memory;
 import std::path::PathView;
 import std::path::Style;
 import std::string::utf16;
@@ -74,6 +75,7 @@ extern C fn QueryPerformanceCounter(count: i64*): c_int;
 extern C fn QueryPerformanceFrequency(freq: i64*): c_int;
 extern C fn GetSystemTimePreciseAsFileTime(ft: u32*);
 extern C fn SystemTimeToTzSpecificLocalTime(tz: c_size, utc: const u16*, local: u16*): c_int;
+extern C fn GetDynamicTimeZoneInformation(dtzi: u32*): u32;
 extern C fn GetCurrentProcess(): c_size;
 extern C fn GetProcessTimes(
     process: c_size,
@@ -774,11 +776,7 @@ pub(std) fn rename_replace(from: Slice<u8>, to: Slice<u8>) fails i32 {
 /// Renames `from` to `to`, replacing a file at `to` with write-through
 /// (`MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`).
 pub(std) fn rename_replace_durable(from: Slice<u8>, to: Slice<u8>) fails i32 {
-    return rename_replace_flags(
-        from,
-        to,
-        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-    );
+    return rename_replace_flags(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
 }
 
 /// Validates that `path` exists and is a directory (failing `ERROR_DIRECTORY` otherwise).
@@ -2584,6 +2582,119 @@ pub(std) fn wall_local_calendar(
     out[4] = local_st[5] as i32;
     out[5] = local_st[6] as i32;
     return true;
+}
+
+/// Snapshot of Windows `DYNAMIC_TIME_ZONE_INFORMATION` for `TimeZone.local()`.
+pub(std) struct DynamicTzInfo {
+    /// Standard UTC offset in seconds (east positive).
+    pub std_offset_secs: i32;
+    /// Daylight UTC offset in seconds (east positive).
+    pub dst_offset_secs: i32;
+    /// True when Windows reports active dynamic DST rules (`StandardDate` and `DaylightDate` set).
+    pub has_dst: bool;
+    /// `StandardDate` month (`1..=12`).
+    pub std_month: u8;
+    /// `StandardDate` weekday (`0..=6`, Sunday = 0).
+    pub std_dow: u8;
+    /// `StandardDate` occurrence week (`1..=5`, 5 = last).
+    pub std_week: u8;
+    /// `StandardDate` transition hour (`0..=23`).
+    pub std_hour: u8;
+    /// `StandardDate` transition minute (`0..=59`).
+    pub std_min: u8;
+    /// `StandardDate` transition second (`0..=59`).
+    pub std_sec: u8;
+    /// `DaylightDate` month (`1..=12`).
+    pub dst_month: u8;
+    /// `DaylightDate` weekday (`0..=6`, Sunday = 0).
+    pub dst_dow: u8;
+    /// `DaylightDate` occurrence week (`1..=5`, 5 = last).
+    pub dst_week: u8;
+    /// `DaylightDate` transition hour (`0..=23`).
+    pub dst_hour: u8;
+    /// `DaylightDate` transition minute (`0..=59`).
+    pub dst_min: u8;
+    /// `DaylightDate` transition second (`0..=59`).
+    pub dst_sec: u8;
+}
+
+fn read_u16_from_u32(words: Slice<u32>, byte_off: usize): u16 {
+    let w = words[byte_off / 4];
+    if ((byte_off % 4) == 0) {
+        return (w & 0xFFFF) as u16; // bounded: low 16 bits
+    }
+    return (w >> 16) as u16; // bounded: high 16 bits
+}
+
+/// Queries `GetDynamicTimeZoneInformation`, appending the UTF-8 `TimeZoneKeyName` into
+/// `key_name_out`. Returns `null` on Win32 failure (`TIME_ZONE_ID_INVALID`).
+pub(std) fn dynamic_timezone_info(key_name_out: &mut ArrayList<u8>): DynamicTzInfo? {
+    // DYNAMIC_TIME_ZONE_INFORMATION is 432 bytes = 108 u32 words.
+    var buf: u32[108] = [0; 108];
+    var rc: u32 = 0;
+    // SAFETY: `buf` is 4-byte aligned and 432 bytes long, matching Win32 DYNAMIC_TIME_ZONE_INFORMATION.
+    unsafe {
+        rc = GetDynamicTimeZoneInformation(&raw mut buf[0]);
+    }
+    if (rc == 0xFFFFFFFF) {
+        return null;
+    }
+    let slice = (&buf)[0..108];
+    let bias = memory::bitcast<i32>(buf[0]);
+    let std_bias = memory::bitcast<i32>(buf[21]);
+    let dlt_bias = memory::bitcast<i32>(buf[42]);
+    let disabled = (buf[107] & 0xFF) != 0;
+
+    // Extract TimeZoneKeyName (128 u16 units starting at byte offset 172 = word 43).
+    var key_units: u16[128] = [0; 128];
+    var key_len: usize = 0;
+    while (key_len < 128) {
+        let u = read_u16_from_u32(slice, 172 + key_len * 2);
+        if (u == 0) {
+            break;
+        }
+        key_units[key_len] = u;
+        key_len += 1;
+    }
+    if (key_len > 0) {
+        discard utf16::to_wtf8((&key_units)[0..key_len], key_name_out);
+    }
+
+    let std_off = -((bias + std_bias) * 60);
+    let dst_off = -((bias + dlt_bias) * 60);
+    let std_month = read_u16_from_u32(slice, 68 + 2);
+    let std_dow = read_u16_from_u32(slice, 68 + 4);
+    let std_week = read_u16_from_u32(slice, 68 + 6);
+    let std_hour = read_u16_from_u32(slice, 68 + 8);
+    let std_min = read_u16_from_u32(slice, 68 + 10);
+    let std_sec = read_u16_from_u32(slice, 68 + 12);
+
+    let dst_month = read_u16_from_u32(slice, 152 + 2);
+    let dst_dow = read_u16_from_u32(slice, 152 + 4);
+    let dst_week = read_u16_from_u32(slice, 152 + 6);
+    let dst_hour = read_u16_from_u32(slice, 152 + 8);
+    let dst_min = read_u16_from_u32(slice, 152 + 10);
+    let dst_sec = read_u16_from_u32(slice, 152 + 12);
+
+    let has_dst = !disabled && rc != 0 && std_month >= 1 && std_month <= 12 && dst_month >= 1 && dst_month <= 12 && std_week >= 1 && std_week <= 5 && dst_week >= 1 && dst_week <= 5 && std_dow <= 6 && dst_dow <= 6;
+
+    return DynamicTzInfo {
+        std_offset_secs: std_off,
+        dst_offset_secs: dst_off,
+        has_dst: has_dst,
+        std_month: std_month as u8, // bounded: <= 12 when has_dst
+        std_dow: std_dow as u8, // bounded: <= 6 when has_dst
+        std_week: std_week as u8, // bounded: <= 5 when has_dst
+        std_hour: (std_hour % 24) as u8,
+        std_min: (std_min % 60) as u8,
+        std_sec: (std_sec % 60) as u8,
+        dst_month: dst_month as u8, // bounded: <= 12 when has_dst
+        dst_dow: dst_dow as u8, // bounded: <= 6 when has_dst
+        dst_week: dst_week as u8, // bounded: <= 5 when has_dst
+        dst_hour: (dst_hour % 24) as u8,
+        dst_min: (dst_min % 60) as u8,
+        dst_sec: (dst_sec % 60) as u8,
+    };
 }
 
 // ---- Process spawn / wait / kill (RO.1, docs/architecture/vortex-mid-gaps.md) ----

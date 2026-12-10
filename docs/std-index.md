@@ -262,10 +262,16 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::term::tty` (22 items, `stdlib/std/term/tty.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (23 items, `stdlib/std/thread.cx`)
-- `std::time` (8 items, `stdlib/std/time.cx`)
+- `std::time` (19 items, `stdlib/std/time.cx`)
+- `std::time::civil` (104 items, `stdlib/std/time/civil.cx`)
+- `std::time::clock` (17 items, `stdlib/std/time/clock.cx`)
 - `std::time::duration` (21 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
-- `std::time::system` (46 items, `stdlib/std/time/system.cx`)
+- `std::time::system` (50 items, `stdlib/std/time/system.cx`)
+- `std::time::zone` (11 items, `stdlib/std/time/zone.cx`)
+- `std::time::zone::tzdb` (1 items, `stdlib/std/time/zone/tzdb.cx`)
+- `std::time::zone::tzif` (12 items, `stdlib/std/time/zone/tzif.cx`)
+- `std::time::zone::zoned` (68 items, `stdlib/std/time/zone/zoned.cx`)
 - `std::uuid` (44 items, `stdlib/std/uuid.cx`)
 - `std::validate` (21 items, `stdlib/std/validate.cx`)
 
@@ -9730,14 +9736,156 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Date` | re-export | `pub import std::time::civil::Date` |  |
+| `LocalDateTime` | re-export | `pub import std::time::civil::LocalDateTime` |  |
+| `TimeOfDay` | re-export | `pub import std::time::civil::TimeOfDay` |  |
+| `TimeParseError` | re-export | `pub import std::time::civil::TimeParseError` |  |
+| `UtcOffset` | re-export | `pub import std::time::civil::UtcOffset` |  |
+| `Weekday` | re-export | `pub import std::time::civil::Weekday` |  |
+| `days_in_month` | re-export | `pub import std::time::civil::days_in_month` |  |
+| `is_leap_year` | re-export | `pub import std::time::civil::is_leap_year` |  |
+| `Clock` | re-export | `pub import std::time::clock::Clock` |  |
+| `ManualClock` | re-export | `pub import std::time::clock::ManualClock` |  |
+| `SystemClock` | re-export | `pub import std::time::clock::SystemClock` |  |
 | `Duration` | re-export | `pub import std::time::duration::Duration` |  |
 | `Instant` | re-export | `pub import std::time::instant::Instant` |  |
 | `DateTime` | re-export | `pub import std::time::system::DateTime` |  |
 | `SystemTime` | re-export | `pub import std::time::system::SystemTime` |  |
-| `TimeParseError` | re-export | `pub import std::time::system::TimeParseError` |  |
-| `Weekday` | re-export | `pub import std::time::system::Weekday` |  |
-| `days_in_month` | re-export | `pub import std::time::system::days_in_month` |  |
-| `is_leap_year` | re-export | `pub import std::time::system::is_leap_year` |  |
+| `Disambiguation` | re-export | `pub import std::time::zone::Disambiguation` |  |
+| `TimeZone` | re-export | `pub import std::time::zone::TimeZone` |  |
+| `ZonedDateTime` | re-export | `pub import std::time::zone::ZonedDateTime` |  |
+| `ZonedError` | re-export | `pub import std::time::zone::ZonedError` |  |
+
+## `std::time::civil`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Weekday` | enum | `pub enum Weekday impl ops::Eq, fmt::Describe` | Day of the week (`monday` through `sunday`). |
+| `Weekday.number_from_monday` | fn | `pub fn Weekday.number_from_monday(self: Self): u8` | 1-based day number starting at Monday (`monday = 1` ..= `sunday = 7`). |
+| `Weekday.number_from_sunday` | fn | `pub fn Weekday.number_from_sunday(self: Self): u8` | 1-based day number starting at Sunday (`sunday = 1`, `monday = 2` ..= `saturday = 7`). |
+| `Weekday.eq` | fn | `pub fn Weekday.eq(self: &Self, other: &Self): bool` | Equality check between two weekdays. |
+| `Weekday.description` | fn | `pub fn Weekday.description(self: &Self): StringView` | English weekday name (`"Monday"` ..= `"Sunday"`) for `fmt::Describe`. |
+| `TimeParseError` | enum | `pub enum TimeParseError impl ops::Eq, fmt::Describe` | Error returned when parsing an ISO 8601 / RFC 3339 civil time or UTC offset fails. |
+| `TimeParseError.eq` | fn | `pub fn TimeParseError.eq(self: &Self, other: &Self): bool` | Equality check between two `TimeParseError` values. |
+| `TimeParseError.description` | fn | `pub fn TimeParseError.description(self: &Self): StringView` | Human-readable error message for `fmt::Describe`. |
+| `is_leap_year` | fn | `pub fn is_leap_year(year: i32): bool` | Returns `true` if `year` is a leap year in the proleptic Gregorian calendar. |
+| `days_in_month` | fn | `pub fn days_in_month(year: i32, month: u8): u8` | Returns the number of days in `month` (`1..=12`) of `year`, or `0` when `month` is invalid. |
+| `UtcOffset` | struct | `pub struct UtcOffset impl ops::Eq, ops::Order, hash::Hash, Parse` | A fixed offset east of UTC in seconds (`-86399..=86399`, i.e., `-23:59:59..=+23:59:59`). |
+| `UtcOffset.utc` | fn | `pub fn UtcOffset.utc(): UtcOffset` | Returns the zero UTC offset (`+00:00` / `Z`). |
+| `UtcOffset.from_seconds` | fn | `pub fn UtcOffset.from_seconds(seconds: i32): UtcOffset?` | Constructs a `UtcOffset` from `seconds` east of UTC, or `null` if outside `-86399..=86399`. |
+| `UtcOffset.from_hm` | fn | `pub fn UtcOffset.from_hm(hours: i8, minutes: i8): UtcOffset?` | Constructs a `UtcOffset` from signed `hours` (`-23..=23`) and `minutes` (`-59..=59`). |
+| `UtcOffset.from_hms` | fn | `pub fn UtcOffset.from_hms(hours: i8, minutes: i8, seconds: i8): UtcOffset?` | Constructs a `UtcOffset` from signed `hours`, `minutes`, and `seconds`. |
+| `UtcOffset.total_seconds` | fn | `pub fn UtcOffset.total_seconds(self: &Self): i32` | Total offset east of UTC in seconds. |
+| `UtcOffset.is_utc` | fn | `pub fn UtcOffset.is_utc(self: &Self): bool` | Returns `true` when the offset is zero (`UTC`). |
+| `UtcOffset.whole_hours` | fn | `pub fn UtcOffset.whole_hours(self: &Self): i8` | Whole-hour component of the offset (`-23..=23`), preserving sign. |
+| `UtcOffset.minutes_past_hour` | fn | `pub fn UtcOffset.minutes_past_hour(self: &Self): i8` | Minutes past the hour (`-59..=59`), preserving sign. |
+| `UtcOffset.seconds_past_minute` | fn | `pub fn UtcOffset.seconds_past_minute(self: &Self): i8` | Seconds past the minute (`-59..=59`), preserving sign. |
+| `UtcOffset.format_to` | fn | `pub fn UtcOffset.format_to(self: &Self, out: &mut String)` | Appends the canonical representation (`Z`, `±HH:MM`, or `±HH:MM:SS` if sub-minute seconds are non-zero) to `out`. |
+| `UtcOffset.write_to` | fn | `pub fn UtcOffset.write_to<ref W: io::Write>(self: &Self, out: &mut W): void fails io::Error` | Writes the canonical representation to an `io::Write` sink. |
+| `UtcOffset.to_string` | fn | `pub fn UtcOffset.to_string(self: &Self): String` | Formats this offset in canonical form (`Z`, `±HH:MM`, or `±HH:MM:SS` when sub-minute seconds are present). |
+| `UtcOffset.format_rfc3339` | fn | `pub fn UtcOffset.format_rfc3339(self: &Self): String` | Formats this offset strictly for RFC 3339 (`Z` or `±HH:MM`, dropping any sub-minute seconds). |
+| `UtcOffset.parse_rfc3339` | fn | `pub fn UtcOffset.parse_rfc3339(text: StringView): UtcOffset fails TimeParseError` | Parses an RFC 3339 offset (`Z`, `z`, or `±HH:MM`) strictly from `text`. |
+| `UtcOffset.parse` | fn | `pub fn UtcOffset.parse(text: StringView): UtcOffset fails TimeParseError` | Parses a UTC offset (`Z`, `z`, `±HH:MM`, `±HHMM`, or `±HH:MM:SS`) from `text`. |
+| `UtcOffset.parse_str` | fn | `pub fn UtcOffset.parse_str(text: StringView): UtcOffset fails TimeParseError` | `string::Parse` implementation for `UtcOffset`. |
+| `UtcOffset.eq` | fn | `pub fn UtcOffset.eq(self: &Self, other: &UtcOffset): bool` | Equality check between two `UtcOffset` values. |
+| `UtcOffset.compare` | fn | `pub fn UtcOffset.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison between two `UtcOffset` values (numeric seconds east of UTC). |
+| `UtcOffset.hash` | fn | `pub fn UtcOffset.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds `self.seconds` into `state`. |
+| `Date` | struct | `pub struct Date impl ops::Eq, ops::Order, hash::Hash, Parse` | A proleptic Gregorian calendar date without time of day or time zone. |
+| `Date.new` | fn | `pub fn Date.new(year: i32, month: u8, day: u8): Date?` | Constructs a validated `Date`, or `null` if `year`, `month`, or `day` is invalid. |
+| `Date.epoch` | fn | `pub fn Date.epoch(): Date` | Returns the Unix epoch calendar date (`1970-01-01`). |
+| `Date.from_days_since_epoch` | fn | `pub fn Date.from_days_since_epoch(days: i64): Date?` | Converts days since `1970-01-01` to a `Date`, or `null` on calendar overflow. |
+| `Date.to_days_since_epoch` | fn | `pub fn Date.to_days_since_epoch(self: &Self): i64` | Days relative to `1970-01-01` (negative before 1970). |
+| `Date.year` | fn | `pub fn Date.year(self: &Self): i32` | Calendar year (for example `2026`). |
+| `Date.month` | fn | `pub fn Date.month(self: &Self): u8` | Month of the year (`1..=12`). |
+| `Date.day` | fn | `pub fn Date.day(self: &Self): u8` | Day of the month (`1..=31`). |
+| `Date.is_leap_year` | fn | `pub fn Date.is_leap_year(self: &Self): bool` | Returns `true` if `self.year` is a leap year. |
+| `Date.weekday` | fn | `pub fn Date.weekday(self: &Self): Weekday` | Returns the day of the week for `self`. |
+| `Date.day_of_year` | fn | `pub fn Date.day_of_year(self: &Self): u16` | Returns the 1-based ordinal day of the year (`1..=366`). |
+| `Date.days_since` | fn | `pub fn Date.days_since(self: &Self, other: Date): i64` | Signed number of days from `other` to `self` (`self - other`). |
+| `Date.add_days` | fn | `pub fn Date.add_days(self: &Self, days: i64): Date?` | Adds `days` (positive or negative) to `self`, returning `null` if out of calendar bounds. |
+| `Date.add_months` | fn | `pub fn Date.add_months(self: &Self, months: i32): Date?` | Adds `months` (positive or negative), clamping the day to the target month's length. |
+| `Date.add_years` | fn | `pub fn Date.add_years(self: &Self, years: i32): Date?` | Adds `years` (positive or negative), clamping `Feb 29` to `Feb 28` on non-leap years. |
+| `Date.format_iso` | fn | `pub fn Date.format_iso(self: &Self): String` | Formats this date as ISO-8601 `YYYY-MM-DD`. |
+| `Date.to_string` | fn | `pub fn Date.to_string(self: &Self): String` | Formats this date as ISO-8601 `YYYY-MM-DD`. |
+| `Date.format_to` | fn | `pub fn Date.format_to(self: &Self, out: &mut String)` | Appends ISO-8601 `YYYY-MM-DD` to `out`. |
+| `Date.write_to` | fn | `pub fn Date.write_to<ref W: io::Write>(self: &Self, out: &mut W): void fails io::Error` | Writes ISO-8601 `YYYY-MM-DD` to an `io::Write` sink. |
+| `Date.parse_iso` | fn | `pub fn Date.parse_iso(text: StringView): Date fails TimeParseError` | Parses a strict ISO-8601 date (`YYYY-MM-DD`). |
+| `Date.parse_str` | fn | `pub fn Date.parse_str(text: StringView): Date fails TimeParseError` | `string::Parse` implementation for `Date`. |
+| `Date.eq` | fn | `pub fn Date.eq(self: &Self, other: &Date): bool` | Equality check between two dates. |
+| `Date.compare` | fn | `pub fn Date.compare(self: &Self, other: &Self): ops::Ordering` | Chronological ordering comparison between two dates. |
+| `Date.hash` | fn | `pub fn Date.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds `Date` fields into `state`. |
+| `TimeOfDay` | struct | `pub struct TimeOfDay impl ops::Eq, ops::Order, hash::Hash, Parse` | A wall-clock time of day (`00:00:00` ..= `23:59:59.999999999`) with nanosecond precision. |
+| `TimeOfDay.new` | fn | `pub fn TimeOfDay.new(hour: u8, minute: u8, second: u8, nanosecond: u32): TimeOfDay?` | Constructs a validated `TimeOfDay`, or `null` if any field is out of range. |
+| `TimeOfDay.from_hms` | fn | `pub fn TimeOfDay.from_hms(hour: u8, minute: u8, second: u8): TimeOfDay?` | Constructs a `TimeOfDay` with zero nanoseconds, or `null` if any field is out of range. |
+| `TimeOfDay.midnight` | fn | `pub fn TimeOfDay.midnight(): TimeOfDay` | Returns midnight (`00:00:00.000000000`). |
+| `TimeOfDay.from_nanos_since_midnight` | fn | `pub fn TimeOfDay.from_nanos_since_midnight(nanos: u64): TimeOfDay?` | Constructs a `TimeOfDay` from nanoseconds since midnight (`0..86_400_000_000_000`). |
+| `TimeOfDay.hour` | fn | `pub fn TimeOfDay.hour(self: &Self): u8` | Hour of the day (`0..=23`). |
+| `TimeOfDay.minute` | fn | `pub fn TimeOfDay.minute(self: &Self): u8` | Minute of the hour (`0..=59`). |
+| `TimeOfDay.second` | fn | `pub fn TimeOfDay.second(self: &Self): u8` | Second of the minute (`0..=59`). |
+| `TimeOfDay.nanosecond` | fn | `pub fn TimeOfDay.nanosecond(self: &Self): u32` | Subsecond nanoseconds (`0..1_000_000_000`). |
+| `TimeOfDay.secs_since_midnight` | fn | `pub fn TimeOfDay.secs_since_midnight(self: &Self): u32` | Whole seconds elapsed since midnight (`0..86400`). |
+| `TimeOfDay.nanos_since_midnight` | fn | `pub fn TimeOfDay.nanos_since_midnight(self: &Self): u64` | Nanoseconds elapsed since midnight (`0..86_400_000_000_000`). |
+| `TimeOfDay.format_iso` | fn | `pub fn TimeOfDay.format_iso(self: &Self): String` | Formats this time of day as ISO-8601 `HH:MM:SS[.f]`. |
+| `TimeOfDay.to_string` | fn | `pub fn TimeOfDay.to_string(self: &Self): String` | Formats this time of day as ISO-8601 `HH:MM:SS[.f]`. |
+| `TimeOfDay.format_to` | fn | `pub fn TimeOfDay.format_to(self: &Self, out: &mut String)` | Appends ISO-8601 `HH:MM:SS[.f]` to `out`. |
+| `TimeOfDay.write_to` | fn | `pub fn TimeOfDay.write_to<ref W: io::Write>(self: &Self, out: &mut W): void fails io::Error` | Writes ISO-8601 `HH:MM:SS[.f]` to an `io::Write` sink. |
+| `TimeOfDay.parse` | fn | `pub fn TimeOfDay.parse(text: StringView): TimeOfDay fails TimeParseError` | Parses an ISO-8601 time of day (`HH:MM:SS[.f]`). |
+| `TimeOfDay.parse_str` | fn | `pub fn TimeOfDay.parse_str(text: StringView): TimeOfDay fails TimeParseError` | `string::Parse` implementation for `TimeOfDay`. |
+| `TimeOfDay.eq` | fn | `pub fn TimeOfDay.eq(self: &Self, other: &TimeOfDay): bool` | Equality check between two times of day. |
+| `TimeOfDay.compare` | fn | `pub fn TimeOfDay.compare(self: &Self, other: &Self): ops::Ordering` | Chronological ordering comparison within a day. |
+| `TimeOfDay.hash` | fn | `pub fn TimeOfDay.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds `TimeOfDay` fields into `state`. |
+| `LocalDateTime` | struct | `pub struct LocalDateTime impl ops::Eq, ops::Order, hash::Hash, Parse` | A civil date and time of day without a UTC offset or time zone. |
+| `LocalDateTime.new` | fn | `pub fn LocalDateTime.new(date: Date, time: TimeOfDay): LocalDateTime` | Combines `date` and `time` into a `LocalDateTime`. |
+| `LocalDateTime.from_ymd_hms` | fn | `pub fn LocalDateTime.from_ymd_hms(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8, nanosecond: u32): LocalDateTime?` | Constructs a validated `LocalDateTime`, or `null` if any field is out of range. |
+| `LocalDateTime.date` | fn | `pub fn LocalDateTime.date(self: &Self): Date` | Civil date component. |
+| `LocalDateTime.time` | fn | `pub fn LocalDateTime.time(self: &Self): TimeOfDay` | Wall-clock time-of-day component. |
+| `LocalDateTime.year` | fn | `pub fn LocalDateTime.year(self: &Self): i32` | Calendar year. |
+| `LocalDateTime.month` | fn | `pub fn LocalDateTime.month(self: &Self): u8` | Month of the year (`1..=12`). |
+| `LocalDateTime.day` | fn | `pub fn LocalDateTime.day(self: &Self): u8` | Day of the month (`1..=31`). |
+| `LocalDateTime.hour` | fn | `pub fn LocalDateTime.hour(self: &Self): u8` | Hour of the day (`0..=23`). |
+| `LocalDateTime.minute` | fn | `pub fn LocalDateTime.minute(self: &Self): u8` | Minute of the hour (`0..=59`). |
+| `LocalDateTime.second` | fn | `pub fn LocalDateTime.second(self: &Self): u8` | Second of the minute (`0..=59`). |
+| `LocalDateTime.nanosecond` | fn | `pub fn LocalDateTime.nanosecond(self: &Self): u32` | Subsecond nanoseconds (`0..1_000_000_000`). |
+| `LocalDateTime.weekday` | fn | `pub fn LocalDateTime.weekday(self: &Self): Weekday` | Day of the week. |
+| `LocalDateTime.day_of_year` | fn | `pub fn LocalDateTime.day_of_year(self: &Self): u16` | 1-based ordinal day of the year (`1..=366`). |
+| `LocalDateTime.to_unix_secs_with_offset` | fn | `pub fn LocalDateTime.to_unix_secs_with_offset(self: &Self, offset: UtcOffset): i64` | Computes whole Unix seconds assuming `self` is in fixed `offset`. |
+| `LocalDateTime.from_unix_secs_with_offset` | fn | `pub fn LocalDateTime.from_unix_secs_with_offset(secs: i64, nanos: u32, offset: UtcOffset,): LocalDateTime?` | Converts Unix seconds + nanoseconds at fixed `offset` to a `LocalDateTime`. |
+| `LocalDateTime.add_days` | fn | `pub fn LocalDateTime.add_days(self: &Self, days: i64): LocalDateTime?` | Adds `days` to the calendar date while keeping `self.time`. |
+| `LocalDateTime.add_months` | fn | `pub fn LocalDateTime.add_months(self: &Self, months: i32): LocalDateTime?` | Adds `months` to the calendar date (clamping day to month length) while keeping `self.time`. |
+| `LocalDateTime.add_years` | fn | `pub fn LocalDateTime.add_years(self: &Self, years: i32): LocalDateTime?` | Adds `years` to the calendar date (clamping `Feb 29` on non-leap years) while keeping `self.time`. |
+| `LocalDateTime.add_duration` | fn | `pub fn LocalDateTime.add_duration(self: &Self, span: Duration): LocalDateTime?` | Adds `span` to this civil date-time without time-zone transitions, returning `null` on overflow. |
+| `LocalDateTime.sub_duration` | fn | `pub fn LocalDateTime.sub_duration(self: &Self, span: Duration): LocalDateTime?` | Subtracts `span` from this civil date-time without time-zone transitions, returning `null` on underflow. |
+| `LocalDateTime.format_iso` | fn | `pub fn LocalDateTime.format_iso(self: &Self): String` | Formats this `LocalDateTime` as ISO-8601 `YYYY-MM-DDTHH:MM:SS[.f]`. |
+| `LocalDateTime.to_string` | fn | `pub fn LocalDateTime.to_string(self: &Self): String` | Formats this `LocalDateTime` as ISO-8601 `YYYY-MM-DDTHH:MM:SS[.f]`. |
+| `LocalDateTime.format_to` | fn | `pub fn LocalDateTime.format_to(self: &Self, out: &mut String)` | Appends ISO-8601 `YYYY-MM-DDTHH:MM:SS[.f]` to `out`. |
+| `LocalDateTime.write_to` | fn | `pub fn LocalDateTime.write_to<ref W: io::Write>(self: &Self, out: &mut W): void fails io::Error` | Writes ISO-8601 `YYYY-MM-DDTHH:MM:SS[.f]` to an `io::Write` sink. |
+| `LocalDateTime.parse_iso` | fn | `pub fn LocalDateTime.parse_iso(text: StringView): LocalDateTime fails TimeParseError` | Parses an ISO-8601 local date-time (`YYYY-MM-DD[T\|t\| ]HH:MM:SS[.f]`). |
+| `LocalDateTime.parse_str` | fn | `pub fn LocalDateTime.parse_str(text: StringView): LocalDateTime fails TimeParseError` | `string::Parse` implementation for `LocalDateTime`. |
+| `LocalDateTime.eq` | fn | `pub fn LocalDateTime.eq(self: &Self, other: &LocalDateTime): bool` | Equality check between two `LocalDateTime` values. |
+| `LocalDateTime.compare` | fn | `pub fn LocalDateTime.compare(self: &Self, other: &Self): ops::Ordering` | Chronological ordering comparison between two `LocalDateTime` values. |
+| `LocalDateTime.hash` | fn | `pub fn LocalDateTime.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds `LocalDateTime` fields into `state`. |
+
+## `std::time::clock`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Clock` | interface | `pub interface Clock` | Source of monotonic (`Instant`) and wall-clock (`SystemTime`) readings. |
+| `SystemClock` | struct | `pub struct SystemClock impl Clock` | Live operating-system clock delegating to `Instant.now()` and `SystemTime.now()`. |
+| `SystemClock.new` | fn | `pub fn SystemClock.new(): SystemClock` | Creates a `SystemClock`. |
+| `SystemClock.now_instant` | fn | `pub fn SystemClock.now_instant(self: &Self): Instant` | Returns `Instant.now()`. |
+| `SystemClock.now_system` | fn | `pub fn SystemClock.now_system(self: &Self): SystemTime` | Returns `SystemTime.now()`. |
+| `ManualClock` | struct | `pub struct ManualClock impl Clock` | Thread-safe deterministic fake clock implementing `Clock` for testing. |
+| `ManualClock.new` | fn | `pub fn ManualClock.new(instant: Instant, system: SystemTime): ManualClock` | Creates a `ManualClock` initialized to `(instant, system)`. |
+| `ManualClock.from_system` | fn | `pub fn ManualClock.from_system(system: SystemTime): ManualClock` | Creates a `ManualClock` with `Instant` starting at `0` and wall clock at `system`. |
+| `ManualClock.zero` | fn | `pub fn ManualClock.zero(): ManualClock` | Creates a `ManualClock` initialized at `Instant` `0` and the Unix epoch. |
+| `ManualClock.clone` | fn | `pub fn ManualClock.clone(self: &Self): ManualClock` | Returns a cloned handle sharing the same mutable clock state. |
+| `ManualClock.now_instant` | fn | `pub fn ManualClock.now_instant(self: &Self): Instant` | Returns the current monotonic `Instant` held by this clock. |
+| `ManualClock.now_system` | fn | `pub fn ManualClock.now_system(self: &Self): SystemTime` | Returns the current `SystemTime` held by this clock. |
+| `ManualClock.advance` | fn | `pub fn ManualClock.advance(self: &Self, span: Duration)` | Advances both the monotonic instant and the wall clock by `span`, saturating on overflow. |
+| `ManualClock.try_advance` | fn | `pub fn ManualClock.try_advance(self: &Self, span: Duration): bool` | Advances both the monotonic instant and the wall clock by `span`. |
+| `ManualClock.advance_instant` | fn | `pub fn ManualClock.advance_instant(self: &Self, span: Duration)` | Advances only the monotonic `Instant` by `span`, saturating on `u64` overflow. |
+| `ManualClock.set_instant` | fn | `pub fn ManualClock.set_instant(self: &Self, instant: Instant)` | Sets the monotonic `Instant` directly. |
+| `ManualClock.set_system` | fn | `pub fn ManualClock.set_system(self: &Self, system: SystemTime)` | Sets the wall-clock `SystemTime` directly. |
 
 ## `std::time::duration`
 
@@ -9782,6 +9930,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Date` | re-export | `pub import std::time::civil::Date` |  |
+| `LocalDateTime` | re-export | `pub import std::time::civil::LocalDateTime` |  |
+| `TimeOfDay` | re-export | `pub import std::time::civil::TimeOfDay` |  |
+| `TimeParseError` | re-export | `pub import std::time::civil::TimeParseError` |  |
+| `UtcOffset` | re-export | `pub import std::time::civil::UtcOffset` |  |
+| `Weekday` | re-export | `pub import std::time::civil::Weekday` |  |
+| `days_in_month` | re-export | `pub import std::time::civil::days_in_month` |  |
+| `is_leap_year` | re-export | `pub import std::time::civil::is_leap_year` |  |
 | `SystemTime` | struct | `pub struct SystemTime impl ops::Eq, ops::Order, hash::Hash` | A measurement of the system wall clock, relative to the Unix epoch (`1970-01-01T00:00:00Z`). |
 | `SystemTime.unix_epoch` | fn | `pub fn SystemTime.unix_epoch(): SystemTime` | Returns the `SystemTime` corresponding to the Unix epoch (`1970-01-01T00:00:00Z`). |
 | `SystemTime.now` | fn | `pub fn SystemTime.now(): SystemTime` | Returns the `SystemTime` corresponding to "now". |
@@ -9806,19 +9962,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DateTime.eq` | fn | `pub fn DateTime.eq(self: &Self, other: &DateTime): bool` | Equality check between two `DateTime` values. |
 | `DateTime.compare` | fn | `pub fn DateTime.compare(self: &Self, other: &Self): ops::Ordering` | Chronological ordering comparison between two `DateTime` values. |
 | `DateTime.hash` | fn | `pub fn DateTime.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the `DateTime` fields into `state`. |
-| `Weekday` | enum | `pub enum Weekday impl ops::Eq, fmt::Describe` | Day of the week (`monday` through `sunday`). |
-| `Weekday.number_from_monday` | fn | `pub fn Weekday.number_from_monday(self: Self): u8` | 1-based day number starting at Monday (`monday = 1` ..= `sunday = 7`). |
-| `Weekday.number_from_sunday` | fn | `pub fn Weekday.number_from_sunday(self: Self): u8` | 1-based day number starting at Sunday (`sunday = 1`, `monday = 2` ..= `saturday = 7`). |
-| `Weekday.eq` | fn | `pub fn Weekday.eq(self: &Self, other: &Self): bool` | Equality check between two weekdays. |
-| `Weekday.description` | fn | `pub fn Weekday.description(self: &Self): StringView` | English weekday name (`"Monday"` ..= `"Sunday"`) for `fmt::Describe`. |
-| `TimeParseError` | enum | `pub enum TimeParseError impl ops::Eq, fmt::Describe` | Error returned when parsing an RFC 3339 date-time string fails. |
-| `TimeParseError.eq` | fn | `pub fn TimeParseError.eq(self: &Self, other: &Self): bool` | Equality check between two `TimeParseError` values. |
-| `TimeParseError.description` | fn | `pub fn TimeParseError.description(self: &Self): StringView` | Human-readable error message for `fmt::Describe`. |
-| `is_leap_year` | fn | `pub fn is_leap_year(year: i32): bool` | Returns `true` if `year` is a leap year in the proleptic Gregorian calendar. |
-| `days_in_month` | fn | `pub fn days_in_month(year: i32, month: u8): u8` | Returns the number of days in `month` (`1..=12`) of `year`, or `0` when `month` is invalid. |
 | `DateTime.is_leap_year` | fn | `pub fn DateTime.is_leap_year(self: &Self): bool` | Returns `true` if `self.year` is a leap year in the proleptic Gregorian calendar. |
 | `DateTime.from_ymd_hms` | fn | `pub fn DateTime.from_ymd_hms(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8, nanosecond: u32): DateTime?` | Constructs a UTC `DateTime` (`utc_offset_secs = 0`) if all calendar and time fields are valid. |
 | `DateTime.from_ymd_hms_offset` | fn | `pub fn DateTime.from_ymd_hms_offset(year: i32, month: u8, day: u8, hour: u8, minute: u8, second: u8, nanosecond: u32, utc_offset_secs: i32): DateTime?` | Constructs a `DateTime` with `utc_offset_secs` (`-86340..=86340`) if all fields are valid. |
+| `DateTime.from_local_offset` | fn | `pub fn DateTime.from_local_offset(local: LocalDateTime, offset: UtcOffset): DateTime` | Constructs a `DateTime` from a `LocalDateTime` and a `UtcOffset`. |
+| `DateTime.offset` | fn | `pub fn DateTime.offset(self: &Self): UtcOffset` | Returns this `DateTime`'s UTC offset as a `UtcOffset` (clamped if out of bounds). |
+| `DateTime.date` | fn | `pub fn DateTime.date(self: &Self): Date?` | Returns the calendar `Date` component of this `DateTime` (or `null` if invalid). |
+| `DateTime.time` | fn | `pub fn DateTime.time(self: &Self): TimeOfDay?` | Returns the `TimeOfDay` component of this `DateTime` (or `null` if invalid). |
+| `DateTime.local` | fn | `pub fn DateTime.local(self: &Self): LocalDateTime?` | Returns the `LocalDateTime` component of this `DateTime` (or `null` if invalid). |
+| `DateTime.with_offset` | fn | `pub fn DateTime.with_offset(self: &Self, offset: UtcOffset): DateTime` | Projects the same instant as `self` into `offset`. |
 | `DateTime.weekday` | fn | `pub fn DateTime.weekday(self: &Self): Weekday` | Returns the day of the week for `self`'s calendar date. |
 | `DateTime.day_of_year` | fn | `pub fn DateTime.day_of_year(self: &Self): u16` | Returns the 1-based ordinal day of the year (`1..=366`). |
 | `DateTime.to_system_time` | fn | `pub fn DateTime.to_system_time(self: &Self): SystemTime` | Converts this calendar date-time to its UTC instant as a `SystemTime`. |
@@ -9828,6 +9980,118 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DateTime.parse_iso_date` | fn | `pub fn DateTime.parse_iso_date(text: StringView): DateTime fails TimeParseError` | Parses a strict ISO-8601 calendar date (`YYYY-MM-DD`) into a UTC midnight `DateTime`. |
 | `DateTime.parse_rfc3339` | fn | `pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `DateTime`. |
 | `SystemTime.parse_rfc3339` | fn | `pub fn SystemTime.parse_rfc3339(text: StringView): SystemTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `SystemTime`. |
+
+## `std::time::zone`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_ZONE_ID_LEN` | re-export | `pub import std::time::zone::tzdb::MAX_ZONE_ID_LEN` |  |
+| `Disambiguation` | re-export | `pub import std::time::zone::tzif::Disambiguation` |  |
+| `MAX_CHARS` | re-export | `pub import std::time::zone::tzif::MAX_CHARS` |  |
+| `MAX_LEAPS` | re-export | `pub import std::time::zone::tzif::MAX_LEAPS` |  |
+| `MAX_POSIX_TZ_LEN` | re-export | `pub import std::time::zone::tzif::MAX_POSIX_TZ_LEN` |  |
+| `MAX_TRANSITIONS` | re-export | `pub import std::time::zone::tzif::MAX_TRANSITIONS` |  |
+| `MAX_TYPES` | re-export | `pub import std::time::zone::tzif::MAX_TYPES` |  |
+| `MAX_TZIF_BYTES` | re-export | `pub import std::time::zone::tzif::MAX_TZIF_BYTES` |  |
+| `ZonedError` | re-export | `pub import std::time::zone::tzif::ZonedError` |  |
+| `TimeZone` | re-export | `pub import std::time::zone::zoned::TimeZone` |  |
+| `ZonedDateTime` | re-export | `pub import std::time::zone::zoned::ZonedDateTime` |  |
+
+## `std::time::zone::tzdb`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_ZONE_ID_LEN:` | const | `pub const MAX_ZONE_ID_LEN: usize = 255` | Maximum accepted IANA zone identifier length. |
+
+## `std::time::zone::tzif`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_TZIF_BYTES:` | const | `pub const MAX_TZIF_BYTES: usize = 1048576` | Maximum accepted TZif payload size in bytes (1 MiB DoS cap). |
+| `MAX_TRANSITIONS:` | const | `pub const MAX_TRANSITIONS: usize = 16384` | Maximum transition timestamps accepted in a single TZif file. |
+| `MAX_TYPES:` | const | `pub const MAX_TYPES: usize = 256` | Maximum local time types (`ttinfo` entries; `u8` index limits to 256). |
+| `MAX_CHARS:` | const | `pub const MAX_CHARS: usize = 8192` | Maximum abbreviation string pool size in bytes. |
+| `MAX_LEAPS:` | const | `pub const MAX_LEAPS: usize = 256` | Maximum leap-second records accepted in a single TZif file. |
+| `MAX_POSIX_TZ_LEN:` | const | `pub const MAX_POSIX_TZ_LEN: usize = 256` | Maximum POSIX TZ footer string length in bytes. |
+| `ZonedError` | enum | `pub enum ZonedError impl ops::Eq, fmt::Describe` | Error returned by time-zone lookup, TZif parsing, civil disambiguation, and RFC 9557 parsing. |
+| `ZonedError.eq` | fn | `pub fn ZonedError.eq(self: &Self, other: &Self): bool` | Equality check for `ZonedError`. |
+| `ZonedError.description` | fn | `pub fn ZonedError.description(self: &Self): StringView` | Human-readable description of a `ZonedError`. |
+| `Disambiguation` | enum | `pub enum Disambiguation impl ops::Eq, fmt::Describe` | Strategy for resolving ambiguous (fall-back) or nonexistent (spring-forward) local times. |
+| `Disambiguation.eq` | fn | `pub fn Disambiguation.eq(self: &Self, other: &Self): bool` | Equality check for `Disambiguation`. |
+| `Disambiguation.description` | fn | `pub fn Disambiguation.description(self: &Self): StringView` | Human-readable description of a `Disambiguation` mode. |
+
+## `std::time::zone::zoned`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TimeZone` | struct | `pub struct TimeZone impl ops::Eq` | A time zone definition (fixed UTC offset or full IANA TZif transition table + POSIX rule). |
+| `TimeZone.utc` | fn | `pub fn TimeZone.utc(): TimeZone` | Returns the UTC time zone (`"UTC"`). |
+| `TimeZone.fixed` | fn | `pub fn TimeZone.fixed(offset: UtcOffset): TimeZone` | Returns a fixed-offset time zone with no DST transitions, named by its offset (e.g. |
+| `TimeZone.fixed_named` | fn | `pub fn TimeZone.fixed_named(id: StringView, offset: UtcOffset): TimeZone` | Returns a fixed-offset time zone with custom identifier `id`. |
+| `TimeZone.from_tzif` | fn | `pub fn TimeZone.from_tzif(id: StringView, bytes: Slice<u8>): TimeZone fails ZonedError` | Parses a `TimeZone` directly from TZif v1/v2/v3 bytes, bounded by `MAX_TZIF_BYTES`. |
+| `TimeZone.from_posix_tz` | fn | `pub fn TimeZone.from_posix_tz(tz: StringView): TimeZone fails ZonedError` | Parses a `TimeZone` from a POSIX TZ specification string (for example `"EST5EDT,M3.2.0,M11.1.0"`). |
+| `TimeZone.from_file` | fn | `pub fn TimeZone.from_file<ref P: PathLike>(id: StringView, path: P): TimeZone fails ZonedError` | Reads and parses a TZif file at `path` (bounded at `MAX_TZIF_BYTES`). |
+| `TimeZone.from_system` | fn | `pub fn TimeZone.from_system(id: StringView): TimeZone fails ZonedError` | Loads `id` strictly from the host system zoneinfo database (`TZDIR` or `/usr/share/zoneinfo`), enforcing strict zone-ID validation and symlink confinement. |
+| `TimeZone.get` | fn | `pub fn TimeZone.get(id: StringView): TimeZone fails ZonedError` | Looks up an IANA time zone by identifier (for example `"America/New_York"`, `"UTC"`, `"Asia/Kolkata"`, `"Australia/Sydney"`). |
+| `TimeZone.zone_count` | fn | `pub fn TimeZone.zone_count(): usize` | Number of IANA zone identifiers included in the embedded tzdb snapshot. |
+| `TimeZone.zone_id_at` | fn | `pub fn TimeZone.zone_id_at(index: usize): StringView?` | Returns the embedded IANA zone identifier at `index`, or `null` if out of bounds. |
+| `TimeZone.available_ids` | fn | `pub fn TimeZone.available_ids(): ArrayList<String>` | Returns all IANA zone identifiers included in the embedded tzdb snapshot. |
+| `TimeZone.local` | fn | `pub fn TimeZone.local(): TimeZone` | Returns the operating system's current local time zone, falling back to UTC on failure. |
+| `TimeZone.id` | fn | `pub fn TimeZone.id(self: &Self): StringView from self` | Canonical or assigned time zone identifier (for example `"America/New_York"` or `"UTC"`). |
+| `TimeZone.is_fixed` | fn | `pub fn TimeZone.is_fixed(self: &Self): bool` | Returns `true` if this time zone is a fixed UTC offset with no DST transitions. |
+| `TimeZone.clone` | fn | `pub fn TimeZone.clone(self: &Self): TimeZone` | Clones this `TimeZone`. |
+| `TimeZone.offset_at` | fn | `pub fn TimeZone.offset_at(self: &Self, instant: SystemTime): UtcOffset` | Returns the `UtcOffset` active in this time zone at `instant`. |
+| `TimeZone.is_dst_at` | fn | `pub fn TimeZone.is_dst_at(self: &Self, instant: SystemTime): bool` | Returns `true` if Daylight Saving Time is active in this time zone at `instant`. |
+| `TimeZone.abbreviation_at` | fn | `pub fn TimeZone.abbreviation_at(self: &Self, instant: SystemTime): String` | Returns the zone abbreviation active at `instant` (for example `"EST"`, `"EDT"`, `"IST"`). |
+| `TimeZone.at` | fn | `pub fn TimeZone.at(self: &Self, instant: SystemTime): ZonedDateTime` | Converts an instant `SystemTime` to a `ZonedDateTime` in `self`. |
+| `TimeZone.resolve` | fn | `pub fn TimeZone.resolve(self: &Self, local: LocalDateTime, disambig: Disambiguation,): ZonedDateTime fails ZonedError` | Resolves a civil `LocalDateTime` in `self` using `disambig`. |
+| `TimeZone.eq` | fn | `pub fn TimeZone.eq(self: &Self, other: &TimeZone): bool` | Equality check between two `TimeZone` values (by identifier and fixed offset if any). |
+| `ZonedDateTime` | struct | `pub struct ZonedDateTime impl ops::Eq, ops::Order, hash::Hash, Parse` | A wall-clock date and time anchored to an exact `SystemTime` instant and a `TimeZone`. |
+| `ZonedDateTime.from_system_time` | fn | `pub fn ZonedDateTime.from_system_time(instant: SystemTime, zone: TimeZone): ZonedDateTime` | Converts an instant `SystemTime` to a `ZonedDateTime` in `zone`. |
+| `ZonedDateTime.from_datetime` | fn | `pub fn ZonedDateTime.from_datetime(dt: &DateTime, zone: TimeZone): ZonedDateTime` | Converts a `DateTime` (preserving its UTC instant) into a `ZonedDateTime` in `zone`. |
+| `ZonedDateTime.from_local` | fn | `pub fn ZonedDateTime.from_local(local: LocalDateTime, zone: TimeZone, disambig: Disambiguation): ZonedDateTime fails ZonedError` | Converts a civil `LocalDateTime` into a `ZonedDateTime` in `zone`, resolving DST gaps and folds according to `disambig`. |
+| `ZonedDateTime.now` | fn | `pub fn ZonedDateTime.now(zone: TimeZone): ZonedDateTime` | Returns the current wall-clock time in `zone`. |
+| `ZonedDateTime.now_local` | fn | `pub fn ZonedDateTime.now_local(): ZonedDateTime` | Returns the current wall-clock time in the system's local time zone. |
+| `ZonedDateTime.now_utc` | fn | `pub fn ZonedDateTime.now_utc(): ZonedDateTime` | Returns the current wall-clock time in UTC. |
+| `ZonedDateTime.now_in` | fn | `pub fn ZonedDateTime.now_in<C: Clock>(clock: &C, zone: TimeZone): ZonedDateTime` | Reads the current wall-clock time from `clock` and projects it into `zone`. |
+| `ZonedDateTime.instant` | fn | `pub fn ZonedDateTime.instant(self: &Self): SystemTime` | Underlying UTC instant as `SystemTime`. |
+| `ZonedDateTime.to_system_time` | fn | `pub fn ZonedDateTime.to_system_time(self: &Self): SystemTime` | Underlying UTC instant as `SystemTime`. |
+| `ZonedDateTime.local` | fn | `pub fn ZonedDateTime.local(self: &Self): LocalDateTime` | Civil date and time of day in `self.zone`. |
+| `ZonedDateTime.date` | fn | `pub fn ZonedDateTime.date(self: &Self): Date` | Civil date in `self.zone`. |
+| `ZonedDateTime.time` | fn | `pub fn ZonedDateTime.time(self: &Self): TimeOfDay` | Wall-clock time of day in `self.zone`. |
+| `ZonedDateTime.offset` | fn | `pub fn ZonedDateTime.offset(self: &Self): UtcOffset` | Active UTC offset at this instant in `self.zone`. |
+| `ZonedDateTime.zone` | fn | `pub fn ZonedDateTime.zone(self: &Self): &TimeZone from self` | Borrowed reference to this date-time's `TimeZone`. |
+| `ZonedDateTime.year` | fn | `pub fn ZonedDateTime.year(self: &Self): i32` | Calendar year in `self.zone`. |
+| `ZonedDateTime.month` | fn | `pub fn ZonedDateTime.month(self: &Self): u8` | Month of the year (`1..=12`) in `self.zone`. |
+| `ZonedDateTime.day` | fn | `pub fn ZonedDateTime.day(self: &Self): u8` | Day of the month (`1..=31`) in `self.zone`. |
+| `ZonedDateTime.hour` | fn | `pub fn ZonedDateTime.hour(self: &Self): u8` | Hour of the day (`0..=23`) in `self.zone`. |
+| `ZonedDateTime.minute` | fn | `pub fn ZonedDateTime.minute(self: &Self): u8` | Minute of the hour (`0..=59`) in `self.zone`. |
+| `ZonedDateTime.second` | fn | `pub fn ZonedDateTime.second(self: &Self): u8` | Second of the minute (`0..=59`) in `self.zone`. |
+| `ZonedDateTime.nanosecond` | fn | `pub fn ZonedDateTime.nanosecond(self: &Self): u32` | Subsecond nanoseconds (`0..1_000_000_000`). |
+| `ZonedDateTime.weekday` | fn | `pub fn ZonedDateTime.weekday(self: &Self): Weekday` | Day of the week in `self.zone`. |
+| `ZonedDateTime.day_of_year` | fn | `pub fn ZonedDateTime.day_of_year(self: &Self): u16` | 1-based ordinal day of the year (`1..=366`) in `self.zone`. |
+| `ZonedDateTime.is_dst` | fn | `pub fn ZonedDateTime.is_dst(self: &Self): bool` | Returns `true` if Daylight Saving Time is active at this instant in `self.zone`. |
+| `ZonedDateTime.abbreviation` | fn | `pub fn ZonedDateTime.abbreviation(self: &Self): String` | Returns the active zone abbreviation (for example `"EST"` or `"EDT"`). |
+| `ZonedDateTime.to_datetime` | fn | `pub fn ZonedDateTime.to_datetime(self: &Self): DateTime` | Converts to an offset-based `DateTime` preserving local wall-clock fields and `offset`. |
+| `ZonedDateTime.with_zone` | fn | `pub fn ZonedDateTime.with_zone(self: &Self, zone: TimeZone): ZonedDateTime` | Projects the same UTC instant into `zone`. |
+| `ZonedDateTime.clone` | fn | `pub fn ZonedDateTime.clone(self: &Self): ZonedDateTime` | Clones this `ZonedDateTime`. |
+| `ZonedDateTime.add_duration` | fn | `pub fn ZonedDateTime.add_duration(self: &Self, span: Duration): ZonedDateTime fails ZonedError` | Adds physical elapsed time `span` to the UTC instant, updating local time and offset across any DST transitions. |
+| `ZonedDateTime.sub_duration` | fn | `pub fn ZonedDateTime.sub_duration(self: &Self, span: Duration): ZonedDateTime fails ZonedError` | Subtracts physical elapsed time `span` from the UTC instant, updating local time and offset across any DST transitions. |
+| `ZonedDateTime.duration_since` | fn | `pub fn ZonedDateTime.duration_since(self: &Self, earlier: &ZonedDateTime): Duration?` | Physical elapsed `Duration` from `earlier` to `self`, or `null` if `self` precedes `earlier`. |
+| `ZonedDateTime.add_days` | fn | `pub fn ZonedDateTime.add_days(self: &Self, days: i64, disambig: Disambiguation,): ZonedDateTime fails ZonedError` | Calendar day addition preserving wall-clock time-of-day across DST transitions, resolving any gap or fold with `disambig`. |
+| `ZonedDateTime.add_months` | fn | `pub fn ZonedDateTime.add_months(self: &Self, months: i32, disambig: Disambiguation,): ZonedDateTime fails ZonedError` | Calendar month addition preserving wall-clock time-of-day (clamping day to target month), resolving any DST gap or fold with `disambig`. |
+| `ZonedDateTime.add_years` | fn | `pub fn ZonedDateTime.add_years(self: &Self, years: i32, disambig: Disambiguation,): ZonedDateTime fails ZonedError` | Calendar year addition preserving wall-clock time-of-day (clamping `Feb 29` to `Feb 28`), resolving any DST gap or fold with `disambig`. |
+| `ZonedDateTime.format_rfc9557` | fn | `pub fn ZonedDateTime.format_rfc9557(self: &Self): String` | Formats this `ZonedDateTime` as an RFC 9557 string (for example `"2026-12-09T19:30:00-05:00[America/New_York]"`). |
+| `ZonedDateTime.format_rfc3339` | fn | `pub fn ZonedDateTime.format_rfc3339(self: &Self): String` | Formats this `ZonedDateTime` as an RFC 3339 string without the `[ZoneId]` suffix. |
+| `ZonedDateTime.to_string` | fn | `pub fn ZonedDateTime.to_string(self: &Self): String` | Formats this `ZonedDateTime` in canonical RFC 9557 form. |
+| `ZonedDateTime.format_to` | fn | `pub fn ZonedDateTime.format_to(self: &Self, out: &mut String)` | Appends canonical RFC 9557 text to `out`. |
+| `ZonedDateTime.write_to` | fn | `pub fn ZonedDateTime.write_to<ref W: io::Write>(self: &Self, out: &mut W): void fails io::Error` | Writes canonical RFC 9557 text to an `io::Write` sink. |
+| `ZonedDateTime.parse_rfc9557` | fn | `pub fn ZonedDateTime.parse_rfc9557(text: StringView): ZonedDateTime fails ZonedError` | Parses an RFC 3339 or RFC 9557 date-time string into a `ZonedDateTime`. |
+| `ZonedDateTime.parse` | fn | `pub fn ZonedDateTime.parse(text: StringView): ZonedDateTime fails ZonedError` | Alias for `ZonedDateTime.parse_rfc9557`. |
+| `ZonedDateTime.parse_str` | fn | `pub fn ZonedDateTime.parse_str(text: StringView): ZonedDateTime fails ZonedError` | `string::Parse` implementation for `ZonedDateTime`. |
+| `ZonedDateTime.eq` | fn | `pub fn ZonedDateTime.eq(self: &Self, other: &ZonedDateTime): bool` | Equality check between two `ZonedDateTime` values (same instant, offset, and time zone). |
+| `ZonedDateTime.compare` | fn | `pub fn ZonedDateTime.compare(self: &Self, other: &Self): ops::Ordering` | Chronological ordering comparison between two `ZonedDateTime` values (by UTC instant, breaking ties by offset then zone identifier). |
+| `ZonedDateTime.hash` | fn | `pub fn ZonedDateTime.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds `ZonedDateTime` fields into `state`. |
 
 ## `std::uuid`
 

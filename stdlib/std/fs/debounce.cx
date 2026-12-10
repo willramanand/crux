@@ -5,8 +5,8 @@ module std::fs::debounce;
 
 import std::collection::ArrayList;
 import std::path::Path;
-import std::time::Duration;
-import std::time::Instant;
+import std::time::duration::Duration;
+import std::time::instant::Instant;
 
 /// Kind of filesystem change observed by a `Watcher`.
 pub enum WatchKind {

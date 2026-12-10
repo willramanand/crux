@@ -1,0 +1,145 @@
+/// Monotonic and wall-clock abstraction (`Clock`, `SystemClock`, `ManualClock`) (V30).
+/// Layer: os.
+module std::time::clock;
+
+import std::sync::AtomicShared;
+import std::sync::Mutex;
+import std::time::duration::Duration;
+import std::time::instant::Instant;
+import std::time::system::SystemTime;
+
+const U64_MAX: u64 = 18446744073709551615;
+const I64_MAX: i64 = 9223372036854775807;
+
+/// Source of monotonic (`Instant`) and wall-clock (`SystemTime`) readings.
+///
+/// Production code accepts `&Clock` or `<C: Clock>` using `SystemClock`; tests inject
+/// `ManualClock` for deterministic time advancement without sleeping.
+pub interface Clock {
+    /// Returns the current monotonic instant.
+    fn now_instant(self: &Self): Instant;
+
+    /// Returns the current wall-clock system time.
+    fn now_system(self: &Self): SystemTime;
+}
+
+/// Live operating-system clock delegating to `Instant.now()` and `SystemTime.now()`.
+pub struct SystemClock impl Clock {}
+
+/// Creates a `SystemClock`.
+pub fn SystemClock.new(): SystemClock {
+    return SystemClock {};
+}
+
+/// Returns `Instant.now()`.
+pub fn SystemClock.now_instant(self: &Self): Instant {
+    return Instant.now();
+}
+
+/// Returns `SystemTime.now()`.
+pub fn SystemClock.now_system(self: &Self): SystemTime {
+    return SystemTime.now();
+}
+
+struct ManualState {
+    instant: Instant;
+    system: SystemTime;
+}
+
+/// Thread-safe deterministic fake clock implementing `Clock` for testing.
+///
+/// Cloning a `ManualClock` returns another handle to the same underlying shared state, so
+/// callers can share a clock across threads and advance it deterministically.
+pub struct ManualClock impl Clock {
+    state: AtomicShared<Mutex<ManualState>>;
+}
+
+/// Creates a `ManualClock` initialized to `(instant, system)`.
+pub fn ManualClock.new(instant: Instant, system: SystemTime): ManualClock {
+    return ManualClock {
+        state: AtomicShared.new(
+            Mutex<ManualState>.new(ManualState { instant: instant, system: system })
+        ),
+    };
+}
+
+/// Creates a `ManualClock` with `Instant` starting at `0` and wall clock at `system`.
+pub fn ManualClock.from_system(system: SystemTime): ManualClock {
+    return ManualClock.new(Instant.from_nanos(0), system);
+}
+
+/// Creates a `ManualClock` initialized at `Instant` `0` and the Unix epoch.
+pub fn ManualClock.zero(): ManualClock {
+    return ManualClock.new(Instant.from_nanos(0), SystemTime.unix_epoch());
+}
+
+/// Returns a cloned handle sharing the same mutable clock state.
+pub fn ManualClock.clone(self: &Self): ManualClock {
+    return ManualClock { state: self.state.clone() };
+}
+
+/// Returns the current monotonic `Instant` held by this clock.
+pub fn ManualClock.now_instant(self: &Self): Instant {
+    let guard = self.state.get().lock();
+    return guard.get().instant;
+}
+
+/// Returns the current `SystemTime` held by this clock.
+pub fn ManualClock.now_system(self: &Self): SystemTime {
+    let guard = self.state.get().lock();
+    return guard.get().system;
+}
+
+/// Advances both the monotonic instant and the wall clock by `span`, saturating on overflow.
+pub fn ManualClock.advance(self: &Self, span: Duration) {
+    var guard = self.state.get().lock();
+    let st = guard.get_mut();
+    if let next_inst = st.instant.checked_add(span) {
+        st.instant = next_inst;
+    } else {
+        st.instant = Instant.from_nanos(U64_MAX);
+    }
+    if let next_sys = st.system.checked_add(span) {
+        st.system = next_sys;
+    } else {
+        st.system = SystemTime.from_unix_secs(I64_MAX, 999999999);
+    }
+}
+
+/// Advances both the monotonic instant and the wall clock by `span`.
+/// Returns `false` (leaving the clock unchanged) if either timestamp would overflow.
+pub fn ManualClock.try_advance(self: &Self, span: Duration): bool {
+    var guard = self.state.get().lock();
+    let st = guard.get_mut();
+    if let next_inst = st.instant.checked_add(span) {
+        if let next_sys = st.system.checked_add(span) {
+            st.instant = next_inst;
+            st.system = next_sys;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Advances only the monotonic `Instant` by `span`, saturating on `u64` overflow.
+pub fn ManualClock.advance_instant(self: &Self, span: Duration) {
+    var guard = self.state.get().lock();
+    let st = guard.get_mut();
+    if let next_inst = st.instant.checked_add(span) {
+        st.instant = next_inst;
+    } else {
+        st.instant = Instant.from_nanos(U64_MAX);
+    }
+}
+
+/// Sets the monotonic `Instant` directly.
+pub fn ManualClock.set_instant(self: &Self, instant: Instant) {
+    var guard = self.state.get().lock();
+    guard.get_mut().instant = instant;
+}
+
+/// Sets the wall-clock `SystemTime` directly.
+pub fn ManualClock.set_system(self: &Self, system: SystemTime) {
+    var guard = self.state.get().lock();
+    guard.get_mut().system = system;
+}

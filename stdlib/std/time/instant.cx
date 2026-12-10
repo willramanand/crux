@@ -23,6 +23,16 @@ pub fn Instant.now(): Instant {
     return Instant { nanos: sys::monotonic_nanos() };
 }
 
+/// Constructs an `Instant` from raw nanoseconds (std-internal for `ManualClock`).
+pub(std) fn Instant.from_nanos(nanos: u64): Instant {
+    return Instant { nanos: nanos };
+}
+
+/// Returns the raw monotonic nanosecond count (std-internal).
+pub(std) fn Instant.as_nanos(self: &Self): u64 {
+    return self.nanos;
+}
+
 /// Returns the elapsed `Duration` since `self` was captured.
 pub fn Instant.elapsed(self: &Self): Duration {
     return Instant.now().duration_since(*self);

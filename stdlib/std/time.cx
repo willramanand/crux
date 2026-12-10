@@ -1,13 +1,26 @@
-/// Time spans (`Duration`), monotonic timestamps (`Instant`), and wall-clock dates (`SystemTime`,
-/// `DateTime`) (R8.1, V-005).
+/// Time spans (`Duration`), monotonic timestamps (`Instant`), wall-clock dates (`SystemTime`,
+/// `DateTime`), civil time (`Date`, `TimeOfDay`, `LocalDateTime`, `UtcOffset`), clocks (`Clock`,
+/// `SystemClock`, `ManualClock`), and IANA time zones (`std::time::zone`) (R8.1, V-005, V8,
+/// V30, G1.2).
 module std::time;
 
 // SO.1 (D940): items live in the leaves; this facade re-exports them.
+pub import std::time::civil::Date;
+pub import std::time::civil::LocalDateTime;
+pub import std::time::civil::TimeOfDay;
+pub import std::time::civil::TimeParseError;
+pub import std::time::civil::UtcOffset;
+pub import std::time::civil::Weekday;
+pub import std::time::civil::days_in_month;
+pub import std::time::civil::is_leap_year;
+pub import std::time::clock::Clock;
+pub import std::time::clock::ManualClock;
+pub import std::time::clock::SystemClock;
 pub import std::time::duration::Duration;
 pub import std::time::instant::Instant;
 pub import std::time::system::DateTime;
 pub import std::time::system::SystemTime;
-pub import std::time::system::TimeParseError;
-pub import std::time::system::Weekday;
-pub import std::time::system::days_in_month;
-pub import std::time::system::is_leap_year;
+pub import std::time::zone::Disambiguation;
+pub import std::time::zone::TimeZone;
+pub import std::time::zone::ZonedDateTime;
+pub import std::time::zone::ZonedError;

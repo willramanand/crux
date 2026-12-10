@@ -20,8 +20,8 @@ import std::os::wait::WaitHandle;
 import std::sync::AtomicShared;
 import std::task;
 import std::thread;
-import std::time::Duration;
-import std::time::Instant;
+import std::time::duration::Duration;
+import std::time::instant::Instant;
 
 /// OS process/console signal delivered by `SignalListener`.
 pub enum Signal {
