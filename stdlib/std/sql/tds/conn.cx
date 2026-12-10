@@ -3362,6 +3362,8 @@ pub fn TdsConn.WireDriver.mark_session_reset(self: &mut Self) {
     // next use) and never `sp_unprepare` them.
     discard self.stmt_cache.drain();
     self.pending_unprepares.clear();
+    // Described NULL parameter types belong to the old session (#temp tables, USE db).
+    discard self.null_type_cache.drain();
 }
 
 // ---- Streaming BulkLoadBCP (`0x07`) ----

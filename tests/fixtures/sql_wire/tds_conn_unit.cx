@@ -1600,6 +1600,60 @@ fn read_raw_msg<S: io::Read>(s: &mut S): RawMsg? {
     return null;
 }
 
+/// `sp_describe_undeclared_parameters` reply: one INT parameter.
+fn build_describe_params_int_response(): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    out.push(token::TOK_COLMETADATA);
+    push_u16_le(&mut out, 4);
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_INTN);
+    out.push(4);
+    out.push(17);
+    push_utf16le_ascii(&mut out, "parameter_ordinal");
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_INTN);
+    out.push(4);
+    let col1 = "suggested_tds_type";
+    out.push(col1.byte_len() as u8);
+    push_utf16le_ascii(&mut out, col1);
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_INTN);
+    out.push(4);
+    let col2 = "suggested_max_length";
+    out.push(col2.byte_len() as u8);
+    push_utf16le_ascii(&mut out, col2);
+    push_u32_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    out.push(token::TY_NVARCHAR);
+    push_u16_le(&mut out, 64);
+    out.push(0x09);
+    out.push(0x04);
+    out.push(0xD0);
+    out.push(0x00);
+    out.push(0x34);
+    let col3 = "suggested_type_name";
+    out.push(col3.byte_len() as u8);
+    push_utf16le_ascii(&mut out, col3);
+    out.push(token::TOK_ROW);
+    out.push(4);
+    push_u32_le(&mut out, 1);
+    out.push(4);
+    push_u32_le(&mut out, 0x26);
+    out.push(4);
+    push_u32_le(&mut out, 4);
+    let ty_s = "int";
+    push_u16_le(&mut out, (ty_s.byte_len() * 2) as u16);
+    push_utf16le_ascii(&mut out, ty_s);
+    out.push(token::TOK_DONEPROC);
+    push_u16_le(&mut out, 0);
+    push_u16_le(&mut out, 0);
+    push_u64_le(&mut out, 1);
+    return move out;
+}
+
 /// True when the first packet, and only the first, carries `RESETCONNECTION`.
 fn reset_on_first_only(m: &RawMsg): bool {
     if (m.statuses.is_empty() || (m.statuses[0] & packet::STATUS_RESETCONNECTION) == 0) {
@@ -1767,6 +1821,22 @@ fn check_reset_connection_on_reuse(t: &mut T) {
                 packet::PKT_TABULAR_RESULT,
                 build_tm_reply(token::ENV_COMMIT_TRANS, 0).as_slice()
             );
+            // 9. After each reuse: NULL param -> describe (reset) + sp_prepexec; the second
+            //    round describes again: the old session's NULL types are not reused.
+            var round: i32 = 0;
+            while (round < 2) {
+                let md = if let x = read_raw_msg(&mut ts) { move x } else { return 20; };
+                if (md.mtype != packet::PKT_RPC || read_rpc_proc_id(md.payload.as_slice()) != 0 || !reset_on_first_only(&md)) {
+                    return 21 + round * 2;
+                }
+                discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_describe_params_int_response().as_slice());
+                let mp = if let x = read_raw_msg(&mut ts) { move x } else { return 22 + round * 2; };
+                if (mp.mtype != packet::PKT_RPC || read_rpc_proc_id(mp.payload.as_slice()) != 13 || !no_reset(&mp)) {
+                    return 30;
+                }
+                discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_prepexec_ok(303 + round).as_slice());
+                round += 1;
+            }
             return 0;
         }
     );
@@ -1847,6 +1917,13 @@ fn check_reset_connection_on_reuse(t: &mut T) {
         err(_) => {},
     }
     t.ok(tx_ok, "reset: TM begin/commit after reuse");
+    let pnull: SqlParam[1] = [SqlParam.null_val];
+    var nround: usize = 0;
+    while (nround < 2) {
+        t.ok(conn.reset_for_reuse(), "reset: reset_for_reuse true (NULL param)");
+        t.ok(exec_ok(&mut conn, "SELECT ?", &pnull), "reset: NULL param describe after reuse");
+        nround += 1;
+    }
     let srv_rc = (move th).join();
     if (srv_rc != 0) {
         discard stdio::println($"reset srv_rc={srv_rc}");

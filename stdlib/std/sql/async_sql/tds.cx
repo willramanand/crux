@@ -2285,6 +2285,8 @@ fn AsyncTdsConn.queue_tds_payload(
     next_ph: i32
 ): bool {
     let cap_limit = payload.len() + (payload.len() / packet::MIN_PACKET_SIZE + 2) * packet::HEADER_LEN + 64;
+    // A request replaced before its flush may still owe its reset: carry it to this one.
+    self.unqueue_reset();
     self.write_buf.clear();
     self.write_pos = 0;
     self.write_buf.reserve(cap_limit);
@@ -4350,6 +4352,8 @@ pub fn AsyncTdsConn.AsyncDriver.mark_session_reset(self: &mut Self) {
     // next use) and never `sp_unprepare` them.
     discard self.stmt_cache.drain();
     self.pending_unprepares.clear();
+    // Described NULL parameter types belong to the old session (#temp tables, USE db).
+    discard self.null_type_cache.drain();
 }
 
 pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self) {

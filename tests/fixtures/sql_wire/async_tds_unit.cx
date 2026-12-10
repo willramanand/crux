@@ -14,6 +14,7 @@ module t::sql_wire_async_tds_unit;
 import std::collection::ArrayList;
 import std::io;
 import std::io::stdio;
+import std::memory::core as memory;
 import std::net::addr::SocketAddr;
 import std::net::tcp::TcpListener;
 import std::net::tcp::TcpStream;
@@ -25,6 +26,7 @@ import std::net::tls::TlsStream;
 import std::sql;
 import std::sql::async_sql::AsyncOp;
 import std::sql::async_sql::AsyncResultOp;
+import std::sql::async_sql::tds::AsyncTdsConn;
 import std::sql::AsyncConnection;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlError;
@@ -36,6 +38,7 @@ import std::sql::tds::packet::PacketReader;
 import std::sql::tds::prelogin;
 import std::sql::tds::token;
 import std::sql::value::SqlParam;
+import std::sql::value::TxOptions;
 import std::sql::wire::buf::RecvBuf;
 import std::sql::wire::buf::WriteBuf;
 import std::string::String;
@@ -2302,6 +2305,22 @@ fn check_reset_connection_on_reuse(t: &mut T, rx: &mut OsReactor) {
                 packet::PKT_TABULAR_RESULT,
                 build_tm_reply(token::ENV_COMMIT_TRANS, 0).as_slice()
             );
+            // 7. After that release: NULL param -> describe (reset) + sp_prepexec; then, after the
+            //    next release, describe again: the old session's NULL types are not reused.
+            var round: i32 = 0;
+            while (round < 2) {
+                let md = if let x = read_raw_msg(&mut ts) { move x } else { return 20; };
+                if (md.mtype != packet::PKT_RPC || read_rpc_proc_id(md.payload.as_slice()) != 0 || !reset_on_first_only(&md)) {
+                    return 21 + round * 2;
+                }
+                discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_describe_params_int_response().as_slice());
+                let mp = if let x = read_raw_msg(&mut ts) { move x } else { return 22 + round * 2; };
+                if (mp.mtype != packet::PKT_RPC || read_rpc_proc_id(mp.payload.as_slice()) != 13 || !no_reset(&mp)) {
+                    return 30;
+                }
+                discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_prepexec_return(403 + round, null).as_slice());
+                round += 1;
+            }
             return 0;
         }
     );
@@ -2376,12 +2395,186 @@ fn check_reset_connection_on_reuse(t: &mut T, rx: &mut OsReactor) {
         },
         err(e) => t.ok(false, e.detail.view()),
     }
+    let pnull: SqlParam[1] = [SqlParam.null_val];
+    var nround: usize = 0;
+    while (nround < 2) {
+        match wait_op(rx, pool.acquire_async()) {
+            ok(l_val) => {
+                var l = move l_val;
+                t.ok(match wait_op(rx, l.exec("SELECT ?", &pnull)) { ok(_) => true, err(_) => false, }, "reset: NULL param describe after reuse");
+                t.ok(wait_op(rx, l.release()), "reset: release after NULL param");
+            },
+            err(e) => t.ok(false, e.detail.view()),
+        }
+        nround += 1;
+    }
     pool.close();
     let srv_rc = (move th).join();
     if (srv_rc != 0) {
         discard stdio::println($"reset srv_rc={srv_rc}");
     }
     t.ok(srv_rc == 0, "reset: server saw RESETCONNECTION exactly where expected");
+}
+
+struct TdsPollUnitOut {
+    pub conn: AsyncTdsConn;
+    pub err: SqlError?;
+}
+
+struct TdsPollUnitOp impl task::Operation {
+    conn: AsyncTdsConn?;
+}
+
+type TdsPollUnitOp.Output = TdsPollUnitOut;
+
+fn TdsPollUnitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<TdsPollUnitOut> {
+    var poll_res: task::Poll<SqlError?> = task::Poll<SqlError?>.pending;
+    if let c = &mut self.conn {
+        poll_res = c.poll_unit(cx);
+    }
+    match move poll_res {
+        .pending => {
+            return task::Poll<TdsPollUnitOut>.pending;
+        },
+        .ready { value } => {
+            if let c = memory::replace(&mut self.conn, null) {
+                return task::Poll<TdsPollUnitOut>.ready {
+                    value: TdsPollUnitOut { conn: move c, err: move value },
+                };
+            }
+            assert(false, "TdsPollUnitOp: polled after ready");
+            while (true) {}
+        },
+    }
+}
+
+// Pre-send cancel and unflushed payload replacement must restore `needs_reset` (`unqueue_reset`)
+// so no unsent packet hits the wire and the next sent request still carries `RESETCONNECTION`.
+fn check_reset_preserved_on_presend_cancel(t: &mut T, rx: &mut OsReactor) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_rc");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv_ctx = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "ctx_rc");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_rc");
+            return;
+        },
+    };
+    let port = local_port(&listener);
+    let th = thread::start(
+        fn [move listener, move srv_ctx](): i32 {
+            var ts = if let s = accept_tds7(&listener, &srv_ctx) {
+                move s
+            } else {
+                return 1;
+            };
+            // Only the finally-sent BEGIN and COMMIT arrive; the pre-send-cancelled and
+            // replaced requests never write bytes, and BEGIN still carries RESETCONNECTION.
+            let m1 = if let x = read_raw_msg(&mut ts) { move x } else { return 2; };
+            if (m1.mtype != packet::PKT_TX_MANAGER || !reset_on_first_only(&m1)) {
+                return 3;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_tm_reply(token::ENV_BEGIN_TRANS, token::DONE_INXACT).as_slice()
+            );
+            let m2 = if let x = read_raw_msg(&mut ts) { move x } else { return 4; };
+            if (m2.mtype != packet::PKT_TX_MANAGER || !no_reset(&m2)) {
+                return 5;
+            }
+            discard send_tds_msg(
+                &mut ts,
+                packet::PKT_TABULAR_RESULT,
+                build_tm_reply(token::ENV_COMMIT_TRANS, 0).as_slice()
+            );
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = port;
+    cfg.server_cert_sha256 = pin;
+    var conn = match wait_op(rx, AsyncTdsConn.connect(&cfg)) {
+        ok(c) => move c,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            discard (move th).join();
+            return;
+        },
+    };
+
+    conn.mark_session_reset();
+    let cancel_h = conn.cancel_handle();
+    let start1 = match conn.start_begin(&TxOptions.default()) {
+        ok() => true,
+        err(_) => false,
+    };
+    t.ok(start1, "presend cancel: start_begin ok");
+    cancel_h.cancel();
+    var r1 = wait_op(rx, TdsPollUnitOp { conn: move conn });
+    conn = move r1.conn;
+    var cancel_ok = false;
+    if let e = move r1.err {
+        cancel_ok = e.cause == SqlCause.cancelled && !conn.is_broken();
+    }
+    t.ok(cancel_ok, "presend cancel: fails cancelled without breaking conn");
+
+    // Replacing an unflushed queued request also preserves the owed reset (`queue_tds_payload`).
+    let start2 = match conn.start_begin(&TxOptions.default()) {
+        ok() => true,
+        err(_) => false,
+    };
+    let start3 = match conn.start_begin(&TxOptions.default()) {
+        ok() => true,
+        err(_) => false,
+    };
+    t.ok(start2 && start3, "presend replace: start_begin ok");
+    var r2 = wait_op(rx, TdsPollUnitOp { conn: move conn });
+    conn = move r2.conn;
+    var begin_ok = true;
+    if let e = move r2.err {
+        discard stdio::println($"presend begin err: {e.detail}");
+        begin_ok = false;
+    }
+    t.ok(begin_ok, "presend cancel/replace: follow-up begin succeeds");
+
+    let start_c = match conn.start_commit() {
+        ok() => true,
+        err(_) => false,
+    };
+    var commit_ok = start_c;
+    if (commit_ok) {
+        var r3 = wait_op(rx, TdsPollUnitOp { conn: move conn });
+        conn = move r3.conn;
+        if let e = move r3.err {
+            discard stdio::println($"presend commit err: {e.detail}");
+            commit_ok = false;
+        }
+    }
+    t.ok(commit_ok, "presend cancel: commit succeeds without reset");
+    discard move conn;
+
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        discard stdio::println($"presend cancel srv_rc={srv_rc}");
+    }
+    t.ok(srv_rc == 0, "presend cancel: server received reset on next sent request only");
 }
 
 fn main(): i32 {
@@ -2399,6 +2592,7 @@ fn main(): i32 {
     check_attention_mid_row_timeout_and_unknown_token(&mut t, &mut rx);
     check_close_cursor_and_midstream_drop(&mut t, &mut rx);
     check_reset_connection_on_reuse(&mut t, &mut rx);
+    check_reset_preserved_on_presend_cancel(&mut t, &mut rx);
     t.ok(rx.len() == 0, "reactor.len() == 0");
     if (t.first == 0) {
         discard stdio::println("async_tds_unit PASS");
