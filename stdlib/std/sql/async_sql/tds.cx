@@ -21,6 +21,7 @@
 module std::sql::async_sql::tds;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto;
 import std::io;
 import std::memory::core as memory;
@@ -1991,11 +1992,15 @@ async fn connect_tds_owned_async(var cfg: TdsConfig): AsyncTdsConn fails SqlErro
             cur_cfg.password.wipe();
             return err(io_lost_err("SQL Server host resolved to no addresses"));
         }
+        var conn_ctx = Context.none();
+        if let d = total_deadline {
+            conn_ctx = conn_ctx.with_deadline(d);
+        }
         var tcp_opt: AsyncTcpStream? = null;
         var last_err: io::Error? = null;
         var ai: usize = 0;
         while (ai < addrs.len()) {
-            match await async_tcp::TcpConnectOp.new(addrs[ai], total_deadline) {
+            match await async_tcp::TcpConnectOp.new(&conn_ctx, addrs[ai]) {
                 .ok { value: s } => {
                     tcp_opt = move s;
                     break;

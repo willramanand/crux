@@ -5,6 +5,7 @@
 module main;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::io;
 import std::memory;
 import std::memory::core::InteriorMut;
@@ -539,7 +540,7 @@ fn test_tls_over_tcp(reactor: &mut OsReactor): i32 {
             ctx: move cli_ctx,
             expected_der: move expected_der,
             expected_ep: move expected_ep,
-            connect_op: async_tcp::TcpConnectOp.new(addr, null),
+            connect_op: async_tcp::TcpConnectOp.new(&Context.none(), addr),
             tls_conn_op: null,
             tls: null,
             tx: make_pattern(LARGE_BYTES),
@@ -1693,7 +1694,8 @@ fn test_tls_errors_and_raw_eof(): i32 {
 
 async fn async_tls_connect_tcp(ctx: tls::ClientContext, addr: SocketAddr): AsyncTlsStream<AsyncTcpStream> fails tls::TlsError {
     let session = try ctx.new_session("localhost");
-    var tcp_s = match await AsyncTcpStream.connect(addr) {
+    let net_ctx = Context.none();
+    var tcp_s = match await AsyncTcpStream.connect(&net_ctx, addr) {
         ok(s) => move s,
         err(_) => {
             return err(tls::TlsError.of(.io));

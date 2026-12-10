@@ -148,7 +148,7 @@ fn ClientEchoOp.new(addr: SocketAddr, idx: usize): Self {
     var op = ClientEchoOp {
         addr: addr,
         idx: idx,
-        connect_op: async_tcp::TcpConnectOp.new(addr, null),
+        connect_op: async_tcp::TcpConnectOp.new(&Context.none(), addr),
         stream: null,
         tx: [0; 8],
         rx: [0; 8],
@@ -537,16 +537,23 @@ fn test_simultaneous_200_and_cancel(reactor: &mut OsReactor): i32 {
     return 0;
 }
 
-async fn run_connect_check(cand: Slice<SocketAddr>, unused_addr: SocketAddr): AsyncTcpStream fails io::Error {
-    // 1. connect_timeout with 0ms must fail on unused_addr.
-    match await AsyncTcpStream.connect_timeout(unused_addr, Duration.from_millis(0)) {
+async fn run_connect_check(cand: Slice<SocketAddr>, unused_addr: SocketAddr, port: u16): AsyncTcpStream fails io::Error {
+    // 1. connect with 0ms timeout context must fail on unused_addr.
+    match await AsyncTcpStream.connect(&Context.timeout(Duration.from_millis(0)), unused_addr) {
         ok(_) => {
             return err(io::Error { kind: .other, code: 0 });
         },
         err(_) => {},
     }
-    // 2. connect_addrs_timeout falls through from refused unused_addr to live addr.
-    let s = try await AsyncTcpStream.connect_addrs_timeout(cand, Duration.from_secs(6));
+    // 2. connect_host resolves 127.0.0.1 and connects within ctx timeout.
+    let s_host = try await AsyncTcpStream.connect_host(
+        &Context.timeout(Duration.from_secs(6)),
+        "127.0.0.1",
+        port
+    );
+    discard move s_host;
+    // 3. connect_addrs falls through from refused unused_addr to live addr.
+    let s = try await AsyncTcpStream.connect_addrs(&Context.timeout(Duration.from_secs(6)), cand);
     return ok(move s);
 }
 
@@ -604,7 +611,7 @@ fn test_async_api(reactor: &mut OsReactor): i32 {
     discard move unused_listener;
     let cand: SocketAddr[2] = [unused_addr, addr];
     var client_opt: AsyncTcpStream? = null;
-    match reactor.block_on(run_connect_check((&cand)[0..2], unused_addr)) {
+    match reactor.block_on(run_connect_check((&cand)[0..2], unused_addr, addr.port)) {
         ok(res) => {
             match move res {
                 ok(s) => {
@@ -620,6 +627,23 @@ fn test_async_api(reactor: &mut OsReactor): i32 {
         },
     }
     var server_opt: AsyncTcpStream? = null;
+    // Drain the server half of `s_host` from `run_connect_check` before accepting `s`.
+    var drain_acc_op = listener.accept();
+    match reactor.block_on(move drain_acc_op) {
+        ok(res) => {
+            match move res {
+                ok(s) => {
+                    discard move s;
+                },
+                err(_) => {
+                    return 44;
+                },
+            }
+        },
+        err(_) => {
+            return 45;
+        },
+    }
     var acc_op = listener.accept();
     match reactor.block_on(move acc_op) {
         ok(res) => {
@@ -667,7 +691,7 @@ fn test_async_api(reactor: &mut OsReactor): i32 {
 }
 
 async fn connect_tcp_opt(addr: SocketAddr): AsyncTcpStream? {
-    match await AsyncTcpStream.connect(addr) {
+    match await AsyncTcpStream.connect(&Context.none(), addr) {
         ok(s) => {
             return move s;
         },

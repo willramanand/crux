@@ -8,6 +8,7 @@
 module std::sql::async_sql::mysql;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto;
 import std::fs;
 import std::io;
@@ -733,6 +734,10 @@ async fn open_and_handshake_state(var cfg: MySqlConfig): MySqlConnectState fails
     }
     let ct = cfg.connect_timeout ?? Duration.from_secs(10);
     let deadline = Instant.now().checked_add(ct);
+    var conn_ctx = Context.none();
+    if let d = deadline {
+        conn_ctx = conn_ctx.with_deadline(d);
+    }
     let addrs = match tcp::resolve_host(cfg.host.view(), cfg.port) {
         ok(a) => move a,
         err(e) => {
@@ -748,7 +753,7 @@ async fn open_and_handshake_state(var cfg: MySqlConfig): MySqlConnectState fails
     var last_err: io::Error? = null;
     var ai: usize = 0;
     while (ai < addrs.len()) {
-        match await async_tcp::TcpConnectOp.new(addrs[ai], deadline) {
+        match await async_tcp::TcpConnectOp.new(&conn_ctx, addrs[ai]) {
             .ok { value: s } => {
                 tcp_opt = move s;
                 break;

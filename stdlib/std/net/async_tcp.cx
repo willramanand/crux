@@ -1,24 +1,25 @@
 /// Asynchronous TCP networking over `std::task` (`OsReactor` socket readiness).
 ///
 /// Provides `AsyncRead` / `AsyncWrite` interfaces, `AsyncTcpListener`, and `AsyncTcpStream` with
-/// non-blocking `connect` (including timeouts and address lists), `accept`, `read`, `write`,
+/// non-blocking `connect` (bounded by `std::context::Context`), `accept`, `read`, `write`,
 /// `write_all`, `flush`, and `shutdown`.
 ///
 /// Layer: os.
 module std::net::async_tcp;
 
+import std::collection::ArrayList;
+import std::context::Context;
+import std::context::Done;
 import std::io;
 import std::memory;
 import std::net::addr::SocketAddr;
 import std::net::tcp;
+import std::string::String;
 import std::string::StringView;
 import std::task;
-import std::task::timer;
 import std::time::Duration;
 import std::time::Instant;
 
-// Keep connect deadlines within 32-bit poll milliseconds (~24.8 days).
-const MAX_CONNECT_MS: u64 = 2147483647;
 // Floor per-address budget in multi-address connects (mirrors tcp::MIN_ATTEMPT_MS).
 const MIN_ATTEMPT_MS: u64 = 2000;
 
@@ -291,17 +292,6 @@ fn is_would_block(e: &io::Error): bool {
     };
 }
 
-fn clamp_ms(d: Duration): u64 {
-    var ms = d.as_millis();
-    if (d.subsec_nanos() % 1000000 != 0 && ms < MAX_CONNECT_MS) {
-        ms += 1;
-    }
-    if (ms > MAX_CONNECT_MS) {
-        ms = MAX_CONNECT_MS;
-    }
-    return ms;
-}
-
 // ---------- AsyncTcpStream ----------
 
 /// An asynchronous TCP stream backed by a non-blocking `tcp::TcpStream` and `OsReactor`
@@ -557,45 +547,49 @@ fn TcpWriteOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoR
     }
 }
 
-/// Operation leaf for a non-blocking TCP connect to `addr`, with optional `deadline`.
+/// Operation leaf for a non-blocking TCP connect to `addr`, bounded by `ctx`.
+///
+/// Drops `sock_reg` and `done` before `pending` closes the socket handle. Once polled under an
+/// `OsReactor`, drop a pending `TcpConnectOp` on its polling thread or while that reactor is not
+/// waiting (inherits `context::Done`'s reactor-drop rule).
 pub struct TcpConnectOp impl task::Operation {
     addr: SocketAddr;
-    deadline: Instant?;
+    ctx: Context;
+    done: Done?;
     pending: tcp::PendingConnect?;
     sock_reg: task::Registration?;
-    timer: timer::Sleep?;
 }
 
 type TcpConnectOp.Output = AsyncIoResult<AsyncTcpStream>;
 
-/// Creates a `TcpConnectOp` connecting to `addr`, optionally bounded by `deadline`.
-pub fn TcpConnectOp.new(addr: SocketAddr, deadline: Instant?): Self {
+/// Creates a `TcpConnectOp` connecting to `addr`, bounded by `ctx`.
+pub fn TcpConnectOp.new(ctx: &Context, addr: SocketAddr): Self {
     return TcpConnectOp {
         addr: addr,
-        deadline: deadline,
+        ctx: ctx.clone(),
+        done: null,
         pending: null,
         sock_reg: null,
-        timer: null,
     };
 }
 
 drop fn TcpConnectOp(self: &mut TcpConnectOp) {
-    // Drop reactor registrations before `self.pending` closes its socket handle.
+    // Drop reactor registrations and `Done` before `self.pending` closes its socket handle.
     self.sock_reg = null;
-    self.timer = null;
+    self.done = null;
     self.pending = null;
 }
 
 fn TcpConnectOp.fail(self: &mut Self, e: io::Error): task::Poll<AsyncIoResult<AsyncTcpStream>> {
     self.sock_reg = null;
-    self.timer = null;
+    self.done = null;
     self.pending = null;
     return task::Poll<AsyncIoResult<AsyncTcpStream>>.ready { value: .err { error: e } };
 }
 
 fn TcpConnectOp.finish_stream(self: &mut Self): task::Poll<AsyncIoResult<AsyncTcpStream>> {
     self.sock_reg = null;
-    self.timer = null;
+    self.done = null;
     let pc_opt = memory::replace(&mut self.pending, null);
     if let pc_val = move pc_opt {
         var pc = move pc_val;
@@ -617,231 +611,277 @@ fn TcpConnectOp.finish_stream(self: &mut Self): task::Poll<AsyncIoResult<AsyncTc
     };
 }
 
-/// Polls non-blocking connect completion, registering `SOCKET_WRITABLE` and any deadline timer.
+/// Polls non-blocking connect completion, checking `ctx` and registering `SOCKET_WRITABLE`
+/// alongside `ctx.done()` when pending.
 pub fn TcpConnectOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<AsyncTcpStream>> {
-    while (true) {
-        if let dl = self.deadline {
-            if (Instant.now() >= dl) {
-                return self.fail(io::Error { kind: .timed_out, code: 0 });
-            }
-        }
-        if (self.pending == null) {
-            match tcp::PendingConnect.start(self.addr) {
-                ok(pc) => {
-                    if (pc.is_connected()) {
-                        self.pending = move pc;
-                        return self.finish_stream();
-                    }
+    if let r = self.ctx.reason() {
+        return self.fail(r.to_io_error());
+    }
+    if (self.pending == null) {
+        match tcp::PendingConnect.start(self.addr) {
+            ok(pc) => {
+                if (pc.is_connected()) {
                     self.pending = move pc;
-                },
-                err(e) => {
-                    return self.fail(e);
-                },
-            }
-        }
-        var ready_now = false;
-        if let pc = &mut self.pending {
-            match pc.poll_ready() {
-                ok(done) => {
-                    ready_now = done;
-                },
-                err(e) => {
-                    return self.fail(e);
-                },
-            }
-        }
-        if (ready_now) {
-            return self.finish_stream();
-        }
-        self.sock_reg = null;
-        var raw_sock: usize = 0;
-        if let pc = &self.pending {
-            raw_sock = pc.raw_socket();
-        }
-        match cx.register_socket(raw_sock, task::SOCKET_WRITABLE) {
-            ok(reg) => {
-                if (reg == null) {
-                    // No reactor in context: never block an executor thread.
-                    return self.fail(io::Error { kind: .would_block, code: 0 });
+                    return self.finish_stream();
                 }
-                self.sock_reg = move reg;
+                self.pending = move pc;
             },
-            err(re) => {
-                return self.fail(re);
+            err(e) => {
+                return self.fail(e);
             },
         }
-        if let dl = self.deadline {
-            if (self.timer == null) {
-                let left = dl.duration_since(Instant.now());
-                self.timer = timer::sleep(left);
+    }
+    var ready_now = false;
+    if let pc = &mut self.pending {
+        match pc.poll_ready() {
+            ok(done) => {
+                ready_now = done;
+            },
+            err(e) => {
+                return self.fail(e);
+            },
+        }
+    }
+    if (ready_now) {
+        return self.finish_stream();
+    }
+    self.sock_reg = null;
+    var raw_sock: usize = 0;
+    if let pc = &self.pending {
+        raw_sock = pc.raw_socket();
+    }
+    match cx.register_socket(raw_sock, task::SOCKET_WRITABLE) {
+        ok(reg) => {
+            if (reg == null) {
+                // No reactor in context: never block an executor thread.
+                return self.fail(io::Error { kind: .would_block, code: 0 });
             }
-            if let t = &mut self.timer {
-                match t.poll(cx) {
-                    .ready { value: _ } => {
-                        return self.fail(io::Error { kind: .timed_out, code: 0 });
-                    },
-                    .pending => {},
-                }
+            self.sock_reg = move reg;
+        },
+        err(re) => {
+            return self.fail(re);
+        },
+    }
+    if (!self.ctx.never_done()) {
+        if (self.done == null) {
+            self.done = self.ctx.done();
+        }
+        if let d = &mut self.done {
+            match d.poll(cx) {
+                .ready { value: r } => {
+                    return self.fail(r.to_io_error());
+                },
+                .pending => {},
             }
         }
-        return task::Poll<AsyncIoResult<AsyncTcpStream>>.pending;
+    }
+    return task::Poll<AsyncIoResult<AsyncTcpStream>>.pending;
+}
+
+/// Operation leaf backing `AsyncTcpStream.connect(&ctx, addr)`.
+pub struct AsyncConnectOp impl task::Operation {
+    op: TcpConnectOp;
+}
+
+type AsyncConnectOp.Output = Result<AsyncTcpStream, io::Error>;
+
+/// Polls the single-address async TCP connect to completion.
+pub fn AsyncConnectOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<AsyncTcpStream, io::Error>> {
+    match self.op.poll(cx) {
+        .pending => {
+            return task::Poll<Result<AsyncTcpStream, io::Error>>.pending;
+        },
+        .ready { value } => {
+            match move value {
+                .ok { value: s } => {
+                    return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                        value: ok(move s),
+                    };
+                },
+                .err { error } => {
+                    return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                        value: err(error),
+                    };
+                },
+            }
+        },
     }
 }
 
-fn make_connect_op(addr: SocketAddr, deadline: Instant?): TcpConnectOp {
-    return TcpConnectOp {
-        addr: addr,
-        deadline: deadline,
-        pending: null,
-        sock_reg: null,
-        timer: null,
+/// Operation leaf backing `AsyncTcpStream.connect_addrs(&ctx, addrs)`.
+pub struct AsyncConnectAddrsOp impl task::Operation {
+    ctx: Context;
+    addrs: ArrayList<SocketAddr>;
+    idx: usize;
+    last_err: io::Error;
+    current: TcpConnectOp?;
+}
+
+type AsyncConnectAddrsOp.Output = Result<AsyncTcpStream, io::Error>;
+
+/// Polls the multi-address async TCP connect with per-attempt deadline sharing and immediate
+/// stop on context cancellation.
+pub fn AsyncConnectAddrsOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<AsyncTcpStream, io::Error>> {
+    if (self.addrs.len() == 0) {
+        return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+            value: err(io::Error { kind: .invalid_input, code: 0 }),
+        };
+    }
+    if (self.current == null) {
+        if let r = self.ctx.reason() {
+            return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                value: err(r.to_io_error()),
+            };
+        }
+    }
+    while (self.idx < self.addrs.len()) {
+        if (self.current == null) {
+            let attempt = next_attempt_ctx(&self.ctx, self.addrs.len() - self.idx);
+            self.current = TcpConnectOp.new(&attempt, self.addrs[self.idx]);
+        }
+        var done_res: AsyncIoResult<AsyncTcpStream>? = null;
+        if let cur = &mut self.current {
+            match cur.poll(cx) {
+                .pending => {
+                    return task::Poll<Result<AsyncTcpStream, io::Error>>.pending;
+                },
+                .ready { value } => {
+                    done_res = move value;
+                },
+            }
+        }
+        self.current = null;
+        if let res = move done_res {
+            match move res {
+                .ok { value: s } => {
+                    return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                        value: ok(move s),
+                    };
+                },
+                .err { error } => {
+                    self.last_err = error;
+                },
+            }
+        }
+        // The caller's scope ended (not just this attempt's share): stop here.
+        if let r = self.ctx.reason() {
+            return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                value: err(r.to_io_error()),
+            };
+        }
+        self.idx += 1;
+    }
+    return task::Poll<Result<AsyncTcpStream, io::Error>>.ready { value: err(self.last_err) };
+}
+
+/// Operation leaf backing `AsyncTcpStream.connect_host(&ctx, host, port)`.
+pub struct AsyncConnectHostOp impl task::Operation {
+    host: String;
+    port: u16;
+    resolved: bool;
+    inner: AsyncConnectAddrsOp;
+}
+
+type AsyncConnectHostOp.Output = Result<AsyncTcpStream, io::Error>;
+
+/// Resolves `host` (checking `ctx` before and after DNS) and drives `AsyncConnectAddrsOp`.
+pub fn AsyncConnectHostOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<AsyncTcpStream, io::Error>> {
+    if (!self.resolved) {
+        if let r = self.inner.ctx.reason() {
+            return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                value: err(r.to_io_error()),
+            };
+        }
+        match tcp::resolve_host(self.host.view(), self.port) {
+            ok(addrs) => {
+                if let r = self.inner.ctx.reason() {
+                    return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                        value: err(r.to_io_error()),
+                    };
+                }
+                self.inner.addrs = move addrs;
+                self.resolved = true;
+            },
+            err(e) => {
+                return task::Poll<Result<AsyncTcpStream, io::Error>>.ready {
+                    value: err(e),
+                };
+            },
+        }
+    }
+    return self.inner.poll(cx);
+}
+
+/// Opens an async TCP connection to `addr`, bounded by `ctx`: a cancel from any thread ends
+/// the handshake with `ErrorKind.cancelled`, the deadline with `.timed_out`. A context that is
+/// already done fails before any socket is created. Pass `&Context.none()` for an unbounded
+/// connect, or `&Context.timeout(d)` for a timeout alone.
+///
+/// Clones `ctx` on construction so callers can `await` with temporary contexts or spawn the
+/// operation on `LocalExecutor` without frame borrows.
+///
+/// @fails Returns `io::Error` if the connection fails, or `cancelled` / `timed_out` when `ctx`
+/// ends it first.
+pub fn AsyncTcpStream.connect(ctx: &Context, addr: SocketAddr): AsyncConnectOp {
+    return AsyncConnectOp { op: TcpConnectOp.new(ctx, addr) };
+}
+
+fn next_attempt_ctx(ctx: &Context, remaining_addrs: usize): Context {
+    var attempt = ctx.clone();
+    if let left = ctx.remaining() {
+        let left_ms = left.as_millis();
+        var share_ms = left_ms / (remaining_addrs as u64);
+        if (share_ms < MIN_ATTEMPT_MS) {
+            share_ms = MIN_ATTEMPT_MS;
+        }
+        if (share_ms < left_ms) {
+            if let at = Instant.now().checked_add(Duration.from_millis(share_ms)) {
+                attempt = ctx.with_deadline(at);
+            }
+        }
+    }
+    return move attempt;
+}
+
+/// Connects asynchronously to the first address in `addrs` that accepts, all under `ctx`. When
+/// `ctx` has a deadline each attempt gets an even share of the remaining time (at least 2 s,
+/// never past `ctx`'s deadline), so an unreachable address cannot consume the whole budget; a
+/// failed or timed-out attempt falls through to the next address. A cancel ends the whole call
+/// at once.
+///
+/// @fails Returns the last attempt's `io::Error`, `cancelled` / `timed_out` once `ctx` is done,
+/// or `invalid_input` if `addrs` is empty.
+pub fn AsyncTcpStream.connect_addrs(ctx: &Context, addrs: Slice<SocketAddr>): AsyncConnectAddrsOp {
+    var list = ArrayList<SocketAddr>.with_capacity(addrs.len());
+    list.extend_from_slice(addrs);
+    return AsyncConnectAddrsOp {
+        ctx: ctx.clone(),
+        addrs: move list,
+        idx: 0,
+        last_err: io::Error { kind: .not_found, code: 0 },
+        current: null,
     };
 }
 
-/// Opens an async TCP connection to `addr` without a custom timeout.
+/// Resolves `host` and connects asynchronously like `connect_addrs` on `port` under `ctx`.
+/// `ctx` is checked before and after DNS resolution (`getaddrinfo` itself cannot be interrupted,
+/// so a cancel or deadline during it takes effect once it returns).
 ///
-/// @fails Returns `io::Error` if the connection fails.
-pub async fn AsyncTcpStream.connect(addr: SocketAddr): AsyncTcpStream fails io::Error {
-    var op = make_connect_op(addr, null);
-    match await op {
-        .ok { value } => {
-            return ok(move value);
+/// @fails Returns `io::Error` if DNS resolution fails or every address fails, or
+/// `cancelled` / `timed_out` once `ctx` is done.
+pub fn AsyncTcpStream.connect_host(ctx: &Context, host: StringView, port: u16): AsyncConnectHostOp {
+    return AsyncConnectHostOp {
+        host: String.from(host),
+        port: port,
+        resolved: false,
+        inner: AsyncConnectAddrsOp {
+            ctx: ctx.clone(),
+            addrs: ArrayList<SocketAddr>.new(),
+            idx: 0,
+            last_err: io::Error { kind: .not_found, code: 0 },
+            current: null,
         },
-        .err { error } => {
-            return err(error);
-        },
-    }
-}
-
-/// Opens an async TCP connection to `addr`, failing `ErrorKind.timed_out` after `timeout`.
-///
-/// @fails Returns `io::Error` if the connection fails or times out.
-pub async fn AsyncTcpStream.connect_timeout(addr: SocketAddr, timeout: Duration): AsyncTcpStream fails io::Error {
-    let dl = Instant.now().checked_add(Duration.from_millis(clamp_ms(timeout)));
-    var op = make_connect_op(addr, dl);
-    match await op {
-        .ok { value } => {
-            return ok(move value);
-        },
-        .err { error } => {
-            return err(error);
-        },
-    }
-}
-
-/// Connects asynchronously to the first address in `addrs` that accepts within `timeout` overall.
-///
-/// @fails Returns the last attempt's `io::Error` (`timed_out` once the overall deadline passes,
-/// or `invalid_input` if `addrs` is empty).
-pub async fn AsyncTcpStream.connect_addrs_timeout(
-    addrs: Slice<SocketAddr>,
-    timeout: Duration
-): AsyncTcpStream fails io::Error {
-    if (addrs.len() == 0) {
-        return err(io::Error { kind: .invalid_input, code: 0 });
-    }
-    let start = Instant.now();
-    let total_ms = clamp_ms(timeout);
-    var last_err = io::Error { kind: .timed_out, code: 0 };
-    var i: usize = 0;
-    while (i < addrs.len()) {
-        let elapsed_ms = start.elapsed().as_millis();
-        if (elapsed_ms >= total_ms) {
-            return err(io::Error { kind: .timed_out, code: 0 });
-        }
-        let left_ms = total_ms - elapsed_ms;
-        var share_ms = left_ms / ((addrs.len() - i) as u64);
-        if (share_ms < MIN_ATTEMPT_MS) {
-            share_ms = MIN_ATTEMPT_MS;
-        }
-        if (share_ms > left_ms) {
-            share_ms = left_ms;
-        }
-        let dl = Instant.now().checked_add(Duration.from_millis(share_ms));
-        var op = make_connect_op(addrs[i], dl);
-        match await op {
-            .ok { value } => {
-                return ok(move value);
-            },
-            .err { error } => {
-                last_err = error;
-            },
-        }
-        i += 1;
-    }
-    if (start.elapsed().as_millis() >= total_ms) {
-        return err(io::Error { kind: .timed_out, code: 0 });
-    }
-    return err(last_err);
-}
-
-/// Resolves `host` and connects asynchronously to the first reachable address on `port`.
-///
-/// @fails Returns `io::Error` if DNS resolution fails or all candidate addresses fail.
-pub async fn AsyncTcpStream.connect_host(host: StringView, port: u16): AsyncTcpStream fails io::Error {
-    let addrs = try tcp::resolve_host(host, port);
-    var last_err = io::Error { kind: .not_found, code: 0 };
-    var i: usize = 0;
-    while (i < addrs.len()) {
-        var op = make_connect_op(addrs[i], null);
-        match await op {
-            .ok { value } => {
-                return ok(move value);
-            },
-            .err { error } => {
-                last_err = error;
-            },
-        }
-        i += 1;
-    }
-    return err(last_err);
-}
-
-/// Resolves `host` and connects asynchronously like `connect_addrs_timeout` within `timeout`.
-///
-/// @fails Returns `io::Error` if DNS resolution fails or all candidate addresses fail / time out.
-pub async fn AsyncTcpStream.connect_host_timeout(
-    host: StringView,
-    port: u16,
-    timeout: Duration
-): AsyncTcpStream fails io::Error {
-    let start = Instant.now();
-    let total_ms = clamp_ms(timeout);
-    let addrs = try tcp::resolve_host(host, port);
-    if (addrs.len() == 0) {
-        return err(io::Error { kind: .not_found, code: 0 });
-    }
-    var last_err = io::Error { kind: .timed_out, code: 0 };
-    var i: usize = 0;
-    while (i < addrs.len()) {
-        let elapsed_ms = start.elapsed().as_millis();
-        if (elapsed_ms >= total_ms) {
-            return err(io::Error { kind: .timed_out, code: 0 });
-        }
-        let left_ms = total_ms - elapsed_ms;
-        var share_ms = left_ms / ((addrs.len() - i) as u64);
-        if (share_ms < MIN_ATTEMPT_MS) {
-            share_ms = MIN_ATTEMPT_MS;
-        }
-        if (share_ms > left_ms) {
-            share_ms = left_ms;
-        }
-        let dl = Instant.now().checked_add(Duration.from_millis(share_ms));
-        var op = make_connect_op(addrs[i], dl);
-        match await move op {
-            .ok { value } => {
-                return ok(move value);
-            },
-            .err { error } => {
-                last_err = error;
-            },
-        }
-        i += 1;
-    }
-    if (start.elapsed().as_millis() >= total_ms) {
-        return err(io::Error { kind: .timed_out, code: 0 });
-    }
-    return err(last_err);
+    };
 }
 
 fn make_read_op(stream: &mut AsyncTcpStream, buf: SliceMut<u8>): TcpReadOp from stream, buf {

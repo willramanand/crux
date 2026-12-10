@@ -115,7 +115,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
 - `std::net` (43 items, `stdlib/std/net.cx`)
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
-- `std::net::async_tcp` (36 items, `stdlib/std/net/async_tcp.cx`)
+- `std::net::async_tcp` (45 items, `stdlib/std/net/async_tcp.cx`)
 - `std::net::async_tls` (25 items, `stdlib/std/net/async_tls.cx`)
 - `std::net::quic` (19 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (18 items, `stdlib/std/net/quic/endpoint.cx`)
@@ -4430,9 +4430,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AsyncTcpStream.AsyncWrite.poll_flush` | fn | `pub fn AsyncTcpStream.AsyncWrite.poll_flush(self: &mut Self, _cx: &mut task::Context): task::Poll<io::Error?>` | Flushes kernel TCP socket (immediate no-op). |
 | `AsyncTcpStream.AsyncWrite.poll_shutdown` | fn | `pub fn AsyncTcpStream.AsyncWrite.poll_shutdown(self: &mut Self, _cx: &mut task::Context): task::Poll<io::Error?>` | Shuts down the write half of the TCP stream. |
 | `AsyncTcpStream.AsyncWrite.clear_write_watch` | fn | `pub fn AsyncTcpStream.AsyncWrite.clear_write_watch(self: &mut Self)` | Drops any pending write reactor registration on this stream. |
-| `TcpConnectOp` | struct | `pub struct TcpConnectOp impl task::Operation` | Operation leaf for a non-blocking TCP connect to `addr`, with optional `deadline`. |
-| `TcpConnectOp.new` | fn | `pub fn TcpConnectOp.new(addr: SocketAddr, deadline: Instant?): Self` | Creates a `TcpConnectOp` connecting to `addr`, optionally bounded by `deadline`. |
-| `TcpConnectOp.poll` | fn | `pub fn TcpConnectOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<AsyncTcpStream>>` | Polls non-blocking connect completion, registering `SOCKET_WRITABLE` and any deadline timer. |
+| `TcpConnectOp` | struct | `pub struct TcpConnectOp impl task::Operation` | Operation leaf for a non-blocking TCP connect to `addr`, bounded by `ctx`. |
+| `TcpConnectOp.new` | fn | `pub fn TcpConnectOp.new(ctx: &Context, addr: SocketAddr): Self` | Creates a `TcpConnectOp` connecting to `addr`, bounded by `ctx`. |
+| `TcpConnectOp.poll` | fn | `pub fn TcpConnectOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<AsyncIoResult<AsyncTcpStream>>` | Polls non-blocking connect completion, checking `ctx` and registering `SOCKET_WRITABLE` alongside `ctx.done()` when pending. |
+| `AsyncConnectOp` | struct | `pub struct AsyncConnectOp impl task::Operation` | Operation leaf backing `AsyncTcpStream.connect(&ctx, addr)`. |
+| `AsyncConnectOp.poll` | fn | `pub fn AsyncConnectOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<AsyncTcpStream, io::Error>>` | Polls the single-address async TCP connect to completion. |
+| `AsyncConnectAddrsOp` | struct | `pub struct AsyncConnectAddrsOp impl task::Operation` | Operation leaf backing `AsyncTcpStream.connect_addrs(&ctx, addrs)`. |
+| `AsyncConnectAddrsOp.poll` | fn | `pub fn AsyncConnectAddrsOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<AsyncTcpStream, io::Error>>` | Polls the multi-address async TCP connect with per-attempt deadline sharing and immediate stop on context cancellation. |
+| `AsyncConnectHostOp` | struct | `pub struct AsyncConnectHostOp impl task::Operation` | Operation leaf backing `AsyncTcpStream.connect_host(&ctx, host, port)`. |
+| `AsyncConnectHostOp.poll` | fn | `pub fn AsyncConnectHostOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<AsyncTcpStream, io::Error>>` | Resolves `host` (checking `ctx` before and after DNS) and drives `AsyncConnectAddrsOp`. |
+| `AsyncTcpStream.connect` | fn | `pub fn AsyncTcpStream.connect(ctx: &Context, addr: SocketAddr): AsyncConnectOp` | Opens an async TCP connection to `addr`, bounded by `ctx`: a cancel from any thread ends the handshake with `ErrorKind.cancelled`, the deadline with `.timed_out`. |
+| `AsyncTcpStream.connect_addrs` | fn | `pub fn AsyncTcpStream.connect_addrs(ctx: &Context, addrs: Slice<SocketAddr>): AsyncConnectAddrsOp` | Connects asynchronously to the first address in `addrs` that accepts, all under `ctx`. |
+| `AsyncTcpStream.connect_host` | fn | `pub fn AsyncTcpStream.connect_host(ctx: &Context, host: StringView, port: u16): AsyncConnectHostOp` | Resolves `host` and connects asynchronously like `connect_addrs` on `port` under `ctx`. |
 | `AsyncTcpListener` | struct | `pub struct AsyncTcpListener impl unsafe Transfer` | An asynchronous TCP listening socket accepting `AsyncTcpStream` connections via `OsReactor`. |
 | `AsyncTcpListener.bind` | fn | `pub fn AsyncTcpListener.bind(addr: SocketAddr): Self fails io::Error` | Binds a non-blocking async TCP listener to `addr` with `tcp::TcpOptions.default()`. |
 | `AsyncTcpListener.bind_with` | fn | `pub fn AsyncTcpListener.bind_with(addr: SocketAddr, options: tcp::TcpOptions): Self fails io::Error` | Binds a non-blocking async TCP listener to `addr` configured with `options`. |

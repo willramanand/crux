@@ -8,6 +8,7 @@
 module std::sql::async_sql::pg;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto;
 import std::fs;
 import std::io;
@@ -563,7 +564,7 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
         }
     };
 
-    let deadline = Instant.now().checked_add(cfg.connect_timeout);
+    let conn_ctx = Context.timeout(cfg.connect_timeout);
     var addrs = match tcp::resolve_host(cfg.host.view(), cfg.port) {
         ok(a) => move a,
         err(e) => {
@@ -579,7 +580,7 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
     var last_err: io::Error? = null;
     var ai: usize = 0;
     while (ai < addrs.len()) {
-        match await async_tcp::TcpConnectOp.new(addrs[ai], deadline) {
+        match await async_tcp::TcpConnectOp.new(&conn_ctx, addrs[ai]) {
             .ok { value: s } => {
                 if (ai > 0) {
                     let connected = addrs[ai];
@@ -2219,7 +2220,11 @@ fn AsyncPgConn.start_async_cancel(self: &mut Self) {
     self.cancel_addr_idx = 0;
     let dl = Instant.now().checked_add(Duration.from_millis(CANCEL_CONNECT_MS));
     self.cancel_deadline = dl;
-    self.cancel_connect_op = async_tcp::TcpConnectOp.new(self.addrs[0], dl);
+    var cancel_ctx = Context.none();
+    if let d = dl {
+        cancel_ctx = cancel_ctx.with_deadline(d);
+    }
+    self.cancel_connect_op = async_tcp::TcpConnectOp.new(&cancel_ctx, self.addrs[0]);
     self.cancel_pos = 0;
     self.io_phase = IO_CANCEL_CONNECT;
 }
@@ -2330,9 +2335,13 @@ fn AsyncPgConn.step_cancel_io(self: &mut Self, cx: &mut task::Context): task::Po
                         let can_retry = if let d = dl { Instant.now() < d } else { true };
                         if (next_idx < self.addrs.len() && can_retry) {
                             self.cancel_addr_idx = next_idx;
+                            var retry_ctx = Context.none();
+                            if let d = dl {
+                                retry_ctx = retry_ctx.with_deadline(d);
+                            }
                             self.cancel_connect_op = async_tcp::TcpConnectOp.new(
-                                self.addrs[next_idx],
-                                dl
+                                &retry_ctx,
+                                self.addrs[next_idx]
                             );
                             continue;
                         }
