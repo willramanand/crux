@@ -81031,6 +81031,617 @@ fn main(): i32 {
         )
         self.assertEqual(idx_res.returncode, 0, idx_res.stdout + idx_res.stderr)
 
+    def test_std_crypto_x509_certs_and_csr(self):
+        """G3.1: X.509 self-signed generation (ECDSA P-256 & Ed25519), DER/PEM round-trips, metadata, and CSRs."""
+        EXE = ".exe" if os.name == "nt" else ""
+        code = r"""module test_x509_certs_csr;
+import std::collection::ArrayList;
+import std::crypto::sha2;
+import std::crypto::x509;
+import std::crypto::x509::Certificate;
+import std::crypto::x509::CertificateRequest;
+import std::crypto::x509::Csr;
+import std::crypto::x509::CsrParams;
+import std::crypto::x509::KeyAlgorithm;
+import std::crypto::x509::SelfSignedParams;
+import std::crypto::x509::X509Error;
+import std::net::addr::IpAddr;
+import std::string::String;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::SystemTime;
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn main(): i32 {
+    // 1. ECDSA P-256 self-signed cert + metadata + PEM/DER round-trip + clone lifetime.
+    let ip4 = match IpAddr.parse("127.0.0.1") { ok(v) => v, err(_) => { return 1; } };
+    let ip6 = match IpAddr.parse("::1") { ok(v) => v, err(_) => { return 2; } };
+    let p_ec = SelfSignedParams.defaults("dev.example.com")
+        .with_dns("dev.example.com")
+        .with_dns("*.dev.example.com")
+        .with_ip(ip4)
+        .with_ip(ip6)
+        .with_valid_for(Duration.from_secs(7200))
+        .with_key_algorithm(.ecdsa_p256);
+    let gen_ec = match x509::generate_self_signed(&p_ec) { ok(g) => move g, err(_) => { return 3; } };
+    if (!gen_ec.cert_pem.view().starts_with("-----BEGIN CERTIFICATE-----")) { return 4; }
+    if (!gen_ec.key_pem.view().starts_with("-----BEGIN PRIVATE KEY-----")) { return 5; }
+    if (gen_ec.cert.is_ca()) { return 6; }
+
+    let cn = match gen_ec.cert.subject_cn() { ok(v) => move v, err(_) => { return 7; } };
+    if let s = move cn { if (s != "dev.example.com") { return 8; } } else { return 9; }
+    let icn = match gen_ec.cert.issuer_cn() { ok(v) => move v, err(_) => { return 10; } };
+    if let s = move icn { if (s != "dev.example.com") { return 11; } } else { return 12; }
+
+    let serial = match gen_ec.cert.serial_bytes() { ok(s) => move s, err(_) => { return 13; } };
+    if (serial.len() == 0 || (serial[0] & 0x80) != 0) { return 14; }
+
+    let nb = match gen_ec.cert.not_before() { ok(t) => t, err(_) => { return 15; } };
+    let na = match gen_ec.cert.not_after() { ok(t) => t, err(_) => { return 16; } };
+    if let span = na.duration_since(nb) {
+        if (span.as_secs() != 7200) { return 17; }
+    } else {
+        return 18;
+    }
+
+    let dns = match gen_ec.cert.san_dns_names() { ok(d) => move d, err(_) => { return 19; } };
+    if (dns.len() != 2 || dns[0] != "dev.example.com" || dns[1] != "*.dev.example.com") { return 20; }
+    let ips = match gen_ec.cert.san_ip_addrs() { ok(a) => move a, err(_) => { return 21; } };
+    if (ips.len() != 2 || ips[0] != ip4 || ips[1] != ip6) { return 22; }
+
+    let der = match gen_ec.cert.to_der() { ok(d) => move d, err(_) => { return 23; } };
+    let fp = match gen_ec.cert.fingerprint_sha256() { ok(f) => f, err(_) => { return 24; } };
+    let raw_sha = sha2::sha256(der.as_slice());
+    if (!eq_bytes(&fp[..], &raw_sha[..])) { return 25; }
+
+    let from_der_cert = match Certificate.from_der(der.as_slice()) { ok(c) => move c, err(_) => { return 26; } };
+    let from_pem_cert = match Certificate.from_pem(&gen_ec.cert_pem) { ok(c) => move c, err(_) => { return 27; } };
+    let fp2 = match from_der_cert.fingerprint_sha256() { ok(f) => f, err(_) => { return 28; } };
+    let fp3 = match from_pem_cert.fingerprint_sha256() { ok(f) => f, err(_) => { return 29; } };
+    if (!eq_bytes(&fp[..], &fp2[..]) || !eq_bytes(&fp[..], &fp3[..])) { return 30; }
+
+    // Clone outlives original Certificate drop.
+    var cloned = from_pem_cert.clone();
+    {
+        let drop_original = move from_pem_cert;
+        discard drop_original.is_ca();
+    }
+    let fp_cloned = match cloned.fingerprint_sha256() { ok(f) => f, err(_) => { return 31; } };
+    if (!eq_bytes(&fp[..], &fp_cloned[..])) { return 32; }
+
+    // 2. Ed25519 self-signed CA cert + generate_dev_cert + PEM bundle round-trip.
+    let p_ed = SelfSignedParams.defaults("Ed25519 Root CA")
+        .with_valid_for(Duration.from_secs(86400))
+        .with_is_ca(true)
+        .with_key_algorithm(.ed25519);
+    let gen_ed = match x509::generate_self_signed(&p_ed) { ok(g) => move g, err(_) => { return 33; } };
+    if (!gen_ed.cert.is_ca()) { return 34; }
+    let dev_ip = match x509::generate_dev_cert("127.0.0.1", Duration.from_secs(3600)) {
+        ok(g) => move g,
+        err(_) => { return 35; },
+    };
+    let dev_ips = match dev_ip.cert.san_ip_addrs() { ok(a) => move a, err(_) => { return 36; } };
+    if (dev_ips.len() != 1 || dev_ips[0] != ip4) { return 37; }
+
+    var bundle_pem = String.from(gen_ec.cert_pem.view());
+    bundle_pem.push_str(gen_ed.cert_pem.view());
+    bundle_pem.push_str(dev_ip.cert_pem.view());
+    let bundle = match Certificate.from_pem_bundle(&bundle_pem) { ok(b) => move b, err(_) => { return 38; } };
+    if (bundle.len() != 3 || bundle[0].is_ca() || !bundle[1].is_ca()) { return 39; }
+
+    // 3. CSR generation (ECDSA P-256 and Ed25519), PEM/DER round-trip, verify_signature, and tampered signature.
+    let csr_p_ec = CsrParams.defaults("app.example.com")
+        .with_dns("app.example.com")
+        .with_dns("www.example.com")
+        .with_ip(ip4)
+        .with_key_algorithm(.ecdsa_p256);
+    let gen_csr_ec = match Csr.generate(&csr_p_ec) { ok(g) => move g, err(_) => { return 40; } };
+    if (!gen_csr_ec.csr_pem.view().starts_with("-----BEGIN CERTIFICATE REQUEST-----")) { return 41; }
+    match gen_csr_ec.csr.verify_signature() { ok() => {}, err(_) => { return 42; } }
+    let csr_cn = match gen_csr_ec.csr.subject_cn() { ok(c) => move c, err(_) => { return 43; } };
+    if let s = move csr_cn { if (s != "app.example.com") { return 44; } } else { return 45; }
+    let csr_dns = match gen_csr_ec.csr.san_dns_names() { ok(d) => move d, err(_) => { return 46; } };
+    if (csr_dns.len() != 2 || csr_dns[0] != "app.example.com" || csr_dns[1] != "www.example.com") { return 47; }
+    let csr_ips = match gen_csr_ec.csr.san_ip_addrs() { ok(a) => move a, err(_) => { return 48; } };
+    if (csr_ips.len() != 1 || csr_ips[0] != ip4) { return 49; }
+
+    let csr_pem_rt: CertificateRequest = match Csr.from_pem(&gen_csr_ec.csr_pem) {
+        ok(c) => move c,
+        err(_) => { return 50; },
+    };
+    match csr_pem_rt.verify_signature() { ok() => {}, err(_) => { return 51; } }
+    var csr_der = match csr_pem_rt.to_der() { ok(d) => move d, err(_) => { return 52; } };
+    let csr_der_rt = match Csr.from_der(csr_der.as_slice()) { ok(c) => move c, err(_) => { return 53; } };
+    match csr_der_rt.verify_signature() { ok() => {}, err(_) => { return 54; } }
+
+    // Flip last byte of DER signature -> verify_signature must fail with .bad_signature.
+    let last_idx = csr_der.len() - 1;
+    csr_der[last_idx] = csr_der[last_idx] ^ 0x01;
+    let bad_csr = match Csr.from_der(csr_der.as_slice()) { ok(c) => move c, err(_) => { return 55; } };
+    match bad_csr.verify_signature() {
+        ok() => { return 56; },
+        err(e) => { if (e != .bad_signature) { return 57; } },
+    }
+
+    let csr_p_ed = CsrParams.defaults("ed.example.com")
+        .with_dns("ed.example.com")
+        .with_key_algorithm(.ed25519);
+    let gen_csr_ed = match Csr.generate(&csr_p_ed) { ok(g) => move g, err(_) => { return 58; } };
+    match gen_csr_ed.csr.verify_signature() { ok() => {}, err(_) => { return 59; } }
+    var ed_csr_der = match gen_csr_ed.csr.to_der() { ok(d) => move d, err(_) => { return 60; } };
+    let ed_last = ed_csr_der.len() - 1;
+    ed_csr_der[ed_last] = ed_csr_der[ed_last] ^ 0x80;
+    let bad_ed_csr = match Csr.from_der(ed_csr_der.as_slice()) { ok(c) => move c, err(_) => { return 61; } };
+    match bad_ed_csr.verify_signature() {
+        ok() => { return 62; },
+        err(e) => { if (e != .bad_signature) { return 63; } },
+    }
+
+    return 0;
+}
+"""
+        fixture = self.fixture(code, name="x509_certs_csr.cx")
+        for mode_flag in ("--debug=full", "--release"):
+            tag = "rel" if mode_flag == "--release" else "dbg"
+            exe = RUN / f"x509_certs_{tag}{EXE}"
+            r = self.invoke("build", fixture, mode_flag, "-o", exe, "--format", "json")
+            self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
+            notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
+            self.assertTrue(notices.exists(), f"x509 binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
+            self.assertIn("aws-lc", notices.read_text(encoding="utf-8").lower())
+
+    def test_std_crypto_x509_chain_verify_and_security(self):
+        """G3.1: Root->Intermediate->Leaf chain verification, negative security tests, DoS limits, system store, TLS coexistence."""
+        EXE = ".exe" if os.name == "nt" else ""
+        code = r"""module test_x509_verify_security;
+import std::collection::ArrayList;
+import std::crypto::x509;
+import std::crypto::x509::Certificate;
+import std::crypto::x509::Csr;
+import std::crypto::x509::CsrParams;
+import std::crypto::x509::DEFAULT_MAX_DER_BYTES;
+import std::crypto::x509::DEFAULT_MAX_PEM_BYTES;
+import std::crypto::x509::IssueParams;
+import std::crypto::x509::SelfSignedParams;
+import std::crypto::x509::TrustStore;
+import std::crypto::x509::VerifyOptions;
+import std::crypto::x509::X509Error;
+import std::net::addr::IpAddr;
+import std::net::tls;
+import std::string::String;
+import std::string::StringView;
+import std::time::Duration;
+import std::time::SystemTime;
+
+fn main(): i32 {
+    let t_base = SystemTime.from_unix_secs(1760000000, 0);
+    let t_mid = SystemTime.from_unix_secs(1760003600, 0);
+    let t_before = SystemTime.from_unix_secs(1759990000, 0);
+    let t_expired = SystemTime.from_unix_secs(1760100000, 0);
+    let ip4 = match IpAddr.parse("127.0.0.1") { ok(v) => v, err(_) => { return 1; } };
+    let ip6 = match IpAddr.parse("::1") { ok(v) => v, err(_) => { return 2; } };
+    let bad_ip = match IpAddr.parse("10.0.0.9") { ok(v) => v, err(_) => { return 3; } };
+
+    // 1. Build 3-tier PKI: Root CA -> Intermediate CA -> Leaf.
+    let root_gen = match x509::generate_self_signed(
+        &SelfSignedParams.defaults("Test Root CA")
+            .with_not_before(t_base)
+            .with_valid_for(Duration.from_secs(86400))
+            .with_is_ca(true)
+            .with_key_algorithm(.ecdsa_p256)
+    ) { ok(g) => move g, err(_) => { return 4; } };
+
+    let inter_csr = match Csr.generate(
+        &CsrParams.defaults("Test Intermediate CA").with_key_algorithm(.ecdsa_p256)
+    ) { ok(g) => move g, err(_) => { return 5; } };
+    let inter_cert = match x509::sign_csr(
+        &inter_csr.csr,
+        &root_gen.cert,
+        root_gen.key_pem.view(),
+        &IssueParams { valid_for: Duration.from_secs(86400), not_before: t_base, is_ca: true, path_len: 1 }
+    ) { ok(c) => move c, err(_) => { return 6; } };
+
+    let leaf_csr = match Csr.generate(
+        &CsrParams.defaults("example.com")
+            .with_dns("example.com")
+            .with_dns("*.wild.example.com")
+            .with_ip(ip4)
+            .with_ip(ip6)
+            .with_key_algorithm(.ed25519)
+    ) { ok(g) => move g, err(_) => { return 7; } };
+    let leaf_cert = match x509::sign_csr(
+        &leaf_csr.csr,
+        &inter_cert,
+        inter_csr.key_pem.view(),
+        &IssueParams { valid_for: Duration.from_secs(7200), not_before: t_base, is_ca: false, path_len: null }
+    ) { ok(c) => move c, err(_) => { return 8; } };
+
+    var store = match TrustStore.new() { ok(s) => move s, err(_) => { return 9; } };
+    match store.add_cert(&root_gen.cert) { ok() => {}, err(_) => { return 10; } }
+    // Idempotent duplicate add_cert must succeed.
+    match store.add_cert(&root_gen.cert) { ok() => {}, err(_) => { return 11; } }
+
+    var inters = ArrayList<Certificate>.new();
+    inters.push(inter_cert.clone());
+
+    // Positive: exact host, wildcard host, IPv4, IPv6 at valid time.
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("example.com").with_time(t_mid)
+    ) { ok() => {}, err(_) => { return 12; } }
+
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("api.wild.example.com").with_time(t_mid)
+    ) { ok() => {}, err(_) => { return 13; } }
+
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_ip(ip4).with_time(t_mid)
+    ) { ok() => {}, err(_) => { return 14; } }
+
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_ip(ip6).with_time(t_mid)
+    ) { ok() => {}, err(_) => { return 15; } }
+
+    // 2. Negative: expired, not-yet-valid, wrong host, multi-label wildcard, wrong IP.
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("example.com").with_time(t_expired)
+    ) { ok() => { return 16; }, err(e) => { if (e != .expired) { return 17; } } }
+
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("example.com").with_time(t_before)
+    ) { ok() => { return 18; }, err(e) => { if (e != .not_yet_valid) { return 19; } } }
+
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("evil.com").with_time(t_mid)
+    ) { ok() => { return 20; }, err(e) => { if (e != .hostname_mismatch) { return 21; } } }
+
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("a.b.wild.example.com").with_time(t_mid)
+    ) { ok() => { return 22; }, err(e) => { if (e != .hostname_mismatch) { return 23; } } }
+
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_ip(bad_ip).with_time(t_mid)
+    ) { ok() => { return 24; }, err(e) => { if (e != .hostname_mismatch) { return 25; } } }
+
+    // 3. Negative: CN-only cert without SAN must fail hostname check (NEVER_CHECK_SUBJECT).
+    let cn_only_csr = match Csr.generate(&CsrParams.defaults("cnonly.example.com")) {
+        ok(g) => move g,
+        err(_) => { return 26; },
+    };
+    let cn_only_cert = match x509::sign_csr(
+        &cn_only_csr.csr,
+        &root_gen.cert,
+        root_gen.key_pem.view(),
+        &IssueParams { valid_for: Duration.from_secs(7200), not_before: t_base, is_ca: false, path_len: null }
+    ) { ok(c) => move c, err(_) => { return 27; } };
+    let empty_chain: Certificate[0] = [];
+    match x509::verify_chain(
+        &cn_only_cert,
+        &empty_chain[..],
+        &store,
+        &VerifyOptions.for_host("cnonly.example.com").with_time(t_mid)
+    ) { ok() => { return 28; }, err(e) => { if (e != .hostname_mismatch) { return 29; } } }
+
+    // 4. Negative: untrusted root (empty store & wrong root), plus allow_self_signed cannot trust CA-signed leaf!
+    let empty_store = match TrustStore.new() { ok(s) => move s, err(_) => { return 30; } };
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &empty_store,
+        &VerifyOptions.for_host("example.com").with_time(t_mid)
+    ) { ok() => { return 31; }, err(e) => { if (e != .untrusted_root) { return 32; } } }
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &empty_store,
+        &VerifyOptions.for_host("example.com").with_time(t_mid).with_allow_self_signed(true)
+    ) { ok() => { return 33; }, err(e) => { if (e != .untrusted_root) { return 34; } } }
+
+    // Self-signed leaf: default allow_self_signed=false rejects, allow_self_signed=true verifies expiry/host/sig.
+    let ss_gen = match x509::generate_self_signed(
+        &SelfSignedParams.defaults("self.example.com")
+            .with_dns("self.example.com")
+            .with_not_before(t_base)
+            .with_valid_for(Duration.from_secs(7200))
+    ) { ok(g) => move g, err(_) => { return 35; } };
+    match x509::verify_chain(
+        &ss_gen.cert,
+        &empty_chain[..],
+        &empty_store,
+        &VerifyOptions.for_host("self.example.com").with_time(t_mid)
+    ) { ok() => { return 36; }, err(e) => { if (e != .untrusted_root) { return 37; } } }
+    match x509::verify_chain(
+        &ss_gen.cert,
+        &empty_chain[..],
+        &empty_store,
+        &VerifyOptions.for_host("self.example.com").with_time(t_mid).with_allow_self_signed(true)
+    ) { ok() => {}, err(_) => { return 38; } }
+    match x509::verify_chain(
+        &ss_gen.cert,
+        &empty_chain[..],
+        &empty_store,
+        &VerifyOptions.for_host("self.example.com").with_time(t_expired).with_allow_self_signed(true)
+    ) { ok() => { return 39; }, err(e) => { if (e != .expired) { return 40; } } }
+
+    // 5. Negative: non-CA leaf (CA:FALSE) acting as intermediate must fail!
+    let fake_ca_csr = match Csr.generate(&CsrParams.defaults("Fake Intermediate")) {
+        ok(g) => move g,
+        err(_) => { return 41; },
+    };
+    let fake_ca_cert = match x509::sign_csr(
+        &fake_ca_csr.csr,
+        &root_gen.cert,
+        root_gen.key_pem.view(),
+        &IssueParams { valid_for: Duration.from_secs(7200), not_before: t_base, is_ca: false, path_len: null }
+    ) { ok(c) => move c, err(_) => { return 42; } };
+    let child_csr = match Csr.generate(
+        &CsrParams.defaults("spoof.example.com").with_dns("spoof.example.com")
+    ) { ok(g) => move g, err(_) => { return 43; } };
+    let child_cert = match x509::sign_csr(
+        &child_csr.csr,
+        &fake_ca_cert,
+        fake_ca_csr.key_pem.view(),
+        &IssueParams { valid_for: Duration.from_secs(3600), not_before: t_base, is_ca: false, path_len: null }
+    ) { ok(c) => move c, err(_) => { return 44; } };
+    var fake_inters = ArrayList<Certificate>.new();
+    fake_inters.push(fake_ca_cert.clone());
+    match x509::verify_chain(
+        &child_cert,
+        fake_inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("spoof.example.com").with_time(t_mid)
+    ) { ok() => { return 45; }, err(e) => { if (e != .verification_failed && e != .untrusted_root) { return 46; } } }
+
+    // 6. Negative: tampered signature byte flip in DER -> .bad_signature.
+    var forged_der = match leaf_cert.to_der() { ok(d) => move d, err(_) => { return 47; } };
+    let sig_tail = forged_der.len() - 1;
+    forged_der[sig_tail] = forged_der[sig_tail] ^ 0x01;
+    let forged_cert = match Certificate.from_der(forged_der.as_slice()) { ok(c) => move c, err(_) => { return 48; } };
+    match x509::verify_chain(
+        &forged_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.for_host("example.com").with_time(t_mid)
+    ) { ok() => { return 49; }, err(e) => { if (e != .bad_signature) { return 50; } } }
+
+    // 7. Negative: corrupt/truncated DER, trailing garbage DER, invalid PEM, oversized DER, bad configs.
+    let empty_u8: u8[0] = [];
+    match Certificate.from_der(&empty_u8[..]) { ok(_) => { return 51; }, err(e) => { if (e != .invalid_der) { return 52; } } }
+    let good_der = match leaf_cert.to_der() { ok(d) => move d, err(_) => { return 53; } };
+    match Certificate.from_der(good_der.as_slice()[0..good_der.len() / 2]) {
+        ok(_) => { return 54; },
+        err(e) => { if (e != .invalid_der) { return 55; } },
+    }
+    var trailing_der = match leaf_cert.to_der() { ok(d) => move d, err(_) => { return 56; } };
+    trailing_der.push(0x00);
+    match Certificate.from_der(trailing_der.as_slice()) {
+        ok(_) => { return 57; },
+        err(e) => { if (e != .invalid_der) { return 58; } },
+    }
+    match Certificate.from_pem("not a pem block") {
+        ok(_) => { return 59; },
+        err(e) => { if (e != .invalid_pem) { return 60; } },
+    }
+    var huge_der = ArrayList<u8>.new();
+    huge_der.resize_zeroed(DEFAULT_MAX_DER_BYTES + 1);
+    match Certificate.from_der(huge_der.as_slice()) {
+        ok(_) => { return 61; },
+        err(e) => { if (e != .limit_exceeded) { return 62; } },
+    }
+    match x509::generate_self_signed(&SelfSignedParams.defaults("ok").with_dns("evil.com,IP:1.2.3.4")) {
+        ok(_) => { return 63; },
+        err(e) => { if (e != .invalid_config) { return 64; } },
+    }
+    match x509::generate_self_signed(&SelfSignedParams.defaults("ok").with_dns("*.*.example.com")) {
+        ok(_) => { return 65; },
+        err(e) => { if (e != .invalid_config) { return 66; } },
+    }
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.defaults().with_max_depth(0)
+    ) { ok() => { return 67; }, err(e) => { if (e != .invalid_config) { return 68; } } }
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &store,
+        &VerifyOptions.defaults().with_max_depth(65)
+    ) { ok() => { return 69; }, err(e) => { if (e != .limit_exceeded) { return 70; } } }
+
+    // 8. TrustStore.add_pem_bundle + TrustStore.system() smoke check + std::net::tls co-existence.
+    var bundle_store = match TrustStore.new() { ok(s) => move s, err(_) => { return 71; } };
+    let cnt = match bundle_store.add_pem_bundle(&root_gen.cert_pem) { ok(n) => n, err(_) => { return 72; } };
+    if (cnt != 1) { return 73; }
+    match x509::verify_chain(
+        &leaf_cert,
+        inters.as_slice(),
+        &bundle_store,
+        &VerifyOptions.for_host("example.com").with_time(t_mid)
+    ) { ok() => {}, err(_) => { return 74; } }
+
+    // System roots load cleanly (or return .io only if host has no root store).
+    match TrustStore.system() {
+        ok(sys_store) => {
+            // Self-signed test cert must be rejected by OS roots.
+            match x509::verify_chain(
+                &ss_gen.cert,
+                &empty_chain[..],
+                &sys_store,
+                &VerifyOptions.for_host("self.example.com").with_time(t_mid)
+            ) { ok() => { return 75; }, err(e) => { if (e != .untrusted_root) { return 76; } } }
+        },
+        err(e) => {
+            if (e != .io) { return 77; }
+        },
+    }
+
+    // Co-existence with std::net::tls.
+    discard tls::ClientConfig.system();
+    return 0;
+}
+"""
+        fixture = self.fixture(code, name="x509_verify_security.cx")
+        for fe, mode_flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
+            tag = f"{fe}_{'rel' if mode_flag == '--release' else 'dbg'}"
+            exe = RUN / f"x509_verify_{tag}{EXE}"
+            r = self.invoke("build", fixture, f"--frontend={fe}", mode_flag, "-o", exe, "--format", "json")
+            self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
+
+    def test_std_crypto_x509_pay_for_what_you_use_doc_and_targets(self):
+        """G3.1: Pay-for-what-you-use linkage, downstream --doc-check, cruxc doc, and cross-target object emission."""
+        EXE = ".exe" if os.name == "nt" else ""
+        # 1a. Program without x509/crypto (std::io + std::encoding::pem) pulls zero aws-lc / X509 / crypt32 symbols.
+        plain_prog = self.fixture(
+            "module plain_no_x509;\n"
+            "import std::encoding::pem;\n"
+            "import std::io;\n"
+            "fn main(): i32 {\n"
+            "    match pem::iter(\"not a pem\") {\n"
+            "        ok(it) => { var cur = move it; discard cur.next(); return 1; },\n"
+            "        err(_) => { return 0; },\n"
+            "    }\n"
+            "}\n",
+            name="plain_no_x509.cx",
+        )
+        plain_exe = plain_prog.with_name(f"plain_no_x509{EXE}")
+        res_plain = self.invoke("build", plain_prog, "-o", plain_exe, "--emit-llvm", "--format", "json")
+        self.assertEqual(res_plain.returncode, 0, self.envelope(res_plain))
+        plain_records = [
+            path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+            if json.loads(path.read_text())["output"] == str(plain_exe)
+        ]
+        self.assertTrue(plain_records, "expected emitted LLVM IR slot for plain_no_x509")
+        plain_ir = "".join(slot_ir(p.parent) for p in plain_records)
+        for forbidden in ("crux_aws_lc_", "X509_", "X509_STORE", "X509_REQ", "CertOpenSystemStoreW"):
+            self.assertNotIn(forbidden, plain_ir, f"non-crypto program must not pull {forbidden}")
+        plain_notices = plain_exe.parent / (plain_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        if plain_notices.exists():
+            self.assertNotIn("aws-lc", plain_notices.read_text(encoding="utf-8").lower())
+
+        # 1b. Program importing std::crypto facade without x509 pulls zero X509 / crypt32 symbols.
+        crypto_prog = self.fixture(
+            "module crypto_no_x509;\n"
+            "import std::crypto;\n"
+            "import std::io;\n"
+            "fn main(): i32 {\n"
+            "    if (crypto::constant_time_eq(\"hello\".bytes(), \"world\".bytes())) { return 1; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="crypto_no_x509.cx",
+        )
+        crypto_exe = crypto_prog.with_name(f"crypto_no_x509{EXE}")
+        res_crypto = self.invoke("build", crypto_prog, "-o", crypto_exe, "--emit-llvm", "--format", "json")
+        self.assertEqual(res_crypto.returncode, 0, self.envelope(res_crypto))
+        crypto_records = [
+            path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+            if json.loads(path.read_text())["output"] == str(crypto_exe)
+        ]
+        self.assertTrue(crypto_records, "expected emitted LLVM IR slot for crypto_no_x509")
+        crypto_ir = "".join(slot_ir(p.parent) for p in crypto_records)
+        for forbidden in ("X509_", "X509_STORE", "X509_REQ", "CertOpenSystemStoreW"):
+            self.assertNotIn(forbidden, crypto_ir, f"non-x509 crypto program must not pull {forbidden}")
+
+        # 2. Cross-target object emission for std::crypto::x509 (linux-x64 and macos-arm64).
+        x509_prog = self.fixture(
+            "module x509_cross_target;\n"
+            "import std::crypto::x509;\n"
+            "import std::crypto::x509::Certificate;\n"
+            "import std::crypto::x509::TrustStore;\n"
+            "import std::crypto::x509::VerifyOptions;\n"
+            "import std::time::Duration;\n"
+            "/// Generates and verifies a dev certificate.\n"
+            "pub fn run(): i32 {\n"
+            "    let g = match x509::generate_dev_cert(\"localhost\", Duration.from_secs(3600)) {\n"
+            "        ok(v) => move v,\n"
+            "        err(_) => { return 1; },\n"
+            "    };\n"
+            "    var store = match TrustStore.system() { ok(s) => move s, err(_) => { return 2; } };\n"
+            "    match store.add_cert(&g.cert) { ok() => {}, err(_) => { return 3; } }\n"
+            "    let empty: Certificate[0] = [];\n"
+            "    match x509::verify_chain(&g.cert, &empty[..], &store, &VerifyOptions.for_host(\"localhost\")) {\n"
+            "        ok() => {},\n"
+            "        err(_) => { return 4; },\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="x509_cross_target.cx",
+        )
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                out_dir = x509_prog.with_name(f"obj_{target}")
+                res_obj = self.invoke("build", x509_prog, "--target", target, "--emit-obj", "-o", out_dir, "--format", "json")
+                self.assertEqual(res_obj.returncode, 0, self.envelope(res_obj))
+                objects = sorted(out_dir.glob("cgu-*.o"))
+                self.assertTrue(objects and all(o.stat().st_size > 0 for o in objects), objects)
+
+        # 3. Downstream --doc-check (host + POSIX targets) and cruxc doc.
+        for check_target in (None, "linux-x64", "macos-arm64"):
+            with self.subTest(doc_target=check_target or "host"):
+                args = ["check", x509_prog, "--format", "json", "--doc-check"]
+                if check_target:
+                    args.extend(["--target", check_target])
+                doc_chk = self.invoke(*args)
+                data = self.envelope(doc_chk)
+                x509_diags = [
+                    d for d in data.get("diagnostics", [])
+                    if d.get("severity") == "error" and (
+                        "x509" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+                        or str(x509_prog) in d.get("primary_span", {}).get("file", "")
+                    )
+                ]
+                self.assertEqual(x509_diags, [], x509_diags)
+                w0700_diags = [
+                    d for d in data.get("diagnostics", [])
+                    if d.get("code") == "W0700" and "x509" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+                ]
+                self.assertEqual(w0700_diags, [], w0700_diags)
+
+        err_doc_json = x509_prog.with_name("x509_error.doc.json")
+        doc_res = self.invoke("doc", ROOT / "stdlib" / "std" / "crypto" / "x509" / "error.cx", "--format", "json", "--out", err_doc_json)
+        self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+        self.assertTrue(err_doc_json.exists())
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

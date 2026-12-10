@@ -173,21 +173,25 @@ pub fn verify_chain(
 
 ```crux
 pub struct Csr impl unsafe Transfer, unsafe Share {
-    raw: sys::X509_REQ*?;
+    raw: awslc::X509_REQ*?;
 }
 
 pub type CertificateRequest = Csr;
 
 drop fn Csr(self: &mut Csr)                            // frees via X509_REQ_free
 
-pub ref struct CsrParams {
-    pub common_name: StringView;
-    pub dns_names: Slice<StringView>;
-    pub ip_addrs: Slice<IpAddr>;
+pub struct CsrParams {
+    pub common_name: String;
+    pub dns_names: ArrayList<String>;
+    pub ip_addrs: ArrayList<IpAddr>;
     pub key_algorithm: KeyAlgorithm;
 }
 
-pub fn CsrParams.defaults(common_name: StringView): CsrParams from common_name
+pub fn CsrParams.defaults<ref T: Text>(common_name: T): CsrParams
+pub fn CsrParams.with_dns<ref T: Text>(self: Self, name: T): CsrParams
+pub fn CsrParams.with_dns_names(self: Self, names: Slice<StringView>): CsrParams
+pub fn CsrParams.with_ip(self: Self, ip: IpAddr): CsrParams
+pub fn CsrParams.with_key_algorithm(self: Self, alg: KeyAlgorithm): CsrParams
 
 pub struct GeneratedCsr {
     pub csr: Csr;
@@ -215,17 +219,24 @@ pub fn Csr.san_ip_addrs(self: &Self): ArrayList<IpAddr> fails X509Error
 ## 6. Self-Signed Generation & CSR Signing
 
 ```crux
-pub ref struct SelfSignedParams {
-    pub common_name: StringView;
-    pub dns_names: Slice<StringView>;
-    pub ip_addrs: Slice<IpAddr>;
+pub struct SelfSignedParams {
+    pub common_name: String;
+    pub dns_names: ArrayList<String>;
+    pub ip_addrs: ArrayList<IpAddr>;
     pub valid_for: Duration;
     pub not_before: SystemTime?;
     pub is_ca: bool;
     pub key_algorithm: KeyAlgorithm;
 }
 
-pub fn SelfSignedParams.defaults(common_name: StringView): SelfSignedParams from common_name
+pub fn SelfSignedParams.defaults<ref T: Text>(common_name: T): SelfSignedParams
+pub fn SelfSignedParams.with_dns<ref T: Text>(self: Self, name: T): SelfSignedParams
+pub fn SelfSignedParams.with_dns_names(self: Self, names: Slice<StringView>): SelfSignedParams
+pub fn SelfSignedParams.with_ip(self: Self, ip: IpAddr): SelfSignedParams
+pub fn SelfSignedParams.with_valid_for(self: Self, valid_for: Duration): SelfSignedParams
+pub fn SelfSignedParams.with_not_before(self: Self, not_before: SystemTime): SelfSignedParams
+pub fn SelfSignedParams.with_is_ca(self: Self, is_ca: bool): SelfSignedParams
+pub fn SelfSignedParams.with_key_algorithm(self: Self, alg: KeyAlgorithm): SelfSignedParams
 
 pub struct GeneratedCert {
     pub cert: Certificate;
@@ -234,7 +245,7 @@ pub struct GeneratedCert {
 }
 
 pub fn generate_self_signed(params: &SelfSignedParams): GeneratedCert fails X509Error
-pub fn generate_dev_cert(host: StringView, valid_for: Duration): GeneratedCert fails X509Error
+pub fn generate_dev_cert<ref T: Text>(host: T, valid_for: Duration): GeneratedCert fails X509Error
 
 pub struct IssueParams {
     pub valid_for: Duration;
@@ -246,10 +257,10 @@ pub struct IssueParams {
 pub fn IssueParams.leaf(valid_for: Duration): IssueParams
 pub fn IssueParams.ca(valid_for: Duration, path_len: u32?): IssueParams
 
-pub fn sign_csr(
+pub fn sign_csr<ref T: Text>(
     csr: &Csr,
     issuer_cert: &Certificate,
-    issuer_key_pem: StringView,
+    issuer_key_pem: T,
     params: &IssueParams
 ): Certificate fails X509Error
 ```
@@ -263,4 +274,11 @@ pub fn sign_csr(
 
 ## 7. Benchmarks (Release `-O2`)
 
-_To be populated after implementation and Release `-O2` measurement._
+Measured with `cruxc build --release` on Windows `windows-x64` (`aws-lc` vendored static build, `CRUX_INTERNAL_VENDOR_ROOT=C:/repos/cairn/build/vendor-stage`):
+
+| Operation | Iterations | Total Time | Per-Op Latency | Throughput |
+| --- | ---: | ---: | ---: | ---: |
+| Self-signed ECDSA P-256 (`generate_self_signed`) | 500 | 45,098 us | 90.2 us/op | ~11,087 ops/s |
+| Self-signed Ed25519 (`generate_self_signed`) | 500 | 61,978 us | 124.0 us/op | ~8,067 ops/s |
+| DER certificate parse (`Certificate.from_der`) | 10,000 | 195,309 us | 19.5 us/op | ~51,201 ops/s |
+| 3-tier chain verify (`verify_chain`, root -> inter -> leaf + SAN host) | 2,000 | 458,769 us | 229.4 us/op | ~4,359 ops/s |
