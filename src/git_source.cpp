@@ -7,6 +7,7 @@
 #include <fstream>
 #include <map>
 #include <random>
+#include <utility>
 
 namespace crux::project {
 namespace {
@@ -763,6 +764,7 @@ struct ScratchDir {
             remove_tree(path);
         }
     }
+    void release() noexcept { path.clear(); }
 };
 Scratch create_git_scratch(const fs::path& cache, const std::string& prefix) {
     std::error_code error;
@@ -770,6 +772,7 @@ Scratch create_git_scratch(const fs::path& cache, const std::string& prefix) {
     const auto scratch_root = cache / (prefix + temporary_suffix());
     const Scratch where{scratch_root / "no-hooks", scratch_root / "repo.git", scratch_root / "tree",
                         scratch_root / "no-config"};
+    ScratchDir cleanup{scratch_root};
     fs::create_directories(where.tree, error);
     if (error) {
         fail("PKG0002", "cannot create the git scratch directory " + where.tree.string());
@@ -779,6 +782,7 @@ Scratch create_git_scratch(const fs::path& cache, const std::string& prefix) {
         fail("PKG0002", "git dependency init failed (exit " + std::to_string(init.exit_code) +
                             "): " + shown(init.err));
     }
+    cleanup.release();
     return where;
 }
 void check_fetch_allowed(const std::string& url, GitFetch fetch) {

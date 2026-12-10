@@ -617,5 +617,22 @@ class FormatterTests(unittest.TestCase):
         wrapped=self.stable(source,'wrap="always"\ntrailing_commas="multiline"\n')
         self.assertIn(b'@tags::Tag {\n    name: "p",\n    count: 2,\n}\n@layout::align(8)\npub struct Player {',wrapped)
 
+    def test_package_sources_with_git_selectors_never_fetch(self):
+        # Finding 5: `crux fmt` with no operands succeeds on packages declaring tag/branch/version/
+        # short-rev git dependencies even before `crux fetch` or without network access.
+        pkg=self.root/'git_fmt_pkg'
+        (pkg/'src').mkdir(parents=True)
+        (pkg/'src/main.cx').write_text('module main;\nfn main(): i32 {\n    return 0;\n}\n')
+        for selector in ('tag = "v1.0.0"',
+                         'branch = "main"',
+                         'version = "^1.0"',
+                         'rev = "0123456"'):
+            with self.subTest(selector=selector):
+                (pkg/'crux.toml').write_text(
+                    '[package]\nname = "git_fmt_pkg"\nversion = "0.1.0"\n\n'
+                    f'[dependencies]\ncommon = {{ git = "https://example.invalid/repo.git", {selector} }}\n')
+                report=self.checked(cwd=pkg)
+                self.assertEqual(len(report['files']),1)
+
 if __name__=='__main__':
     unittest.main(verbosity=2,failfast=True)

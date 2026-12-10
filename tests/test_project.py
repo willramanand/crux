@@ -916,10 +916,15 @@ class ProjectTests(unittest.TestCase):
                 fake=bin_dir/'git'
                 fake.write_text(f'#!/bin/sh\necho "{version}"\n')
                 fake.chmod(0o755)
-            failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=dict(env,CRUX_GIT=str(fake)),expected=1)
-            self.assertEqual(self.code(failed),code,failed)
-            self.assertIn('2.32',failed['diagnostics'][0]['message'],failed)
-            self.assertFalse((home/'git').exists() and any((home/'git').iterdir()))
+            for selector in (f'{{ git = "{url}", rev = "{rev}" }}',
+                             f'{{ git = "{url}", tag = "v1.0.0" }}',
+                             f'{{ git = "{url}", rev = "{rev[:10]}" }}'):
+                self.set_dependency(app,selector)
+                failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=dict(env,CRUX_GIT=str(fake)),expected=1)
+                self.assertEqual(self.code(failed),code,failed)
+                self.assertIn('2.32',failed['diagnostics'][0]['message'],failed)
+                self.assertFalse((home/'git').exists() and any((home/'git').iterdir()))
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev}" }}')
         self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
 
     def test_git_dependency_cache_sweeps_discarded_leftovers(self):
@@ -1260,6 +1265,210 @@ class ProjectTests(unittest.TestCase):
                                 f'[dependencies]\ncommon = {{ git = {json.dumps(url)}, rev = {json.dumps(rev)}, package = {json.dumps(val)} }}\n')
             self.assertEqual(self.code(self.invoke('fetch','--manifest-path',manifest,env=env,expected=1)),'PKG0001')
         self.assertFalse((home/'git').exists(),'adversarial selectors must never populate cache')
+
+    def test_git_dependency_diamond_branch_kept_pins(self):
+        # Finding 1: kept_pins applies across all requirers in a diamond branch graph so
+        # `update other --offline`, `add other --offline`, and online `add other` keep the
+        # untouched branch dependency pinned instead of hitting the remote or advancing it.
+        repo,url,rev1,home,env,app=self.git_fixture('module lib; pub fn value():i32{return 41;}')
+        branch=self.git(repo,'rev-parse','--abbrev-ref','HEAD')
+        other_repo=Path(tempfile.mkdtemp(prefix='othergit-',dir=WORK))
+        (other_repo/'crux.toml').write_text('[package]\nname = "other"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (other_repo/'src').mkdir()
+        (other_repo/'src/lib.cx').write_text('module lib; pub fn bias():i32{return 1;}')
+        self.git(other_repo,'init','-q')
+        self.git(other_repo,'add','-A')
+        self.git(other_repo,'commit','-q','-m','other1')
+        other_url=other_repo.as_uri()
+        other_rev=self.git(other_repo,'rev-parse','HEAD')
+
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\ncommon = {{ git = "{url}", branch = "{branch}" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import common; pub fn answer():i32{return common::value();}')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'common = {{ git = "{url}", branch = "{branch}" }}\n'
+                                     'mid = { path = "../mid" }\n'
+                                     f'other = {{ git = "{other_url}", rev = "{other_rev}" }}\n')
+        (app/'src/main.cx').write_text('module main; import common; import mid; import other;\n'
+                                       'fn main():i32{if(common::value()+other::bias()==42 && mid::answer()==41){return 0;}return 1;}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+
+        # Advance common upstream after lock is written.
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 99;}')
+        self.git(repo,'commit','-q','-am','advance')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.assertNotEqual(rev1,rev2)
+
+        # 1. `update other --offline` keeps common at rev1 without touching remote.
+        self.invoke('update','other','--offline','--manifest-path',app/'crux.toml',env=env)
+        common_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(common_row['rev'],rev1)
+
+        # 2. `add extra --path ... --offline` keeps common at rev1 without touching remote.
+        extra=self.new('extra',True)
+        (extra/'src/lib.cx').write_text('module lib; pub fn x():i32{return 0;}')
+        self.invoke('add','extra','--path',extra,'--offline','--manifest-path',app/'crux.toml',env=env)
+        common_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(common_row['rev'],rev1)
+
+        # 3. Online `add extra2 --path ...` does not silently advance common to rev2.
+        extra2=self.new('extra2',True)
+        (extra2/'src/lib.cx').write_text('module lib; pub fn y():i32{return 0;}')
+        self.invoke('add','extra2','--path',extra2,'--manifest-path',app/'crux.toml',env=env)
+        common_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(common_row['rev'],rev1)
+
+    def test_git_dependency_package_subdir_unification_and_nested_conflict(self):
+        # Finding 2: `package = ...` and `subdir = ...` unify on `(git, actual_subdir)`,
+        # reject incompatible commits with PKG0001 naming both requirers (including nested
+        # checkout path deps), and pass `--locked` when version selectors unify.
+        repo=Path(tempfile.mkdtemp(prefix='unify-',dir=WORK))
+        url=repo.as_uri()
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/a", "packages/weft"]\n')
+        (repo/'packages/weft/src').mkdir(parents=True)
+        (repo/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 20;}')
+        (repo/'packages/a/src').mkdir(parents=True)
+        (repo/'packages/a/crux.toml').write_text('[package]\nname = "pkga"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                                 '[dependencies]\nweft = { path = "../weft", version = "0.1.0" }\n')
+        (repo/'packages/a/src/lib.cx').write_text('module lib; import weft; pub fn aval():i32{return weft::value();}')
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','v0.1.0')
+        rev1=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v0.1.0')
+        self.git(repo,'tag','weft-v0.1.0')
+
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'commit','-q','-am','v0.1.2')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v0.1.2')
+        self.git(repo,'tag','weft-v0.1.2')
+
+        # 1. Compatible `package = "weft"` and `subdir = "packages/weft"` unify & pass --locked.
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\nweft = {{ git = "{url}", version = ">=0.1.0, <0.2.0", subdir = "packages/weft" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import weft; pub fn mval():i32{return weft::value();}')
+        app=self.new('app')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'weft = {{ git = "{url}", version = "^0.1", package = "weft" }}\n'
+                                     'mid = { path = "../mid" }\n')
+        (app/'src/main.cx').write_text('module main; import weft; import mid;\n'
+                                       'fn main():i32{if(weft::value()==42 && mid::mval()==42){return 0;}return 1;}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        weft_rows=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft']
+        self.assertEqual(len(weft_rows),1)
+        self.assertEqual((weft_rows[0]['rev'],weft_rows[0]['tag']),(rev2,'weft-v0.1.2'))
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+        # 2. Conflicting `package` vs `subdir` tags fail PKG0001 naming both requirers.
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'weft = {{ git = "{url}", tag = "weft-v0.1.2", package = "weft" }}\n'
+                                     'mid = { path = "../mid" }\n')
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\nweft = {{ git = "{url}", tag = "weft-v0.1.0", subdir = "packages/weft" }}\n')
+        failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0001',failed)
+        msg=failed['diagnostics'][0]['message']
+        self.assertIn('app',msg)
+        self.assertIn('mid',msg)
+
+        # 3. Direct git dep vs nested checkout path dep at different commits fails PKG0001 naming both requirers.
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'pkga = {{ git = "{url}", rev = "{rev1}", subdir = "packages/a" }}\n'
+                                     f'weft = {{ git = "{url}", rev = "{rev2}", subdir = "packages/weft" }}\n')
+        failed2=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed2),'PKG0001',failed2)
+        msg2=failed2['diagnostics'][0]['message']
+        self.assertIn('pkga',msg2)
+        self.assertIn('app',msg2)
+
+    def test_git_dependency_multiple_tags_and_branches_locked(self):
+        # Finding 4: two requirers selecting the same commit via different tags or branches
+        # write all selectors to crux.lock and pass `--locked` (including moved-tag checks).
+        repo,url,rev1,home,env,app=self.git_fixture()
+        self.git(repo,'tag','v1.0.0')
+        self.git(repo,'tag','release-1.0')
+        branch1=self.git(repo,'rev-parse','--abbrev-ref','HEAD')
+        self.git(repo,'checkout','-q','-b','stable')
+        self.git(repo,'checkout','-q',branch1)
+
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\ncommon = {{ git = "{url}", tag = "release-1.0" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import common; pub fn answer():i32{return common::value();}')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'common = {{ git = "{url}", tag = "v1.0.0" }}\n'
+                                     'mid = { path = "../mid" }\n')
+        (app/'src/main.cx').write_text('module main; import common; import mid;\n'
+                                       'fn main():i32{if(common::value()==42 && mid::answer()==42){return 0;}return 1;}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(row['tags'],['release-1.0','v1.0.0'])
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked',env=env)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+        # Also mix `tag = "release-1.0"` and `version = "^1.0"` on the same commit.
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'common = {{ git = "{url}", version = "^1.0" }}\n'
+                                     'mid = { path = "../mid" }\n')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked',env=env)
+
+        # Moving one of the two tags fails online `--locked` with PKG0007.
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 7;}')
+        self.git(repo,'commit','-q','-am','move')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','-f','release-1.0',rev2)
+        moved=self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env,expected=1)
+        self.assertEqual(self.code(moved),'PKG0007',moved)
+        self.assertIn('release-1.0',moved['diagnostics'][0]['message'])
+
+        # Two different branches pointing to the same commit.
+        self.git(repo,'tag','-f','release-1.0',rev1)
+        self.git(repo,'reset','--hard',rev1)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\ncommon = {{ git = "{url}", branch = "stable" }}\n')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'common = {{ git = "{url}", branch = "{branch1}" }}\n'
+                                     'mid = { path = "../mid" }\n')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(sorted(row['branches']),sorted([branch1,'stable']))
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+    def test_update_rejects_crafted_lock_without_echoing(self):
+        # Finding 3: `update` validates git URL/rev/checksum/subdir/tag/branch in crux.lock
+        # before populating `pinned`/`old_tags` and rejects malformed rows with PKG0007 without
+        # echoing untrusted text or ANSI escapes.
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.git(repo,'tag','v1.0.0')
+        self.set_dependency(app,f'{{ git = "{url}", tag = "v1.0.0" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        lock=app/'crux.lock'
+        good=lock.read_text()
+        payload='EVIL\x1b[31mINJECT'
+        for bad_name,mutated in (
+            ('bad rev',good.replace(f"'{rev}'",json.dumps('deadbeef'+payload))),
+            ('bad tag',good.replace("'v1.0.0'",json.dumps('v1.0.0'+payload))),
+            ('bad git url',good.replace(f"'{url}'",json.dumps('http://'+payload))),
+            ('bad subdir',good.replace("source = 'git'","source = 'git'\nsubdir = "+json.dumps('../'+payload))),
+            ('malformed package entry',good+'\n[[packages]]\nsource = "git"\n'),
+        ):
+            with self.subTest(bad_name):
+                lock.write_text(mutated)
+                res=subprocess.run([str(TOOL),'update','--manifest-path',str(app/'crux.toml'),'--format','json'],
+                                   cwd=self.root,capture_output=True,text=True,timeout=45*SLOW,env=env)
+                self.assertEqual(res.returncode,1,res.stdout+res.stderr)
+                parsed=json.loads(res.stdout)
+                self.assertEqual(self.code(parsed),'PKG0007',parsed)
+                self.assertNotIn(payload,res.stdout+res.stderr)
+                self.assertNotIn('\x1b[',res.stdout+res.stderr)
+                self.assertEqual(lock.read_text(),mutated)
 
     def test_lib_table_builds_a_library(self):
         # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the

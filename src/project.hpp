@@ -24,6 +24,7 @@ struct Dependency {
     // H5.3a slice 2: `features = [..]` / `default_features = false` of the requirement.
     std::vector<std::string> features = {};
     bool default_features = true;
+    bool is_git_source = false;
 };
 // R6a.9e (D-C236 / D-C237): one `[c-import.<name>]` table. `header` / `includes` are canonical
 // paths inside the package root; `module` is the import path (`c::<name>` by default) with
@@ -124,7 +125,8 @@ struct Package {
     fs::path root, logical_root, source_root, entry;
     // RF2.c PK.1 & G0.1: set when the package lies in a git checkout (`source = "git"` row);
     // `subdir` is its directory inside the checkout (empty at the checkout root).
-    std::string git, rev, checksum, subdir, git_tag, git_branch;
+    std::string git, rev, checksum, subdir;
+    std::vector<std::string> git_tags, git_branches;
     std::map<std::string, Dependency> requirements;
     std::map<std::string, std::string> dependencies;
     // H1.3a: `[profile.dev]` / `[profile.release]` `debug` (none|lines|full; empty = unset).

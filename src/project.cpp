@@ -723,7 +723,8 @@ fs::path locate_git_package(const fs::path& checkout, const std::string& package
 Package package_at(const fs::path& root, const fs::path& workspace,
                    const fs::path& logical_root = {}, const fs::path& workspace_logical = {},
                    const toml::table* replacement = nullptr,
-                   const GitResolverFn* git_resolver = nullptr) {
+                   const GitResolverFn* git_resolver = nullptr,
+                   bool resolve_dependencies = true) {
     auto data = replacement ? *replacement : document(required_manifest_in(root));
     for (const auto& [key, unused] : data) {
         (void)unused;
@@ -1131,6 +1132,9 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         fail("PKG0901", "native recipes are being integrated; foreign-call/binding execution "
                         "remains unsupported");
     }
+    if (!resolve_dependencies) {
+        return package;
+    }
     toml::table resolution{{"name", package.name},
                            {"version", package.version},
                            {"source_root", portable(package.source_root, root)},
@@ -1293,6 +1297,7 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                                         spec.branch,
                                         spec.package,
                                         chosen.resolved_tag};
+                dependency.is_git_source = true;
                 if (!spec.rev.empty() && valid_git_rev(spec.rev) && spec.subdir.empty() &&
                     spec.package.empty()) {
                     locked = toml::table{{"git", spec.url}, {"rev", spec.rev}, {"version", ""}};
@@ -1507,11 +1512,23 @@ toml::table locked_graph(const Graph& graph) {
             if (!package.subdir.empty()) {
                 row.insert("subdir", package.subdir);
             }
-            if (!package.git_tag.empty()) {
-                row.insert("tag", package.git_tag);
+            if (package.git_tags.size() == 1) {
+                row.insert("tag", package.git_tags.front());
+            } else if (package.git_tags.size() > 1) {
+                toml::array tags;
+                for (const auto& t : package.git_tags) {
+                    tags.push_back(t);
+                }
+                row.insert("tags", std::move(tags));
             }
-            if (!package.git_branch.empty()) {
-                row.insert("branch", package.git_branch);
+            if (package.git_branches.size() == 1) {
+                row.insert("branch", package.git_branches.front());
+            } else if (package.git_branches.size() > 1) {
+                toml::array branches;
+                for (const auto& b : package.git_branches) {
+                    branches.push_back(b);
+                }
+                row.insert("branches", std::move(branches));
             }
         }
         if (const auto found = features.find(id); found != features.end()) {
@@ -1713,11 +1730,57 @@ void validate_cycle(const Graph& graph) {
         fail("PKG0001", "lock contains packages unreachable from its root");
     }
 }
+void insert_unique_sorted(std::vector<std::string>& items, const std::string& value) {
+    if (value.empty()) {
+        return;
+    }
+    const auto pos = std::lower_bound(items.begin(), items.end(), value);
+    if (pos == items.end() || *pos != value) {
+        items.insert(pos, value);
+    }
+}
+bool valid_lock_checksum(std::string_view text) {
+    return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) {
+               return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+           });
+}
+std::vector<std::string> read_lock_git_refs(const toml::table& row, const char* single_key,
+                                            const char* multi_key, const char* fail_message) {
+    std::vector<std::string> out;
+    const bool has_single = row.contains(single_key);
+    const bool has_multi = row.contains(multi_key);
+    if (has_single && has_multi) {
+        fail("PKG0007", fail_message);
+    }
+    if (has_single) {
+        const auto* text = row[single_key].as_string();
+        if (!text || !valid_git_ref(text->get())) {
+            fail("PKG0007", fail_message);
+        }
+        out.push_back(text->get());
+    } else if (has_multi) {
+        const auto* list = row[multi_key].as_array();
+        if (!list || list->empty() || list->size() > 1024) {
+            fail("PKG0007", fail_message);
+        }
+        for (const auto& item : *list) {
+            const auto* text = item.as_string();
+            if (!text || !valid_git_ref(text->get())) {
+                fail("PKG0007", fail_message);
+            }
+            insert_unique_sorted(out, text->get());
+        }
+        if (out.size() != list->size()) {
+            fail("PKG0007", fail_message);
+        }
+    }
+    return out;
+}
 void populate_git_package_selectors(Graph& graph) {
     for (auto& [unused, pkg] : graph.packages) {
         (void)unused;
-        pkg.git_tag.clear();
-        pkg.git_branch.clear();
+        pkg.git_tags.clear();
+        pkg.git_branches.clear();
     }
     for (const auto& [unused, pkg] : graph.packages) {
         (void)unused;
@@ -1726,30 +1789,19 @@ void populate_git_package_selectors(Graph& graph) {
                 continue;
             }
             auto& target = graph.packages.at(pkg.dependencies.at(alias));
-            if (!dep.git_tag.empty() && (target.git_tag.empty() || dep.git_tag < target.git_tag)) {
-                target.git_tag = dep.git_tag;
+            insert_unique_sorted(target.git_tags, dep.git_tag);
+            if (!dep.version.empty()) {
+                insert_unique_sorted(target.git_tags, dep.resolved_tag);
             }
-            if (!dep.git_branch.empty() &&
-                (target.git_branch.empty() || dep.git_branch < target.git_branch)) {
-                target.git_branch = dep.git_branch;
-            }
-        }
-    }
-    for (const auto& [unused, pkg] : graph.packages) {
-        (void)unused;
-        for (const auto& [alias, dep] : pkg.requirements) {
-            if (dep.git.empty() || dep.resolved_tag.empty()) {
-                continue;
-            }
-            auto& target = graph.packages.at(pkg.dependencies.at(alias));
-            if (target.git_tag.empty()) {
-                target.git_tag = dep.resolved_tag;
-            }
+            insert_unique_sorted(target.git_branches, dep.git_branch);
         }
     }
 }
 struct GitKeepPin {
-    std::string rev, tag, branch;
+    std::string rev;
+    std::string name;
+    std::vector<std::string> tags;
+    std::vector<std::string> branches;
 };
 struct GitRepoCache {
     std::map<std::pair<std::string, std::string>, std::string> tags;
@@ -1820,6 +1872,7 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
         std::vector<RecordedConstraint> constraints;
         std::string chosen_rev;
         std::string chosen_tag;
+        std::optional<GitKeepPin> kept_pin;
     };
     GitRepoCache repo_cache;
     std::map<std::pair<std::string, std::string>, GroupState> groups;
@@ -1876,39 +1929,70 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             }
         }
         if (pinned_by) {
+            std::vector<std::string> version_reqs;
+            std::string pkg_name;
             for (const auto& c : group.constraints) {
-                if (c.spec.version.empty()) {
-                    continue;
+                if (pkg_name.empty() && !c.spec.package.empty()) {
+                    pkg_name = c.spec.package;
                 }
+                if (!c.spec.version.empty()) {
+                    version_reqs.push_back(c.spec.version);
+                }
+            }
+            std::string version_tag;
+            if (!version_reqs.empty()) {
                 if (!fixed_tag.empty() &&
-                    tag_matches_semver_reqs(fixed_tag, {c.spec.version}, c.spec.package, false)) {
-                    continue;
-                }
-                const auto& tags = repo_cache.list_tags(url);
-                const bool pkg_only = has_package_semver_tags(tags, c.spec.package);
-                std::string matched;
-                for (const auto& item : tags) {
-                    if (item.rev == fixed_rev &&
-                        tag_matches_semver_reqs(item.tag, {c.spec.version}, c.spec.package,
-                                                pkg_only)) {
-                        matched = item.tag;
-                        break;
+                    tag_matches_semver_reqs(fixed_tag, version_reqs, pkg_name, false)) {
+                    version_tag = fixed_tag;
+                } else {
+                    const auto& tags = repo_cache.list_tags(url);
+                    const bool pkg_only = has_package_semver_tags(tags, pkg_name);
+                    for (const auto& item : tags) {
+                        if (item.rev == fixed_rev &&
+                            tag_matches_semver_reqs(item.tag, version_reqs, pkg_name, pkg_only)) {
+                            version_tag = item.tag;
+                            break;
+                        }
                     }
-                }
-                if (matched.empty()) {
-                    fail("PKG0001", "conflicting git dependency for " + url + ": package '" +
-                                        pinned_by->requirer + "' (requires " +
-                                        describe_git_constraint(pinned_by->spec) +
-                                        ") and package '" + c.requirer + "' (requires " +
-                                        describe_git_constraint(c.spec) +
-                                        ") cannot resolve to a single commit");
-                }
-                if (fixed_tag.empty()) {
-                    fixed_tag = matched;
+                    if (version_tag.empty()) {
+                        const RecordedConstraint* bad = nullptr;
+                        for (const auto& c : group.constraints) {
+                            if (c.spec.version.empty()) {
+                                continue;
+                            }
+                            const bool ok =
+                                (!fixed_tag.empty() &&
+                                 tag_matches_semver_reqs(fixed_tag, {c.spec.version}, pkg_name,
+                                                         false)) ||
+                                std::any_of(tags.begin(), tags.end(), [&](const GitTagRef& item) {
+                                    return item.rev == fixed_rev &&
+                                           tag_matches_semver_reqs(item.tag, {c.spec.version},
+                                                                   pkg_name, pkg_only);
+                                });
+                            if (!ok) {
+                                bad = &c;
+                                break;
+                            }
+                        }
+                        if (!bad) {
+                            for (const auto& c : group.constraints) {
+                                if (!c.spec.version.empty()) {
+                                    bad = &c;
+                                    break;
+                                }
+                            }
+                        }
+                        fail("PKG0001", "conflicting git dependency for " + url + ": package '" +
+                                            pinned_by->requirer + "' (requires " +
+                                            describe_git_constraint(pinned_by->spec) +
+                                            ") and package '" + bad->requirer + "' (requires " +
+                                            describe_git_constraint(bad->spec) +
+                                            ") cannot resolve to a single commit");
+                    }
                 }
             }
             group.chosen_rev = fixed_rev;
-            group.chosen_tag = fixed_tag;
+            group.chosen_tag = version_tag;
             return;
         }
         // Only version constraints in this group.
@@ -1959,13 +2043,51 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             return pin.rev.starts_with(spec.rev);
         }
         if (!spec.tag.empty()) {
-            return pin.tag == spec.tag;
+            return std::find(pin.tags.begin(), pin.tags.end(), spec.tag) != pin.tags.end();
         }
         if (!spec.branch.empty()) {
-            return pin.branch == spec.branch;
+            return std::find(pin.branches.begin(), pin.branches.end(), spec.branch) !=
+                   pin.branches.end();
         }
-        return !pin.tag.empty() &&
-               tag_matches_semver_reqs(pin.tag, {spec.version}, spec.package, false);
+        const std::string& pkg_hint = spec.package.empty() ? pin.name : spec.package;
+        return std::any_of(pin.tags.begin(), pin.tags.end(), [&](const std::string& t) {
+            return tag_matches_semver_reqs(t, {spec.version}, pkg_hint, false);
+        });
+    };
+    const auto try_kept_pin = [&](GroupState& group) -> bool {
+        if (!group.kept_pin) {
+            return false;
+        }
+        std::vector<std::string> version_reqs;
+        std::string pkg_hint = group.kept_pin->name;
+        for (const auto& c : group.constraints) {
+            if (!matches_kept_pin(*group.kept_pin, c.spec)) {
+                group.kept_pin.reset();
+                return false;
+            }
+            if (!c.spec.version.empty()) {
+                version_reqs.push_back(c.spec.version);
+                if (!c.spec.package.empty()) {
+                    pkg_hint = c.spec.package;
+                }
+            }
+        }
+        std::string version_tag;
+        if (!version_reqs.empty()) {
+            for (const auto& t : group.kept_pin->tags) {
+                if (tag_matches_semver_reqs(t, version_reqs, pkg_hint, false)) {
+                    version_tag = t;
+                    break;
+                }
+            }
+            if (version_tag.empty()) {
+                group.kept_pin.reset();
+                return false;
+            }
+        }
+        group.chosen_rev = group.kept_pin->rev;
+        group.chosen_tag = version_tag;
+        return true;
     };
 
     const auto& replaced_root = replaced.empty() ? root : replaced;
@@ -1993,27 +2115,38 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             if (group.chosen_rev.empty()) {
                 group.constraints.push_back(rc);
                 if (kept_pins) {
-                    if (auto pin = kept_pins->find(raw);
-                        pin != kept_pins->end() && matches_kept_pin(pin->second, spec)) {
-                        group.chosen_rev = pin->second.rev;
-                        group.chosen_tag = pin->second.tag;
-                        return GitResolvedChoice{group.chosen_rev, {}, false, group.chosen_tag};
+                    auto pin = kept_pins->find(raw);
+                    if (pin == kept_pins->end() && key != raw) {
+                        pin = kept_pins->find(key);
+                    }
+                    if (pin != kept_pins->end()) {
+                        group.kept_pin = pin->second;
+                        if (try_kept_pin(group)) {
+                            return GitResolvedChoice{group.chosen_rev, {}, false,
+                                                     spec.version.empty() ? std::string{}
+                                                                          : group.chosen_tag};
+                        }
                     }
                 }
+                group.kept_pin.reset();
                 resolve_group(spec.url, group);
-                return GitResolvedChoice{group.chosen_rev, {}, false, group.chosen_tag};
+                return GitResolvedChoice{group.chosen_rev, {}, false,
+                                         spec.version.empty() ? std::string{} : group.chosen_tag};
             }
             if (std::find(group.constraints.begin(), group.constraints.end(), rc) ==
                 group.constraints.end()) {
                 group.constraints.push_back(rc);
                 const std::string prev_rev = group.chosen_rev;
                 const std::string prev_tag = group.chosen_tag;
-                resolve_group(spec.url, group);
+                if (!try_kept_pin(group)) {
+                    resolve_group(spec.url, group);
+                }
                 if (group.chosen_rev != prev_rev || group.chosen_tag != prev_tag) {
                     need_restart = true;
                 }
             }
-            return GitResolvedChoice{group.chosen_rev, {}, false, group.chosen_tag};
+            return GitResolvedChoice{group.chosen_rev, {}, false,
+                                     spec.version.empty() ? std::string{} : group.chosen_tag};
         };
 
         auto load = [&](const fs::path& path,
@@ -2092,10 +2225,17 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
             continue;
         }
         // Unify distinct selector forms (e.g., `subdir = "packages/weft"` vs `package = "weft"`)
-        // that landed on the same `(git, actual_subdir)` with different commits.
+        // that landed on the same `(git, actual_subdir)` with different commits, and reject any
+        // conflicting commits (including nested checkout path dependencies).
         struct EdgeRef {
             std::pair<std::string, std::string> key;
             std::string rev;
+            std::string resolved_tag;
+            std::string requirer;
+            std::string desc;
+            bool is_nested_path = false;
+            std::string nested_requirer;
+            std::string nested_desc;
         };
         std::map<std::pair<std::string, std::string>, EdgeRef> by_actual;
         for (const auto& [pkg_id, pkg] : graph.packages) {
@@ -2105,19 +2245,71 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                 if (dep.git.empty()) {
                     continue;
                 }
-                GitDepSpec spec{dep.git, dep.git_rev_spec, dep.git_tag, dep.git_branch,
-                                dep.version, dep.subdir, dep.git_package};
-                if (dep.git_rev_spec.empty() && dep.git_tag.empty() && dep.git_branch.empty() &&
-                    dep.version.empty()) {
-                    spec.rev = dep.rev; // nested path dep inside git checkout
+                const bool is_nested_path = !dep.is_git_source;
+                GitDepSpec spec{dep.git,
+                                dep.git_rev_spec,
+                                dep.git_tag,
+                                dep.git_branch,
+                                dep.version,
+                                dep.git_package.empty() ? dep.subdir : std::string{},
+                                dep.git_package};
+                if (is_nested_path) {
+                    spec.rev = dep.rev;
                 }
+                const std::string desc =
+                    is_nested_path ? ("path dependency inside git checkout at rev '" + dep.rev + "'")
+                                   : describe_git_constraint(spec);
                 const auto raw = raw_key_of(spec);
-                const auto key = canonical_key(raw.first, raw.second);
+                const auto key = is_nested_path ? raw : canonical_key(raw.first, raw.second);
                 const auto actual = std::pair{dep.git, dep.subdir};
                 auto it = by_actual.find(actual);
                 if (it == by_actual.end()) {
-                    by_actual.emplace(actual, EdgeRef{key, dep.rev});
-                } else if (it->second.key != key) {
+                    by_actual.emplace(
+                        actual, EdgeRef{key, dep.rev, dep.resolved_tag, pkg.name, desc,
+                                        is_nested_path,
+                                        is_nested_path ? pkg.name : std::string{},
+                                        is_nested_path ? desc : std::string{}});
+                    continue;
+                }
+                if (is_nested_path || !it->second.nested_requirer.empty() ||
+                    it->second.key == key) {
+                    if (dep.rev != it->second.rev) {
+                        const std::string& other_req = !it->second.nested_requirer.empty()
+                                                           ? it->second.nested_requirer
+                                                           : it->second.requirer;
+                        const std::string& other_desc = !it->second.nested_desc.empty()
+                                                            ? it->second.nested_desc
+                                                            : it->second.desc;
+                        std::string msg = "conflicting git dependency for ";
+                        msg += dep.git;
+                        msg += ": package '";
+                        msg += other_req;
+                        msg += "' (requires ";
+                        msg += other_desc;
+                        msg += ") and package '";
+                        msg += pkg.name;
+                        msg += "' (requires ";
+                        msg += desc;
+                        msg += ") resolve to different commits (";
+                        msg += it->second.rev;
+                        msg += " vs ";
+                        msg += dep.rev;
+                        msg += ")";
+                        fail("PKG0001", msg);
+                    }
+                    if (is_nested_path) {
+                        if (it->second.nested_requirer.empty()) {
+                            it->second.nested_requirer = pkg.name;
+                            it->second.nested_desc = desc;
+                        }
+                    } else if (it->second.is_nested_path) {
+                        it->second.key = key;
+                        it->second.resolved_tag = dep.resolved_tag;
+                        it->second.requirer = pkg.name;
+                        it->second.desc = desc;
+                        it->second.is_nested_path = false;
+                    }
+                } else {
                     const auto target_key = it->second.key;
                     auto& dst = groups[target_key];
                     auto& src = groups[key];
@@ -2129,8 +2321,15 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
                     }
                     unified_keys[key] = target_key;
                     groups.erase(key);
-                    resolve_group(dep.git, dst);
-                    if (dst.chosen_rev != it->second.rev || dst.chosen_rev != dep.rev) {
+                    const std::string prev_dst_tag = dst.chosen_tag;
+                    if (!try_kept_pin(dst)) {
+                        resolve_group(dep.git, dst);
+                    }
+                    if (dst.chosen_rev != it->second.rev || dst.chosen_rev != dep.rev ||
+                        dst.chosen_tag != prev_dst_tag ||
+                        (!it->second.resolved_tag.empty() &&
+                         dst.chosen_tag != it->second.resolved_tag) ||
+                        (!dep.version.empty() && dep.resolved_tag != dst.chosen_tag)) {
                         need_restart = true;
                     }
                 }
@@ -2148,7 +2347,8 @@ Graph fresh_graph(const fs::path& root, const toml::table* replacement = nullptr
 // One `[[packages]]` row of crux.lock, checked without touching the package it names.
 struct LockedEntry {
     std::string id, name, version, declaration, path;
-    std::string git, rev, checksum, subdir, git_tag, git_branch; // RF2.c PK.1 & G0.1
+    std::string git, rev, checksum, subdir; // RF2.c PK.1 & G0.1
+    std::vector<std::string> git_tags, git_branches;
     fs::path selected;         // weakly canonical root / path (git rows: empty until loaded)
     fs::path logical_selected; // un-dereferenced logical path for non-git path rows
     std::map<std::string, std::string> edges;
@@ -2300,7 +2500,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         static const std::set<std::string_view> git_fields = {
             "id",       "name",        "version",      "source",   "git",   "rev",
             "checksum", "declaration", "dependencies", "features", "subdir", "tag",
-            "branch"};
+            "tags",     "branch",      "branches"};
         for (const auto& [key, unused] : *selection) {
             (void)unused;
             if (!(from_git ? git_fields : path_fields).contains(key.str())) {
@@ -2340,12 +2540,8 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             row.git = required(*selection, "git");
             row.rev = required(*selection, "rev");
             row.checksum = required(*selection, "checksum");
-            const auto hex = [](const std::string& text) {
-                return text.size() == 64 && std::all_of(text.begin(), text.end(), [](char c) {
-                           return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-                       });
-            };
-            if (!valid_git_url(row.git) || !valid_git_rev(row.rev) || !hex(row.checksum)) {
+            if (!valid_git_url(row.git) || !valid_git_rev(row.rev) ||
+                !valid_lock_checksum(row.checksum)) {
                 fail("PKG0007", "invalid locked git source: " + shown_key(row.id));
             }
             // `subdir`: a package nested in a multi-package repository (absent at its root).
@@ -2355,18 +2551,11 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                     fail("PKG0007", "invalid locked git subdirectory: " + shown_key(row.id));
                 }
             }
-            if (selection->contains("tag")) {
-                row.git_tag = required(*selection, "tag");
-                if (!valid_git_ref(row.git_tag)) {
-                    fail("PKG0007", "invalid locked git tag: " + shown_key(row.id));
-                }
-            }
-            if (selection->contains("branch")) {
-                row.git_branch = required(*selection, "branch");
-                if (!valid_git_ref(row.git_branch)) {
-                    fail("PKG0007", "invalid locked git branch: " + shown_key(row.id));
-                }
-            }
+            const std::string tag_err = "invalid locked git tag: " + shown_key(row.id);
+            row.git_tags = read_lock_git_refs(*selection, "tag", "tags", tag_err.c_str());
+            const std::string branch_err = "invalid locked git branch: " + shown_key(row.id);
+            row.git_branches =
+                read_lock_git_refs(*selection, "branch", "branches", branch_err.c_str());
             if (!git_sources.insert({row.git, row.rev, row.subdir}).second) {
                 fail("PKG0007", "the lock duplicates one git package source");
             }
@@ -2480,19 +2669,35 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                 return std::nullopt;
             }
             const auto& target = entries.at(edge->second);
+            const auto has_tag = [&](const std::string& t) {
+                return std::find(target.git_tags.begin(), target.git_tags.end(), t) !=
+                       target.git_tags.end();
+            };
+            const auto has_branch = [&](const std::string& b) {
+                return std::find(target.git_branches.begin(), target.git_branches.end(), b) !=
+                       target.git_branches.end();
+            };
+            std::string matched_version_tag;
+            if (!spec.version.empty()) {
+                const std::string& pkg_hint = spec.package.empty() ? target.name : spec.package;
+                for (const auto& t : target.git_tags) {
+                    if (tag_matches_semver_reqs(t, {spec.version}, pkg_hint, false)) {
+                        matched_version_tag = t;
+                        break;
+                    }
+                }
+            }
             if (target.git != spec.url ||
                 (!spec.subdir.empty() && target.subdir != spec.subdir) ||
                 (!spec.rev.empty() && !target.rev.starts_with(spec.rev)) ||
-                (!spec.tag.empty() && target.git_tag != spec.tag) ||
-                (!spec.branch.empty() && target.git_branch != spec.branch) ||
-                (!spec.version.empty() &&
-                 (target.git_tag.empty() ||
-                  !tag_matches_semver_reqs(target.git_tag, {spec.version}, spec.package, false))) ||
+                (!spec.tag.empty() && !has_tag(spec.tag)) ||
+                (!spec.branch.empty() && !has_branch(spec.branch)) ||
+                (!spec.version.empty() && matched_version_tag.empty()) ||
                 (!spec.package.empty() && target.name != spec.package)) {
                 stale = true;
                 return std::nullopt;
             }
-            return GitResolvedChoice{target.rev, target.subdir, true, target.git_tag};
+            return GitResolvedChoice{target.rev, target.subdir, true, matched_version_tag};
         };
         auto package = package_at(row.selected, root, row.logical_selected, eff_logical_root,
                                   nullptr, &resolver);
@@ -2525,6 +2730,25 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
         package.dependencies = row.edges;
         graph.packages.emplace(id, std::move(package));
     }
+    std::set<std::string> has_package_selector;
+    for (const auto& [pkg_id, pkg] : graph.packages) {
+        (void)pkg_id;
+        for (const auto& [alias, dep] : pkg.requirements) {
+            if (!dep.git.empty() && !dep.git_package.empty()) {
+                has_package_selector.insert(pkg.dependencies.at(alias));
+            }
+        }
+    }
+    for (const auto& [pkg_id, pkg] : graph.packages) {
+        (void)pkg_id;
+        for (const auto& [alias, dep] : pkg.requirements) {
+            if (dep.is_git_source && !dep.version.empty() && dep.git_package.empty() &&
+                !has_package_selector.contains(pkg.dependencies.at(alias)) &&
+                !tag_matches_semver_reqs(dep.resolved_tag, {dep.version}, "", false)) {
+                return {};
+            }
+        }
+    }
     populate_git_package_selectors(graph);
     validate_cycle(graph);
     // D791 / VG G3a: `[[c_import]]` and `[[c_source]]` rows are build outputs, not selections.
@@ -2544,8 +2768,8 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                     continue;
                 }
                 const auto& target = graph.packages.at(pkg.dependencies.at(alias));
-                const std::string tag_name = !req.git_tag.empty() ? req.git_tag
-                                             : !req.version.empty() ? target.git_tag
+                const std::string tag_name = !req.git_tag.empty()   ? req.git_tag
+                                             : !req.version.empty() ? req.resolved_tag
                                                                     : std::string{};
                 if (tag_name.empty()) {
                     continue;
@@ -2571,7 +2795,7 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                     fail("PKG0007", "git tag '" + tag_name + "' for " + req.git + " moved from " +
                                         target.rev + " to " + it->second + "; run " +
                                         std::string(invoked_brand_cli()) + " update to refresh " +
-                                        lock_path(root).filename().string());
+                                        lock_path(graph.root).filename().string());
                 }
             }
         }
@@ -2757,7 +2981,7 @@ void collect_sources(const fs::path& directory, const fs::path* package_root,
 }
 } // namespace
 std::vector<fs::path> package_sources(const fs::path& root) {
-    const auto package = package_at(root, root);
+    const auto package = package_at(root, root, {}, {}, nullptr, nullptr, false);
     std::set<fs::path> sources;
     for (const auto& directory : {package.source_root, root / "tests", root / "examples"}) {
         collect_sources(directory, &root, sources);
@@ -2858,12 +3082,8 @@ std::optional<Workspace> workspace_at(const fs::path& directory) {
 fs::path locate_git_package(const fs::path& checkout, const std::string& package_name,
                             const std::string& url) {
     std::vector<fs::path> matches;
-    const auto check_dir = [&](const fs::path& dir) {
-        const auto m = manifest_in(dir);
-        if (!m) {
-            return;
-        }
-        const auto data = document(*m);
+    const auto check_manifest = [&](const fs::path& dir, const fs::path& manifest) {
+        const auto data = document(manifest);
         if (const auto* pkg = data["package"].as_table()) {
             const auto name = (*pkg)["name"].value<std::string>();
             if (name && *name == package_name) {
@@ -2875,7 +3095,9 @@ fs::path locate_git_package(const fs::path& checkout, const std::string& package
     if (root_manifest && document(*root_manifest).contains("workspace")) {
         const auto ws = workspace_at(checkout);
         for (const auto& member : ws->members) {
-            check_dir(member);
+            if (const auto m = manifest_in(member)) {
+                check_manifest(member, *m);
+            }
         }
     } else {
         struct Entry {
@@ -2887,13 +3109,13 @@ fs::path locate_git_package(const fs::path& checkout, const std::string& package
         while (!work.empty()) {
             auto [dir, depth] = std::move(work.back());
             work.pop_back();
-            if (manifest_in(dir)) {
+            if (const auto m = manifest_in(dir)) {
                 if (++seen_manifests > 256) {
                     fail("PKG0001", "git repository " + url +
                                         " exceeds 256 package manifests while searching for '" +
                                         package_name + "'");
                 }
-                check_dir(dir);
+                check_manifest(dir, *m);
             }
             if (depth >= 8) {
                 continue;
@@ -2986,15 +3208,22 @@ extract_lock_pins(const toml::table& lock_data, const fs::path& scope_root,
         const auto rev = (*row)["rev"].value<std::string>();
         const auto name = (*row)["name"].value<std::string>().value_or("");
         const auto subdir = (*row)["subdir"].value<std::string>().value_or("");
-        const auto tag = (*row)["tag"].value<std::string>().value_or("");
-        const auto branch = (*row)["branch"].value<std::string>().value_or("");
-        if (!git || !rev || !valid_git_url(*git) || !valid_git_rev(*rev)) {
+        if (!git || !rev || !valid_git_url(*git) || !valid_git_rev(*rev) ||
+            (!subdir.empty() && !locked_subdir(subdir))) {
             continue;
         }
         if (excluded_source && *excluded_source == std::pair{*git, subdir}) {
             continue;
         }
-        GitKeepPin pin{*rev, tag, branch};
+        std::vector<std::string> tags;
+        std::vector<std::string> branches;
+        try {
+            tags = read_lock_git_refs(*row, "tag", "tags", "invalid locked git tag");
+            branches = read_lock_git_refs(*row, "branch", "branches", "invalid locked git branch");
+        } catch (const Error&) {
+            continue;
+        }
+        GitKeepPin pin{*rev, name, std::move(tags), std::move(branches)};
         pins[{*git, subdir.empty() ? std::string{} : "subdir:" + subdir}] = pin;
         if (!name.empty()) {
             const auto pk = std::pair{*git, "pkg:" + name};
@@ -5049,9 +5278,51 @@ Graph update(const fs::path& root, const std::string& alias, bool offline,
     const auto scope = lock_scope(root, logical_root);
     const auto lock = lock_path(scope.root);
     std::optional<toml::table> old;
+    std::map<std::pair<std::string, std::string>, std::string> pinned;
+    std::map<std::tuple<std::string, std::string, std::string>, std::string> old_tags;
     if (fs::is_regular_file(lock)) {
         old = document(lock);
         check_lock_format(*old, lock);
+        // The old lock is untrusted: validate every row strictly before using any pin or warning
+        // text, and never echo untrusted values or open paths from it.
+        const auto* rows = (*old)["packages"].as_array();
+        if (!rows) {
+            fail("PKG0007", "invalid locked packages metadata");
+        }
+        for (const auto& node : *rows) {
+            const auto* row = node.as_table();
+            if (!row) {
+                fail("PKG0007", "invalid locked package entry");
+            }
+            const auto source = (*row)["source"].value<std::string>();
+            if (!source || (*source != "path" && *source != "git")) {
+                fail("PKG0007", "invalid locked package source");
+            }
+            if (*source != "git") {
+                continue;
+            }
+            const auto git = (*row)["git"].value<std::string>();
+            const auto rev = (*row)["rev"].value<std::string>();
+            const auto sum = (*row)["checksum"].value<std::string>();
+            if (!git || !rev || !sum || !valid_git_url(*git) || !valid_git_rev(*rev) ||
+                !valid_lock_checksum(*sum)) {
+                fail("PKG0007", "invalid locked git source");
+            }
+            std::string sub;
+            if (row->contains("subdir")) {
+                const auto parsed_sub = (*row)["subdir"].value<std::string>();
+                if (!parsed_sub || !locked_subdir(*parsed_sub)) {
+                    fail("PKG0007", "invalid locked git subdirectory");
+                }
+                sub = *parsed_sub;
+            }
+            const auto tags = read_lock_git_refs(*row, "tag", "tags", "invalid locked git tag");
+            (void)read_lock_git_refs(*row, "branch", "branches", "invalid locked git branch");
+            pinned.emplace(std::pair{*git, *rev}, *sum);
+            for (const auto& t : tags) {
+                old_tags.emplace(std::tuple{*git, sub, t}, *rev);
+            }
+        }
     }
     std::map<std::pair<std::string, std::string>, GitKeepPin> kept_pins;
     if (!alias.empty()) {
@@ -5079,26 +5350,6 @@ Graph update(const fs::path& root, const std::string& alias, bool offline,
     auto graph = fresh_graph(scope.root, nullptr, scope.members, {}, scope.logical_root,
                              scope.logical_members, (!alias.empty() && old) ? &kept_pins : nullptr);
     if (old) {
-        // The old lock is untrusted: only its string fields are compared, nothing is opened or
-        // fetched because of it (the fetches above come from the manifests).
-        std::map<std::pair<std::string, std::string>, std::string> pinned;
-        std::map<std::tuple<std::string, std::string, std::string>, std::string> old_tags;
-        if (const auto* rows = (*old)["packages"].as_array()) {
-            for (const auto& node : *rows) {
-                const auto* row = node.as_table();
-                const auto git = row ? (*row)["git"].value<std::string>() : std::nullopt;
-                const auto rev = row ? (*row)["rev"].value<std::string>() : std::nullopt;
-                const auto sum = row ? (*row)["checksum"].value<std::string>() : std::nullopt;
-                const auto sub = row ? (*row)["subdir"].value<std::string>().value_or("") : "";
-                const auto tag = row ? (*row)["tag"].value<std::string>().value_or("") : "";
-                if (git && rev && sum) {
-                    pinned.emplace(std::pair{*git, *rev}, *sum);
-                    if (!tag.empty()) {
-                        old_tags.emplace(std::tuple{*git, sub, tag}, *rev);
-                    }
-                }
-            }
-        }
         for (const auto& [id, package] : graph.packages) {
             (void)id;
             const auto found = pinned.find({package.git, package.rev});
@@ -5108,13 +5359,14 @@ Graph update(const fs::path& root, const std::string& alias, bool offline,
                                 "rewritten or cache tampered); crux.lock was not changed: " +
                                     package.git + " " + package.rev);
             }
-            if (!package.git.empty() && !package.git_tag.empty()) {
-                if (const auto prev =
-                        old_tags.find({package.git, package.subdir, package.git_tag});
-                    prev != old_tags.end() && prev->second != package.rev) {
-                    graph.warnings.push_back("git tag '" + package.git_tag + "' for " +
-                                             package.git + " moved from " + prev->second + " to " +
-                                             package.rev);
+            if (!package.git.empty()) {
+                for (const auto& tag : package.git_tags) {
+                    if (const auto prev = old_tags.find({package.git, package.subdir, tag});
+                        prev != old_tags.end() && prev->second != package.rev) {
+                        graph.warnings.push_back("git tag '" + tag + "' for " + package.git +
+                                                 " moved from " + prev->second + " to " +
+                                                 package.rev);
+                    }
                 }
             }
         }
