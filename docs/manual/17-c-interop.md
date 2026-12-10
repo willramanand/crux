@@ -708,9 +708,9 @@ executable's). Never `PATH`, the current directory or the application directory 
 executable. A DLL built against the dynamic MSVC runtime (`vcruntime140.dll`, `msvcp140.dll`)
 therefore fails to load on a machine without the Visual C++ redistributable. Build such a library
 with the static C runtime (Rust `-C target-feature=+crt-static`, MSVC `/MT`) or ship its
-dependencies beside it. On Linux `open_beside_exe` passes an absolute path to `dlopen`, so the
-library's dependencies come from the loader's search (its `RUNPATH`, for example
-`$ORIGIN`, then `LD_LIBRARY_PATH`, the cache and the system directories).
+dependencies beside it. On Linux `open` with an absolute path and `open_beside_exe` both pass an
+absolute path to `dlopen`, so the library's dependencies come from the loader's search (its
+`RUNPATH`, for example `$ORIGIN`, then `LD_LIBRARY_PATH`, the cache and the system directories).
 
 When the library exists but a dependency is missing, the `missing` error names the library you
 opened, not the dependency. Windows reports only "module not found" and no documented API names the
