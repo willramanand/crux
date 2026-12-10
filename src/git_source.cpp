@@ -110,7 +110,8 @@ const std::vector<std::string>& git_location_variables() {
                                                    "GIT_CONFIG",
                                                    "GIT_CONFIG_PARAMETERS",
                                                    "GIT_CONFIG_COUNT",
-                                                   "GIT_CONFIG_SYSTEM"};
+                                                   "GIT_CONFIG_SYSTEM",
+                                                   "GIT_ALLOW_PROTOCOL"};
     return names;
 }
 // D-B18: git runs with a clean configuration. The system and the user's global config files are

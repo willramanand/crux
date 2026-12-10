@@ -1732,7 +1732,7 @@ class ProjectTests(unittest.TestCase):
                             '  echo git version 2.45.0\r\n'
                             '  exit /b 0\r\n'
                             ')\r\n'
-                            '>> "%CRUX_TEST_LOG%" echo prompt=%GIT_TERMINAL_PROMPT% args=%*\r\n'
+                            '>> "%CRUX_TEST_LOG%" echo prompt=%GIT_TERMINAL_PROMPT% allow=%GIT_ALLOW_PROTOCOL% args=%*\r\n'
                             'echo %* | findstr /C:"\\"init\\"" >nul && exit /b 0\r\n'
                             'exit /b 1\r\n')
         else:
@@ -1742,7 +1742,7 @@ class ProjectTests(unittest.TestCase):
                             '  echo "git version 2.45.0"\n'
                             '  exit 0\n'
                             'fi\n'
-                            'printf "prompt=%s args=%s\\n" "$GIT_TERMINAL_PROMPT" "$*" >> "$CRUX_TEST_LOG"\n'
+                            'printf "prompt=%s allow=%s args=%s\\n" "$GIT_TERMINAL_PROMPT" "$GIT_ALLOW_PROTOCOL" "$*" >> "$CRUX_TEST_LOG"\n'
                             'for arg in "$@"; do\n'
                             '  if [ "$arg" = "init" ]; then\n'
                             '    exit 0\n'
@@ -1751,9 +1751,8 @@ class ProjectTests(unittest.TestCase):
                             'exit 1\n')
             fake.chmod(0o755)
         env=dict(os.environ,CRUX_HOME=str(home),CRUX_GIT=str(fake),CRUX_TEST_LOG=str(log_file),
-                 GIT_TERMINAL_PROMPT='1')
+                 GIT_TERMINAL_PROMPT='1',GIT_ALLOW_PROTOCOL='ext')
         app=self.new('app')
-        rev='a'*40
 
         self.set_dependency(app,f'{{ git = "git@example.com:org/repo.git", tag = "v1.0.0" }}')
         rejected=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
@@ -1765,9 +1764,115 @@ class ProjectTests(unittest.TestCase):
         failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
         self.assertEqual(self.code(failed),'PKG0002',failed)
         logged=log_file.read_text()
-        self.assertIn('prompt=0',logged)
+        self.assertIn('prompt=0 allow= ',logged)
         self.assertIn('protocol.ssh.allow=always',logged)
         self.assertIn(ssh_url,logged)
+
+    def test_git_dependency_unification_order_independent_and_multi_group(self):
+        # G0.1 review FIX3 finding 1: non-nested unification runs before nested/same-key commit
+        # checks across all `p_<hash>` orderings, and restarts cleanly without stale `rev` checks.
+        repo=Path(tempfile.mkdtemp(prefix='fix3unify-',dir=WORK))
+        url=repo.as_uri()
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/a", "packages/weft"]\n')
+        (repo/'packages/weft/src').mkdir(parents=True)
+        (repo/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 20;}')
+        (repo/'packages/a/src').mkdir(parents=True)
+        (repo/'packages/a/crux.toml').write_text('[package]\nname = "pkga"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                                 '[dependencies]\nweft = { path = "../weft", version = "0.1.0" }\n')
+        (repo/'packages/a/src/lib.cx').write_text('module lib; import weft; pub fn aval():i32{return weft::value();}')
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','v0.1.0')
+        rev1=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v0.1.0')
+        self.git(repo,'tag','weft-v0.1.0')
+
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'commit','-q','-am','weft-v0.1.2')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','weft-v0.1.2')
+
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 99;}')
+        self.git(repo,'commit','-q','-am','weft-v0.2.0')
+        self.git(repo,'tag','weft-v0.2.0')
+
+        # Trial across distinct package/dir names to cover varying `p_<hash>` map orders:
+        # (1) nested checkout path dep + package + subdir unification;
+        # (2) 3 non-nested groups where app picks rev3 (weft-v0.2.0) and m1/m2 pick rev1 (v0.1.0),
+        #     so unifying m1->app sets need_restart=true while m2 still holds rev1.
+        for trial in range(8):
+            home=Path(tempfile.mkdtemp(prefix=f'home-t{trial}-',dir=WORK))
+            env=dict(os.environ,CRUX_HOME=str(home))
+            mid=self.new(f'mid_{trial}',True)
+            (mid/'crux.toml').write_text(f'[package]\nname = "mid_{trial}"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                         f'[dependencies]\nweft = {{ git = "{url}", version = "^0.1", subdir = "packages/weft" }}\n')
+            (mid/'src/lib.cx').write_text('module lib; import weft; pub fn mval():i32{return weft::value();}')
+            app=self.new(f'app_{trial}')
+            (app/'crux.toml').write_text(f'[package]\nname = "app_{trial}"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                         f'pkga = {{ git = "{url}", rev = "{rev2}", subdir = "packages/a" }}\n'
+                                         f'weft = {{ git = "{url}", version = "^0.1", package = "weft" }}\n'
+                                         f'mid = {{ path = "../mid_{trial}" }}\n')
+            (app/'src/main.cx').write_text('module main; import pkga; import weft; import mid;\n'
+                                           'fn main():i32{if(pkga::aval()==42 && weft::value()==42 && mid::mval()==42){return 0;}return 1;}')
+            self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+            weft_rows=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft']
+            self.assertEqual((weft_rows[0]['rev'],weft_rows[0]['tag']),(rev2,'weft-v0.1.2'))
+
+            m1=self.new(f'm1_{trial}',True)
+            (m1/'crux.toml').write_text(f'[package]\nname = "m1_{trial}"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                        f'[dependencies]\nweft = {{ git = "{url}", version = "<0.2", subdir = "packages/weft" }}\n')
+            (m1/'src/lib.cx').write_text('module lib; import weft; pub fn v1():i32{return weft::value();}')
+            m2=self.new(f'm2_{trial}',True)
+            (m2/'crux.toml').write_text(f'[package]\nname = "m2_{trial}"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                        f'[dependencies]\nweft = {{ git = "{url}", version = "^0.1", subdir = "packages/weft" }}\n')
+            (m2/'src/lib.cx').write_text('module lib; import weft; pub fn v2():i32{return weft::value();}')
+            app3=self.new(f'app3_{trial}')
+            (app3/'crux.toml').write_text(f'[package]\nname = "app3_{trial}"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                          f'weft = {{ git = "{url}", version = ">=0.1", package = "weft" }}\n'
+                                          f'm1 = {{ path = "../m1_{trial}" }}\n'
+                                          f'm2 = {{ path = "../m2_{trial}" }}\n')
+            (app3/'src/main.cx').write_text('module main; import weft; import m1; import m2;\n'
+                                            'fn main():i32{if(weft::value()==42 && m1::v1()==42 && m2::v2()==42){return 0;}return 1;}')
+            self.invoke('fetch','--manifest-path',app3/'crux.toml',env=env)
+            weft_rows=[r for r in tomllib.loads((app3/'crux.lock').read_text())['packages'] if r['name']=='weft']
+            self.assertEqual((weft_rows[0]['rev'],weft_rows[0]['tag']),(rev2,'weft-v0.1.2'))
+            self.invoke('run','--manifest-path',app3/'crux.toml','--locked','--offline',env=env)
+
+    def test_git_dependency_package_bare_tag_and_subdir_version_locked(self):
+        # G0.1 review FIX3 finding 2: when one edge selects `package` + bare `tag` (`v0.1.5`)
+        # and another selects `subdir` + `version` (`^0.1`) on a commit carrying both `v0.1.5`
+        # and `weft-v0.1.0`, `locked_selection()` agrees with `fetch` on `weft-v0.1.0`.
+        repo=Path(tempfile.mkdtemp(prefix='pkgtagsubver-',dir=WORK))
+        url=repo.as_uri()
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/weft"]\n')
+        (repo/'packages/weft/src').mkdir(parents=True)
+        (repo/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','v0.1.0')
+        self.git(repo,'tag','v0.1.5')
+        self.git(repo,'tag','weft-v0.1.0')
+
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\nweft = {{ git = "{url}", version = "^0.1", subdir = "packages/weft" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import weft; pub fn mval():i32{return weft::value();}')
+        app=self.new('app')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     'mid = { path = "../mid" }\n'
+                                     f'weft = {{ git = "{url}", tag = "v0.1.5", package = "weft" }}\n')
+        (app/'src/main.cx').write_text('module main; import mid; import weft;\n'
+                                       'fn main():i32{if(weft::value()==42 && mid::mval()==42){return 0;}return 1;}')
+
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.1.0'])
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
 
     def test_lib_table_builds_a_library(self):
         # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the

@@ -2145,7 +2145,7 @@ Graph fresh_graph(
                     if (!dep.is_git_source) {
                         return true;
                     }
-                    GitDepSpec spec{
+                    const GitDepSpec spec{
                         dep.git,        dep.git_rev_spec,
                         dep.git_tag,    dep.git_branch,
                         dep.version,    dep.git_package.empty() ? dep.subdir : std::string{},
@@ -2381,13 +2381,76 @@ Graph fresh_graph(
             prune_inactive_constraints(graph, partial_parent_id, partial_edge, partial_child_root);
             continue;
         }
-        // Unify distinct selector forms (e.g., `subdir = "packages/weft"` vs `package = "weft"`)
-        // that landed on the same `(git, actual_subdir)` with different commits, and reject any
-        // conflicting commits (including nested checkout path dependencies).
-        struct EdgeRef {
+        // Phase 1: unify distinct selector forms (e.g., `subdir = "packages/weft"` vs
+        // `package = "weft"`) across all non-nested git edges sharing `(git, actual_subdir)`
+        // before checking nested checkout path dependencies or final commit equality.
+        const auto spec_of_dep = [](const Dependency& dep) {
+            GitDepSpec spec{dep.git,        dep.git_rev_spec,
+                            dep.git_tag,    dep.git_branch,
+                            dep.version,    dep.git_package.empty() ? dep.subdir : std::string{},
+                            dep.git_package};
+            if (!dep.is_git_source) {
+                spec.rev = dep.rev;
+            }
+            return spec;
+        };
+        struct NonNestedRef {
             std::pair<std::string, std::string> key;
             std::string rev;
             std::string resolved_tag;
+        };
+        std::map<std::pair<std::string, std::string>, NonNestedRef> non_nested_by_actual;
+        for (const auto& [pkg_id, pkg] : graph.packages) {
+            (void)pkg_id;
+            for (const auto& [alias, dep] : pkg.requirements) {
+                (void)alias;
+                if (dep.git.empty() || !dep.is_git_source) {
+                    continue;
+                }
+                const auto raw = raw_key_of(spec_of_dep(dep));
+                const auto key = canonical_key(raw.first, raw.second);
+                const auto actual = std::pair{dep.git, dep.subdir};
+                auto it = non_nested_by_actual.find(actual);
+                if (it == non_nested_by_actual.end()) {
+                    non_nested_by_actual.emplace(actual,
+                                                 NonNestedRef{key, dep.rev, dep.resolved_tag});
+                    continue;
+                }
+                const auto target_key = canonical_key(it->second.key.first, it->second.key.second);
+                if (target_key == key) {
+                    continue;
+                }
+                auto& dst = groups[target_key];
+                auto& src = groups[key];
+                for (const auto& c : src.constraints) {
+                    if (std::find(dst.constraints.begin(), dst.constraints.end(), c) ==
+                        dst.constraints.end()) {
+                        dst.constraints.push_back(c);
+                    }
+                }
+                unified_keys[key] = target_key;
+                groups.erase(key);
+                const std::string prev_dst_tag = dst.chosen_tag;
+                if (!try_kept_pin(dst)) {
+                    resolve_group(dep.git, dst);
+                }
+                if (dst.chosen_rev != it->second.rev || dst.chosen_rev != dep.rev ||
+                    dst.chosen_tag != prev_dst_tag ||
+                    (!it->second.resolved_tag.empty() &&
+                     dst.chosen_tag != it->second.resolved_tag) ||
+                    (!dep.version.empty() && dep.resolved_tag != dst.chosen_tag)) {
+                    need_restart = true;
+                }
+            }
+        }
+        if (need_restart) {
+            prune_inactive_constraints(graph, {}, nullptr, {});
+            continue;
+        }
+        // Phase 2: all non-nested edges sharing `(git, actual_subdir)` have converged; reject any
+        // conflicting commits across all git edges (including nested checkout path dependencies).
+        struct EdgeRef {
+            std::string rev;
             std::string requirer;
             std::string desc;
             bool is_nested_path = false;
@@ -2403,95 +2466,52 @@ Graph fresh_graph(
                     continue;
                 }
                 const bool is_nested_path = !dep.is_git_source;
-                GitDepSpec spec{
-                    dep.git,        dep.git_rev_spec,
-                    dep.git_tag,    dep.git_branch,
-                    dep.version,    dep.git_package.empty() ? dep.subdir : std::string{},
-                    dep.git_package};
-                if (is_nested_path) {
-                    spec.rev = dep.rev;
-                }
                 const std::string desc =
                     is_nested_path
                         ? ("path dependency inside git checkout at rev '" + dep.rev + "'")
-                        : describe_git_constraint(spec);
-                const auto raw = raw_key_of(spec);
-                const auto key = is_nested_path ? raw : canonical_key(raw.first, raw.second);
+                        : describe_git_constraint(spec_of_dep(dep));
                 const auto actual = std::pair{dep.git, dep.subdir};
                 auto it = by_actual.find(actual);
                 if (it == by_actual.end()) {
-                    by_actual.emplace(actual, EdgeRef{key, dep.rev, dep.resolved_tag, pkg.name,
-                                                      desc, is_nested_path,
+                    by_actual.emplace(actual, EdgeRef{dep.rev, pkg.name, desc, is_nested_path,
                                                       is_nested_path ? pkg.name : std::string{},
                                                       is_nested_path ? desc : std::string{}});
                     continue;
                 }
-                if (is_nested_path || it->second.is_nested_path || it->second.key == key) {
-                    if (dep.rev != it->second.rev) {
-                        const std::string& other_req = !it->second.nested_requirer.empty()
-                                                           ? it->second.nested_requirer
-                                                           : it->second.requirer;
-                        const std::string& other_desc = !it->second.nested_desc.empty()
-                                                            ? it->second.nested_desc
-                                                            : it->second.desc;
-                        std::string msg = "conflicting git dependency for ";
-                        msg += dep.git;
-                        msg += ": package '";
-                        msg += other_req;
-                        msg += "' (requires ";
-                        msg += other_desc;
-                        msg += ") and package '";
-                        msg += pkg.name;
-                        msg += "' (requires ";
-                        msg += desc;
-                        msg += ") resolve to different commits (";
-                        msg += it->second.rev;
-                        msg += " vs ";
-                        msg += dep.rev;
-                        msg += ')';
-                        fail("PKG0001", msg);
+                if (dep.rev != it->second.rev) {
+                    const std::string& other_req = !it->second.nested_requirer.empty()
+                                                       ? it->second.nested_requirer
+                                                       : it->second.requirer;
+                    const std::string& other_desc =
+                        !it->second.nested_desc.empty() ? it->second.nested_desc : it->second.desc;
+                    std::string msg = "conflicting git dependency for ";
+                    msg += dep.git;
+                    msg += ": package '";
+                    msg += other_req;
+                    msg += "' (requires ";
+                    msg += other_desc;
+                    msg += ") and package '";
+                    msg += pkg.name;
+                    msg += "' (requires ";
+                    msg += desc;
+                    msg += ") resolve to different commits (";
+                    msg += it->second.rev;
+                    msg += " vs ";
+                    msg += dep.rev;
+                    msg += ')';
+                    fail("PKG0001", msg);
+                }
+                if (is_nested_path) {
+                    if (it->second.nested_requirer.empty()) {
+                        it->second.nested_requirer = pkg.name;
+                        it->second.nested_desc = desc;
                     }
-                    if (is_nested_path) {
-                        if (it->second.nested_requirer.empty()) {
-                            it->second.nested_requirer = pkg.name;
-                            it->second.nested_desc = desc;
-                        }
-                    } else if (it->second.is_nested_path) {
-                        it->second.key = key;
-                        it->second.resolved_tag = dep.resolved_tag;
-                        it->second.requirer = pkg.name;
-                        it->second.desc = desc;
-                        it->second.is_nested_path = false;
-                    }
-                } else {
-                    const auto target_key = it->second.key;
-                    auto& dst = groups[target_key];
-                    auto& src = groups[key];
-                    for (const auto& c : src.constraints) {
-                        if (std::find(dst.constraints.begin(), dst.constraints.end(), c) ==
-                            dst.constraints.end()) {
-                            dst.constraints.push_back(c);
-                        }
-                    }
-                    unified_keys[key] = target_key;
-                    groups.erase(key);
-                    const std::string prev_dst_tag = dst.chosen_tag;
-                    if (!try_kept_pin(dst)) {
-                        resolve_group(dep.git, dst);
-                    }
-                    if (dst.chosen_rev != it->second.rev || dst.chosen_rev != dep.rev ||
-                        dst.chosen_tag != prev_dst_tag ||
-                        (!it->second.resolved_tag.empty() &&
-                         dst.chosen_tag != it->second.resolved_tag) ||
-                        (!dep.version.empty() && dep.resolved_tag != dst.chosen_tag)) {
-                        need_restart = true;
-                    }
+                } else if (it->second.is_nested_path) {
+                    it->second.requirer = pkg.name;
+                    it->second.desc = desc;
+                    it->second.is_nested_path = false;
                 }
             }
-        }
-        if (need_restart) {
-            prune_inactive_constraints(graph, {}, nullptr, {});
-            continue;
         }
         populate_git_package_selectors(graph);
         validate_cycle(graph);
@@ -2914,23 +2934,31 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
     for (auto& [pkg_id, pkg] : graph.packages) {
         (void)pkg_id;
         for (auto& [alias, dep] : pkg.requirements) {
-            if (dep.is_git_source && !dep.version.empty() && dep.git_package.empty()) {
-                const auto& target_id = pkg.dependencies.at(alias);
-                if (!has_package_selector.contains(target_id) &&
-                    !tag_matches_semver_reqs(dep.resolved_tag, {dep.version}, "", false)) {
-                    std::string bare_tag;
-                    for (const auto& t : entries.at(target_id).git_tags) {
-                        if (tag_matches_semver_reqs(t, {dep.version}, "", false)) {
-                            bare_tag = t;
-                            break;
-                        }
-                    }
-                    if (bare_tag.empty()) {
-                        return {};
-                    }
-                    dep.resolved_tag = std::move(bare_tag);
+            if (!dep.is_git_source || dep.version.empty() || !dep.git_package.empty()) {
+                continue;
+            }
+            const auto& target_id = pkg.dependencies.at(alias);
+            const auto& target_entry = entries.at(target_id);
+            const bool use_pkg = has_package_selector.contains(target_id);
+            if (use_pkg && !has_package_semver_tags(target_entry.git_tags, target_entry.name)) {
+                continue;
+            }
+            const std::string_view pkg_hint =
+                use_pkg ? std::string_view(target_entry.name) : std::string_view{};
+            if (tag_matches_semver_reqs(dep.resolved_tag, {dep.version}, pkg_hint, use_pkg)) {
+                continue;
+            }
+            std::string matched_tag;
+            for (const auto& t : target_entry.git_tags) {
+                if (tag_matches_semver_reqs(t, {dep.version}, pkg_hint, use_pkg)) {
+                    matched_tag = t;
+                    break;
                 }
             }
+            if (matched_tag.empty()) {
+                return {};
+            }
+            dep.resolved_tag = std::move(matched_tag);
         }
     }
     populate_git_package_selectors(graph);
