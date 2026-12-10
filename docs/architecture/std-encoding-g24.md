@@ -195,8 +195,8 @@ pub fn PemIter.next(self: &mut Self): PemBlock? fails PemError
 pub fn PemIter.bytes_consumed(self: &Self): usize
 pub fn PemIter.remaining(self: &Self): StringView from self
 
-pub fn iter<ref T: Text>(src: T): PemIter fails PemError from src
-pub fn iter_with_limits<ref T: Text>(src: T, limits: Limits): PemIter fails PemError from src
+pub fn iter(src: StringView): PemIter fails PemError from src
+pub fn iter_with_limits(src: StringView, limits: Limits): PemIter fails PemError from src
 pub fn parse<ref T: Text>(src: T): PemBlock fails PemError
 pub fn parse_with_limits<ref T: Text>(src: T, limits: Limits): PemBlock fails PemError
 pub fn parse_all<ref T: Text>(src: T): ArrayList<PemBlock> fails PemError
@@ -204,7 +204,7 @@ pub fn parse_all_with_limits<ref T: Text>(src: T, limits: Limits): ArrayList<Pem
 
 // Encodes with validated RFC 7468 label, 64-char base64 lines, LF (`\n`) endings.
 pub fn encode<ref T: Text>(label: T, data: Slice<u8>): String fails PemError
-pub fn write_to<ref W: Write, ref T: Text>(w: &mut W, label: T, data: Slice<u8>) fails PemWriteError
+pub fn write_to<ref T: Text>(w: &mut Write, label: T, data: Slice<u8>) fails PemWriteError
 ```
 
 Note on `write_to`: wraps `PemError` (`label` validation) or `io::Error` (`sink`) cleanly in
@@ -226,7 +226,9 @@ stack buffer (`u8[65]`) with zero heap allocation.
 ### 4.2 Zero-Allocation Hot Path
 
 `write_escaped_text`, `write_escaped_attr`, and `write_escaped_xml_attr` write directly to any
-`W: std::io::Write` (including `fmt::Buffer`, `io::ByteWriter`, `io::BufWriter`, sockets, files):
+`w: &mut std::io::Write` (including `fmt::Buffer`, `io::ByteWriter`, `io::BufWriter`, sockets, files;
+taking `&mut Write` via `WriteRef` matches `io::write_str` / `json::encode_to` and allows
+borrowing `ref struct` sinks like `fmt::Buffer` alongside `<ref T: Text>` sources):
 - Scans input bytes for the first escapable byte (`&`, `<`, `>`, or quotes).
 - **Zero-escape fast path**: if no escapable byte is present, issues a single `io::write_all(w, bytes)`
   call with zero allocations and zero intermediate copies.
@@ -248,7 +250,7 @@ pub enum EscapeError impl Eq, fmt::Describe {
 }
 
 pub fn unescape<ref T: Text>(src: T): String fails EscapeError
-pub fn write_unescaped<ref W: Write, ref T: Text>(w: &mut W, src: T) fails EscapeError
+pub fn write_unescaped<ref T: Text>(w: &mut Write, src: T) fails EscapeError
 ```
 
 Security invariants for `unescape` / `write_unescaped`:
@@ -278,15 +280,15 @@ Security invariants for `unescape` / `write_unescaped`:
 
 ## 6. Benchmark Plan & Throughput Targets
 
-Microbenchmarks run in Release mode (`--opt-level=2`) over in-memory buffers (1 MiB / 64 KiB
-payloads, warmed iteration loops measured via `std::time::Instant`) on Windows x64:
+Microbenchmarks run in Release mode (`--release --opt-level=2`) over in-memory buffers
+(`bench_g24.cx` using `std::time::Instant` on Windows x64):
 
-| Workload | Target (Release `-O2`) | Measured (filled in Commit 3) |
+| Workload | Target (Release `-O2`) | Measured (Release `-O2`) |
 | --- | --- | --- |
-| `base32::encode_to` (64 KiB raw -> buf) | >= 400 MiB/s | _pending Commit 3_ |
-| `base32::decode_to` (105 KiB b32 -> buf) | >= 300 MiB/s | _pending Commit 3_ |
-| `pem::parse` (4 KiB cert PEM) | >= 150 MiB/s | _pending Commit 3_ |
-| `pem::encode` (3 KiB DER -> PEM) | >= 300 MiB/s | _pending Commit 3_ |
-| `escape::write_escaped_text` (64 KiB clean -> `ByteWriter` / `fmt::Buffer`) | >= 2,000 MiB/s | _pending Commit 3_ |
-| `escape::write_escaped_attr` (64 KiB ~10% special -> `ByteWriter`) | >= 500 MiB/s | _pending Commit 3_ |
-| `escape::unescape` (64 KiB ~10% entities -> `String`) | >= 400 MiB/s | _pending Commit 3_ |
+| `base32::encode_to` (64 KiB raw -> buf, 2000 iters) | >= 400 MiB/s | **907.2 MiB/s** (137 ms / 125 MiB) |
+| `base32::decode_to` (105 KiB b32 -> buf, 2000 iters) | >= 300 MiB/s | **947.1 MiB/s** (211 ms / 200 MiB) |
+| `pem::encode` (3 KiB DER -> PEM, 10000 iters) | >= 300 MiB/s | **511.0 MiB/s** (57 ms / 29.3 MiB) |
+| `pem::parse` (4.2 KiB PEM -> block, 10000 iters) | >= 150 MiB/s | **236.0 MiB/s** (170 ms / 40.2 MiB) |
+| `escape::write_escaped_text` (64 KiB clean -> `ByteWriter`, 4000 iters) | >= 2,000 MiB/s | **1,952.3 MiB/s** (128 ms / 250 MiB) |
+| `escape::write_escaped_attr` (64 KiB ~10% special -> `ByteWriter`, 4000 iters) | >= 500 MiB/s | **535.5 MiB/s** (466 ms / 250 MiB) |
+| `escape::unescape` (85 KiB ~10% entities -> `String`, 4000 iters) | >= 400 MiB/s | **945.7 MiB/s** (370 ms / 350 MiB) |

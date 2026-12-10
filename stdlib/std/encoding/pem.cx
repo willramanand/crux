@@ -9,6 +9,7 @@ import std::fmt;
 import std::io::buffered::ByteWriter;
 import std::io::error::Error as IoError;
 import std::io::stream::Write;
+import std::io::stream::WriteRef;
 import std::io::stream::write_all;
 import std::ops::Eq;
 import std::slice;
@@ -493,15 +494,16 @@ fn encode_b64_chunk_48(src: Slice<u8>, dst: SliceMut<u8>): usize {
     return j;
 }
 
-fn write_to_view<ref W: Write>(w: &mut W, label: StringView, data: Slice<u8>) fails PemWriteError {
+fn write_to_view(w: &mut Write, label: StringView, data: Slice<u8>) fails PemWriteError {
+    var wr = WriteRef.new(move w);
     let lbl = label.bytes();
     if (!validate_label_bytes(lbl, DEFAULT_MAX_LABEL_LEN)) {
         return err(PemWriteError.pem { cause: PemError.invalid_label });
     }
-    try write_all(w, BEGIN_PREFIX.bytes());
-    try write_all(w, lbl);
+    try write_all(&mut wr, BEGIN_PREFIX.bytes());
+    try write_all(&mut wr, lbl);
     let end_hdr = "-----\n";
-    try write_all(w, end_hdr.bytes());
+    try write_all(&mut wr, end_hdr.bytes());
     var line: u8[65] = [0; 65];
     var i: usize = 0;
     while (i < data.len()) {
@@ -511,18 +513,18 @@ fn write_to_view<ref W: Write>(w: &mut W, label: StringView, data: Slice<u8>) fa
         }
         let n = encode_b64_chunk_48(data[i..end], &mut line);
         line[n] = b'\n';
-        try write_all(w, (&line)[0..n + 1]);
+        try write_all(&mut wr, (&line)[0..n + 1]);
         i = end;
     }
-    try write_all(w, END_PREFIX.bytes());
-    try write_all(w, lbl);
-    try write_all(w, end_hdr.bytes());
+    try write_all(&mut wr, END_PREFIX.bytes());
+    try write_all(&mut wr, lbl);
+    try write_all(&mut wr, end_hdr.bytes());
     return ok();
 }
 
 /// Streams a single RFC 7468 PEM block (64-char Base64 lines, LF endings) to `w` without heap allocation.
-pub fn write_to<ref W: Write, ref T: Text>(w: &mut W, label: T, data: Slice<u8>) fails PemWriteError {
-    return write_to_view(w, label.view(), data);
+pub fn write_to<ref T: Text>(w: &mut Write, label: T, data: Slice<u8>) fails PemWriteError {
+    return write_to_view(move w, label.view(), data);
 }
 
 fn encode_view(label: StringView, data: Slice<u8>): String fails PemError {

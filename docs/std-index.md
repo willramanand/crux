@@ -1583,10 +1583,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `escape_text_to` | fn | `pub fn escape_text_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails EscapeError` | Escapes `src` for HTML/XML element text nodes into `dst` without heap allocation. |
 | `escape_attr_to` | fn | `pub fn escape_attr_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails EscapeError` | Escapes `src` for HTML quoted attributes into `dst` without heap allocation. |
 | `escape_xml_attr_to` | fn | `pub fn escape_xml_attr_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails EscapeError` | Escapes `src` for canonical XML 1.0 quoted attributes into `dst` without heap allocation. |
-| `write_escaped_text` | fn | `pub fn write_escaped_text<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError` | Streams `src` with `&`, `<`, `>` escaped directly to `w` without heap allocation. |
-| `write_escaped_attr` | fn | `pub fn write_escaped_attr<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError` | Streams `src` with `&`, `<`, `>`, `"`, `'` (`&#39;`) escaped directly to `w` without heap allocation. |
-| `write_escaped_xml_attr` | fn | `pub fn write_escaped_xml_attr<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError` | Streams `src` with `&`, `<`, `>`, `"`, `'` (`&apos;`) escaped directly to `w` without heap allocation. |
-| `write_unescaped` | fn | `pub fn write_unescaped<ref W: Write, ref T: Text>(w: &mut W, src: T) fails EscapeError` | Streams single-pass unescaped text to `w` (supports `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#D;`, `&#xH;`). |
+| `write_escaped_text` | fn | `pub fn write_escaped_text<ref T: Text>(w: &mut Write, src: T) fails IoError` | Streams `src` with `&`, `<`, `>` escaped directly to `w` without heap allocation. |
+| `write_escaped_attr` | fn | `pub fn write_escaped_attr<ref T: Text>(w: &mut Write, src: T) fails IoError` | Streams `src` with `&`, `<`, `>`, `"`, `'` (`&#39;`) escaped directly to `w` without heap allocation. |
+| `write_escaped_xml_attr` | fn | `pub fn write_escaped_xml_attr<ref T: Text>(w: &mut Write, src: T) fails IoError` | Streams `src` with `&`, `<`, `>`, `"`, `'` (`&apos;`) escaped directly to `w` without heap allocation. |
+| `write_unescaped` | fn | `pub fn write_unescaped<ref T: Text>(w: &mut Write, src: T) fails EscapeError` | Streams single-pass unescaped text to `w` (supports `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#D;`, `&#xH;`). |
 | `unescape` | fn | `pub fn unescape<ref T: Text>(src: T): String fails EscapeError` | Unescapes XML 1.0 predefined entities and valid numeric character references in a single non-recursive pass. |
 
 ## `std::encoding::hex`
@@ -1631,7 +1631,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `parse_with_limits` | fn | `pub fn parse_with_limits<ref T: Text>(src: T, limits: Limits): PemBlock fails PemError` | Parses the first RFC 7468 PEM encapsulation block in `src` using explicit `limits`. |
 | `parse_all` | fn | `pub fn parse_all<ref T: Text>(src: T): ArrayList<PemBlock> fails PemError` | Parses all RFC 7468 PEM encapsulation blocks in `src` using default limits. |
 | `parse_all_with_limits` | fn | `pub fn parse_all_with_limits<ref T: Text>(src: T, limits: Limits): ArrayList<PemBlock> fails PemError` | Parses all RFC 7468 PEM encapsulation blocks in `src` using explicit `limits`. |
-| `write_to` | fn | `pub fn write_to<ref W: Write, ref T: Text>(w: &mut W, label: T, data: Slice<u8>) fails PemWriteError` | Streams a single RFC 7468 PEM block (64-char Base64 lines, LF endings) to `w` without heap allocation. |
+| `write_to` | fn | `pub fn write_to<ref T: Text>(w: &mut Write, label: T, data: Slice<u8>) fails PemWriteError` | Streams a single RFC 7468 PEM block (64-char Base64 lines, LF endings) to `w` without heap allocation. |
 | `encode` | fn | `pub fn encode<ref T: Text>(label: T, data: Slice<u8>): String fails PemError` | Encodes `data` as an RFC 7468 PEM block with validated `label`, 64-char Base64 lines, and LF endings. |
 
 ## `std::env`

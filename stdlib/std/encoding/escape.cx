@@ -8,6 +8,7 @@ import std::collection;
 import std::fmt;
 import std::io::error::Error as IoError;
 import std::io::stream::Write;
+import std::io::stream::WriteRef;
 import std::io::stream::write_all;
 import std::ops::Eq;
 import std::slice;
@@ -116,7 +117,8 @@ fn needs_escape(b: u8, mode: u8): bool {
     return false;
 }
 
-fn write_escaped_mode<ref W: Write>(w: &mut W, src: StringView, mode: u8) fails IoError {
+fn write_escaped_mode(w: &mut Write, src: StringView, mode: u8) fails IoError {
+    var wr = WriteRef.new(move w);
     let bytes = src.bytes();
     let len = bytes.len();
     var run_start: usize = 0;
@@ -125,15 +127,15 @@ fn write_escaped_mode<ref W: Write>(w: &mut W, src: StringView, mode: u8) fails 
         let b = bytes[i];
         if (needs_escape(b, mode)) {
             if (i > run_start) {
-                try write_all(w, bytes[run_start..i]);
+                try write_all(&mut wr, bytes[run_start..i]);
             }
-            try write_all(w, entity_for(b, mode));
+            try write_all(&mut wr, entity_for(b, mode));
             run_start = i + 1;
         }
         i += 1;
     }
     if (run_start < len) {
-        try write_all(w, bytes[run_start..len]);
+        try write_all(&mut wr, bytes[run_start..len]);
     }
     return ok();
 }
@@ -248,18 +250,18 @@ pub fn escape_xml_attr_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails E
 }
 
 /// Streams `src` with `&`, `<`, `>` escaped directly to `w` without heap allocation.
-pub fn write_escaped_text<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError {
-    return write_escaped_mode(w, src.view(), MODE_TEXT);
+pub fn write_escaped_text<ref T: Text>(w: &mut Write, src: T) fails IoError {
+    return write_escaped_mode(move w, src.view(), MODE_TEXT);
 }
 
 /// Streams `src` with `&`, `<`, `>`, `"`, `'` (`&#39;`) escaped directly to `w` without heap allocation.
-pub fn write_escaped_attr<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError {
-    return write_escaped_mode(w, src.view(), MODE_HTML_ATTR);
+pub fn write_escaped_attr<ref T: Text>(w: &mut Write, src: T) fails IoError {
+    return write_escaped_mode(move w, src.view(), MODE_HTML_ATTR);
 }
 
 /// Streams `src` with `&`, `<`, `>`, `"`, `'` (`&apos;`) escaped directly to `w` without heap allocation.
-pub fn write_escaped_xml_attr<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError {
-    return write_escaped_mode(w, src.view(), MODE_XML_ATTR);
+pub fn write_escaped_xml_attr<ref T: Text>(w: &mut Write, src: T) fails IoError {
+    return write_escaped_mode(move w, src.view(), MODE_XML_ATTR);
 }
 
 fn parse_numeric_entity(body: Slice<u8>): u32 fails EscapeError {
@@ -366,7 +368,8 @@ fn find_entity_end(bytes: Slice<u8>, start: usize): usize? {
     return null;
 }
 
-fn write_unescaped_view<ref W: Write>(w: &mut W, src: StringView) fails EscapeError {
+fn write_unescaped_view(w: &mut Write, src: StringView) fails EscapeError {
+    var wr = WriteRef.new(move w);
     let bytes = src.bytes();
     let len = bytes.len();
     var run_start: usize = 0;
@@ -375,11 +378,11 @@ fn write_unescaped_view<ref W: Write>(w: &mut W, src: StringView) fails EscapeEr
     while (i < len) {
         if (bytes[i] == b'&') {
             if (i > run_start) {
-                try write_all(w, bytes[run_start..i]);
+                try write_all(&mut wr, bytes[run_start..i]);
             }
             if let semi = find_entity_end(bytes, i + 1) {
                 let n = try decode_entity_bytes(bytes[i + 1..semi], &mut ch_buf);
-                try write_all(w, (&ch_buf)[0..n]);
+                try write_all(&mut wr, (&ch_buf)[0..n]);
                 i = semi + 1;
                 run_start = i;
                 continue;
@@ -389,14 +392,14 @@ fn write_unescaped_view<ref W: Write>(w: &mut W, src: StringView) fails EscapeEr
         i += 1;
     }
     if (run_start < len) {
-        try write_all(w, bytes[run_start..len]);
+        try write_all(&mut wr, bytes[run_start..len]);
     }
     return ok();
 }
 
 /// Streams single-pass unescaped text to `w` (supports `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#D;`, `&#xH;`).
-pub fn write_unescaped<ref W: Write, ref T: Text>(w: &mut W, src: T) fails EscapeError {
-    return write_unescaped_view(w, src.view());
+pub fn write_unescaped<ref T: Text>(w: &mut Write, src: T) fails EscapeError {
+    return write_unescaped_view(move w, src.view());
 }
 
 fn unescape_view(src: StringView): String fails EscapeError {

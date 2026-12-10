@@ -66575,6 +66575,548 @@ fn main(): i32 {
         self.assertNotIn("OPENSSL_", ir_text)
         self.assertNotIn("aws_lc", ir_text)
 
+    def test_std_encoding_base32(self):
+        code = r"""module test_std_encoding_base32;
+import std::collection::ArrayList;
+import std::encoding;
+import std::encoding::base32;
+import std::fmt;
+import std::io::buffered::ByteWriter;
+import std::string::String;
+import std::string::StringView;
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn b32_err(e: encoding::Base32Error): i32 {
+    return match e {
+        .invalid_length => 1,
+        .invalid_byte => 2,
+        .invalid_padding => 3,
+        .non_canonical => 4,
+        .buffer_too_small => 5,
+    };
+}
+
+fn view_ascii(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+fn check_std_vec(raw: StringView, want_pad: StringView, want_nopad: StringView, base: i32): i32 {
+    if (base32::encode(raw.bytes()) != want_pad) { return base; }
+    if (base32::encode_nopad(raw.bytes()) != want_nopad) { return base + 1; }
+    let dec = match base32::decode(want_pad) { ok(v) => move v, err(_) => { return base + 2; } };
+    if (!eq_bytes(dec.as_slice(), raw.bytes())) { return base + 3; }
+    let dec_np = match base32::decode_nopad(want_nopad) { ok(v) => move v, err(_) => { return base + 4; } };
+    if (!eq_bytes(dec_np.as_slice(), raw.bytes())) { return base + 5; }
+    return 0;
+}
+
+fn check_hex_vec(raw: StringView, want_pad: StringView, want_nopad: StringView, base: i32): i32 {
+    if (base32::encode_hex(raw.bytes()) != want_pad) { return base; }
+    if (base32::encode_hex_nopad(raw.bytes()) != want_nopad) { return base + 1; }
+    let dec = match base32::decode_hex(want_pad) { ok(v) => move v, err(_) => { return base + 2; } };
+    if (!eq_bytes(dec.as_slice(), raw.bytes())) { return base + 3; }
+    let dec_np = match base32::decode_hex_nopad(want_nopad) { ok(v) => move v, err(_) => { return base + 4; } };
+    if (!eq_bytes(dec_np.as_slice(), raw.bytes())) { return base + 5; }
+    return 0;
+}
+
+fn main(): i32 {
+    // RFC 4648 section 10 Base32 test vectors.
+    var r = check_std_vec("", "", "", 10);
+    if (r != 0) { return r; }
+    r = check_std_vec("f", "MY======", "MY", 20);
+    if (r != 0) { return r; }
+    r = check_std_vec("fo", "MZXQ====", "MZXQ", 30);
+    if (r != 0) { return r; }
+    r = check_std_vec("foo", "MZXW6===", "MZXW6", 40);
+    if (r != 0) { return r; }
+    r = check_std_vec("foob", "MZXW6YQ=", "MZXW6YQ", 50);
+    if (r != 0) { return r; }
+    r = check_std_vec("fooba", "MZXW6YTB", "MZXW6YTB", 60);
+    if (r != 0) { return r; }
+    r = check_std_vec("foobar", "MZXW6YTBOI======", "MZXW6YTBOI", 70);
+    if (r != 0) { return r; }
+
+    // RFC 4648 section 10 Base32hex test vectors.
+    r = check_hex_vec("", "", "", 80);
+    if (r != 0) { return r; }
+    r = check_hex_vec("f", "CO======", "CO", 90);
+    if (r != 0) { return r; }
+    r = check_hex_vec("fo", "CPNG====", "CPNG", 100);
+    if (r != 0) { return r; }
+    r = check_hex_vec("foo", "CPNMU===", "CPNMU", 110);
+    if (r != 0) { return r; }
+    r = check_hex_vec("foob", "CPNMUOG=", "CPNMUOG", 120);
+    if (r != 0) { return r; }
+    r = check_hex_vec("fooba", "CPNMUOJ1", "CPNMUOJ1", 130);
+    if (r != 0) { return r; }
+    r = check_hex_vec("foobar", "CPNMUOJ1E8======", "CPNMUOJ1E8", 140);
+    if (r != 0) { return r; }
+
+    // Full 0x00..=0xFF round-trip across padded, unpadded, hex, buffer, and streaming forms.
+    var all_bytes: u8[256] = [0; 256];
+    var bi: usize = 0;
+    while (bi < 256) {
+        all_bytes[bi] = bi as u8;
+        bi += 1;
+    }
+    let e_std = base32::encode(&all_bytes[..]);
+    let e_np = base32::encode_nopad(&all_bytes[..]);
+    let e_hex = base32::encode_hex(&all_bytes[..]);
+    let e_hex_np = base32::encode_hex_nopad(&all_bytes[..]);
+    let d_std = match base32::decode(&e_std) { ok(v) => move v, err(_) => { return 150; } };
+    let d_np = match base32::decode_nopad(&e_np) { ok(v) => move v, err(_) => { return 151; } };
+    let d_hex = match base32::decode_hex(&e_hex) { ok(v) => move v, err(_) => { return 152; } };
+    let d_hex_np = match base32::decode_hex_nopad(&e_hex_np) { ok(v) => move v, err(_) => { return 153; } };
+    if (!eq_bytes(d_std.as_slice(), &all_bytes[..])) { return 154; }
+    if (!eq_bytes(d_np.as_slice(), &all_bytes[..])) { return 155; }
+    if (!eq_bytes(d_hex.as_slice(), &all_bytes[..])) { return 156; }
+    if (!eq_bytes(d_hex_np.as_slice(), &all_bytes[..])) { return 157; }
+
+    // Buffer-based encode_to / decode_to (exact size & too small).
+    let need_pad = base32::encoded_len(6, true) ?? 0;
+    if (need_pad != 16) { return 160; }
+    let need_np = base32::encoded_len(6, false) ?? 0;
+    if (need_np != 10) { return 161; }
+    if (base32::encoded_len(~(0 as usize), true) != null) { return 162; }
+    var enc_buf: u8[16] = [0; 16];
+    let wn = match base32::encode_to("foobar".bytes(), &mut enc_buf) { ok(n) => n, err(_) => { return 163; } };
+    if (wn != 16) { return 164; }
+    var dec_buf: u8[6] = [0; 6];
+    let dn = match base32::decode_to("MZXW6YTBOI======", &mut dec_buf) { ok(n) => n, err(_) => { return 165; } };
+    if (dn != 6 || !eq_bytes(&dec_buf, "foobar".bytes())) { return 166; }
+
+    // Exact 1-byte output buffer for padded 8-byte block.
+    var one_buf: u8[1] = [0; 1];
+    let d1 = match base32::decode_to("MY======", &mut one_buf) { ok(n) => n, err(_) => { return 167; } };
+    if (d1 != 1 || one_buf[0] != b'f') { return 168; }
+    var zero_buf: u8[0] = [];
+    if (match base32::decode_to("MY======", &mut zero_buf) { ok(_) => 0, err(e) => b32_err(e), } != 5) { return 169; }
+    var small_enc: u8[15] = [0; 15];
+    if (match base32::encode_to("foobar".bytes(), &mut small_enc) { ok(_) => 0, err(e) => b32_err(e), } != 5) { return 170; }
+
+    // Streaming io::Write (>640-byte multi-chunk + fmt::Buffer zero-alloc).
+    var big: u8[1500] = [0; 1500];
+    var bi2: usize = 0;
+    while (bi2 < 1500) {
+        big[bi2] = ((bi2 * 7 + 3) & 0xFF) as u8;
+        bi2 += 1;
+    }
+    var bw = ByteWriter.new();
+    match base32::write_to(&mut bw, &big) { ok() => {}, err(_) => { return 171; } };
+    let big_dec = match base32::decode(view_ascii(bw.as_bytes())) { ok(v) => move v, err(_) => { return 172; } };
+    if (!eq_bytes(big_dec.as_slice(), &big)) { return 173; }
+
+    var stack_out: u8[16] = [0; 16];
+    var fbuf = fmt::Buffer.over(&mut stack_out);
+    match base32::write_hex_nopad_to(&mut fbuf, "foobar".bytes()) { ok() => {}, err(_) => { return 174; } };
+    if (fbuf.len() != 10) { return 175; }
+    let dec_fbuf = match base32::decode_hex_nopad(view_ascii(fbuf.as_bytes())) { ok(v) => move v, err(_) => { return 176; } };
+    if (!eq_bytes(dec_fbuf.as_slice(), "foobar".bytes())) { return 177; }
+
+    // Error equality & Describe.
+    if (base32::Base32Error.non_canonical != base32::Base32Error.non_canonical) { return 178; }
+    if (base32::Base32Error.non_canonical == base32::Base32Error.invalid_padding) { return 179; }
+    if (base32::Base32Error.non_canonical.description().is_empty()) { return 180; }
+
+    // Strict length validation.
+    if (match base32::decode("A") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 181; }
+    if (match base32::decode("MY") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 182; }
+    if (match base32::decode("MY======A") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 183; }
+    if (match base32::decode_nopad("A") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 184; }
+    if (match base32::decode_nopad("MZX") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 185; }
+    if (match base32::decode_nopad("MZXW6Y") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 186; }
+    if (match base32::decode_nopad("AAAAAAAAA") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 187; }
+
+    // Strict alphabet byte validation (including rejecting lowercase).
+    if (match base32::decode("MZXW6YT1") { ok(_) => 0, err(e) => b32_err(e), } != 2) { return 190; }
+    if (match base32::decode("MZXW6YT8") { ok(_) => 0, err(e) => b32_err(e), } != 2) { return 191; }
+    if (match base32::decode("mzxw6ytb") { ok(_) => 0, err(e) => b32_err(e), } != 2) { return 192; }
+    if (match base32::decode("MZXW 6YT") { ok(_) => 0, err(e) => b32_err(e), } != 2) { return 193; }
+    if (match base32::decode_hex("CPNMUOJW") { ok(_) => 0, err(e) => b32_err(e), } != 2) { return 194; }
+    if (match base32::decode_hex("cpnmuoj1") { ok(_) => 0, err(e) => b32_err(e), } != 2) { return 195; }
+
+    // Strict padding validation.
+    if (match base32::decode("========") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 200; }
+    if (match base32::decode("M=======") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 201; }
+    if (match base32::decode("MZX=====") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 202; }
+    if (match base32::decode("MZXW6Y==") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 203; }
+    if (match base32::decode("M=XW6===") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 204; }
+    if (match base32::decode("MY======MY======") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 205; }
+    if (match base32::decode_nopad("MY======") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 206; }
+    if (match base32::decode_nopad("MY=") { ok(_) => 0, err(e) => b32_err(e), } != 1) { return 207; }
+    if (match base32::decode_nopad("MZXW6===") { ok(_) => 0, err(e) => b32_err(e), } != 3) { return 208; }
+
+    // Strict canonical trailing bits (RFC 4648 section 3.5).
+    if (match base32::decode("MZ======") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 210; }
+    if (match base32::decode("MZXR====") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 211; }
+    if (match base32::decode("MZXW7===") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 212; }
+    if (match base32::decode("MZXW6YR=") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 213; }
+    if (match base32::decode_nopad("MZ") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 214; }
+    if (match base32::decode_nopad("MZXR") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 215; }
+    if (match base32::decode_nopad("MZXW7") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 216; }
+    if (match base32::decode_nopad("MZXW6YR") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 217; }
+    if (match base32::decode_hex("CP======") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 218; }
+    if (match base32::decode_hex_nopad("CP") { ok(_) => 0, err(e) => b32_err(e), } != 4) { return 219; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        pfwyu_src = self.fixture(
+            "module b32_pfwyu;\n"
+            "import std::encoding::base32;\n"
+            "fn main(): i32 {\n"
+            "    if (base32::encode(\"foobar\".bytes()) != \"MZXW6YTBOI======\") { return 1; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="b32_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("b32_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"b32_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("OPENSSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+
+    def test_std_encoding_pem(self):
+        code = r"""module test_std_encoding_pem;
+import std::collection::ArrayList;
+import std::encoding;
+import std::encoding::pem;
+import std::fmt;
+import std::string::String;
+import std::string::StringView;
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn pem_err(e: encoding::PemError): i32 {
+    return match e {
+        .input_too_large => 1,
+        .block_too_large => 2,
+        .too_many_blocks => 3,
+        .no_block => 4,
+        .invalid_label => 5,
+        .nested_begin => 6,
+        .label_mismatch => 7,
+        .truncated_block => 8,
+        .unexpected_end => 9,
+        .invalid_base64 => 10,
+        .alloc_failed => 11,
+    };
+}
+
+fn view_ascii_pem(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+fn main(): i32 {
+    // Round-trip encode -> parse for empty, small, and multi-line (>48 bytes -> 64-char lines, LF).
+    var empty_bytes: u8[0] = [];
+    let pem_empty = match pem::encode("EMPTY", &empty_bytes) { ok(s) => move s, err(_) => { return 10; } };
+    if (pem_empty != "-----BEGIN EMPTY-----\n-----END EMPTY-----\n") { return 11; }
+    let blk_empty = match pem::parse(&pem_empty) { ok(b) => move b, err(_) => { return 12; } };
+    if (blk_empty.label != "EMPTY" || blk_empty.data.len() != 0) { return 13; }
+
+    var payload: u8[100] = [0; 100];
+    var pi: usize = 0;
+    while (pi < 100) {
+        payload[pi] = ((pi * 13 + 5) & 0xFF) as u8;
+        pi += 1;
+    }
+    let pem_multi = match pem::encode("RSA PRIVATE KEY", &payload) { ok(s) => move s, err(_) => { return 20; } };
+    // Verify LF endings (no \r) and 64-char wrapping on first data line.
+    var line_idx: usize = 0;
+    var saw_64 = false;
+    var it_lines = pem_multi.view().lines();
+    while (true) {
+        if let ln = it_lines.next() {
+            if (line_idx == 1 && ln.byte_len() == 64) {
+                saw_64 = true;
+            }
+            if (ln.contains("\r")) { return 21; }
+            line_idx += 1;
+        } else {
+            break;
+        }
+    }
+    if (!saw_64 || line_idx != 5) { return 22; }
+    let blk_multi = match pem::parse(&pem_multi) { ok(b) => move b, err(_) => { return 23; } };
+    if (blk_multi.label != "RSA PRIVATE KEY" || !eq_bytes(blk_multi.data.as_slice(), &payload)) { return 24; }
+
+    // Streaming write_to into fixed stack fmt::Buffer (zero heap).
+    var raw_buf: u8[128] = [0; 128];
+    var fbuf = fmt::Buffer.over(&mut raw_buf);
+    match pem::write_to(&mut fbuf, "X509 CRL", "hello".bytes()) { ok() => {}, err(_) => { return 25; } };
+    let blk_stream = match pem::parse(view_ascii_pem(fbuf.as_bytes())) { ok(b) => move b, err(_) => { return 26; } };
+    if (blk_stream.label != "X509 CRL" || !eq_bytes(blk_stream.data.as_slice(), "hello".bytes())) { return 27; }
+
+    // RFC 7468: skip explanatory text outside boundaries, CRLF + LF, trailing spaces on boundaries, whitespace in body.
+    let bundle = "Bag Attributes\r\n  friendlyName: test\r\n-----BEGIN CERTIFICATE-----   \t\r\nZm 9v\tYg==\r\n-----END CERTIFICATE-----  \r\ncomment between blocks\n-----BEGIN PUBLIC KEY-----\n\n  YWJj \n-----END PUBLIC KEY-----";
+    let blocks = match pem::parse_all(bundle) { ok(v) => move v, err(_) => { return 30; } };
+    if (blocks.len() != 2) { return 31; }
+    if (blocks[0].label != "CERTIFICATE" || !eq_bytes(blocks[0].data.as_slice(), "foob".bytes())) { return 32; }
+    if (blocks[1].label != "PUBLIC KEY" || !eq_bytes(blocks[1].data.as_slice(), "abc".bytes())) { return 33; }
+
+    // PemIter manual iteration + bytes_consumed + remaining.
+    var pit = match pem::iter(bundle) { ok(it) => move it, err(_) => { return 34; } };
+    let first_b = match pit.next() { ok(o) => move o, err(_) => { return 35; } };
+    if let fb = move first_b {
+        if (fb.label != "CERTIFICATE") { return 36; }
+    } else {
+        return 37;
+    }
+    if (pit.bytes_consumed() == 0 || !pit.remaining().starts_with("comment")) { return 38; }
+    let second_b = match pit.next() { ok(o) => move o, err(_) => { return 39; } };
+    if (second_b == null) { return 40; }
+    let third_b = match pit.next() { ok(o) => move o, err(_) => { return 41; } };
+    if (third_b != null) { return 42; }
+
+    // Text with no PEM blocks: parse -> no_block, parse_all -> empty list.
+    if (match pem::parse("just plain text\n") { ok(_) => 0, err(e) => pem_err(e), } != 4) { return 50; }
+    let no_blks = match pem::parse_all("just plain text\n") { ok(v) => move v, err(_) => { return 51; } };
+    if (no_blks.len() != 0) { return 52; }
+
+    // Valid label variations: single char, hyphen, digit, space.
+    let lbl_ok = "-----BEGIN A-1 B-----\nZm9v\n-----END A-1 B-----\n";
+    let b_lbl = match pem::parse(lbl_ok) { ok(b) => move b, err(_) => { return 53; } };
+    if (b_lbl.label != "A-1 B") { return 54; }
+
+    // Invalid labels (empty, lowercase, bad charset, leading/trailing sep, adjacent sep, trailing junk, unclosed).
+    if (match pem::parse("-----BEGIN -----\nZm9v\n-----END -----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 60; }
+    if (match pem::parse("-----BEGIN certificate-----\nZm9v\n-----END certificate-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 61; }
+    if (match pem::parse("-----BEGIN MY_KEY-----\nZm9v\n-----END MY_KEY-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 62; }
+    if (match pem::parse("-----BEGIN -FOO-----\nZm9v\n-----END -FOO-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 63; }
+    if (match pem::parse("-----BEGIN FOO -----\nZm9v\n-----END FOO -----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 64; }
+    if (match pem::parse("-----BEGIN A--B-----\nZm9v\n-----END A--B-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 65; }
+    if (match pem::parse("-----BEGIN A  B-----\nZm9v\n-----END A  B-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 66; }
+    if (match pem::parse("-----BEGIN FOO-----junk\nZm9v\n-----END FOO-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 67; }
+    if (match pem::parse("-----BEGIN FOO\nZm9v\n-----END FOO-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 68; }
+    if (match pem::encode("bad_label", "abc".bytes()) { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 69; }
+
+    // Nested BEGIN, mismatched END, truncated block, unexpected END.
+    if (match pem::parse("-----BEGIN A-----\nZm9v\n-----BEGIN B-----\nZm9v\n-----END B-----\n-----END A-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 6) { return 70; }
+    if (match pem::parse("-----BEGIN CERTIFICATE-----\nZm9v\n-----END PRIVATE KEY-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 7) { return 71; }
+    if (match pem::parse("-----BEGIN CERTIFICATE-----\nZm9v\n") { ok(_) => 0, err(e) => pem_err(e), } != 8) { return 72; }
+    if (match pem::parse("-----END CERTIFICATE-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 9) { return 73; }
+    if (match pem::parse_all("-----BEGIN A-----\nZm9v\n-----END A-----\n-----END B-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 9) { return 74; }
+
+    // Invalid base64 payload (bad char, bad len, non-canonical trailing bits, RFC 1421 headers).
+    if (match pem::parse("-----BEGIN A-----\nZm!v\n-----END A-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 10) { return 80; }
+    if (match pem::parse("-----BEGIN A-----\nZm9\n-----END A-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 10) { return 81; }
+    if (match pem::parse("-----BEGIN A-----\nZh==\n-----END A-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 10) { return 82; }
+    if (match pem::parse("-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nZm9v\n-----END RSA PRIVATE KEY-----\n") { ok(_) => 0, err(e) => pem_err(e), } != 10) { return 83; }
+
+    // Security / DoS Limits tests.
+    let lim_in = pem::Limits { max_input_bytes: 16, max_block_bytes: 1024, max_label_len: 128, max_blocks: 16 };
+    if (match pem::parse_with_limits("-----BEGIN A-----\nZm9v\n-----END A-----\n", lim_in) { ok(_) => 0, err(e) => pem_err(e), } != 1) { return 90; }
+    let lim_blk = pem::Limits { max_input_bytes: 1024, max_block_bytes: 3, max_label_len: 128, max_blocks: 16 };
+    if (match pem::parse_with_limits("-----BEGIN A-----\nZm9v\n-----END A-----\n", lim_blk) { ok(_) => 0, err(e) => pem_err(e), } != 2) { return 91; }
+    let lim_lbl = pem::Limits { max_input_bytes: 1024, max_block_bytes: 1024, max_label_len: 3, max_blocks: 16 };
+    if (match pem::parse_with_limits("-----BEGIN CERT-----\nZm9v\n-----END CERT-----\n", lim_lbl) { ok(_) => 0, err(e) => pem_err(e), } != 5) { return 92; }
+    let lim_cnt = pem::Limits { max_input_bytes: 1024, max_block_bytes: 1024, max_label_len: 128, max_blocks: 1 };
+    if (match pem::parse_all_with_limits("-----BEGIN A-----\nZm9v\n-----END A-----\n-----BEGIN B-----\nZm9v\n-----END B-----\n", lim_cnt) { ok(_) => 0, err(e) => pem_err(e), } != 3) { return 93; }
+
+    // Error equality & Describe.
+    if (pem::PemError.label_mismatch != pem::PemError.label_mismatch) { return 94; }
+    if (pem::PemError.label_mismatch == pem::PemError.nested_begin) { return 95; }
+    if (pem::PemError.truncated_block.description().is_empty()) { return 96; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        pfwyu_src = self.fixture(
+            "module pem_pfwyu;\n"
+            "import std::encoding::pem;\n"
+            "fn main(): i32 {\n"
+            "    match pem::parse(\"-----BEGIN A-----\\nZm9v\\n-----END A-----\\n\") {\n"
+            "        ok(b) => { if (b.label != \"A\" || b.data.len() != 3) { return 1; } },\n"
+            "        err(_) => { return 2; },\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            name="pem_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("pem_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"pem_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("OPENSSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+
+    def test_std_encoding_escape(self):
+        code = r"""module test_std_encoding_escape;
+import std::encoding;
+import std::encoding::escape;
+import std::fmt;
+import std::io::buffered::ByteWriter;
+import std::string::String;
+import std::string::StringView;
+
+fn esc_err(e: encoding::EscapeError): i32 {
+    return match e {
+        .buffer_too_small => 1,
+        .invalid_entity => 2,
+        .invalid_codepoint => 3,
+        .io { cause: _ } => 4,
+    };
+}
+
+fn view_utf8(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+fn main(): i32 {
+    // Empty and clean fast-path.
+    if (escape::escape_text("") != "") { return 10; }
+    if (escape::escape_attr("") != "") { return 11; }
+    if (escape::escape_text("hello world UTF-8 caf\u{00E9} \u{1F600}") != "hello world UTF-8 caf\u{00E9} \u{1F600}") { return 12; }
+
+    // Text vs HTML attr vs XML attr escaping.
+    let sample = "a & b < c > d \"e\" 'f'";
+    if (encoding::escape_text(sample) != "a &amp; b &lt; c &gt; d \"e\" 'f'") { return 20; }
+    if (encoding::escape_attr(sample) != "a &amp; b &lt; c &gt; d &quot;e&quot; &#39;f&#39;") { return 21; }
+    if (escape::escape_xml_attr(sample) != "a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;") { return 22; }
+
+    // XSS payload check.
+    let xss = "<script>alert(\"xss\" & '1')</script>";
+    if (escape::escape_attr(xss) != "&lt;script&gt;alert(&quot;xss&quot; &amp; &#39;1&#39;)&lt;/script&gt;") { return 23; }
+
+    // Zero-alloc SliceMut<u8> buffer forms.
+    var buf_t: u8[32] = [0; 32];
+    let nt = match escape::escape_text_to("a<b>&", &mut buf_t) { ok(n) => n, err(_) => { return 30; } };
+    if (view_utf8((&buf_t)[0..nt]) != "a&lt;b&gt;&amp;") { return 31; }
+    var short_t: u8[14] = [0; 14];
+    if (match escape::escape_text_to("a<b>&", &mut short_t) { ok(_) => 0, err(e) => esc_err(e), } != 1) { return 32; }
+
+    var buf_a: u8[32] = [0; 32];
+    let na = match escape::escape_attr_to("\"'", &mut buf_a) { ok(n) => n, err(_) => { return 33; } };
+    if (view_utf8((&buf_a)[0..na]) != "&quot;&#39;") { return 34; }
+    let nx = match escape::escape_xml_attr_to("\"'", &mut buf_a) { ok(n) => n, err(_) => { return 35; } };
+    if (view_utf8((&buf_a)[0..nx]) != "&quot;&apos;") { return 36; }
+
+    // Zero-alloc io::Write streaming (fmt::Buffer and ByteWriter).
+    var stack_b: u8[64] = [0; 64];
+    var fbuf = fmt::Buffer.over(&mut stack_b);
+    match encoding::write_escaped_text(&mut fbuf, "1 < 2 & 3 > 0") { ok() => {}, err(_) => { return 40; } };
+    if (view_utf8(fbuf.as_bytes()) != "1 &lt; 2 &amp; 3 &gt; 0") { return 41; }
+
+    var bw = ByteWriter.new();
+    match encoding::write_escaped_attr(&mut bw, "\"x\" & 'y'") { ok() => {}, err(_) => { return 42; } };
+    if (view_utf8(bw.as_bytes()) != "&quot;x&quot; &amp; &#39;y&#39;") { return 43; }
+
+    var bw2 = ByteWriter.new();
+    match escape::write_escaped_xml_attr(&mut bw2, "'z'") { ok() => {}, err(_) => { return 44; } };
+    if (view_utf8(bw2.as_bytes()) != "&apos;z&apos;") { return 45; }
+
+    // Write overflow maps to io::ErrorKind.storage_full cleanly.
+    var tiny_b: u8[4] = [0; 4];
+    var f_tiny = fmt::Buffer.over(&mut tiny_b);
+    let wr_err = match escape::write_escaped_text(&mut f_tiny, "&") { ok() => false, err(_) => true, };
+    if (!wr_err) { return 46; }
+
+    // Unescape: predefined XML entities + decimal/hex character references + UTF-8.
+    let un1 = match escape::unescape("a &amp; b &lt; c &gt; d &quot;e&quot; &apos;f&apos;") { ok(s) => move s, err(_) => { return 50; } };
+    if (un1 != sample) { return 51; }
+    let un2 = match escape::unescape("&#39;&#x27;&#X3C;&#62;&#128512;&#x1F600;") { ok(s) => move s, err(_) => { return 52; } };
+    if (un2 != "''<>\u{1F600}\u{1F600}") { return 53; }
+
+    // Non-recursive single-pass check: double-escaped stays single-escaped.
+    let un_nr = match escape::unescape("&amp;lt;script&amp;gt;") { ok(s) => move s, err(_) => { return 54; } };
+    if (un_nr != "&lt;script&gt;") { return 55; }
+
+    // Streaming unescape.
+    var bw_un = ByteWriter.new();
+    match escape::write_unescaped(&mut bw_un, "hi &amp; bye &#33;") { ok() => {}, err(_) => { return 56; } };
+    if (view_utf8(bw_un.as_bytes()) != "hi & bye !") { return 57; }
+
+    // Unescape error cases & security bounds.
+    if (match escape::unescape("&nbsp;") { ok(_) => 0, err(e) => esc_err(e), } != 2) { return 60; }
+    if (match escape::unescape("&;") { ok(_) => 0, err(e) => esc_err(e), } != 2) { return 61; }
+    if (match escape::unescape("a & b") { ok(_) => 0, err(e) => esc_err(e), } != 2) { return 62; }
+    if (match escape::unescape("&amp") { ok(_) => 0, err(e) => esc_err(e), } != 2) { return 63; }
+    if (match escape::unescape("&aaaaaaaaaaaaa;") { ok(_) => 0, err(e) => esc_err(e), } != 2) { return 64; }
+    if (match escape::unescape("&#0;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 65; }
+    if (match escape::unescape("&#x0;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 66; }
+    if (match escape::unescape("&#;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 67; }
+    if (match escape::unescape("&#x;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 68; }
+    if (match escape::unescape("&#xD800;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 69; }
+    if (match escape::unescape("&#57343;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 70; }
+    if (match escape::unescape("&#x110000;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 71; }
+    if (match escape::unescape("&#9999999;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 72; }
+    if (match escape::unescape("&#12a;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 73; }
+    if (match escape::unescape("&#x12g;") { ok(_) => 0, err(e) => esc_err(e), } != 3) { return 74; }
+
+    // Error equality & Describe.
+    if (escape::EscapeError.invalid_entity != escape::EscapeError.invalid_entity) { return 80; }
+    if (escape::EscapeError.invalid_entity == escape::EscapeError.invalid_codepoint) { return 81; }
+    if (escape::EscapeError.invalid_entity.description().is_empty()) { return 82; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        pfwyu_src = self.fixture(
+            "module escape_pfwyu;\n"
+            "import std::encoding::escape;\n"
+            "fn main(): i32 {\n"
+            "    if (escape::escape_text(\"a<b>\") != \"a&lt;b&gt;\") { return 1; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="escape_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("escape_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"escape_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("OPENSSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+
     def test_std_http_percent_and_form_encode(self):
         code = """module test_std_http_percent_and_form_encode;
 import std::collection::ArrayList;
