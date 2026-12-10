@@ -782,22 +782,22 @@ fn alloc_span_record(rec: SpanRecord): SpanRecord* {
     }
 }
 
-fn start_span_impl(
+fn inert_span(parent: &SpanContext?): Span {
+    if let p = parent {
+        if (p.is_valid()) {
+            return Span { record: null, ctx: *p };
+        }
+    }
+    return Span { record: null, ctx: SpanContext.invalid() };
+}
+
+fn start_span_active(
     info: &TracerInfo,
     name: StringView,
     parent: &SpanContext?,
     kind: SpanKind,
     tags: Slice<Tag>
 ): Span {
-    if (TRACE_ENABLED.val.load_explicit(.acquire) == 0) {
-        var ctx = SpanContext.invalid();
-        if let p = parent {
-            if (p.is_valid()) {
-                ctx = *p;
-            }
-        }
-        return Span { record: null, ctx: ctx };
-    }
     var trace_id = TraceId.zero();
     var parent_span_id: SpanId? = null;
     if let p = parent {
@@ -850,8 +850,17 @@ pub fn Tracer.start_span<ref N: Text>(
     parent: &SpanContext?,
     kind: SpanKind
 ): Span {
+    if (TRACE_ENABLED.val.load_explicit(.acquire) == 0) {
+        return inert_span(parent);
+    }
     let empty: Tag[0] = [];
-    return start_span_impl(self.info.get(), name.view(), parent, kind, empty[..]);
+    return start_span_active(
+        self.info.get(),
+        name.view(),
+        parent,
+        kind,
+        empty[..]
+    );
 }
 
 /// Starts a `Span` named `name` with initial `tags` and optional explicit `parent` context.
@@ -864,7 +873,10 @@ pub fn Tracer.start_span_with_tags<ref N: Text>(
     kind: SpanKind,
     tags: Slice<Tag>
 ): Span {
-    return start_span_impl(self.info.get(), name.view(), parent, kind, tags);
+    if (TRACE_ENABLED.val.load_explicit(.acquire) == 0) {
+        return inert_span(parent);
+    }
+    return start_span_active(self.info.get(), name.view(), parent, kind, tags);
 }
 
 /// Returns `true` if this span is actively recording for at least one `TraceListener`.
