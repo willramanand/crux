@@ -1839,6 +1839,57 @@ class ProjectTests(unittest.TestCase):
             self.assertEqual((weft_rows[0]['rev'],weft_rows[0]['tag']),(rev2,'weft-v0.1.2'))
             self.invoke('run','--manifest-path',app3/'crux.toml','--locked','--offline',env=env)
 
+    def test_git_dependency_mixed_non_version_subdir_and_version_orderings(self):
+        # G0.1 review FIX3 finding 1 (follow-up): after Phase 1 merges, every non-nested git edge
+        # must be checked against its canonical group even when `target_key == key` skipped it,
+        # e.g. when `package` + `version` precedes `subdir` + `branch`/`tag`/`rev` which merges
+        # `subdir:...` into `pkg:...` before a third `subdir` + `version` edge is visited.
+        repo=Path(tempfile.mkdtemp(prefix='fix3mixed-',dir=WORK))
+        url=repo.as_uri()
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/weft"]\n')
+        (repo/'packages/weft/src').mkdir(parents=True)
+        (repo/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'init','-q')
+        self.git(repo,'checkout','-B','main','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','v0.1.0')
+        rev1=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v0.1.0')
+        self.git(repo,'tag','weft-v0.1.0')
+        self.git(repo,'tag','rel-0.1')
+
+        selectors=(
+            'branch = "main"',
+            'tag = "rel-0.1"',
+            f'rev = "{rev1}"',
+        )
+        for trial in range(18):
+            sel=selectors[trial%len(selectors)]
+            home=Path(tempfile.mkdtemp(prefix=f'home-m{trial}-',dir=WORK))
+            env=dict(os.environ,CRUX_HOME=str(home))
+            m1=self.new(f'mix1_{trial}',True)
+            (m1/'crux.toml').write_text(f'[package]\nname = "mix1_{trial}"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                        f'[dependencies]\nweft = {{ git = "{url}", {sel}, subdir = "packages/weft" }}\n')
+            (m1/'src/lib.cx').write_text('module lib; import weft; pub fn v1():i32{return weft::value();}')
+            m2=self.new(f'mix2_{trial}',True)
+            (m2/'crux.toml').write_text(f'[package]\nname = "mix2_{trial}"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                        f'[dependencies]\nweft = {{ git = "{url}", version = "^0.1", subdir = "packages/weft" }}\n')
+            (m2/'src/lib.cx').write_text('module lib; import weft; pub fn v2():i32{return weft::value();}')
+            app=self.new(f'mixapp_{trial}')
+            (app/'crux.toml').write_text(f'[package]\nname = "mixapp_{trial}"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                         f'weft = {{ git = "{url}", version = "^0.1", package = "weft" }}\n'
+                                         f'm1 = {{ path = "../mix1_{trial}" }}\n'
+                                         f'm2 = {{ path = "../mix2_{trial}" }}\n')
+            (app/'src/main.cx').write_text('module main; import weft; import m1; import m2;\n'
+                                           'fn main():i32{if(weft::value()==42 && m1::v1()==42 && m2::v2()==42){return 0;}return 1;}')
+            self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+            weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+            weft_tags=weft_row.get('tags',([weft_row['tag']] if 'tag' in weft_row else []))
+            expected_tags=['rel-0.1','weft-v0.1.0'] if sel=='tag = "rel-0.1"' else ['weft-v0.1.0']
+            self.assertEqual((weft_row['rev'],weft_tags),(rev1,expected_tags))
+            self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env)
+
     def test_git_dependency_package_bare_tag_and_subdir_version_locked(self):
         # G0.1 review FIX3 finding 2: when one edge selects `package` + bare `tag` (`v0.1.5`)
         # and another selects `subdir` + `version` (`^0.1`) on a commit carrying both `v0.1.5`
@@ -1873,6 +1924,12 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.1.0'])
         self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env)
         self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+        extra=self.new('extra',True)
+        (extra/'src/lib.cx').write_text('module lib; pub fn ext():i32{return 1;}')
+        self.invoke('add','extra','--path',extra,'--manifest-path',app/'crux.toml','--offline',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.1.0'])
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
 
     def test_lib_table_builds_a_library(self):
         # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the

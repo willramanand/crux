@@ -2081,12 +2081,12 @@ Graph fresh_graph(
                 group.kept_pin.reset();
                 return false;
             }
+            if (!c.spec.package.empty()) {
+                pkg_hint = c.spec.package;
+                has_pkg_selector = true;
+            }
             if (!c.spec.version.empty()) {
                 version_reqs.push_back(c.spec.version);
-                if (!c.spec.package.empty()) {
-                    pkg_hint = c.spec.package;
-                    has_pkg_selector = true;
-                }
             }
         }
         std::string version_tag;
@@ -2440,6 +2440,28 @@ Graph fresh_graph(
                      dst.chosen_tag != it->second.resolved_tag) ||
                     (!dep.version.empty() && dep.resolved_tag != dst.chosen_tag)) {
                     need_restart = true;
+                }
+            }
+        }
+        if (!need_restart) {
+            for (const auto& [pkg_id, pkg] : graph.packages) {
+                (void)pkg_id;
+                for (const auto& [alias, dep] : pkg.requirements) {
+                    (void)alias;
+                    if (dep.git.empty() || !dep.is_git_source) {
+                        continue;
+                    }
+                    const auto raw = raw_key_of(spec_of_dep(dep));
+                    const auto key = canonical_key(raw.first, raw.second);
+                    const auto group_it = groups.find(key);
+                    if (group_it == groups.end() || dep.rev != group_it->second.chosen_rev ||
+                        (!dep.version.empty() && dep.resolved_tag != group_it->second.chosen_tag)) {
+                        need_restart = true;
+                        break;
+                    }
+                }
+                if (need_restart) {
+                    break;
                 }
             }
         }
