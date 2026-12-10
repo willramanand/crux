@@ -1,0 +1,140 @@
+/// Safe archive reading, writing, and extraction facade (`tar`, `tar.gz`, `zip`) with zip-slip
+/// prevention and archive-bomb bounds (`docs/architecture/std-archive.md`).
+///
+/// Import `std::archive::tar` directly when working solely with plain `.tar` archives to avoid
+/// linking `zlib-ng`.
+///
+/// Layer: os.
+module std::archive;
+
+import std::collection::ArrayList;
+import std::compress::error::Error as CompressError;
+import std::compress::gzip;
+import std::io::stream::SliceReader;
+import std::path::PathLike;
+
+pub import std::archive::error::ArchiveError;
+pub import std::archive::error::ArchiveErrorKind;
+pub import std::archive::error::ArchiveLimits;
+pub import std::archive::error::DEFAULT_MAX_COMPRESSION_RATIO;
+pub import std::archive::error::DEFAULT_MAX_ENTRIES;
+pub import std::archive::error::DEFAULT_MAX_ENTRY_BYTES;
+pub import std::archive::error::DEFAULT_MAX_HEADER_BYTES;
+pub import std::archive::error::DEFAULT_MAX_PATH_BYTES;
+pub import std::archive::error::DEFAULT_MAX_TOTAL_BYTES;
+pub import std::archive::error::EntryKind;
+pub import std::archive::error::ExtractOptions;
+pub import std::archive::path::validate_archive_path;
+pub import std::archive::tar::TarEntry;
+pub import std::archive::tar::TarReader;
+pub import std::archive::tar::TarWriter;
+pub import std::archive::tar::from_bytes as tar_from_bytes;
+pub import std::archive::tar::from_bytes_with as tar_from_bytes_with;
+pub import std::archive::zip::CompressionMethod;
+pub import std::archive::zip::ZipEntry;
+pub import std::archive::zip::ZipReader;
+pub import std::archive::zip::ZipWriter;
+pub import std::archive::zip::from_bytes as zip_from_bytes;
+pub import std::archive::zip::from_bytes_with as zip_from_bytes_with;
+
+fn map_gz_err(e: CompressError): ArchiveError {
+    return match e {
+        .limit_exceeded => ArchiveError {
+            kind: .limit_exceeded,
+            entry_index: 0,
+            offset: 0,
+            io: null
+        },
+        .checksum_mismatch => ArchiveError {
+            kind: .checksum_mismatch,
+            entry_index: 0,
+            offset: 0,
+            io: null
+        },
+        .unsupported => ArchiveError {
+            kind: .unsupported,
+            entry_index: 0,
+            offset: 0,
+            io: null
+        },
+        .io { error } => ArchiveError {
+            kind: .io_error,
+            entry_index: 0,
+            offset: 0,
+            io: error
+        },
+        _ => ArchiveError { kind: .corrupt, entry_index: 0, offset: 0, io: null },
+    };
+}
+
+/// Decompresses a `.tar.gz` byte slice into raw `.tar` bytes using `ArchiveLimits.defaults()`.
+pub fn tar_gz_from_bytes(gz_bytes: Slice<u8>): ArrayList<u8> fails ArchiveError {
+    return tar_gz_from_bytes_with(gz_bytes, ArchiveLimits.defaults());
+}
+
+/// Decompresses a `.tar.gz` byte slice into raw `.tar` bytes bounded by `limits`.
+pub fn tar_gz_from_bytes_with(gz_bytes: Slice<u8>, limits: ArchiveLimits): ArrayList<u8> fails ArchiveError {
+    if (limits.max_entries == 0 || limits.max_entry_bytes == 0 || limits.max_total_bytes == 0 || limits.max_header_bytes == 0 || limits.max_path_bytes == 0) {
+        return err(
+            ArchiveError { kind: .invalid_config, entry_index: 0, offset: 0, io: null }
+        );
+    }
+    // Allow tar header/padding overhead on top of `max_total_bytes` without integer overflow.
+    let max_usize: u64 = (~(0 as usize)) as u64;
+    let header_slack: u64 = 1024 * 1024;
+    let cap_u64 = if (limits.max_total_bytes > max_usize - header_slack) {
+        max_usize
+    } else {
+        limits.max_total_bytes + header_slack
+    };
+    let cap = cap_u64 as usize; // bounded: <= usize::MAX
+    let tar_bytes = match gzip::gzip_decompress(gz_bytes, cap) {
+        ok(v) => move v,
+        err(e) => {
+            return err(map_gz_err(e));
+        },
+    };
+    if (limits.max_compression_ratio > 0 && tar_bytes.len() > 0) {
+        let unc = tar_bytes.len() as u64;
+        let cmp = gz_bytes.len() as u64;
+        if (cmp == 0) {
+            return err(
+                ArchiveError { kind: .corrupt, entry_index: 0, offset: 0, io: null }
+            );
+        }
+        let ratio = limits.max_compression_ratio as u64;
+        if (unc / cmp > ratio || (unc / cmp == ratio && unc % cmp > 0)) {
+            return err(
+                ArchiveError { kind: .limit_exceeded, entry_index: 0, offset: 0, io: null }
+            );
+        }
+    }
+    return ok(move tar_bytes);
+}
+
+/// Gzip-compresses raw `.tar` bytes at compression `level` (`-1` or `0..=9`).
+pub fn tar_gz_to_bytes(tar_bytes: Slice<u8>, level: i32): ArrayList<u8> fails ArchiveError {
+    return match gzip::gzip_compress(tar_bytes, level) {
+        ok(v) => ok(move v),
+        err(e) => err(map_gz_err(e)),
+    };
+}
+
+/// Decompresses and safely extracts a `.tar.gz` byte slice into `dest_dir` using `ExtractOptions.defaults()`.
+pub fn extract_tar_gz<ref P: PathLike>(gz_bytes: Slice<u8>, dest_dir: P) fails ArchiveError {
+    return extract_tar_gz_with(gz_bytes, move dest_dir, ExtractOptions.defaults());
+}
+
+/// Decompresses and safely extracts a `.tar.gz` byte slice into `dest_dir` under `opts`.
+pub fn extract_tar_gz_with<ref P: PathLike>(
+    gz_bytes: Slice<u8>,
+    dest_dir: P,
+    opts: ExtractOptions
+) fails ArchiveError {
+    let tar_bytes = try tar_gz_from_bytes_with(gz_bytes, opts.limits);
+    var reader = try TarReader<SliceReader>.from_bytes_with(
+        tar_bytes.as_slice(),
+        opts.limits
+    );
+    return reader.extract_to_with(move dest_dir, opts);
+}

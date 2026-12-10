@@ -1,0 +1,497 @@
+/// Archive entry path validation (zip-slip prevention) and confined filesystem extraction helpers.
+///
+/// Layer: os.
+module std::archive::path;
+
+import std::archive::error as err_mod;
+import std::archive::error::ArchiveError;
+import std::archive::error::ArchiveErrorKind;
+import std::archive::error::ExtractOptions;
+import std::collection::ArrayList;
+import std::collection;
+import std::fs;
+import std::io;
+import std::path::Path;
+import std::path::PathView;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::string::view::Text;
+
+fn is_ascii_alpha(b: u8): bool {
+    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z');
+}
+
+fn check_common_raw(bytes: Slice<u8>, max_bytes: usize, entry_index: usize, offset: u64) fails ArchiveError {
+    if (max_bytes == 0) {
+        return err(err_mod::make_error_at(.invalid_config, entry_index, offset));
+    }
+    if (bytes.len() == 0) {
+        return err(err_mod::make_error_at(.invalid_path, entry_index, offset));
+    }
+    if (bytes.len() > max_bytes) {
+        return err(err_mod::make_error_at(.limit_exceeded, entry_index, offset));
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b == 0) {
+            return err(err_mod::make_error_at(.invalid_path, entry_index, offset));
+        }
+        if (b == b'\\') {
+            return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
+        }
+        i += 1;
+    }
+    if (bytes[0] == b'/') {
+        return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
+    }
+    if (bytes.len() >= 2 && is_ascii_alpha(bytes[0]) && bytes[1] == b':') {
+        return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
+    }
+    if (!utf8::validate(bytes)) {
+        return err(err_mod::make_error_at(.invalid_path, entry_index, offset));
+    }
+    return ok();
+}
+
+/// Validates and normalizes an archive entry path to a canonical relative POSIX path.
+///
+/// Rejects empty or root-only paths, NUL bytes, invalid UTF-8, paths exceeding `max_bytes`,
+/// leading `/`, any `\`, Windows drive prefixes (`C:...`), and any `..` component.
+pub fn validate_archive_path<ref T: Text>(raw: T, max_bytes: usize): String fails ArchiveError {
+    return validate_archive_path_at(raw.view().bytes(), max_bytes, 0, 0);
+}
+
+/// Validates and normalizes `bytes` as a relative archive path, attributing errors to `entry_index`/`offset`.
+pub(std) fn validate_archive_path_at(
+    bytes: Slice<u8>,
+    max_bytes: usize,
+    entry_index: usize,
+    offset: u64
+): String fails ArchiveError {
+    try check_common_raw(bytes, max_bytes, entry_index, offset);
+    var out = ArrayList<u8>.new();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= bytes.len()) {
+        if (i == bytes.len() || bytes[i] == b'/') {
+            if (i > start) {
+                let seg = bytes[start..i];
+                if (seg.len() == 2 && seg[0] == b'.' && seg[1] == b'.') {
+                    return err(
+                        err_mod::make_error_at(.path_traversal, entry_index, offset)
+                    );
+                }
+                if (!(seg.len() == 1 && seg[0] == b'.')) {
+                    if (out.len() > 0) {
+                        match out.try_push(b'/') {
+                            ok() => {},
+                            err(_) => {
+                                return err(
+                                    err_mod::make_error_at(.out_of_memory, entry_index, offset)
+                                );
+                            },
+                        }
+                    }
+                    match out.try_extend_from_slice(seg) {
+                        ok() => {},
+                        err(_) => {
+                            return err(
+                                err_mod::make_error_at(.out_of_memory, entry_index, offset)
+                            );
+                        },
+                    }
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if (out.len() == 0) {
+        return err(err_mod::make_error_at(.invalid_path, entry_index, offset));
+    }
+    return match String.from_utf8(move out) {
+        ok(s) => ok(move s),
+        err(_) => err(err_mod::make_error_at(.invalid_path, entry_index, offset)),
+    };
+}
+
+/// Returns `true` when `raw` represents the archive root directory itself (`"."` or `"./"` forms).
+pub(std) fn is_root_dot_dir(raw: StringView): bool {
+    let bytes = raw.bytes();
+    if (bytes.len() == 0 || bytes[0] == b'/') {
+        return false;
+    }
+    var saw_dot = false;
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= bytes.len()) {
+        if (i == bytes.len() || bytes[i] == b'/') {
+            if (i > start) {
+                let seg = bytes[start..i];
+                if (seg.len() != 1 || seg[0] != b'.') {
+                    return false;
+                }
+                saw_dot = true;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return saw_dot;
+}
+
+/// Validates a symbolic link target when `allow_symlinks` is enabled, ensuring it stays confined
+/// inside the archive root relative to `entry_rel_path`.
+pub(std) fn validate_symlink_target(
+    entry_rel_path: StringView,
+    target_bytes: Slice<u8>,
+    max_bytes: usize,
+    entry_index: usize,
+    offset: u64
+): String fails ArchiveError {
+    try check_common_raw(target_bytes, max_bytes, entry_index, offset);
+    // Compute parent directory component depth of `entry_rel_path`.
+    let eb = entry_rel_path.bytes();
+    var parent_depth: usize = 0;
+    var i: usize = 0;
+    while (i < eb.len()) {
+        if (eb[i] == b'/') {
+            parent_depth += 1;
+        }
+        i += 1;
+    }
+    var depth = parent_depth;
+    var start: usize = 0;
+    i = 0;
+    while (i <= target_bytes.len()) {
+        if (i == target_bytes.len() || target_bytes[i] == b'/') {
+            if (i > start) {
+                let seg = target_bytes[start..i];
+                if (seg.len() == 2 && seg[0] == b'.' && seg[1] == b'.') {
+                    if (depth == 0) {
+                        return err(
+                            err_mod::make_error_at(.path_traversal, entry_index, offset)
+                        );
+                    }
+                    depth -= 1;
+                } else if (!(seg.len() == 1 && seg[0] == b'.')) {
+                    depth += 1;
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    var out = ArrayList<u8>.new();
+    match out.try_extend_from_slice(target_bytes) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error_at(.out_of_memory, entry_index, offset));
+        },
+    }
+    return match String.from_utf8(move out) {
+        ok(s) => ok(move s),
+        err(_) => err(err_mod::make_error_at(.invalid_path, entry_index, offset)),
+    };
+}
+
+/// Ensures `dest_dir` exists and returns its canonical `Path`.
+pub(std) fn prepare_dest_root(dest_dir: PathView): Path fails ArchiveError {
+    match fs::create_dir_all(dest_dir) {
+        ok() => {},
+        err(e) => {
+            return err(err_mod::from_io_error(e, 0, 0));
+        },
+    }
+    return match fs::canonical(dest_dir) {
+        ok(p) => ok(move p),
+        err(e) => err(err_mod::from_io_error(e, 0, 0)),
+    };
+}
+
+fn ensure_dir_component(cur: PathView, entry_index: usize, offset: u64) fails ArchiveError {
+    match fs::symlink_metadata(cur) {
+        ok(meta) => {
+            if (meta.is_symlink()) {
+                return err(err_mod::make_error_at(.unsafe_link, entry_index, offset));
+            }
+            if (!meta.is_dir()) {
+                return err(err_mod::make_error_at(.already_exists, entry_index, offset));
+            }
+            return ok();
+        },
+        err(e) => {
+            match e.kind {
+                .not_found => {},
+                _ => {
+                    return err(err_mod::from_io_error(e, entry_index, offset));
+                },
+            }
+        },
+    }
+    match fs::create_dir(cur) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            match e.kind {
+                .already_exists => {
+                    match fs::symlink_metadata(cur) {
+                        ok(meta2) => {
+                            if (meta2.is_symlink()) {
+                                return err(
+                                    err_mod::make_error_at(.unsafe_link, entry_index, offset)
+                                );
+                            }
+                            if (!meta2.is_dir()) {
+                                return err(
+                                    err_mod::make_error_at(.already_exists, entry_index, offset)
+                                );
+                            }
+                            return ok();
+                        },
+                        err(e2) => {
+                            return err(err_mod::from_io_error(e2, entry_index, offset));
+                        },
+                    }
+                },
+                _ => {
+                    return err(err_mod::from_io_error(e, entry_index, offset));
+                },
+            }
+        },
+    }
+}
+
+/// Ensures every directory component of `rel_path` (all components when `create_all_dirs` is true,
+/// or parent directories only when false) exists as a non-symlink directory confined within
+/// `canonical_root`, returning the resolved `Path` for the final target.
+pub(std) fn resolve_confined_target(
+    canonical_root: PathView,
+    rel_path: StringView,
+    create_all_dirs: bool,
+    entry_index: usize,
+    offset: u64
+): Path fails ArchiveError {
+    let bytes = rel_path.bytes();
+    var cur = canonical_root.to_path();
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= bytes.len()) {
+        if (i == bytes.len() || bytes[i] == b'/') {
+            if (i > start) {
+                let is_last = (i == bytes.len());
+                let seg = PathView.with_style_bytes(
+                    bytes[start..i],
+                    cur.view().style()
+                );
+                let next = cur.view().join(seg);
+                if (!is_last || create_all_dirs) {
+                    try ensure_dir_component(next.view(), entry_index, offset);
+                    cur = move next;
+                } else {
+                    let canon_parent = match fs::canonical(cur.view()) {
+                        ok(p) => move p,
+                        err(e) => {
+                            return err(err_mod::from_io_error(e, entry_index, offset));
+                        },
+                    };
+                    if (!canon_parent.view().starts_with(canonical_root)) {
+                        return err(
+                            err_mod::make_error_at(.path_traversal, entry_index, offset)
+                        );
+                    }
+                    return ok(move next);
+                }
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    let canon_dir = match fs::canonical(cur.view()) {
+        ok(p) => move p,
+        err(e) => {
+            return err(err_mod::from_io_error(e, entry_index, offset));
+        },
+    };
+    if (!canon_dir.view().starts_with(canonical_root)) {
+        return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
+    }
+    return ok(move cur);
+}
+
+/// Safely creates an output regular file at `target`, refusing symlinks and respecting `opts.overwrite`.
+pub(std) fn create_confined_file(
+    target: PathView,
+    opts: &ExtractOptions,
+    entry_index: usize,
+    offset: u64
+): fs::File fails ArchiveError {
+    if (opts.overwrite) {
+        match fs::symlink_metadata(target) {
+            ok(meta) => {
+                if (meta.is_symlink()) {
+                    return err(err_mod::make_error_at(.unsafe_link, entry_index, offset));
+                }
+                if (meta.is_dir()) {
+                    return err(
+                        err_mod::make_error_at(.already_exists, entry_index, offset)
+                    );
+                }
+                match fs::remove_file(target) {
+                    ok() => {},
+                    err(e) => {
+                        return err(err_mod::from_io_error(e, entry_index, offset));
+                    },
+                }
+            },
+            err(e) => {
+                match e.kind {
+                    .not_found => {},
+                    _ => {
+                        return err(err_mod::from_io_error(e, entry_index, offset));
+                    },
+                }
+            },
+        }
+    }
+    var open_opts = fs::OpenOptions.new();
+    open_opts.write = true;
+    open_opts.create_new = true;
+    return match fs::File.open_with(target, &open_opts) {
+        ok(f) => ok(move f),
+        err(e) => err(err_mod::from_io_error(e, entry_index, offset)),
+    };
+}
+
+/// Safely creates a confined symbolic link at `link_path` pointing to relative `target_rel`
+/// (converting `/` to native separator on Windows). Refuses overwriting symlinks or existing files
+/// unless `opts.overwrite` is `true` (never overwrites directories).
+pub(std) fn create_confined_symlink(
+    link_path: PathView,
+    target_rel: StringView,
+    opts: &ExtractOptions,
+    entry_index: usize,
+    offset: u64
+) fails ArchiveError {
+    if (opts.overwrite) {
+        match fs::symlink_metadata(link_path) {
+            ok(meta) => {
+                if (meta.is_dir()) {
+                    return err(
+                        err_mod::make_error_at(.already_exists, entry_index, offset)
+                    );
+                }
+                match fs::remove_file(link_path) {
+                    ok() => {},
+                    err(e) => {
+                        return err(err_mod::from_io_error(e, entry_index, offset));
+                    },
+                }
+            },
+            err(e) => {
+                match e.kind {
+                    .not_found => {},
+                    _ => {
+                        return err(err_mod::from_io_error(e, entry_index, offset));
+                    },
+                }
+            },
+        }
+    }
+    // Check if resolved target inside link's parent is an existing directory for Windows symlink flags.
+    var is_dir_target = false;
+    if let parent = link_path.parent() {
+        let joined = parent.join(PathView.new(target_rel));
+        match fs::symlink_metadata(joined.view()) {
+            ok(m) => {
+                if (m.is_dir()) {
+                    is_dir_target = true;
+                }
+            },
+            err(_) => {},
+        }
+    }
+    var native_target = ArrayList<u8>.new();
+    let tb = target_rel.bytes();
+    var i: usize = 0;
+    while (i < tb.len()) {
+        var b = tb[i];
+        @target::os("windows") {
+            if (b == b'/') {
+                b = b'\\';
+            }
+        }
+        match native_target.try_push(b) {
+            ok() => {},
+            err(_) => {
+                return err(err_mod::make_error_at(.out_of_memory, entry_index, offset));
+            },
+        }
+        i += 1;
+    }
+    let tv = PathView.from_bytes(native_target.as_slice());
+    let res = if (is_dir_target) {
+        fs::symlink_dir(tv, link_path)
+    } else {
+        fs::symlink_file(tv, link_path)
+    };
+    return match res {
+        ok() => ok(),
+        err(e) => err(err_mod::from_io_error(e, entry_index, offset)),
+    };
+}
+
+/// Safely materializes a confined hard link entry by copying from an existing non-symlink regular
+/// file inside `canonical_root`.
+pub(std) fn materialize_confined_hardlink(
+    canonical_root: PathView,
+    link_dest: PathView,
+    target_rel: StringView,
+    opts: &ExtractOptions,
+    entry_index: usize,
+    offset: u64
+) fails ArchiveError {
+    let src_path = try resolve_confined_target(
+        canonical_root,
+        target_rel,
+        false,
+        entry_index,
+        offset
+    );
+    let src_meta = match fs::symlink_metadata(src_path.view()) {
+        ok(m) => m,
+        err(e) => {
+            return err(err_mod::from_io_error(e, entry_index, offset));
+        },
+    };
+    if (src_meta.is_symlink() || !src_meta.is_file()) {
+        return err(err_mod::make_error_at(.unsafe_link, entry_index, offset));
+    }
+    let src_canon = match fs::canonical(src_path.view()) {
+        ok(p) => move p,
+        err(e) => {
+            return err(err_mod::from_io_error(e, entry_index, offset));
+        },
+    };
+    if (!src_canon.view().starts_with(canonical_root)) {
+        return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
+    }
+    var src_file = match fs::File.open(src_path.view()) {
+        ok(f) => move f,
+        err(e) => {
+            return err(err_mod::from_io_error(e, entry_index, offset));
+        },
+    };
+    var dst_file = try create_confined_file(link_dest, opts, entry_index, offset);
+    match io::copy(&mut src_file, &mut dst_file) {
+        ok(_) => {
+            return ok();
+        },
+        err(e) => {
+            return err(err_mod::from_io_error(e, entry_index, offset));
+        },
+    }
+}

@@ -1,0 +1,1247 @@
+/// ZIP32 (PKWARE APPNOTE) archive reader and writer supporting Stored (0) and Deflate (8).
+///
+/// Enforces Central Directory vs Local File Header consistency, CRC-32 verification,
+/// pre-decompression `ArchiveLimits` bomb bounds, and confined filesystem extraction.
+/// Supports up to 65,535 entries and 4 GiB - 1 archive/entry sizes (ZIP32); ZIP64 sentinels,
+/// encrypted entries, and multi-disk archives are rejected cleanly with `ArchiveErrorKind.unsupported`.
+///
+/// Layer: os.
+module std::archive::zip;
+
+import std::archive::error as err_mod;
+import std::archive::error::ArchiveError;
+import std::archive::error::ArchiveErrorKind;
+import std::archive::error::ArchiveLimits;
+import std::archive::error::EntryKind;
+import std::archive::error::ExtractOptions;
+import std::archive::path as apath;
+import std::collection::ArrayList;
+import std::compress::error::Error as CompressError;
+import std::compress::gzip;
+import std::fs;
+import std::fmt;
+import std::hash;
+import std::io::error::Error as IoError;
+import std::io::stream::Read;
+import std::io::stream::Seek;
+import std::io::stream::SeekFrom;
+import std::io::stream::SliceReader;
+import std::io::stream::Write;
+import std::io::stream::write_all;
+import std::math;
+import std::ops::Eq;
+import std::path::PathLike;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::string::view::Text;
+import std::time::DateTime;
+import std::time::days_in_month;
+
+const LFH_SIG: u32 = 0x04034b50;
+const DATA_DESC_SIG: u32 = 0x08074b50;
+const CD_SIG: u32 = 0x02014b50;
+const EOCD_SIG: u32 = 0x06054b50;
+const ZIP64_EOCD_LOC_SIG: u32 = 0x07064b50;
+
+const ZIP32_MAX_ENTRIES: usize = 65535;
+const ZIP32_MAX_U32: u64 = 0xFFFFFFFF;
+const EOCD_SEARCH_MAX: u64 = 22 + 65535;
+const IO_CHUNK: usize = 8192;
+const FLAG_ENCRYPTED: u16 = 0x0001;
+const FLAG_DATA_DESC: u16 = 0x0008;
+const FLAG_UTF8: u16 = 0x0800;
+
+/// Compression method for a ZIP entry.
+pub enum CompressionMethod impl Eq, fmt::Describe {
+    /// Stored uncompressed (`method = 0`).
+    stored,
+    /// Raw RFC 1951 deflate (`method = 8`).
+    deflate,
+}
+
+/// Equality check for `CompressionMethod`.
+pub fn CompressionMethod.Eq.eq(self: &Self, other: &Self): bool {
+    let a: u8 = match *self {
+        .stored => 0,
+        .deflate => 1,
+    };
+    let b: u8 = match *other {
+        .stored => 0,
+        .deflate => 1,
+    };
+    return a == b;
+}
+
+/// Human-readable description of a `CompressionMethod`.
+pub fn CompressionMethod.description(self: &Self): StringView {
+    return match *self {
+        .stored => "stored",
+        .deflate => "deflate",
+    };
+}
+
+/// Metadata for a single ZIP entry parsed from the Central Directory.
+pub struct ZipEntry impl Eq {
+    /// Entry path as stored in the archive.
+    pub name: String;
+    /// Entry kind (file, directory, symlink, or other).
+    pub kind: EntryKind;
+    /// Compression method (`stored` or `deflate`).
+    pub method: CompressionMethod;
+    /// Expected IEEE 802.3 CRC-32 checksum of the uncompressed payload.
+    pub crc32: u32;
+    /// Compressed payload size in bytes.
+    pub compressed_size: u64;
+    /// Uncompressed payload size in bytes.
+    pub uncompressed_size: u64;
+    /// POSIX mode bits (from Unix external file attributes when present, else synthesized defaults).
+    pub mode: u32;
+    /// Modification time as Unix epoch seconds (converted from MS-DOS date/time).
+    pub mtime: i64;
+    /// Whether the UTF-8 filename flag (`bit 11`) is set.
+    pub is_utf8: bool;
+}
+
+/// Equality check for `ZipEntry`.
+pub fn ZipEntry.Eq.eq(self: &Self, other: &Self): bool {
+    return self.name == other.name && self.kind == other.kind && self.method == other.method && self.crc32 == other.crc32 && self.compressed_size == other.compressed_size && self.uncompressed_size == other.uncompressed_size && self.mode == other.mode && self.mtime == other.mtime && self.is_utf8 == other.is_utf8;
+}
+
+struct ZipRecord {
+    entry: ZipEntry;
+    raw_method: u16;
+    flags: u16;
+    local_header_offset: u64;
+}
+
+fn read_u16_le(b: Slice<u8>, at: usize): u16 {
+    let arr: u8[2] = [b[at], b[at + 1]];
+    return u16.from_le_bytes(arr);
+}
+
+fn read_u32_le(b: Slice<u8>, at: usize): u32 {
+    let arr: u8[4] = [b[at], b[at + 1], b[at + 2], b[at + 3]];
+    return u32.from_le_bytes(arr);
+}
+
+fn write_u16_le(dst: SliceMut<u8>, at: usize, val: u16) {
+    let b = val.to_le_bytes();
+    dst[at] = b[0];
+    dst[at + 1] = b[1];
+}
+
+fn write_u32_le(dst: SliceMut<u8>, at: usize, val: u32) {
+    let b = val.to_le_bytes();
+    dst[at] = b[0];
+    dst[at + 1] = b[1];
+    dst[at + 2] = b[2];
+    dst[at + 3] = b[3];
+}
+
+fn dos_to_unix_secs(dos_time: u16, dos_date: u16): i64 {
+    if (dos_date == 0 && dos_time == 0) {
+        return 0;
+    }
+    let year = (((dos_date >> 9) & 0x7F) as i32) + 1980;
+    let month = ((dos_date >> 5) & 0x0F) as u8;
+    let day = (dos_date & 0x1F) as u8;
+    let hour = ((dos_time >> 11) & 0x1F) as u8;
+    let minute = ((dos_time >> 5) & 0x3F) as u8;
+    let second = ((dos_time & 0x1F) * 2) as u8;
+    if (month < 1 || month > 12 || day < 1 || day > days_in_month(year, month) || hour > 23 || minute > 59 || second > 59) {
+        return 0;
+    }
+    return DateTime {
+        year: year,
+        month: month,
+        day: day,
+        hour: hour,
+        minute: minute,
+        second: second,
+        nanosecond: 0,
+        utc_offset_secs: 0,
+    }.to_unix_secs();
+}
+
+fn unix_secs_to_dos(mtime: i64, out_time: &mut u16, out_date: &mut u16) {
+    if (mtime <= 315532800) {
+        // Before 1980-01-01T00:00:00Z -> DOS epoch 1980-01-01 00:00:00
+        *out_time = 0;
+        *out_date = 0x0021;
+        return;
+    }
+    let dt = DateTime.from_unix_secs(mtime, 0);
+    if (dt.year < 1980 || dt.year > 2107) {
+        *out_time = 0;
+        *out_date = 0x0021;
+        return;
+    }
+    let y = (dt.year - 1980) as u16;
+    let m = dt.month as u16;
+    let d = dt.day as u16;
+    let hh = dt.hour as u16;
+    let mm = dt.minute as u16;
+    let ss = (dt.second / 2) as u16;
+    *out_date = (y << 9) | (m << 5) | d;
+    *out_time = (hh << 11) | (mm << 5) | ss;
+}
+
+fn read_exact_stream<ref R: Read>(
+    r: &mut R,
+    buf: SliceMut<u8>,
+    entry_idx: usize,
+    offset: u64
+) fails ArchiveError {
+    var done: usize = 0;
+    while (done < buf.len()) {
+        match r.read(buf[done..buf.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(
+                        err_mod::make_error_at(.unexpected_eof, entry_idx, offset + done as u64)
+                    );
+                }
+                if (n > buf.len() - done) {
+                    return err(
+                        err_mod::make_error_at(.corrupt, entry_idx, offset + done as u64)
+                    );
+                }
+                done += n;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(
+                            err_mod::from_io_error(e, entry_idx, offset + done as u64)
+                        );
+                    },
+                }
+            },
+        }
+    }
+    return ok();
+}
+
+fn seek_abs<ref R: Seek>(r: &mut R, pos: u64, entry_idx: usize) fails ArchiveError {
+    match r.seek(SeekFrom.start { offset: pos }) {
+        ok(got) => {
+            if (got != pos) {
+                return err(err_mod::make_error_at(.corrupt, entry_idx, pos));
+            }
+            return ok();
+        },
+        err(e) => {
+            return err(err_mod::from_io_error(e, entry_idx, pos));
+        },
+    }
+}
+
+fn map_compress_err(e: CompressError, entry_idx: usize, off: u64): ArchiveError {
+    return match e {
+        .limit_exceeded => err_mod::make_error_at(.limit_exceeded, entry_idx, off),
+        .checksum_mismatch => err_mod::make_error_at(.checksum_mismatch, entry_idx, off),
+        .unsupported => err_mod::make_error_at(.unsupported, entry_idx, off),
+        .io { error } => err_mod::from_io_error(error, entry_idx, off),
+        _ => err_mod::make_error_at(.corrupt, entry_idx, off),
+    };
+}
+
+/// Seekable ZIP32 archive reader over any `std::io::Read + std::io::Seek`.
+pub ref struct ZipReader<ref R: Read + Seek> {
+    inner: R;
+    limits: ArchiveLimits;
+    archive_len: u64;
+    cd_offset: u64;
+    records: ArrayList<ZipRecord>;
+    total_bytes_read: u64;
+}
+
+/// Opens a `ZipReader` over seekable stream `inner` using `ArchiveLimits.defaults()`.
+pub fn ZipReader.new(inner: R): Self fails ArchiveError from inner {
+    return ZipReader<R>.with_limits(move inner, ArchiveLimits.defaults());
+}
+
+/// Opens a `ZipReader` over seekable stream `inner` using validated `limits`.
+pub fn ZipReader.with_limits(inner: R, limits: ArchiveLimits): Self fails ArchiveError from inner {
+    try err_mod::validate_limits(&limits);
+    var stream = move inner;
+    let archive_len = match stream.seek(SeekFrom.end { offset: 0 }) {
+        ok(len) => len,
+        err(e) => {
+            return err(err_mod::from_io_error(e, 0, 0));
+        },
+    };
+    if (archive_len < 22) {
+        return err(err_mod::make_error_at(.unexpected_eof, 0, archive_len));
+    }
+    let tail_len_u64 = if (archive_len > EOCD_SEARCH_MAX) { EOCD_SEARCH_MAX } else { archive_len };
+    let tail_len = tail_len_u64 as usize; // bounded: <= 65557
+    let tail_start = archive_len - tail_len_u64;
+    try seek_abs(&mut stream, tail_start, 0);
+
+    var tail = ArrayList<u8>.new();
+    match tail.try_resize_zeroed(tail_len) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    try read_exact_stream(&mut stream, tail.as_mut_slice(), 0, tail_start);
+    let tb = tail.as_slice();
+
+    var found_eocd = false;
+    var eocd_idx: usize = 0;
+    var scan: usize = tail_len - 22;
+    while (true) {
+        if (read_u32_le(tb, scan) == EOCD_SIG) {
+            let comment_len = read_u16_le(tb, scan + 20) as usize;
+            if (scan + 22 + comment_len == tail_len) {
+                found_eocd = true;
+                eocd_idx = scan;
+                break;
+            }
+        }
+        if (scan == 0) {
+            break;
+        }
+        scan -= 1;
+    }
+    if (!found_eocd) {
+        return err(err_mod::make_error_at(.corrupt, 0, archive_len));
+    }
+
+    let eocd_pos = tail_start + eocd_idx as u64;
+    let disk_num = read_u16_le(tb, eocd_idx + 4);
+    let cd_disk = read_u16_le(tb, eocd_idx + 6);
+    let disk_entries = read_u16_le(tb, eocd_idx + 8);
+    let total_entries = read_u16_le(tb, eocd_idx + 10);
+    let cd_size = read_u32_le(tb, eocd_idx + 12) as u64;
+    let cd_offset = read_u32_le(tb, eocd_idx + 16) as u64;
+
+    if (eocd_pos >= 20) {
+        try seek_abs(&mut stream, eocd_pos - 20, 0);
+        var loc_sig: u8[4] = [0; 4];
+        try read_exact_stream(&mut stream, &mut loc_sig, 0, eocd_pos - 20);
+        if (read_u32_le(&loc_sig, 0) == ZIP64_EOCD_LOC_SIG) {
+            return err(err_mod::make_error_at(.unsupported, 0, eocd_pos - 20));
+        }
+    }
+    if (disk_num == 0xFFFF || cd_disk == 0xFFFF || disk_entries == 0xFFFF || total_entries == 0xFFFF || cd_size == ZIP32_MAX_U32 || cd_offset == ZIP32_MAX_U32) {
+        return err(err_mod::make_error_at(.unsupported, 0, eocd_pos));
+    }
+    if (disk_num != 0 || cd_disk != 0 || disk_entries != total_entries) {
+        return err(err_mod::make_error_at(.unsupported, 0, eocd_pos));
+    }
+    let entry_count = total_entries as usize;
+    if (entry_count > limits.max_entries) {
+        return err(err_mod::make_error_at(.limit_exceeded, 0, eocd_pos));
+    }
+    if (cd_offset > eocd_pos || cd_size > eocd_pos - cd_offset) {
+        return err(err_mod::make_error_at(.corrupt, 0, eocd_pos));
+    }
+
+    var records = ArrayList<ZipRecord>.new();
+    try seek_abs(&mut stream, cd_offset, 0);
+    var cd_rem = cd_size;
+    var cur_cd_off = cd_offset;
+    var idx: usize = 0;
+    while (idx < entry_count) {
+        if (cd_rem < 46) {
+            return err(err_mod::make_error_at(.corrupt, idx, cur_cd_off));
+        }
+        var hdr: u8[46] = [0; 46];
+        try read_exact_stream(&mut stream, &mut hdr, idx, cur_cd_off);
+        cd_rem -= 46;
+        cur_cd_off += 46;
+
+        if (read_u32_le(&hdr, 0) != CD_SIG) {
+            return err(err_mod::make_error_at(.corrupt, idx, cur_cd_off - 46));
+        }
+        let ver_made = read_u16_le(&hdr, 4);
+        let flags = read_u16_le(&hdr, 8);
+        let raw_method = read_u16_le(&hdr, 10);
+        let dos_time = read_u16_le(&hdr, 12);
+        let dos_date = read_u16_le(&hdr, 14);
+        let crc = read_u32_le(&hdr, 16);
+        let comp_size = read_u32_le(&hdr, 20) as u64;
+        let uncomp_size = read_u32_le(&hdr, 24) as u64;
+        let name_len = read_u16_le(&hdr, 28) as usize;
+        let extra_len = read_u16_le(&hdr, 30) as usize;
+        let comment_len = read_u16_le(&hdr, 32) as usize;
+        let ext_attrs = read_u32_le(&hdr, 38);
+        let lfh_off = read_u32_le(&hdr, 42) as u64;
+
+        if (comp_size == ZIP32_MAX_U32 || uncomp_size == ZIP32_MAX_U32 || lfh_off == ZIP32_MAX_U32) {
+            return err(err_mod::make_error_at(.unsupported, idx, cur_cd_off - 46));
+        }
+        if ((flags & FLAG_ENCRYPTED) != 0) {
+            return err(err_mod::make_error_at(.unsupported, idx, cur_cd_off - 46));
+        }
+        if (name_len == 0) {
+            return err(err_mod::make_error_at(.invalid_path, idx, cur_cd_off - 46));
+        }
+        if (name_len > limits.max_path_bytes) {
+            return err(err_mod::make_error_at(.limit_exceeded, idx, cur_cd_off - 46));
+        }
+        if (extra_len > limits.max_header_bytes || comment_len > limits.max_header_bytes || name_len > limits.max_header_bytes - extra_len || (name_len + extra_len) > limits.max_header_bytes - comment_len) {
+            return err(err_mod::make_error_at(.limit_exceeded, idx, cur_cd_off - 46));
+        }
+        let var_len = (name_len + extra_len + comment_len) as u64;
+        if (var_len > cd_rem) {
+            return err(err_mod::make_error_at(.corrupt, idx, cur_cd_off - 46));
+        }
+        if (lfh_off > cd_offset || 30 > cd_offset - lfh_off) {
+            return err(err_mod::make_error_at(.corrupt, idx, cur_cd_off - 46));
+        }
+
+        var name_buf = ArrayList<u8>.new();
+        match name_buf.try_resize_zeroed(name_len) {
+            ok() => {},
+            err(_) => {
+                return err(err_mod::make_error(.out_of_memory));
+            },
+        }
+        try read_exact_stream(&mut stream, name_buf.as_mut_slice(), idx, cur_cd_off);
+        if (!utf8::validate(name_buf.as_slice())) {
+            return err(err_mod::make_error_at(.invalid_path, idx, cur_cd_off));
+        }
+        let skip_len = (extra_len + comment_len) as u64;
+        if (skip_len > 0) {
+            try seek_abs(&mut stream, cur_cd_off + name_len as u64 + skip_len, idx);
+        }
+        cd_rem -= var_len;
+        cur_cd_off += var_len;
+
+        let host_os = (ver_made >> 8) as u8;
+        let unix_mode = (ext_attrs >> 16) & 0xFFFF;
+        let unix_type = unix_mode & 0xF000;
+        let is_dir_name = name_buf[name_len - 1] == b'/';
+        let kind = if (host_os == 3 && unix_type == 0xA000) {
+            EntryKind.symlink
+        } else if (is_dir_name || (host_os == 3 && unix_type == 0x4000) || (ext_attrs & 0x10) != 0) {
+            EntryKind.directory
+        } else {
+            EntryKind.file
+        };
+
+        let method = if (raw_method == 0) {
+            CompressionMethod.stored
+        } else {
+            CompressionMethod.deflate
+        };
+
+        let mode = if (host_os == 3 && unix_mode != 0) {
+            unix_mode & 0xFFF
+        } else if (kind == .directory) {
+            0x1ED
+        } else {
+            0x1A4
+        };
+
+        let name_str = match String.from_utf8(move name_buf) {
+            ok(s) => move s,
+            err(_) => {
+                return err(err_mod::make_error_at(.invalid_path, idx, cur_cd_off));
+            },
+        };
+
+        let entry = ZipEntry {
+            name: move name_str,
+            kind: kind,
+            method: method,
+            crc32: crc,
+            compressed_size: comp_size,
+            uncompressed_size: uncomp_size,
+            mode: mode,
+            mtime: dos_to_unix_secs(dos_time, dos_date),
+            is_utf8: (flags & FLAG_UTF8) != 0,
+        };
+        match records.try_push(
+            ZipRecord {
+                entry: move entry,
+                raw_method: raw_method,
+                flags: flags,
+                local_header_offset: lfh_off,
+            }
+        ) {
+            ok() => {},
+            err(_) => {
+                return err(err_mod::make_error(.out_of_memory));
+            },
+        }
+        idx += 1;
+    }
+
+    return ok(
+        ZipReader<R> {
+            inner: move stream,
+            limits: limits,
+            archive_len: archive_len,
+            cd_offset: cd_offset,
+            records: move records,
+            total_bytes_read: 0,
+        }
+    );
+}
+
+/// Opens a `ZipReader` borrowing `bytes` using `ArchiveLimits.defaults()`.
+pub fn from_bytes(bytes: Slice<u8>): ZipReader<SliceReader> fails ArchiveError from bytes {
+    return ZipReader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Opens a `ZipReader` borrowing `bytes` using validated `limits`.
+pub fn from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): ZipReader<SliceReader> fails ArchiveError from bytes {
+    return ZipReader<SliceReader>.with_limits(SliceReader.new(bytes), limits);
+}
+
+/// Opens a `ZipReader` borrowing `bytes` using `ArchiveLimits.defaults()`.
+pub fn ZipReader.from_bytes(bytes: Slice<u8>): ZipReader<SliceReader> fails ArchiveError from bytes {
+    return ZipReader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Opens a `ZipReader` borrowing `bytes` using validated `limits`.
+pub fn ZipReader.from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): ZipReader<SliceReader> fails ArchiveError from bytes {
+    return ZipReader<SliceReader>.with_limits(SliceReader.new(bytes), limits);
+}
+
+/// Returns the number of entries in the ZIP archive.
+pub fn ZipReader.len(self: &Self): usize {
+    return self.records.len();
+}
+
+/// Returns `true` if the ZIP archive has zero entries.
+pub fn ZipReader.is_empty(self: &Self): bool {
+    return self.records.len() == 0;
+}
+
+/// Returns a copy of the metadata for entry `idx`, or `null` if out of range.
+pub fn ZipReader.entry(self: &Self, idx: usize): ZipEntry? {
+    if (idx >= self.records.len()) {
+        return null;
+    }
+    let r = &self.records[idx];
+    return ZipEntry {
+        name: String.from(r.entry.name.view()),
+        kind: r.entry.kind,
+        method: r.entry.method,
+        crc32: r.entry.crc32,
+        compressed_size: r.entry.compressed_size,
+        uncompressed_size: r.entry.uncompressed_size,
+        mode: r.entry.mode,
+        mtime: r.entry.mtime,
+        is_utf8: r.entry.is_utf8,
+    };
+}
+
+/// Returns the index of the first entry whose `name` matches `name`, or `null`.
+pub fn ZipReader.find(self: &Self, name: StringView): usize? {
+    var i: usize = 0;
+    while (i < self.records.len()) {
+        if (self.records[i].entry.name.view() == name) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+/// Reads, decompresses, and CRC-32-verifies entry `idx`, enforcing LFH-vs-CD consistency and `ArchiveLimits`.
+pub fn ZipReader.read_entry(self: &mut Self, idx: usize): ArrayList<u8> fails ArchiveError {
+    if (idx >= self.records.len()) {
+        return err(err_mod::make_error_at(.invalid_config, idx, 0));
+    }
+    let raw_method = self.records[idx].raw_method;
+    let flags = self.records[idx].flags;
+    let lfh_off = self.records[idx].local_header_offset;
+    let cd_crc = self.records[idx].entry.crc32;
+    let cd_comp = self.records[idx].entry.compressed_size;
+    let cd_uncomp = self.records[idx].entry.uncompressed_size;
+    let cd_name_len = self.records[idx].entry.name.len();
+
+    if (raw_method != 0 && raw_method != 8) {
+        return err(err_mod::make_error_at(.unsupported, idx, lfh_off));
+    }
+    if ((flags & FLAG_ENCRYPTED) != 0) {
+        return err(err_mod::make_error_at(.unsupported, idx, lfh_off));
+    }
+
+    try seek_abs(&mut self.inner, lfh_off, idx);
+    var lfh: u8[30] = [0; 30];
+    try read_exact_stream(&mut self.inner, &mut lfh, idx, lfh_off);
+    if (read_u32_le(&lfh, 0) != LFH_SIG) {
+        return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
+    }
+    let lfh_flags = read_u16_le(&lfh, 6);
+    let lfh_method = read_u16_le(&lfh, 8);
+    let lfh_crc = read_u32_le(&lfh, 14);
+    let lfh_comp = read_u32_le(&lfh, 18) as u64;
+    let lfh_uncomp = read_u32_le(&lfh, 22) as u64;
+    let lfh_name_len = read_u16_le(&lfh, 26) as usize;
+    let lfh_extra_len = read_u16_le(&lfh, 28) as usize;
+
+    if (lfh_method != raw_method || (lfh_flags & FLAG_DATA_DESC) != (flags & FLAG_DATA_DESC)) {
+        return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
+    }
+    if (lfh_name_len != cd_name_len) {
+        return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
+    }
+    if (lfh_extra_len > self.limits.max_header_bytes || lfh_name_len > self.limits.max_header_bytes - lfh_extra_len) {
+        return err(err_mod::make_error_at(.limit_exceeded, idx, lfh_off));
+    }
+    let header_total = 30 + (lfh_name_len as u64) + (lfh_extra_len as u64);
+    if (header_total > self.cd_offset - lfh_off) {
+        return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
+    }
+
+    var lfh_name = ArrayList<u8>.new();
+    match lfh_name.try_resize_zeroed(lfh_name_len) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    try read_exact_stream(&mut self.inner, lfh_name.as_mut_slice(), idx, lfh_off + 30);
+    if (!slice::eq<u8>(
+        lfh_name.as_slice(),
+        self.records[idx].entry.name.view().bytes()
+    )) {
+        return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
+    }
+
+    let payload_off = lfh_off + header_total;
+    if (lfh_extra_len > 0) {
+        try seek_abs(&mut self.inner, payload_off, idx);
+    }
+
+    // Strict LFH vs Central Directory consistency check.
+    if ((flags & FLAG_DATA_DESC) == 0) {
+        if (lfh_crc != cd_crc || lfh_comp != cd_comp || lfh_uncomp != cd_uncomp) {
+            return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
+        }
+    } else {
+        if ((lfh_crc != 0 && lfh_crc != cd_crc) || (lfh_comp != 0 && lfh_comp != cd_comp) || (lfh_uncomp != 0 && lfh_uncomp != cd_uncomp)) {
+            return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
+        }
+    }
+
+    if (cd_comp > self.cd_offset - payload_off) {
+        return err(err_mod::make_error_at(.corrupt, idx, payload_off));
+    }
+
+    // Pre-decompression bomb & total budget check.
+    if (cd_uncomp > self.limits.max_entry_bytes || cd_uncomp > self.limits.max_total_bytes - self.total_bytes_read) {
+        return err(err_mod::make_error_at(.limit_exceeded, idx, payload_off));
+    }
+    if (raw_method == 8) {
+        try err_mod::check_compression_ratio(
+            cd_uncomp,
+            cd_comp,
+            self.limits.max_compression_ratio,
+            idx,
+            payload_off
+        );
+    }
+
+    var out = ArrayList<u8>.new();
+    if (raw_method == 0) {
+        if (cd_comp != cd_uncomp) {
+            return err(err_mod::make_error_at(.corrupt, idx, payload_off));
+        }
+        var rem = cd_comp;
+        var scratch: u8[IO_CHUNK] = [0; IO_CHUNK];
+        while (rem > 0) {
+            var ask = IO_CHUNK;
+            if (rem < (ask as u64)) {
+                ask = rem as usize; // bounded: < IO_CHUNK
+            }
+            try read_exact_stream(&mut self.inner, scratch[0..ask], idx, payload_off);
+            match out.try_extend_from_slice(scratch[0..ask]) {
+                ok() => {},
+                err(_) => {
+                    return err(err_mod::make_error(.out_of_memory));
+                },
+            }
+            rem -= ask as u64;
+        }
+    } else {
+        // Bound compressed read buffer even if header claims a huge compressed_size.
+        let max_comp_allow = self.limits.max_entry_bytes + (self.limits.max_entry_bytes / 100) + 65536;
+        if (cd_comp > max_comp_allow) {
+            return err(err_mod::make_error_at(.limit_exceeded, idx, payload_off));
+        }
+        let comp_len = cd_comp as usize; // bounded: <= max_comp_allow
+        var comp_buf = ArrayList<u8>.new();
+        var rem = comp_len;
+        var scratch: u8[IO_CHUNK] = [0; IO_CHUNK];
+        while (rem > 0) {
+            var ask = IO_CHUNK;
+            if (rem < ask) {
+                ask = rem;
+            }
+            try read_exact_stream(&mut self.inner, scratch[0..ask], idx, payload_off);
+            match comp_buf.try_extend_from_slice(scratch[0..ask]) {
+                ok() => {},
+                err(_) => {
+                    return err(err_mod::make_error(.out_of_memory));
+                },
+            }
+            rem -= ask;
+        }
+        let room = self.limits.max_total_bytes - self.total_bytes_read;
+        let cap_u64 = if (self.limits.max_entry_bytes < room) {
+            self.limits.max_entry_bytes
+        } else {
+            room
+        };
+        let max_usize: u64 = (~(0 as usize)) as u64;
+        let cap = if (cap_u64 > max_usize) { ~(0 as usize) } else { cap_u64 as usize }; // bounded: <= usize::MAX
+        out = match gzip::raw_deflate_decompress(comp_buf.as_slice(), cap) {
+            ok(v) => move v,
+            err(e) => {
+                return err(map_compress_err(e, idx, payload_off));
+            },
+        };
+        if ((out.len() as u64) != cd_uncomp) {
+            return err(err_mod::make_error_at(.corrupt, idx, payload_off));
+        }
+    }
+
+    if ((flags & FLAG_DATA_DESC) != 0) {
+        let desc_off = payload_off + cd_comp;
+        if (12 > self.cd_offset - desc_off) {
+            return err(err_mod::make_error_at(.corrupt, idx, desc_off));
+        }
+        var first4: u8[4] = [0; 4];
+        try read_exact_stream(&mut self.inner, &mut first4, idx, desc_off);
+        let w0 = read_u32_le(&first4, 0);
+        var dd_crc: u32 = 0;
+        var dd_comp: u64 = 0;
+        var dd_uncomp: u64 = 0;
+        if (w0 == DATA_DESC_SIG) {
+            if (16 > self.cd_offset - desc_off) {
+                return err(err_mod::make_error_at(.corrupt, idx, desc_off));
+            }
+            var rest12: u8[12] = [0; 12];
+            try read_exact_stream(&mut self.inner, &mut rest12, idx, desc_off + 4);
+            dd_crc = read_u32_le(&rest12, 0);
+            dd_comp = read_u32_le(&rest12, 4) as u64;
+            dd_uncomp = read_u32_le(&rest12, 8) as u64;
+        } else {
+            var rest8: u8[8] = [0; 8];
+            try read_exact_stream(&mut self.inner, &mut rest8, idx, desc_off + 4);
+            dd_crc = w0;
+            dd_comp = read_u32_le(&rest8, 0) as u64;
+            dd_uncomp = read_u32_le(&rest8, 4) as u64;
+        }
+        if (dd_crc != cd_crc || dd_comp != cd_comp || dd_uncomp != cd_uncomp) {
+            return err(err_mod::make_error_at(.corrupt, idx, desc_off));
+        }
+    }
+
+    let got_crc = hash::crc32(out.as_slice());
+    if (got_crc != cd_crc) {
+        return err(err_mod::make_error_at(.checksum_mismatch, idx, payload_off));
+    }
+    self.total_bytes_read += out.len() as u64;
+    return ok(move out);
+}
+
+/// Finds and reads the entry named `name` (failing `invalid_path` if not found).
+pub fn ZipReader.read_by_name(self: &mut Self, name: StringView): ArrayList<u8> fails ArchiveError {
+    if let idx = self.find(name) {
+        return self.read_entry(idx);
+    }
+    return err(err_mod::make_error(.invalid_path));
+}
+
+/// Safely extracts all entries into `dest_dir` using `ExtractOptions.defaults()`.
+pub fn ZipReader.extract_to<ref P: PathLike>(self: &mut Self, dest_dir: P) fails ArchiveError {
+    return self.extract_to_with(move dest_dir, ExtractOptions.defaults());
+}
+
+/// Safely extracts all entries into `dest_dir` under `opts`, verifying CRC-32, LFH-vs-CD
+/// consistency, `ArchiveLimits`, zip-slip checks, symlink confinement, and parent directories.
+pub fn ZipReader.extract_to_with<ref P: PathLike>(
+    self: &mut Self,
+    dest_dir: P,
+    opts: ExtractOptions
+) fails ArchiveError {
+    try err_mod::validate_limits(&opts.limits);
+    self.limits = opts.limits;
+    self.total_bytes_read = 0;
+    if (self.records.len() > opts.limits.max_entries) {
+        return err(err_mod::make_error(.limit_exceeded));
+    }
+    let canonical_root = try apath::prepare_dest_root(dest_dir.as_path_view());
+
+    var i: usize = 0;
+    while (i < self.records.len()) {
+        let kind = self.records[i].entry.kind;
+        let off = self.records[i].local_header_offset;
+        let name_view = self.records[i].entry.name.view();
+        match kind {
+            .directory => {
+                if (apath::is_root_dot_dir(name_view)) {
+                    i += 1;
+                    continue;
+                }
+                let rel = try apath::validate_archive_path_at(
+                    name_view.bytes(),
+                    opts.limits.max_path_bytes,
+                    i,
+                    off
+                );
+                discard try apath::resolve_confined_target(
+                    canonical_root.view(),
+                    rel.view(),
+                    true,
+                    i,
+                    off
+                );
+            },
+            .file => {
+                let rel = try apath::validate_archive_path_at(
+                    name_view.bytes(),
+                    opts.limits.max_path_bytes,
+                    i,
+                    off
+                );
+                let data = try self.read_entry(i);
+                let target = try apath::resolve_confined_target(
+                    canonical_root.view(),
+                    rel.view(),
+                    false,
+                    i,
+                    off
+                );
+                var f = try apath::create_confined_file(target.view(), &opts, i, off);
+                match write_all(&mut f, data.as_slice()) {
+                    ok() => {},
+                    err(e) => {
+                        return err(err_mod::from_io_error(e, i, off));
+                    },
+                }
+            },
+            .symlink => {
+                if (!opts.allow_symlinks) {
+                    return err(err_mod::make_error_at(.unsafe_link, i, off));
+                }
+                let rel = try apath::validate_archive_path_at(
+                    name_view.bytes(),
+                    opts.limits.max_path_bytes,
+                    i,
+                    off
+                );
+                let target_bytes = try self.read_entry(i);
+                let link_target = try apath::validate_symlink_target(
+                    rel.view(),
+                    target_bytes.as_slice(),
+                    opts.limits.max_path_bytes,
+                    i,
+                    off
+                );
+                let target_path = try apath::resolve_confined_target(
+                    canonical_root.view(),
+                    rel.view(),
+                    false,
+                    i,
+                    off
+                );
+                try apath::create_confined_symlink(
+                    target_path.view(),
+                    link_target.view(),
+                    &opts,
+                    i,
+                    off
+                );
+            },
+            _ => {
+                return err(err_mod::make_error_at(.unsupported, i, off));
+            },
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+// ---- ZIP Writer ----
+
+struct ZipCentralRecord {
+    name: ArrayList<u8>;
+    method: u16;
+    flags: u16;
+    dos_time: u16;
+    dos_date: u16;
+    crc32: u32;
+    compressed_size: u32;
+    uncompressed_size: u32;
+    ext_attrs: u32;
+    version_made_by: u16;
+    local_header_offset: u32;
+}
+
+/// Streaming ZIP32 archive writer over any `std::io::Write`.
+pub ref struct ZipWriter<ref W: Write> {
+    inner: W;
+    level: i32;
+    bytes_written: u64;
+    records: ArrayList<ZipCentralRecord>;
+    finished: bool;
+}
+
+/// Creates a `ZipWriter` with default deflate level `6`.
+pub fn ZipWriter.new(inner: W): Self from inner {
+    return ZipWriter<W> {
+        inner: move inner,
+        level: 6,
+        bytes_written: 0,
+        records: ArrayList<ZipCentralRecord>.new(),
+        finished: false,
+    };
+}
+
+/// Creates a `ZipWriter` with explicit zlib compression `level` (`-1` or `0..=9`).
+pub fn ZipWriter.with_compression_level(inner: W, level: i32): Self fails ArchiveError from inner {
+    if (level < -1 || level > 9) {
+        return err(err_mod::make_error(.invalid_config));
+    }
+    var w = ZipWriter<W>.new(move inner);
+    w.level = level;
+    return ok(move w);
+}
+
+fn ZipWriter.write_all_checked(self: &mut Self, bytes: Slice<u8>) fails ArchiveError {
+    match write_all(&mut self.inner, bytes) {
+        ok() => {
+            self.bytes_written += bytes.len() as u64;
+            return ok();
+        },
+        err(e) => {
+            return err(
+                err_mod::from_io_error(e, self.records.len(), self.bytes_written)
+            );
+        },
+    }
+}
+
+fn ZipWriter.add_raw_entry(
+    self: &mut Self,
+    name: Slice<u8>,
+    data: Slice<u8>,
+    method: CompressionMethod,
+    ext_attrs: u32,
+    version_made_by: u16,
+    mtime: i64
+) fails ArchiveError {
+    if (self.finished) {
+        return err(
+            err_mod::make_error_at(
+                .invalid_config,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    if (self.records.len() >= ZIP32_MAX_ENTRIES) {
+        return err(
+            err_mod::make_error_at(
+                .limit_exceeded,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    if (name.len() == 0 || name.len() > 65535) {
+        return err(
+            err_mod::make_error_at(
+                .invalid_path,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    var i: usize = 0;
+    while (i < name.len()) {
+        if (name[i] == 0) {
+            return err(
+                err_mod::make_error_at(
+                    .invalid_path,
+                    self.records.len(),
+                    self.bytes_written
+                )
+            );
+        }
+        i += 1;
+    }
+    if (!utf8::validate(name)) {
+        return err(
+            err_mod::make_error_at(
+                .invalid_path,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    if ((data.len() as u64) > ZIP32_MAX_U32) {
+        return err(
+            err_mod::make_error_at(
+                .limit_exceeded,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    let crc = hash::crc32(data);
+    var comp_owned = ArrayList<u8>.new();
+    let method_code: u16 = match method {
+        .stored => 0,
+        .deflate => 8,
+    };
+    if (method_code == 8) {
+        comp_owned = match gzip::raw_deflate_compress(data, self.level) {
+            ok(v) => move v,
+            err(e) => {
+                return err(
+                    map_compress_err(e, self.records.len(), self.bytes_written)
+                );
+            },
+        };
+    }
+    let payload = if (method_code == 8) { comp_owned.as_slice() } else { data };
+    if ((payload.len() as u64) > ZIP32_MAX_U32) {
+        return err(
+            err_mod::make_error_at(
+                .limit_exceeded,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    let entry_total = 30 + (name.len() as u64) + (payload.len() as u64);
+    if (self.bytes_written > ZIP32_MAX_U32 || entry_total > ZIP32_MAX_U32 - self.bytes_written) {
+        return err(
+            err_mod::make_error_at(
+                .limit_exceeded,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+
+    var dos_time: u16 = 0;
+    var dos_date: u16 = 0;
+    unix_secs_to_dos(mtime, &mut dos_time, &mut dos_date);
+    let lfh_off = self.bytes_written as u32; // bounded: <= ZIP32_MAX_U32
+    let comp_u32 = payload.len() as u32; // bounded: <= ZIP32_MAX_U32
+    let uncomp_u32 = data.len() as u32; // bounded: <= ZIP32_MAX_U32
+    let flags: u16 = FLAG_UTF8;
+
+    var lfh: u8[30] = [0; 30];
+    write_u32_le(&mut lfh, 0, LFH_SIG);
+    write_u16_le(&mut lfh, 4, 20); // version needed: 2.0
+    write_u16_le(&mut lfh, 6, flags);
+    write_u16_le(&mut lfh, 8, method_code);
+    write_u16_le(&mut lfh, 10, dos_time);
+    write_u16_le(&mut lfh, 12, dos_date);
+    write_u32_le(&mut lfh, 14, crc);
+    write_u32_le(&mut lfh, 18, comp_u32);
+    write_u32_le(&mut lfh, 22, uncomp_u32);
+    write_u16_le(&mut lfh, 26, name.len() as u16); // bounded: <= 65535
+    write_u16_le(&mut lfh, 28, 0);
+
+    try self.write_all_checked(&lfh);
+    try self.write_all_checked(name);
+    if (payload.len() > 0) {
+        try self.write_all_checked(payload);
+    }
+
+    var name_copy = ArrayList<u8>.new();
+    match name_copy.try_extend_from_slice(name) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    match self.records.try_push(
+        ZipCentralRecord {
+            name: move name_copy,
+            method: method_code,
+            flags: flags,
+            dos_time: dos_time,
+            dos_date: dos_date,
+            crc32: crc,
+            compressed_size: comp_u32,
+            uncompressed_size: uncomp_u32,
+            ext_attrs: ext_attrs,
+            version_made_by: version_made_by,
+            local_header_offset: lfh_off,
+        }
+    ) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    return ok();
+}
+
+/// Writes a regular file entry with default mode `0o644` and `mtime = 0`.
+pub fn ZipWriter.add_bytes<ref T: Text>(
+    self: &mut Self,
+    name: T,
+    data: Slice<u8>,
+    method: CompressionMethod
+) fails ArchiveError {
+    return self.add_file_entry(move name, data, method, 0x1A4, 0);
+}
+
+/// Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`.
+pub fn ZipWriter.add_file_entry<ref T: Text>(
+    self: &mut Self,
+    name: T,
+    data: Slice<u8>,
+    method: CompressionMethod,
+    mode: u32,
+    mtime: i64
+) fails ArchiveError {
+    let ext_attrs = (0x8000 | (mode & 0xFFF)) << 16;
+    return self.add_raw_entry(
+        name.view().bytes(),
+        data,
+        method,
+        ext_attrs,
+        (3 << 8) | 20,
+        mtime
+    );
+}
+
+/// Writes a directory entry (appending `/` if missing) with default mode `0o755`.
+pub fn ZipWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError {
+    let nb = name.view().bytes();
+    var with_slash = ArrayList<u8>.new();
+    match with_slash.try_extend_from_slice(nb) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    if (nb.len() > 0 && nb[nb.len() - 1] != b'/') {
+        match with_slash.try_push(b'/') {
+            ok() => {},
+            err(_) => {
+                return err(err_mod::make_error(.out_of_memory));
+            },
+        }
+    }
+    let empty: u8[0] = [];
+    let ext_attrs: u32 = ((0x4000 | 0x1ED) << 16) | 0x10;
+    return self.add_raw_entry(
+        with_slash.as_slice(),
+        &empty,
+        .stored,
+        ext_attrs,
+        (3 << 8) | 20,
+        0
+    );
+}
+
+/// Writes a symbolic link entry `name` storing `target` as its payload with Unix `S_IFLNK` attributes.
+pub fn ZipWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError {
+    let tb = target.view().bytes();
+    if (tb.len() == 0) {
+        return err(
+            err_mod::make_error_at(
+                .invalid_path,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    let ext_attrs: u32 = (0xA000 | 0x1FF) << 16;
+    return self.add_raw_entry(
+        name.view().bytes(),
+        tb,
+        .stored,
+        ext_attrs,
+        (3 << 8) | 20,
+        0
+    );
+}
+
+/// Writes the Central Directory and End of Central Directory (EOCD) record. Idempotent if already finished.
+pub fn ZipWriter.finish(self: &mut Self) fails ArchiveError {
+    if (self.finished) {
+        return ok();
+    }
+    if (self.bytes_written > ZIP32_MAX_U32) {
+        return err(
+            err_mod::make_error_at(
+                .limit_exceeded,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    let cd_start = self.bytes_written;
+    var i: usize = 0;
+    while (i < self.records.len()) {
+        let name_len = self.records[i].name.len();
+        let rec_len = 46 + (name_len as u64);
+        if (self.bytes_written > ZIP32_MAX_U32 || rec_len > ZIP32_MAX_U32 - self.bytes_written) {
+            return err(err_mod::make_error_at(.limit_exceeded, i, self.bytes_written));
+        }
+        var cd: u8[46] = [0; 46];
+        write_u32_le(&mut cd, 0, CD_SIG);
+        write_u16_le(&mut cd, 4, self.records[i].version_made_by);
+        write_u16_le(&mut cd, 6, 20); // version needed
+        write_u16_le(&mut cd, 8, self.records[i].flags);
+        write_u16_le(&mut cd, 10, self.records[i].method);
+        write_u16_le(&mut cd, 12, self.records[i].dos_time);
+        write_u16_le(&mut cd, 14, self.records[i].dos_date);
+        write_u32_le(&mut cd, 16, self.records[i].crc32);
+        write_u32_le(&mut cd, 20, self.records[i].compressed_size);
+        write_u32_le(&mut cd, 24, self.records[i].uncompressed_size);
+        write_u16_le(&mut cd, 28, name_len as u16); // bounded: <= 65535
+        write_u16_le(&mut cd, 30, 0);
+        write_u16_le(&mut cd, 32, 0);
+        write_u16_le(&mut cd, 34, 0);
+        write_u16_le(&mut cd, 36, 0);
+        write_u32_le(&mut cd, 38, self.records[i].ext_attrs);
+        write_u32_le(&mut cd, 42, self.records[i].local_header_offset);
+        try self.write_all_checked(&cd);
+        match write_all(&mut self.inner, self.records[i].name.as_slice()) {
+            ok() => {
+                self.bytes_written += name_len as u64;
+            },
+            err(e) => {
+                return err(err_mod::from_io_error(e, i, self.bytes_written));
+            },
+        }
+        i += 1;
+    }
+    let cd_size = self.bytes_written - cd_start;
+    if (cd_size > ZIP32_MAX_U32) {
+        return err(
+            err_mod::make_error_at(
+                .limit_exceeded,
+                self.records.len(),
+                self.bytes_written
+            )
+        );
+    }
+    var eocd: u8[22] = [0; 22];
+    write_u32_le(&mut eocd, 0, EOCD_SIG);
+    write_u16_le(&mut eocd, 4, 0);
+    write_u16_le(&mut eocd, 6, 0);
+    write_u16_le(&mut eocd, 8, self.records.len() as u16); // bounded: <= 65535
+    write_u16_le(&mut eocd, 10, self.records.len() as u16); // bounded: <= 65535
+    write_u32_le(&mut eocd, 12, cd_size as u32); // bounded: <= ZIP32_MAX_U32
+    write_u32_le(&mut eocd, 16, cd_start as u32); // bounded: <= ZIP32_MAX_U32
+    write_u16_le(&mut eocd, 20, 0);
+    try self.write_all_checked(&eocd);
+    self.finished = true;
+    return ok();
+}

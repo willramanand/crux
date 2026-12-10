@@ -11,6 +11,7 @@ import std::sys::vendor::zlib as sys;
 
 const GZIP_WBITS: i32 = 31;
 const DEFLATE_WBITS: i32 = 15;
+const RAW_DEFLATE_WBITS: i32 = -15;
 const DEF_MEM_LEVEL: i32 = 8;
 const SCRATCH_BYTES: usize = 32768;
 const MAX_CHUNK_IN: usize = 0x40000000;
@@ -257,4 +258,16 @@ pub fn deflate_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error {
 /// @fails Returns `Error.limit_exceeded` if decoded output exceeds `max_out`, or `Error.corrupt` on malformed, truncated, or trailing-byte input.
 pub fn deflate_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error {
     return decompress_with_wbits(src, max_out, DEFLATE_WBITS);
+}
+
+/// Compresses `src` as a raw deflate stream (RFC 1951, `windowBits = -15`, used by ZIP) at `level` (`-1` or `0..=9`).
+pub fn raw_deflate_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error {
+    return compress_with_wbits(src, level, RAW_DEFLATE_WBITS);
+}
+
+/// Decompresses a single raw deflate stream (RFC 1951) from `src`, capping output at `max_out` bytes.
+///
+/// Fails with `Error.limit_exceeded` if decoded output exceeds `max_out`, or `Error.corrupt` on malformed, truncated, or trailing-byte input.
+pub fn raw_deflate_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error {
+    return decompress_with_wbits(src, max_out, RAW_DEFLATE_WBITS);
 }

@@ -1,0 +1,302 @@
+/// Shared error, limit, entry-kind, and safe-extraction option types for `std::archive`.
+///
+/// Layer: os.
+module std::archive::error;
+
+import std::fmt;
+import std::io;
+import std::ops::Eq;
+import std::string::StringView;
+
+/// Default maximum number of entries permitted in an archive (`65,536`).
+pub const DEFAULT_MAX_ENTRIES: usize = 65536;
+/// Default maximum uncompressed size of a single archive entry (`64 MiB`).
+pub const DEFAULT_MAX_ENTRY_BYTES: u64 = 67108864;
+/// Default maximum cumulative uncompressed bytes across all archive entries (`512 MiB`).
+pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 536870912;
+/// Default maximum byte length of per-entry metadata, PAX headers, or ZIP extra/comment fields (`64 KiB`).
+pub const DEFAULT_MAX_HEADER_BYTES: usize = 65536;
+/// Default maximum byte length of an entry path or link target (`4 KiB`).
+pub const DEFAULT_MAX_PATH_BYTES: usize = 4096;
+/// Default compression ratio cap (`0` = disabled; byte bounds `max_entry_bytes` / `max_total_bytes` remain enforced).
+pub const DEFAULT_MAX_COMPRESSION_RATIO: u32 = 0;
+
+/// Resource bounds enforced while reading or extracting archives to prevent archive/zip bombs.
+pub struct ArchiveLimits impl Eq {
+    /// Maximum number of archive entries processed.
+    pub max_entries: usize;
+    /// Maximum uncompressed byte size of any single entry.
+    pub max_entry_bytes: u64;
+    /// Maximum cumulative uncompressed bytes across all entries.
+    pub max_total_bytes: u64;
+    /// Maximum per-entry metadata, PAX header, or ZIP extra/comment size in bytes.
+    pub max_header_bytes: usize;
+    /// Maximum byte length of an entry path or link target.
+    pub max_path_bytes: usize;
+    /// Optional maximum uncompressed-to-compressed ratio (`0` disables ratio check).
+    pub max_compression_ratio: u32;
+}
+
+/// Equality check for `ArchiveLimits`.
+pub fn ArchiveLimits.Eq.eq(self: &Self, other: &Self): bool {
+    return self.max_entries == other.max_entries && self.max_entry_bytes == other.max_entry_bytes && self.max_total_bytes == other.max_total_bytes && self.max_header_bytes == other.max_header_bytes && self.max_path_bytes == other.max_path_bytes && self.max_compression_ratio == other.max_compression_ratio;
+}
+
+/// Returns conservative default `ArchiveLimits`.
+pub fn ArchiveLimits.defaults(): Self {
+    return ArchiveLimits {
+        max_entries: DEFAULT_MAX_ENTRIES,
+        max_entry_bytes: DEFAULT_MAX_ENTRY_BYTES,
+        max_total_bytes: DEFAULT_MAX_TOTAL_BYTES,
+        max_header_bytes: DEFAULT_MAX_HEADER_BYTES,
+        max_path_bytes: DEFAULT_MAX_PATH_BYTES,
+        max_compression_ratio: DEFAULT_MAX_COMPRESSION_RATIO,
+    };
+}
+
+/// Alias for `ArchiveLimits.defaults()`.
+pub fn ArchiveLimits.new(): Self {
+    return ArchiveLimits.defaults();
+}
+
+/// Safe filesystem extraction options (`ExtractOptions.defaults()` refuses symlinks, hardlinks, and overwrites).
+pub struct ExtractOptions impl Eq {
+    /// Resource bounds applied while reading and extracting entries.
+    pub limits: ArchiveLimits;
+    /// Allow extracting symbolic links whose targets remain confined inside the destination root.
+    pub allow_symlinks: bool;
+    /// Allow extracting hard links whose targets remain confined inside the destination root.
+    pub allow_hardlinks: bool;
+    /// Allow replacing existing regular files (never replaces symlinks or directories).
+    pub overwrite: bool;
+}
+
+/// Equality check for `ExtractOptions`.
+pub fn ExtractOptions.Eq.eq(self: &Self, other: &Self): bool {
+    return self.limits == other.limits && self.allow_symlinks == other.allow_symlinks && self.allow_hardlinks == other.allow_hardlinks && self.overwrite == other.overwrite;
+}
+
+/// Returns secure default `ExtractOptions` (symlinks/hardlinks/overwrites disabled).
+pub fn ExtractOptions.defaults(): Self {
+    return ExtractOptions {
+        limits: ArchiveLimits.defaults(),
+        allow_symlinks: false,
+        allow_hardlinks: false,
+        overwrite: false,
+    };
+}
+
+/// Alias for `ExtractOptions.defaults()`.
+pub fn ExtractOptions.new(): Self {
+    return ExtractOptions.defaults();
+}
+
+/// Kind of an archive entry.
+pub enum EntryKind impl Eq, fmt::Describe {
+    /// Regular file.
+    file,
+    /// Directory.
+    directory,
+    /// Symbolic link.
+    symlink,
+    /// Hard link.
+    hardlink,
+    /// Special entry (device node, FIFO, etc.).
+    other,
+}
+
+/// Equality check for `EntryKind`.
+pub fn EntryKind.Eq.eq(self: &Self, other: &Self): bool {
+    let a: u8 = match *self {
+        .file => 0,
+        .directory => 1,
+        .symlink => 2,
+        .hardlink => 3,
+        .other => 4,
+    };
+    let b: u8 = match *other {
+        .file => 0,
+        .directory => 1,
+        .symlink => 2,
+        .hardlink => 3,
+        .other => 4,
+    };
+    return a == b;
+}
+
+/// Human-readable description of an `EntryKind`.
+pub fn EntryKind.description(self: &Self): StringView {
+    return match *self {
+        .file => "file",
+        .directory => "directory",
+        .symlink => "symlink",
+        .hardlink => "hardlink",
+        .other => "other",
+    };
+}
+
+/// Reason an archive read, write, validation, or extraction operation failed.
+pub enum ArchiveErrorKind impl Eq, fmt::Describe {
+    /// Underlying `std::io` failure.
+    io_error,
+    /// Invalid `ArchiveLimits` or `ExtractOptions` configuration.
+    invalid_config,
+    /// Input ended unexpectedly before an archive structure or payload finished.
+    unexpected_eof,
+    /// Malformed header, inconsistent metadata, or invalid compressed stream.
+    corrupt,
+    /// Header checksum or CRC-32 verification failed.
+    checksum_mismatch,
+    /// Archive entry count, size, header size, path length, or compression ratio exceeded `ArchiveLimits`.
+    limit_exceeded,
+    /// Empty, non-UTF-8, NUL-containing, or root-only archive entry path.
+    invalid_path,
+    /// Path traversal attempt (`..`, leading `/`, backslash, drive/UNC prefix, or escaped symlink).
+    path_traversal,
+    /// Symlink or hardlink refused during safe extraction or encountered in destination path.
+    unsafe_link,
+    /// Unsupported archive feature (encryption, ZIP64, multi-disk, or unknown compression method).
+    unsupported,
+    /// Destination path already exists when `overwrite` is `false`.
+    already_exists,
+    /// Memory allocation failed.
+    out_of_memory,
+}
+
+/// Equality check for `ArchiveErrorKind`.
+pub fn ArchiveErrorKind.Eq.eq(self: &Self, other: &Self): bool {
+    let a: u8 = match *self {
+        .io_error => 0,
+        .invalid_config => 1,
+        .unexpected_eof => 2,
+        .corrupt => 3,
+        .checksum_mismatch => 4,
+        .limit_exceeded => 5,
+        .invalid_path => 6,
+        .path_traversal => 7,
+        .unsafe_link => 8,
+        .unsupported => 9,
+        .already_exists => 10,
+        .out_of_memory => 11,
+    };
+    let b: u8 = match *other {
+        .io_error => 0,
+        .invalid_config => 1,
+        .unexpected_eof => 2,
+        .corrupt => 3,
+        .checksum_mismatch => 4,
+        .limit_exceeded => 5,
+        .invalid_path => 6,
+        .path_traversal => 7,
+        .unsafe_link => 8,
+        .unsupported => 9,
+        .already_exists => 10,
+        .out_of_memory => 11,
+    };
+    return a == b;
+}
+
+/// Human-readable description of an `ArchiveErrorKind`.
+pub fn ArchiveErrorKind.description(self: &Self): StringView {
+    return match *self {
+        .io_error => "archive I/O error",
+        .invalid_config => "invalid archive configuration",
+        .unexpected_eof => "unexpected end of archive",
+        .corrupt => "corrupt archive data",
+        .checksum_mismatch => "archive checksum mismatch",
+        .limit_exceeded => "archive limit exceeded",
+        .invalid_path => "invalid archive entry path",
+        .path_traversal => "archive path traversal rejected",
+        .unsafe_link => "unsafe archive link rejected",
+        .unsupported => "unsupported archive feature",
+        .already_exists => "extraction destination already exists",
+        .out_of_memory => "archive out of memory",
+    };
+}
+
+/// Detailed error returned by `std::archive` operations.
+pub struct ArchiveError impl Eq, fmt::Describe {
+    /// Classification of the failure.
+    pub kind: ArchiveErrorKind;
+    /// 0-based index of the archive entry being processed when the error occurred.
+    pub entry_index: usize;
+    /// Approximate byte offset in the archive stream (0 if not applicable).
+    pub offset: u64;
+    /// Underlying `std::io::Error` when `kind == .io_error`.
+    pub io: io::Error?;
+}
+
+/// Equality check for `ArchiveError`.
+pub fn ArchiveError.Eq.eq(self: &Self, other: &Self): bool {
+    if (self.kind != other.kind || self.entry_index != other.entry_index || self.offset != other.offset) {
+        return false;
+    }
+    if let a = self.io {
+        if let b = other.io {
+            return a.code == b.code && a.description() == b.description();
+        }
+        return false;
+    }
+    if let _b = other.io {
+        return false;
+    }
+    return true;
+}
+
+/// Human-readable description of an `ArchiveError`.
+pub fn ArchiveError.description(self: &Self): StringView {
+    if let io_err = &self.io {
+        return io_err.description();
+    }
+    return self.kind.description();
+}
+
+/// Creates an `ArchiveError` with `entry_index = 0` and `offset = 0`.
+pub fn make_error(kind: ArchiveErrorKind): ArchiveError {
+    return ArchiveError { kind: kind, entry_index: 0, offset: 0, io: null };
+}
+
+/// Creates an `ArchiveError` at `entry_index` and `offset`.
+pub fn make_error_at(kind: ArchiveErrorKind, entry_index: usize, offset: u64): ArchiveError {
+    return ArchiveError { kind: kind, entry_index: entry_index, offset: offset, io: null };
+}
+
+/// Wraps an `io::Error` into an `ArchiveError` (mapping `unexpected_eof` and `out_of_memory` cleanly).
+pub fn from_io_error(e: io::Error, entry_index: usize, offset: u64): ArchiveError {
+    let kind = match e.kind {
+        .unexpected_eof => ArchiveErrorKind.unexpected_eof,
+        .out_of_memory => ArchiveErrorKind.out_of_memory,
+        .already_exists => ArchiveErrorKind.already_exists,
+        _ => ArchiveErrorKind.io_error,
+    };
+    return ArchiveError { kind: kind, entry_index: entry_index, offset: offset, io: e };
+}
+
+/// Validates `ArchiveLimits`, failing `ArchiveErrorKind.invalid_config` if any required bound is zero.
+pub fn validate_limits(limits: &ArchiveLimits) fails ArchiveError {
+    if (limits.max_entries == 0 || limits.max_entry_bytes == 0 || limits.max_total_bytes == 0 || limits.max_header_bytes == 0 || limits.max_path_bytes == 0) {
+        return err(make_error(.invalid_config));
+    }
+    return ok();
+}
+
+/// Checks compression ratio (`uncompressed <= compressed * ratio`) without integer overflow.
+pub fn check_compression_ratio(
+    uncompressed: u64,
+    compressed: u64,
+    max_ratio: u32,
+    entry_index: usize,
+    offset: u64
+) fails ArchiveError {
+    if (max_ratio == 0 || uncompressed == 0) {
+        return ok();
+    }
+    if (compressed == 0) {
+        return err(make_error_at(.corrupt, entry_index, offset));
+    }
+    let ratio = max_ratio as u64;
+    if (uncompressed / compressed > ratio || (uncompressed / compressed == ratio && uncompressed % compressed > 0)) {
+        return err(make_error_at(.limit_exceeded, entry_index, offset));
+    }
+    return ok();
+}

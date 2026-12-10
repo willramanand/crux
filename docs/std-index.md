@@ -11,6 +11,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 ## Modules
 
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
+- `std::archive` (28 items, `stdlib/std/archive.cx`)
+- `std::archive::error` (28 items, `stdlib/std/archive/error.cx`)
+- `std::archive::path` (1 items, `stdlib/std/archive/path.cx`)
+- `std::archive::tar` (27 items, `stdlib/std/archive/tar.cx`)
+- `std::archive::zip` (28 items, `stdlib/std/archive/zip.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (71 items, `stdlib/std/collection.cx`)
@@ -29,7 +34,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::collection::store` (43 items, `stdlib/std/collection/store.cx`)
 - `std::compress` (2 items, `stdlib/std/compress.cx`)
 - `std::compress::error` (4 items, `stdlib/std/compress/error.cx`)
-- `std::compress::gzip` (4 items, `stdlib/std/compress/gzip.cx`)
+- `std::compress::gzip` (6 items, `stdlib/std/compress/gzip.cx`)
 - `std::compress::lz4` (31 items, `stdlib/std/compress/lz4.cx`)
 - `std::compress::zstd` (37 items, `stdlib/std/compress/zstd.cx`)
 - `std::context` (30 items, `stdlib/std/context.cx`)
@@ -79,7 +84,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::fs` (52 items, `stdlib/std/fs.cx`)
 - `std::fs::debounce` (6 items, `stdlib/std/fs/debounce.cx`)
 - `std::fs::watch` (13 items, `stdlib/std/fs/watch.cx`)
-- `std::hash` (27 items, `stdlib/std/hash.cx`)
+- `std::hash` (29 items, `stdlib/std/hash.cx`)
+- `std::hash::crc32` (9 items, `stdlib/std/hash/crc32.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
 - `std::http` (79 items, `stdlib/std/http.cx`)
 - `std::http::client` (25 items, `stdlib/std/http/client.cx`)
@@ -253,6 +259,143 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `has_feature` | fn | `pub fn has_feature(name: StringView): bool` | Whether the running CPU supports feature `name`, a text literal the target's feature table knows (`"avx2"`, `"fma"`, `"sse4.1"`, ..; unknown = E0802). |
+
+## `std::archive`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ArchiveError` | re-export | `pub import std::archive::error::ArchiveError` |  |
+| `ArchiveErrorKind` | re-export | `pub import std::archive::error::ArchiveErrorKind` |  |
+| `ArchiveLimits` | re-export | `pub import std::archive::error::ArchiveLimits` |  |
+| `DEFAULT_MAX_COMPRESSION_RATIO` | re-export | `pub import std::archive::error::DEFAULT_MAX_COMPRESSION_RATIO` |  |
+| `DEFAULT_MAX_ENTRIES` | re-export | `pub import std::archive::error::DEFAULT_MAX_ENTRIES` |  |
+| `DEFAULT_MAX_ENTRY_BYTES` | re-export | `pub import std::archive::error::DEFAULT_MAX_ENTRY_BYTES` |  |
+| `DEFAULT_MAX_HEADER_BYTES` | re-export | `pub import std::archive::error::DEFAULT_MAX_HEADER_BYTES` |  |
+| `DEFAULT_MAX_PATH_BYTES` | re-export | `pub import std::archive::error::DEFAULT_MAX_PATH_BYTES` |  |
+| `DEFAULT_MAX_TOTAL_BYTES` | re-export | `pub import std::archive::error::DEFAULT_MAX_TOTAL_BYTES` |  |
+| `EntryKind` | re-export | `pub import std::archive::error::EntryKind` |  |
+| `ExtractOptions` | re-export | `pub import std::archive::error::ExtractOptions` |  |
+| `validate_archive_path` | re-export | `pub import std::archive::path::validate_archive_path` |  |
+| `TarEntry` | re-export | `pub import std::archive::tar::TarEntry` |  |
+| `TarReader` | re-export | `pub import std::archive::tar::TarReader` |  |
+| `TarWriter` | re-export | `pub import std::archive::tar::TarWriter` |  |
+| `tar_from_bytes` | re-export | `pub import std::archive::tar::from_bytes as tar_from_bytes` |  |
+| `tar_from_bytes_with` | re-export | `pub import std::archive::tar::from_bytes_with as tar_from_bytes_with` |  |
+| `CompressionMethod` | re-export | `pub import std::archive::zip::CompressionMethod` |  |
+| `ZipEntry` | re-export | `pub import std::archive::zip::ZipEntry` |  |
+| `ZipReader` | re-export | `pub import std::archive::zip::ZipReader` |  |
+| `ZipWriter` | re-export | `pub import std::archive::zip::ZipWriter` |  |
+| `zip_from_bytes` | re-export | `pub import std::archive::zip::from_bytes as zip_from_bytes` |  |
+| `zip_from_bytes_with` | re-export | `pub import std::archive::zip::from_bytes_with as zip_from_bytes_with` |  |
+| `tar_gz_from_bytes` | fn | `pub fn tar_gz_from_bytes(gz_bytes: Slice<u8>): ArrayList<u8> fails ArchiveError` | Decompresses a `.tar.gz` byte slice into raw `.tar` bytes using `ArchiveLimits.defaults()`. |
+| `tar_gz_from_bytes_with` | fn | `pub fn tar_gz_from_bytes_with(gz_bytes: Slice<u8>, limits: ArchiveLimits): ArrayList<u8> fails ArchiveError` | Decompresses a `.tar.gz` byte slice into raw `.tar` bytes bounded by `limits`. |
+| `tar_gz_to_bytes` | fn | `pub fn tar_gz_to_bytes(tar_bytes: Slice<u8>, level: i32): ArrayList<u8> fails ArchiveError` | Gzip-compresses raw `.tar` bytes at compression `level` (`-1` or `0..=9`). |
+| `extract_tar_gz` | fn | `pub fn extract_tar_gz<ref P: PathLike>(gz_bytes: Slice<u8>, dest_dir: P) fails ArchiveError` | Decompresses and safely extracts a `.tar.gz` byte slice into `dest_dir` using `ExtractOptions.defaults()`. |
+| `extract_tar_gz_with` | fn | `pub fn extract_tar_gz_with<ref P: PathLike>(gz_bytes: Slice<u8>, dest_dir: P, opts: ExtractOptions ) fails ArchiveError` | Decompresses and safely extracts a `.tar.gz` byte slice into `dest_dir` under `opts`. |
+
+## `std::archive::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_ENTRIES:` | const | `pub const DEFAULT_MAX_ENTRIES: usize = 65536` | Default maximum number of entries permitted in an archive (`65,536`). |
+| `DEFAULT_MAX_ENTRY_BYTES:` | const | `pub const DEFAULT_MAX_ENTRY_BYTES: u64 = 67108864` | Default maximum uncompressed size of a single archive entry (`64 MiB`). |
+| `DEFAULT_MAX_TOTAL_BYTES:` | const | `pub const DEFAULT_MAX_TOTAL_BYTES: u64 = 536870912` | Default maximum cumulative uncompressed bytes across all archive entries (`512 MiB`). |
+| `DEFAULT_MAX_HEADER_BYTES:` | const | `pub const DEFAULT_MAX_HEADER_BYTES: usize = 65536` | Default maximum byte length of per-entry metadata, PAX headers, or ZIP extra/comment fields (`64 KiB`). |
+| `DEFAULT_MAX_PATH_BYTES:` | const | `pub const DEFAULT_MAX_PATH_BYTES: usize = 4096` | Default maximum byte length of an entry path or link target (`4 KiB`). |
+| `DEFAULT_MAX_COMPRESSION_RATIO:` | const | `pub const DEFAULT_MAX_COMPRESSION_RATIO: u32 = 0` | Default compression ratio cap (`0` = disabled; byte bounds `max_entry_bytes` / `max_total_bytes` remain enforced). |
+| `ArchiveLimits` | struct | `pub struct ArchiveLimits impl Eq` | Resource bounds enforced while reading or extracting archives to prevent archive/zip bombs. |
+| `ArchiveLimits.Eq.eq` | fn | `pub fn ArchiveLimits.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ArchiveLimits`. |
+| `ArchiveLimits.defaults` | fn | `pub fn ArchiveLimits.defaults(): Self` | Returns conservative default `ArchiveLimits`. |
+| `ArchiveLimits.new` | fn | `pub fn ArchiveLimits.new(): Self` | Alias for `ArchiveLimits.defaults()`. |
+| `ExtractOptions` | struct | `pub struct ExtractOptions impl Eq` | Safe filesystem extraction options (`ExtractOptions.defaults()` refuses symlinks, hardlinks, and overwrites). |
+| `ExtractOptions.Eq.eq` | fn | `pub fn ExtractOptions.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ExtractOptions`. |
+| `ExtractOptions.defaults` | fn | `pub fn ExtractOptions.defaults(): Self` | Returns secure default `ExtractOptions` (symlinks/hardlinks/overwrites disabled). |
+| `ExtractOptions.new` | fn | `pub fn ExtractOptions.new(): Self` | Alias for `ExtractOptions.defaults()`. |
+| `EntryKind` | enum | `pub enum EntryKind impl Eq, fmt::Describe` | Kind of an archive entry. |
+| `EntryKind.Eq.eq` | fn | `pub fn EntryKind.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `EntryKind`. |
+| `EntryKind.description` | fn | `pub fn EntryKind.description(self: &Self): StringView` | Human-readable description of an `EntryKind`. |
+| `ArchiveErrorKind` | enum | `pub enum ArchiveErrorKind impl Eq, fmt::Describe` | Reason an archive read, write, validation, or extraction operation failed. |
+| `ArchiveErrorKind.Eq.eq` | fn | `pub fn ArchiveErrorKind.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ArchiveErrorKind`. |
+| `ArchiveErrorKind.description` | fn | `pub fn ArchiveErrorKind.description(self: &Self): StringView` | Human-readable description of an `ArchiveErrorKind`. |
+| `ArchiveError` | struct | `pub struct ArchiveError impl Eq, fmt::Describe` | Detailed error returned by `std::archive` operations. |
+| `ArchiveError.Eq.eq` | fn | `pub fn ArchiveError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ArchiveError`. |
+| `ArchiveError.description` | fn | `pub fn ArchiveError.description(self: &Self): StringView` | Human-readable description of an `ArchiveError`. |
+| `make_error` | fn | `pub fn make_error(kind: ArchiveErrorKind): ArchiveError` | Creates an `ArchiveError` with `entry_index = 0` and `offset = 0`. |
+| `make_error_at` | fn | `pub fn make_error_at(kind: ArchiveErrorKind, entry_index: usize, offset: u64): ArchiveError` | Creates an `ArchiveError` at `entry_index` and `offset`. |
+| `from_io_error` | fn | `pub fn from_io_error(e: io::Error, entry_index: usize, offset: u64): ArchiveError` | Wraps an `io::Error` into an `ArchiveError` (mapping `unexpected_eof` and `out_of_memory` cleanly). |
+| `validate_limits` | fn | `pub fn validate_limits(limits: &ArchiveLimits) fails ArchiveError` | Validates `ArchiveLimits`, failing `ArchiveErrorKind.invalid_config` if any required bound is zero. |
+| `check_compression_ratio` | fn | `pub fn check_compression_ratio(uncompressed: u64, compressed: u64, max_ratio: u32, entry_index: usize, offset: u64 ) fails ArchiveError` | Checks compression ratio (`uncompressed <= compressed * ratio`) without integer overflow. |
+
+## `std::archive::path`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `validate_archive_path` | fn | `pub fn validate_archive_path<ref T: Text>(raw: T, max_bytes: usize): String fails ArchiveError` | Validates and normalizes an archive entry path to a canonical relative POSIX path. |
+
+## `std::archive::tar`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TarEntry` | struct | `pub struct TarEntry impl Eq` | Metadata for a single TAR archive entry. |
+| `TarEntry.Eq.eq` | fn | `pub fn TarEntry.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `TarEntry`. |
+| `TarReader` | ref struct | `pub ref struct TarReader<ref R: Read> impl Read` | Streaming pull reader for USTAR and PAX TAR archives over any `std::io::Read`. |
+| `TarReader.new` | fn | `pub fn TarReader.new(inner: R): Self from inner` | Creates a `TarReader` over `inner` with `ArchiveLimits.defaults()`. |
+| `TarReader.with_limits` | fn | `pub fn TarReader.with_limits(inner: R, limits: ArchiveLimits): Self fails ArchiveError from inner` | Creates a `TarReader` over `inner` with validated `limits`. |
+| `from_bytes` | fn | `pub fn from_bytes(bytes: Slice<u8>): TarReader<SliceReader> from bytes` | Creates a `TarReader` borrowing `bytes` with `ArchiveLimits.defaults()`. |
+| `from_bytes_with` | fn | `pub fn from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): TarReader<SliceReader> fails ArchiveError from bytes` | Creates a `TarReader` borrowing `bytes` with validated `limits`. |
+| `TarReader.from_bytes` | fn | `pub fn TarReader.from_bytes(bytes: Slice<u8>): TarReader<SliceReader> from bytes` | Creates a `TarReader` borrowing `bytes` with `ArchiveLimits.defaults()`. |
+| `TarReader.from_bytes_with` | fn | `pub fn TarReader.from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): TarReader<SliceReader> fails ArchiveError from bytes` | Creates a `TarReader` borrowing `bytes` with validated `limits`. |
+| `TarReader.limits` | fn | `pub fn TarReader.limits(self: &Self): ArchiveLimits` | Returns the configured `ArchiveLimits`. |
+| `TarReader.entry_count` | fn | `pub fn TarReader.entry_count(self: &Self): usize` | Returns the number of archive entries yielded so far. |
+| `TarReader.total_bytes_read` | fn | `pub fn TarReader.total_bytes_read(self: &Self): u64` | Returns the cumulative uncompressed entry payload bytes accounted so far. |
+| `TarReader.next_entry` | fn | `pub fn TarReader.next_entry(self: &mut Self): TarEntry? fails ArchiveError` | Advances to the next entry in the TAR stream, skipping any unread payload from the previous entry. |
+| `TarReader.Read.read` | fn | `pub fn TarReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Implements `std::io::Read` for the currently active TAR entry payload (`0` at end of entry). |
+| `TarReader.read_entry_bytes` | fn | `pub fn TarReader.read_entry_bytes(self: &mut Self): ArrayList<u8> fails ArchiveError` | Reads the entire remaining payload of the current TAR entry into an `ArrayList<u8>`. |
+| `TarReader.read_entry_to` | fn | `pub fn TarReader.read_entry_to<ref W: Write>(self: &mut Self, out: &mut W): u64 fails ArchiveError` | Streams the entire remaining payload of the current TAR entry into `out`, returning bytes written. |
+| `TarReader.extract_to` | fn | `pub fn TarReader.extract_to<ref P: PathLike>(self: &mut Self, dest_dir: P) fails ArchiveError` | Safely extracts all entries from this TAR stream into `dest_dir` using `ExtractOptions.defaults()`. |
+| `TarReader.extract_to_with` | fn | `pub fn TarReader.extract_to_with<ref P: PathLike>(self: &mut Self, dest_dir: P, opts: ExtractOptions ) fails ArchiveError` | Safely extracts all entries from this TAR stream into `dest_dir` under `opts`. |
+| `TarWriter` | ref struct | `pub ref struct TarWriter<ref W: Write>` | Streaming USTAR/PAX TAR archive writer over any `std::io::Write`. |
+| `TarWriter.new` | fn | `pub fn TarWriter.new(inner: W): Self from inner` | Creates a `TarWriter` streaming to `inner`. |
+| `TarWriter.add_bytes` | fn | `pub fn TarWriter.add_bytes<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>) fails ArchiveError` | Writes a regular file entry with default mode `0o644` and `mtime = 0`. |
+| `TarWriter.add_file_entry` | fn | `pub fn TarWriter.add_file_entry<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>, mode: u32, mtime: i64 ) fails ArchiveError` | Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`. |
+| `TarWriter.add_dir` | fn | `pub fn TarWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError` | Writes a directory entry with default mode `0o755` and `mtime = 0`. |
+| `TarWriter.add_dir_with` | fn | `pub fn TarWriter.add_dir_with<ref T: Text>(self: &mut Self, name: T, mode: u32, mtime: i64) fails ArchiveError` | Writes a directory entry with explicit POSIX `mode` and Unix `mtime`. |
+| `TarWriter.add_symlink` | fn | `pub fn TarWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError` | Writes a symbolic link entry `name` pointing to `target`. |
+| `TarWriter.add_entry_from` | fn | `pub fn TarWriter.add_entry_from<ref T: Text, ref R: Read>(self: &mut Self, name: T, size: u64, mode: u32, mtime: i64, r: &mut R ) fails ArchiveError` | Streams a regular file entry of exact byte length `size` from `r`. |
+| `TarWriter.finish` | fn | `pub fn TarWriter.finish(self: &mut Self) fails ArchiveError` | Writes the two 512-byte zero end-of-archive blocks. |
+
+## `std::archive::zip`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `CompressionMethod` | enum | `pub enum CompressionMethod impl Eq, fmt::Describe` | Compression method for a ZIP entry. |
+| `CompressionMethod.Eq.eq` | fn | `pub fn CompressionMethod.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `CompressionMethod`. |
+| `CompressionMethod.description` | fn | `pub fn CompressionMethod.description(self: &Self): StringView` | Human-readable description of a `CompressionMethod`. |
+| `ZipEntry` | struct | `pub struct ZipEntry impl Eq` | Metadata for a single ZIP entry parsed from the Central Directory. |
+| `ZipEntry.Eq.eq` | fn | `pub fn ZipEntry.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `ZipEntry`. |
+| `ZipReader` | ref struct | `pub ref struct ZipReader<ref R: Read + Seek>` | Seekable ZIP32 archive reader over any `std::io::Read + std::io::Seek`. |
+| `ZipReader.new` | fn | `pub fn ZipReader.new(inner: R): Self fails ArchiveError from inner` | Opens a `ZipReader` over seekable stream `inner` using `ArchiveLimits.defaults()`. |
+| `ZipReader.with_limits` | fn | `pub fn ZipReader.with_limits(inner: R, limits: ArchiveLimits): Self fails ArchiveError from inner` | Opens a `ZipReader` over seekable stream `inner` using validated `limits`. |
+| `from_bytes` | fn | `pub fn from_bytes(bytes: Slice<u8>): ZipReader<SliceReader> fails ArchiveError from bytes` | Opens a `ZipReader` borrowing `bytes` using `ArchiveLimits.defaults()`. |
+| `from_bytes_with` | fn | `pub fn from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): ZipReader<SliceReader> fails ArchiveError from bytes` | Opens a `ZipReader` borrowing `bytes` using validated `limits`. |
+| `ZipReader.from_bytes` | fn | `pub fn ZipReader.from_bytes(bytes: Slice<u8>): ZipReader<SliceReader> fails ArchiveError from bytes` | Opens a `ZipReader` borrowing `bytes` using `ArchiveLimits.defaults()`. |
+| `ZipReader.from_bytes_with` | fn | `pub fn ZipReader.from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): ZipReader<SliceReader> fails ArchiveError from bytes` | Opens a `ZipReader` borrowing `bytes` using validated `limits`. |
+| `ZipReader.len` | fn | `pub fn ZipReader.len(self: &Self): usize` | Returns the number of entries in the ZIP archive. |
+| `ZipReader.is_empty` | fn | `pub fn ZipReader.is_empty(self: &Self): bool` | Returns `true` if the ZIP archive has zero entries. |
+| `ZipReader.entry` | fn | `pub fn ZipReader.entry(self: &Self, idx: usize): ZipEntry?` | Returns a copy of the metadata for entry `idx`, or `null` if out of range. |
+| `ZipReader.find` | fn | `pub fn ZipReader.find(self: &Self, name: StringView): usize?` | Returns the index of the first entry whose `name` matches `name`, or `null`. |
+| `ZipReader.read_entry` | fn | `pub fn ZipReader.read_entry(self: &mut Self, idx: usize): ArrayList<u8> fails ArchiveError` | Reads, decompresses, and CRC-32-verifies entry `idx`, enforcing LFH-vs-CD consistency and `ArchiveLimits`. |
+| `ZipReader.read_by_name` | fn | `pub fn ZipReader.read_by_name(self: &mut Self, name: StringView): ArrayList<u8> fails ArchiveError` | Finds and reads the entry named `name` (failing `invalid_path` if not found). |
+| `ZipReader.extract_to` | fn | `pub fn ZipReader.extract_to<ref P: PathLike>(self: &mut Self, dest_dir: P) fails ArchiveError` | Safely extracts all entries into `dest_dir` using `ExtractOptions.defaults()`. |
+| `ZipReader.extract_to_with` | fn | `pub fn ZipReader.extract_to_with<ref P: PathLike>(self: &mut Self, dest_dir: P, opts: ExtractOptions ) fails ArchiveError` | Safely extracts all entries into `dest_dir` under `opts`, verifying CRC-32, LFH-vs-CD consistency, `ArchiveLimits`, zip-slip checks, symlink confinement, and parent directories. |
+| `ZipWriter` | ref struct | `pub ref struct ZipWriter<ref W: Write>` | Streaming ZIP32 archive writer over any `std::io::Write`. |
+| `ZipWriter.new` | fn | `pub fn ZipWriter.new(inner: W): Self from inner` | Creates a `ZipWriter` with default deflate level `6`. |
+| `ZipWriter.with_compression_level` | fn | `pub fn ZipWriter.with_compression_level(inner: W, level: i32): Self fails ArchiveError from inner` | Creates a `ZipWriter` with explicit zlib compression `level` (`-1` or `0..=9`). |
+| `ZipWriter.add_bytes` | fn | `pub fn ZipWriter.add_bytes<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>, method: CompressionMethod ) fails ArchiveError` | Writes a regular file entry with default mode `0o644` and `mtime = 0`. |
+| `ZipWriter.add_file_entry` | fn | `pub fn ZipWriter.add_file_entry<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>, method: CompressionMethod, mode: u32, mtime: i64 ) fails ArchiveError` | Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`. |
+| `ZipWriter.add_dir` | fn | `pub fn ZipWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError` | Writes a directory entry (appending `/` if missing) with default mode `0o755`. |
+| `ZipWriter.add_symlink` | fn | `pub fn ZipWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError` | Writes a symbolic link entry `name` storing `target` as its payload with Unix `S_IFLNK` attributes. |
+| `ZipWriter.finish` | fn | `pub fn ZipWriter.finish(self: &mut Self) fails ArchiveError` | Writes the Central Directory and End of Central Directory (EOCD) record. |
 
 ## `std::atomic`
 
@@ -1052,6 +1195,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `gzip_decompress` | fn | `pub fn gzip_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error` | Decompresses a single gzip stream (RFC 1952) from `src`, capping output at `max_out` bytes. |
 | `deflate_compress` | fn | `pub fn deflate_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error` | Compresses `src` as a zlib-wrapped deflate stream (RFC 1950, `windowBits = 15`, HTTP `Content-Encoding: deflate`) at `level` (`-1` or `0..=9`). |
 | `deflate_decompress` | fn | `pub fn deflate_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error` | Decompresses a single zlib-wrapped deflate stream (RFC 1950) from `src`, capping output at `max_out` bytes. |
+| `raw_deflate_compress` | fn | `pub fn raw_deflate_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error` | Compresses `src` as a raw deflate stream (RFC 1951, `windowBits = -15`, used by ZIP) at `level` (`-1` or `0..=9`). |
+| `raw_deflate_decompress` | fn | `pub fn raw_deflate_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error` | Decompresses a single raw deflate stream (RFC 1951) from `src`, capping output at `max_out` bytes. |
 
 ## `std::compress::lz4`
 
@@ -2397,6 +2542,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Crc32` | re-export | `pub import std::hash::crc32::Crc32` |  |
+| `crc32` | re-export | `pub import std::hash::crc32::crc32` |  |
 | `Hash` | interface | `pub interface Hash` | A value that feeds its identity into a hasher: equal values (`ops::Eq`) must feed equal bytes. |
 | `Hasher` | interface | `pub interface Hasher` | A streaming 64-bit hash: `write` any number of times, then `finish` (which does not reset the state, so writing may continue). |
 | `SipHash13` | struct | `pub struct SipHash13 impl Hasher` | Keyed SipHash-1-3, 64-bit output (Rust `SipHasher13`). |
@@ -2424,6 +2571,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `isize.hash` | fn | `pub fn isize.hash(self: &isize, state: &mut SipHash13)` | Feeds 8 two's-complement little-endian bytes. |
 | `bool.hash` | fn | `pub fn bool.hash(self: &bool, state: &mut SipHash13)` | Feeds 1 byte: 1 for `true`, 0 for `false` (Rust parity). |
 | `char.hash` | fn | `pub fn char.hash(self: &char, state: &mut SipHash13)` | Feeds the scalar value as 4 little-endian bytes (Rust parity). |
+
+## `std::hash::crc32`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Crc32` | struct | `pub struct Crc32 impl Eq` | Incremental IEEE 802.3 CRC-32 hasher (`update` bytes, then `finish` without resetting). |
+| `Crc32.Eq.eq` | fn | `pub fn Crc32.Eq.eq(self: &Self, other: &Self): bool` | Equality check comparing the internal CRC-32 accumulator state. |
+| `Crc32.new` | fn | `pub fn Crc32.new(): Self` | Creates a new `Crc32` hasher initialized to the standard initial state. |
+| `Crc32.from_initial` | fn | `pub fn Crc32.from_initial(crc: u32): Self` | Creates a `Crc32` hasher seeded from a previously finalized CRC-32 checksum `crc`. |
+| `Crc32.reset` | fn | `pub fn Crc32.reset(self: &mut Self)` | Resets the hasher back to its initial state. |
+| `Crc32.update_byte` | fn | `pub fn Crc32.update_byte(self: &mut Self, b: u8)` | Feeds a single byte into the CRC-32 state. |
+| `Crc32.update` | fn | `pub fn Crc32.update(self: &mut Self, bytes: Slice<u8>)` | Feeds `bytes` into the CRC-32 state using slicing-by-8 over 8-byte blocks. |
+| `Crc32.finish` | fn | `pub fn Crc32.finish(self: &Self): u32` | Returns the finalized IEEE 802.3 CRC-32 checksum without mutating or resetting the state. |
+| `crc32` | fn | `pub fn crc32(bytes: Slice<u8>): u32` | Computes the IEEE 802.3 CRC-32 checksum of `bytes`. |
 
 ## `std::hint`
 

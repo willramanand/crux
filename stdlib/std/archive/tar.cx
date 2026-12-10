@@ -1,0 +1,1729 @@
+/// USTAR (POSIX.1-1988) and PAX (POSIX.1-2001) streaming TAR archive reader and writer.
+///
+/// Imports zero compression codecs (`std::compress::gzip` / `zlib-ng`), so binaries using
+/// plain `.tar` archives stay free of zlib-ng linkage.
+///
+/// Layer: os.
+module std::archive::tar;
+
+import std::archive::error as err_mod;
+import std::archive::error::ArchiveError;
+import std::archive::error::ArchiveErrorKind;
+import std::archive::error::ArchiveLimits;
+import std::archive::error::EntryKind;
+import std::archive::error::ExtractOptions;
+import std::archive::path as apath;
+import std::collection::ArrayList;
+import std::fs;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Read;
+import std::io::stream::SliceReader;
+import std::io::stream::Write;
+import std::io::stream::write_all;
+import std::ops::Eq;
+import std::path::PathLike;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+import std::string::view::Text;
+
+const BLOCK_SIZE: usize = 512;
+const IO_CHUNK: usize = 8192;
+const MAX_CONSECUTIVE_EXT_HEADERS: usize = 16;
+const USTAR_MAX_OCTAL_SIZE: u64 = 8589934591; // 0o77777777777 (8 GiB - 1)
+const USTAR_MAX_OCTAL_MODE: u32 = 2097151; // 0o7777777
+
+/// Metadata for a single TAR archive entry.
+pub struct TarEntry impl Eq {
+    /// Entry path as stored in the archive (UTF-8, validated on safe extraction).
+    pub name: String;
+    /// Link target path for `.symlink` and `.hardlink` entries (empty otherwise).
+    pub link_name: String;
+    /// Kind of entry (file, directory, symlink, hardlink, or other).
+    pub kind: EntryKind;
+    /// Uncompressed payload size in bytes.
+    pub size: u64;
+    /// POSIX permission/mode bits.
+    pub mode: u32;
+    /// Last modification timestamp in seconds since the Unix epoch.
+    pub mtime: i64;
+    /// Numeric owner user ID.
+    pub uid: u64;
+    /// Numeric owner group ID.
+    pub gid: u64;
+}
+
+/// Equality check for `TarEntry`.
+pub fn TarEntry.Eq.eq(self: &Self, other: &Self): bool {
+    return self.name == other.name && self.link_name == other.link_name && self.kind == other.kind && self.size == other.size && self.mode == other.mode && self.mtime == other.mtime && self.uid == other.uid && self.gid == other.gid;
+}
+
+struct PaxOverrides {
+    has_path: bool;
+    path: ArrayList<u8>;
+    has_linkpath: bool;
+    linkpath: ArrayList<u8>;
+    has_size: bool;
+    size: u64;
+    has_mtime: bool;
+    mtime: i64;
+    has_uid: bool;
+    uid: u64;
+    has_gid: bool;
+    gid: u64;
+}
+
+fn PaxOverrides.empty(): PaxOverrides {
+    return PaxOverrides {
+        has_path: false,
+        path: ArrayList<u8>.new(),
+        has_linkpath: false,
+        linkpath: ArrayList<u8>.new(),
+        has_size: false,
+        size: 0,
+        has_mtime: false,
+        mtime: 0,
+        has_uid: false,
+        uid: 0,
+        has_gid: false,
+        gid: 0,
+    };
+}
+
+fn PaxOverrides.clear(self: &mut Self) {
+    self.has_path = false;
+    self.path.clear();
+    self.has_linkpath = false;
+    self.linkpath.clear();
+    self.has_size = false;
+    self.size = 0;
+    self.has_mtime = false;
+    self.mtime = 0;
+    self.has_uid = false;
+    self.uid = 0;
+    self.has_gid = false;
+    self.gid = 0;
+}
+
+/// Streaming pull reader for USTAR and PAX TAR archives over any `std::io::Read`.
+///
+/// Enforces header checksums, overflow-safe size parsing, `ArchiveLimits` entry/byte/header/path
+/// bounds, and safe filesystem extraction via `extract_to` / `extract_to_with`.
+pub ref struct TarReader<ref R: Read> impl Read {
+    inner: R;
+    lim: ArchiveLimits;
+    offset: u64;
+    entries_seen: usize;
+    total_bytes: u64;
+    entry_remaining: u64;
+    entry_pad: usize;
+    done: bool;
+    failed: ArchiveError?;
+    global_pax: PaxOverrides;
+}
+
+/// Creates a `TarReader` over `inner` with `ArchiveLimits.defaults()`.
+pub fn TarReader.new(inner: R): Self from inner {
+    return TarReader<R> {
+        inner: move inner,
+        lim: ArchiveLimits.defaults(),
+        offset: 0,
+        entries_seen: 0,
+        total_bytes: 0,
+        entry_remaining: 0,
+        entry_pad: 0,
+        done: false,
+        failed: null,
+        global_pax: PaxOverrides.empty(),
+    };
+}
+
+/// Creates a `TarReader` over `inner` with validated `limits`.
+pub fn TarReader.with_limits(inner: R, limits: ArchiveLimits): Self fails ArchiveError from inner {
+    try err_mod::validate_limits(&limits);
+    var r = TarReader<R>.new(move inner);
+    r.lim = limits;
+    return ok(move r);
+}
+
+/// Creates a `TarReader` borrowing `bytes` with `ArchiveLimits.defaults()`.
+pub fn from_bytes(bytes: Slice<u8>): TarReader<SliceReader> from bytes {
+    return TarReader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Creates a `TarReader` borrowing `bytes` with validated `limits`.
+pub fn from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): TarReader<SliceReader> fails ArchiveError from bytes {
+    return TarReader<SliceReader>.with_limits(SliceReader.new(bytes), limits);
+}
+
+/// Creates a `TarReader` borrowing `bytes` with `ArchiveLimits.defaults()`.
+pub fn TarReader.from_bytes(bytes: Slice<u8>): TarReader<SliceReader> from bytes {
+    return TarReader<SliceReader>.new(SliceReader.new(bytes));
+}
+
+/// Creates a `TarReader` borrowing `bytes` with validated `limits`.
+pub fn TarReader.from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): TarReader<SliceReader> fails ArchiveError from bytes {
+    return TarReader<SliceReader>.with_limits(SliceReader.new(bytes), limits);
+}
+
+/// Returns the configured `ArchiveLimits`.
+pub fn TarReader.limits(self: &Self): ArchiveLimits {
+    return self.lim;
+}
+
+/// Returns the number of archive entries yielded so far.
+pub fn TarReader.entry_count(self: &Self): usize {
+    return self.entries_seen;
+}
+
+/// Returns the cumulative uncompressed entry payload bytes accounted so far.
+pub fn TarReader.total_bytes_read(self: &Self): u64 {
+    return self.total_bytes;
+}
+
+fn TarReader.fail_sticky(self: &mut Self, e: ArchiveError): ArchiveError {
+    self.failed = e;
+    return e;
+}
+
+// Reads up to `buf.len()` bytes into `buf`, returning 0 only at EOF, or failing on I/O error.
+// Note: if `allow_short_eof` is false and EOF happens mid-buffer, fails `.unexpected_eof`.
+fn TarReader.read_block_or_eof(self: &mut Self, buf: SliceMut<u8>): usize fails ArchiveError {
+    var got: usize = 0;
+    while (got < buf.len()) {
+        match self.inner.read(buf[got..buf.len()]) {
+            ok(n) => {
+                if (n == 0) {
+                    if (got == 0) {
+                        return ok(0);
+                    }
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(
+                                .unexpected_eof,
+                                self.entries_seen,
+                                self.offset
+                            )
+                        )
+                    );
+                }
+                if (n > buf.len() - got) {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::from_io_error(
+                                IoError { kind: IoErrorKind.other, code: 0 },
+                                self.entries_seen,
+                                self.offset
+                            )
+                        )
+                    );
+                }
+                got += n;
+                self.offset += n as u64;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(
+                            self.fail_sticky(
+                                err_mod::from_io_error(e, self.entries_seen, self.offset)
+                            )
+                        );
+                    },
+                }
+            },
+        }
+    }
+    return ok(got);
+}
+
+fn TarReader.read_exact_archive(self: &mut Self, buf: SliceMut<u8>) fails ArchiveError {
+    let n = try self.read_block_or_eof(buf);
+    if (n != buf.len()) {
+        return err(
+            self.fail_sticky(
+                err_mod::make_error_at(.unexpected_eof, self.entries_seen, self.offset)
+            )
+        );
+    }
+    return ok();
+}
+
+fn TarReader.skip_exact_archive(self: &mut Self, count: u64) fails ArchiveError {
+    var rem = count;
+    var scratch: u8[IO_CHUNK] = [0; IO_CHUNK];
+    while (rem > 0) {
+        var ask = IO_CHUNK;
+        if (rem < (ask as u64)) {
+            ask = rem as usize; // bounded: rem < IO_CHUNK
+        }
+        try self.read_exact_archive(scratch[0..ask]);
+        rem -= ask as u64;
+    }
+    return ok();
+}
+
+fn TarReader.finish_current_entry(self: &mut Self) fails ArchiveError {
+    if (self.entry_remaining > 0) {
+        let rem = self.entry_remaining;
+        self.entry_remaining = 0;
+        try self.skip_exact_archive(rem);
+    }
+    if (self.entry_pad > 0) {
+        let pad = self.entry_pad;
+        self.entry_pad = 0;
+        try self.skip_exact_archive(pad as u64);
+    }
+    return ok();
+}
+
+fn is_all_zero(block: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < block.len()) {
+        if (block[i] != 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn header_checksum_ok(hdr: Slice<u8>, entry_idx: usize, off: u64) fails ArchiveError {
+    let want = try parse_octal(hdr[148..156], entry_idx, off);
+    var sum: u64 = 0;
+    var i: usize = 0;
+    while (i < BLOCK_SIZE) {
+        if (i >= 148 && i < 156) {
+            sum += 32; // ASCII space
+        } else {
+            sum += hdr[i] as u64;
+        }
+        i += 1;
+    }
+    if (sum != want) {
+        return err(err_mod::make_error_at(.checksum_mismatch, entry_idx, off));
+    }
+    return ok();
+}
+
+fn parse_octal(field: Slice<u8>, entry_idx: usize, off: u64): u64 fails ArchiveError {
+    var start: usize = 0;
+    while (start < field.len() && (field[start] == b' ' || field[start] == 0)) {
+        start += 1;
+    }
+    var end = field.len();
+    while (end > start && (field[end - 1] == b' ' || field[end - 1] == 0)) {
+        end -= 1;
+    }
+    if (start >= end) {
+        return ok(0);
+    }
+    var val: u64 = 0;
+    var i = start;
+    let max_div_8: u64 = (~(0 as u64)) / 8;
+    while (i < end) {
+        let b = field[i];
+        if (b < b'0' || b > b'7') {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        if (val > max_div_8) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        val = (val << 3) | ((b - b'0') as u64);
+        i += 1;
+    }
+    return ok(val);
+}
+
+fn parse_base256_u64(field: Slice<u8>, entry_idx: usize, off: u64): u64 fails ArchiveError {
+    if (field.len() == 0) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    // Negative base-256 sizes (bit 6 set on first byte) are invalid for unsigned fields.
+    if ((field[0] & 0x40) != 0) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    var val: u64 = (field[0] & 0x3F) as u64;
+    var i: usize = 1;
+    let max_div_256: u64 = (~(0 as u64)) >> 8;
+    while (i < field.len()) {
+        if (val > max_div_256) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        val = (val << 8) | (field[i] as u64);
+        i += 1;
+    }
+    return ok(val);
+}
+
+fn parse_base256_i64(field: Slice<u8>, entry_idx: usize, off: u64): i64 fails ArchiveError {
+    if (field.len() == 0) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    let neg = (field[0] & 0x40) != 0;
+    var acc: u64 = if (neg) {
+        (~(0 as u64) << 6) | ((field[0] & 0x3F) as u64)
+    } else {
+        (field[0] & 0x3F) as u64
+    };
+    let sign_fill: u64 = if (neg) { 0xFF } else { 0 };
+    var i: usize = 1;
+    while (i < field.len()) {
+        let top = (acc >> 56) & 0xFF;
+        if (top != sign_fill) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        acc = (acc << 8) | (field[i] as u64);
+        i += 1;
+    }
+    if (neg && (acc & 0x8000000000000000) == 0) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    if (!neg && (acc & 0x8000000000000000) != 0) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    return ok(acc as i64); // wrap: two's-complement bitcast checked above
+}
+
+fn parse_num_u64(field: Slice<u8>, entry_idx: usize, off: u64): u64 fails ArchiveError {
+    if (field.len() > 0 && (field[0] & 0x80) != 0) {
+        return parse_base256_u64(field, entry_idx, off);
+    }
+    return parse_octal(field, entry_idx, off);
+}
+
+fn parse_num_i64(field: Slice<u8>, entry_idx: usize, off: u64): i64 fails ArchiveError {
+    if (field.len() > 0 && (field[0] & 0x80) != 0) {
+        return parse_base256_i64(field, entry_idx, off);
+    }
+    let u = try parse_octal(field, entry_idx, off);
+    if (u > 9223372036854775807) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    return ok(u as i64); // bounded: checked <= i64::MAX
+}
+
+fn cstr_slice(field: Slice<u8>): Slice<u8> {
+    var i: usize = 0;
+    while (i < field.len() && field[i] != 0) {
+        i += 1;
+    }
+    return field[0..i];
+}
+
+fn parse_decimal_u64(bytes: Slice<u8>, entry_idx: usize, off: u64): u64 fails ArchiveError {
+    if (bytes.len() == 0) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    var val: u64 = 0;
+    let max_u64: u64 = ~(0 as u64);
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b < b'0' || b > b'9') {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        let d = (b - b'0') as u64;
+        if (val > (max_u64 - d) / 10) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        val = val * 10 + d;
+        i += 1;
+    }
+    return ok(val);
+}
+
+fn parse_pax_mtime(bytes: Slice<u8>, entry_idx: usize, off: u64): i64 fails ArchiveError {
+    if (bytes.len() == 0) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    var start: usize = 0;
+    var neg = false;
+    if (bytes[0] == b'-') {
+        neg = true;
+        start = 1;
+    }
+    var dot = start;
+    while (dot < bytes.len() && bytes[dot] != b'.') {
+        dot += 1;
+    }
+    let mag = try parse_decimal_u64(bytes[start..dot], entry_idx, off);
+    // Validate optional fractional digits after '.'
+    var f = dot + 1;
+    while (f < bytes.len()) {
+        if (bytes[f] < b'0' || bytes[f] > b'9') {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        f += 1;
+    }
+    if (neg) {
+        if (mag > 9223372036854775807) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        return ok(-(mag as i64)); // bounded: checked <= i64::MAX
+    }
+    if (mag > 9223372036854775807) {
+        return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+    }
+    return ok(mag as i64); // bounded: checked <= i64::MAX
+}
+
+fn slice_eq_ascii(a: Slice<u8>, b: StringView): bool {
+    let bb = b.bytes();
+    if (a.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != bb[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn parse_pax_records(
+    data: Slice<u8>,
+    dst: &mut PaxOverrides,
+    max_path_bytes: usize,
+    entry_idx: usize,
+    off: u64
+) fails ArchiveError {
+    var pos: usize = 0;
+    while (pos < data.len()) {
+        var sp = pos;
+        while (sp < data.len() && data[sp] != b' ') {
+            sp += 1;
+        }
+        if (sp == pos || sp >= data.len()) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        let rec_len_u64 = try parse_decimal_u64(data[pos..sp], entry_idx, off);
+        if (rec_len_u64 > (data.len() - pos) as u64) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        let rec_len = rec_len_u64 as usize; // bounded: <= data.len() - pos
+        let min_len = (sp - pos) + 3; // "<len> <k>=...\n"
+        if (rec_len < min_len) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        let rec_end = pos + rec_len;
+        if (data[rec_end - 1] != b'\n') {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        let kv = data[(sp + 1)..(rec_end - 1)];
+        var eq_pos: usize = 0;
+        while (eq_pos < kv.len() && kv[eq_pos] != b'=') {
+            eq_pos += 1;
+        }
+        if (eq_pos == 0 || eq_pos >= kv.len()) {
+            return err(err_mod::make_error_at(.corrupt, entry_idx, off));
+        }
+        let key = kv[0..eq_pos];
+        let val = kv[(eq_pos + 1)..kv.len()];
+        if (slice_eq_ascii(key, "path")) {
+            if (val.len() > max_path_bytes) {
+                return err(err_mod::make_error_at(.limit_exceeded, entry_idx, off));
+            }
+            dst.path.clear();
+            match dst.path.try_extend_from_slice(val) {
+                ok() => {},
+                err(_) => {
+                    return err(err_mod::make_error_at(.out_of_memory, entry_idx, off));
+                },
+            }
+            dst.has_path = true;
+        } else if (slice_eq_ascii(key, "linkpath")) {
+            if (val.len() > max_path_bytes) {
+                return err(err_mod::make_error_at(.limit_exceeded, entry_idx, off));
+            }
+            dst.linkpath.clear();
+            match dst.linkpath.try_extend_from_slice(val) {
+                ok() => {},
+                err(_) => {
+                    return err(err_mod::make_error_at(.out_of_memory, entry_idx, off));
+                },
+            }
+            dst.has_linkpath = true;
+        } else if (slice_eq_ascii(key, "size")) {
+            dst.size = try parse_decimal_u64(val, entry_idx, off);
+            dst.has_size = true;
+        } else if (slice_eq_ascii(key, "mtime")) {
+            dst.mtime = try parse_pax_mtime(val, entry_idx, off);
+            dst.has_mtime = true;
+        } else if (slice_eq_ascii(key, "uid")) {
+            dst.uid = try parse_decimal_u64(val, entry_idx, off);
+            dst.has_uid = true;
+        } else if (slice_eq_ascii(key, "gid")) {
+            dst.gid = try parse_decimal_u64(val, entry_idx, off);
+            dst.has_gid = true;
+        }
+        pos = rec_end;
+    }
+    return ok();
+}
+
+fn pad_to_512(size: u64): usize {
+    let rem = (size % (BLOCK_SIZE as u64)) as usize; // bounded: < 512
+    if (rem == 0) {
+        return 0;
+    }
+    return BLOCK_SIZE - rem;
+}
+
+fn TarReader.read_metadata_payload(self: &mut Self, size: u64, cap: usize, entry_off: u64): ArrayList<u8> fails ArchiveError {
+    if (size > (cap as u64)) {
+        return err(
+            self.fail_sticky(
+                err_mod::make_error_at(.limit_exceeded, self.entries_seen, entry_off)
+            )
+        );
+    }
+    let want = size as usize; // bounded: <= cap
+    var buf = ArrayList<u8>.new();
+    var rem = want;
+    var scratch: u8[IO_CHUNK] = [0; IO_CHUNK];
+    while (rem > 0) {
+        var ask = IO_CHUNK;
+        if (rem < ask) {
+            ask = rem;
+        }
+        try self.read_exact_archive(scratch[0..ask]);
+        match buf.try_extend_from_slice(scratch[0..ask]) {
+            ok() => {},
+            err(_) => {
+                return err(
+                    self.fail_sticky(
+                        err_mod::make_error_at(.out_of_memory, self.entries_seen, entry_off)
+                    )
+                );
+            },
+        }
+        rem -= ask;
+    }
+    let pad = pad_to_512(size);
+    if (pad > 0) {
+        try self.skip_exact_archive(pad as u64);
+    }
+    return ok(move buf);
+}
+
+fn build_ustar_name(
+    hdr: Slice<u8>,
+    out: &mut ArrayList<u8>,
+    entry_idx: usize,
+    off: u64
+) fails ArchiveError {
+    let name_part = cstr_slice(hdr[0..100]);
+    let is_ustar = hdr[257] == b'u' && hdr[258] == b's' && hdr[259] == b't' && hdr[260] == b'a' && hdr[261] == b'r';
+    if (is_ustar) {
+        let prefix = cstr_slice(hdr[345..500]);
+        if (prefix.len() > 0) {
+            match out.try_extend_from_slice(prefix) {
+                ok() => {},
+                err(_) => {
+                    return err(err_mod::make_error_at(.out_of_memory, entry_idx, off));
+                },
+            }
+            match out.try_push(b'/') {
+                ok() => {},
+                err(_) => {
+                    return err(err_mod::make_error_at(.out_of_memory, entry_idx, off));
+                },
+            }
+        }
+    }
+    match out.try_extend_from_slice(name_part) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error_at(.out_of_memory, entry_idx, off));
+        },
+    }
+    return ok();
+}
+
+/// Advances to the next entry in the TAR stream, skipping any unread payload from the previous entry.
+///
+/// Returns `null` at normal end-of-archive (zero blocks).
+pub fn TarReader.next_entry(self: &mut Self): TarEntry? fails ArchiveError {
+    if let err_sticky = self.failed {
+        return err(err_sticky);
+    }
+    if (self.done) {
+        return ok(null);
+    }
+    try self.finish_current_entry();
+
+    var local_pax = PaxOverrides.empty();
+    var ext_headers: usize = 0;
+    var hdr: u8[BLOCK_SIZE] = [0; BLOCK_SIZE];
+
+    while (true) {
+        let hdr_off = self.offset;
+        let n = try self.read_block_or_eof(&mut hdr);
+        if (n == 0) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.unexpected_eof, self.entries_seen, hdr_off)
+                )
+            );
+        }
+        if (is_all_zero(&hdr)) {
+            if (ext_headers > 0) {
+                return err(
+                    self.fail_sticky(
+                        err_mod::make_error_at(.corrupt, self.entries_seen, hdr_off)
+                    )
+                );
+            }
+            // Read optional second EOF zero block; accept clean EOF right after first zero block too.
+            let n2 = try self.read_block_or_eof(&mut hdr);
+            if (n2 == 0 || is_all_zero(&hdr)) {
+                self.done = true;
+                return ok(null);
+            }
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.corrupt, self.entries_seen, hdr_off)
+                )
+            );
+        }
+
+        match header_checksum_ok(&hdr, self.entries_seen, hdr_off) {
+            ok() => {},
+            err(e) => {
+                return err(self.fail_sticky(e));
+            },
+        }
+
+        let raw_size = match parse_num_u64(hdr[124..136], self.entries_seen, hdr_off) {
+            ok(v) => v,
+            err(e) => {
+                return err(self.fail_sticky(e));
+            },
+        };
+        let typeflag = hdr[156];
+
+        if (typeflag == b'x' || typeflag == b'g' || typeflag == b'L' || typeflag == b'K') {
+            ext_headers += 1;
+            if (ext_headers > MAX_CONSECUTIVE_EXT_HEADERS) {
+                return err(
+                    self.fail_sticky(
+                        err_mod::make_error_at(.limit_exceeded, self.entries_seen, hdr_off)
+                    )
+                );
+            }
+            var cap = self.lim.max_header_bytes;
+            if ((typeflag == b'L' || typeflag == b'K') && self.lim.max_path_bytes < self.lim.max_header_bytes) {
+                cap = self.lim.max_path_bytes + 1;
+            }
+            let payload = try self.read_metadata_payload(raw_size, cap, hdr_off);
+            if (typeflag == b'x') {
+                match parse_pax_records(
+                    payload.as_slice(),
+                    &mut local_pax,
+                    self.lim.max_path_bytes,
+                    self.entries_seen,
+                    hdr_off
+                ) {
+                    ok() => {},
+                    err(e) => {
+                        return err(self.fail_sticky(e));
+                    },
+                }
+            } else if (typeflag == b'g') {
+                match parse_pax_records(
+                    payload.as_slice(),
+                    &mut self.global_pax,
+                    self.lim.max_path_bytes,
+                    self.entries_seen,
+                    hdr_off
+                ) {
+                    ok() => {},
+                    err(e) => {
+                        return err(self.fail_sticky(e));
+                    },
+                }
+            } else if (typeflag == b'L') {
+                let s = cstr_slice(payload.as_slice());
+                if (s.len() > self.lim.max_path_bytes) {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(
+                                .limit_exceeded,
+                                self.entries_seen,
+                                hdr_off
+                            )
+                        )
+                    );
+                }
+                local_pax.path.clear();
+                match local_pax.path.try_extend_from_slice(s) {
+                    ok() => {},
+                    err(_) => {
+                        return err(
+                            self.fail_sticky(
+                                err_mod::make_error_at(
+                                    .out_of_memory,
+                                    self.entries_seen,
+                                    hdr_off
+                                )
+                            )
+                        );
+                    },
+                }
+                local_pax.has_path = true;
+            } else {
+                let s = cstr_slice(payload.as_slice());
+                if (s.len() > self.lim.max_path_bytes) {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(
+                                .limit_exceeded,
+                                self.entries_seen,
+                                hdr_off
+                            )
+                        )
+                    );
+                }
+                local_pax.linkpath.clear();
+                match local_pax.linkpath.try_extend_from_slice(s) {
+                    ok() => {},
+                    err(_) => {
+                        return err(
+                            self.fail_sticky(
+                                err_mod::make_error_at(
+                                    .out_of_memory,
+                                    self.entries_seen,
+                                    hdr_off
+                                )
+                            )
+                        );
+                    },
+                }
+                local_pax.has_linkpath = true;
+            }
+            continue;
+        }
+
+        if (self.entries_seen >= self.lim.max_entries) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.limit_exceeded, self.entries_seen, hdr_off)
+                )
+            );
+        }
+
+        let mode_u64 = match parse_num_u64(hdr[100..108], self.entries_seen, hdr_off) {
+            ok(v) => v,
+            err(e) => {
+                return err(self.fail_sticky(e));
+            },
+        };
+        var uid = match parse_num_u64(hdr[108..116], self.entries_seen, hdr_off) {
+            ok(v) => v,
+            err(e) => {
+                return err(self.fail_sticky(e));
+            },
+        };
+        var gid = match parse_num_u64(hdr[116..124], self.entries_seen, hdr_off) {
+            ok(v) => v,
+            err(e) => {
+                return err(self.fail_sticky(e));
+            },
+        };
+        var mtime = match parse_num_i64(hdr[136..148], self.entries_seen, hdr_off) {
+            ok(v) => v,
+            err(e) => {
+                return err(self.fail_sticky(e));
+            },
+        };
+
+        var size = raw_size;
+        if (self.global_pax.has_size) {
+            size = self.global_pax.size;
+        }
+        if (local_pax.has_size) {
+            size = local_pax.size;
+        }
+        if (self.global_pax.has_mtime) {
+            mtime = self.global_pax.mtime;
+        }
+        if (local_pax.has_mtime) {
+            mtime = local_pax.mtime;
+        }
+        if (self.global_pax.has_uid) {
+            uid = self.global_pax.uid;
+        }
+        if (local_pax.has_uid) {
+            uid = local_pax.uid;
+        }
+        if (self.global_pax.has_gid) {
+            gid = self.global_pax.gid;
+        }
+        if (local_pax.has_gid) {
+            gid = local_pax.gid;
+        }
+
+        var name_bytes = ArrayList<u8>.new();
+        if (local_pax.has_path) {
+            match name_bytes.try_extend_from_slice(local_pax.path.as_slice()) {
+                ok() => {},
+                err(_) => {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(.out_of_memory, self.entries_seen, hdr_off)
+                        )
+                    );
+                },
+            }
+        } else if (self.global_pax.has_path) {
+            match name_bytes.try_extend_from_slice(self.global_pax.path.as_slice()) {
+                ok() => {},
+                err(_) => {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(.out_of_memory, self.entries_seen, hdr_off)
+                        )
+                    );
+                },
+            }
+        } else {
+            match build_ustar_name(&hdr, &mut name_bytes, self.entries_seen, hdr_off) {
+                ok() => {},
+                err(e) => {
+                    return err(self.fail_sticky(e));
+                },
+            }
+        }
+
+        if (name_bytes.len() == 0) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.invalid_path, self.entries_seen, hdr_off)
+                )
+            );
+        }
+        if (name_bytes.len() > self.lim.max_path_bytes) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.limit_exceeded, self.entries_seen, hdr_off)
+                )
+            );
+        }
+        if (!utf8::validate(name_bytes.as_slice())) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.invalid_path, self.entries_seen, hdr_off)
+                )
+            );
+        }
+
+        var link_bytes = ArrayList<u8>.new();
+        if (local_pax.has_linkpath) {
+            match link_bytes.try_extend_from_slice(local_pax.linkpath.as_slice()) {
+                ok() => {},
+                err(_) => {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(.out_of_memory, self.entries_seen, hdr_off)
+                        )
+                    );
+                },
+            }
+        } else if (self.global_pax.has_linkpath) {
+            match link_bytes.try_extend_from_slice(self.global_pax.linkpath.as_slice()) {
+                ok() => {},
+                err(_) => {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(.out_of_memory, self.entries_seen, hdr_off)
+                        )
+                    );
+                },
+            }
+        } else {
+            let raw_link = cstr_slice(hdr[157..257]);
+            match link_bytes.try_extend_from_slice(raw_link) {
+                ok() => {},
+                err(_) => {
+                    return err(
+                        self.fail_sticky(
+                            err_mod::make_error_at(.out_of_memory, self.entries_seen, hdr_off)
+                        )
+                    );
+                },
+            }
+        }
+        if (link_bytes.len() > self.lim.max_path_bytes) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.limit_exceeded, self.entries_seen, hdr_off)
+                )
+            );
+        }
+        if (link_bytes.len() > 0 && !utf8::validate(link_bytes.as_slice())) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.invalid_path, self.entries_seen, hdr_off)
+                )
+            );
+        }
+
+        var kind = EntryKind.other;
+        if (typeflag == b'5') {
+            kind = EntryKind.directory;
+        } else if (typeflag == b'2') {
+            kind = EntryKind.symlink;
+        } else if (typeflag == b'1') {
+            kind = EntryKind.hardlink;
+        } else if (typeflag == b'0' || typeflag == 0) {
+            if (name_bytes.len() > 0 && name_bytes[name_bytes.len() - 1] == b'/') {
+                kind = EntryKind.directory;
+            } else {
+                kind = EntryKind.file;
+            }
+        }
+
+        if (size > self.lim.max_entry_bytes || size > self.lim.max_total_bytes - self.total_bytes) {
+            return err(
+                self.fail_sticky(
+                    err_mod::make_error_at(.limit_exceeded, self.entries_seen, hdr_off)
+                )
+            );
+        }
+
+        self.total_bytes += size;
+        self.entries_seen += 1;
+        self.entry_remaining = size;
+        self.entry_pad = pad_to_512(size);
+
+        let name_str = match String.from_utf8(move name_bytes) {
+            ok(s) => move s,
+            err(_) => {
+                return err(
+                    self.fail_sticky(
+                        err_mod::make_error_at(.invalid_path, self.entries_seen - 1, hdr_off)
+                    )
+                );
+            },
+        };
+        let link_str = match String.from_utf8(move link_bytes) {
+            ok(s) => move s,
+            err(_) => {
+                return err(
+                    self.fail_sticky(
+                        err_mod::make_error_at(.invalid_path, self.entries_seen - 1, hdr_off)
+                    )
+                );
+            },
+        };
+
+        return ok(
+            TarEntry {
+                name: move name_str,
+                link_name: move link_str,
+                kind: kind,
+                size: size,
+                mode: (mode_u64 & 0xFFFFFFFF) as u32, // masked to 32-bit POSIX mode
+                mtime: mtime,
+                uid: uid,
+                gid: gid,
+            }
+        );
+    }
+}
+
+/// Implements `std::io::Read` for the currently active TAR entry payload (`0` at end of entry).
+pub fn TarReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if let err_sticky = self.failed {
+        if let ioe = err_sticky.io {
+            return err(ioe);
+        }
+        return err(IoError { kind: IoErrorKind.invalid_data, code: 0 });
+    }
+    if (buf.len() == 0 || self.entry_remaining == 0) {
+        return ok(0);
+    }
+    var ask = buf.len();
+    if (self.entry_remaining < (ask as u64)) {
+        ask = self.entry_remaining as usize; // bounded: < buf.len()
+    }
+    while (true) {
+        match self.inner.read(buf[0..ask]) {
+            ok(n) => {
+                if (n == 0) {
+                    let e = IoError { kind: IoErrorKind.unexpected_eof, code: 0 };
+                    discard self.fail_sticky(
+                        err_mod::from_io_error(e, self.entries_seen, self.offset)
+                    );
+                    return err(e);
+                }
+                if (n > ask) {
+                    let e = IoError { kind: IoErrorKind.other, code: 0 };
+                    discard self.fail_sticky(
+                        err_mod::from_io_error(e, self.entries_seen, self.offset)
+                    );
+                    return err(e);
+                }
+                self.entry_remaining -= n as u64;
+                self.offset += n as u64;
+                return ok(n);
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        discard self.fail_sticky(
+                            err_mod::from_io_error(e, self.entries_seen, self.offset)
+                        );
+                        return err(e);
+                    },
+                }
+            },
+        }
+    }
+}
+
+/// Reads the entire remaining payload of the current TAR entry into an `ArrayList<u8>`.
+pub fn TarReader.read_entry_bytes(self: &mut Self): ArrayList<u8> fails ArchiveError {
+    if let err_sticky = self.failed {
+        return err(err_sticky);
+    }
+    var out = ArrayList<u8>.new();
+    var chunk: u8[IO_CHUNK] = [0; IO_CHUNK];
+    while (self.entry_remaining > 0) {
+        match self.read(&mut chunk) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                match out.try_extend_from_slice(chunk[0..n]) {
+                    ok() => {},
+                    err(_) => {
+                        return err(
+                            self.fail_sticky(
+                                err_mod::make_error_at(
+                                    .out_of_memory,
+                                    self.entries_seen,
+                                    self.offset
+                                )
+                            )
+                        );
+                    },
+                }
+            },
+            err(e) => {
+                return err(
+                    self.fail_sticky(
+                        err_mod::from_io_error(e, self.entries_seen, self.offset)
+                    )
+                );
+            },
+        }
+    }
+    try self.finish_current_entry();
+    return ok(move out);
+}
+
+/// Streams the entire remaining payload of the current TAR entry into `out`, returning bytes written.
+pub fn TarReader.read_entry_to<ref W: Write>(self: &mut Self, out: &mut W): u64 fails ArchiveError {
+    if let err_sticky = self.failed {
+        return err(err_sticky);
+    }
+    var total: u64 = 0;
+    var chunk: u8[IO_CHUNK] = [0; IO_CHUNK];
+    while (self.entry_remaining > 0) {
+        let n = match self.read(&mut chunk) {
+            ok(got) => got,
+            err(e) => {
+                return err(
+                    self.fail_sticky(
+                        err_mod::from_io_error(e, self.entries_seen, self.offset)
+                    )
+                );
+            },
+        };
+        if (n == 0) {
+            break;
+        }
+        match write_all(out, chunk[0..n]) {
+            ok() => {},
+            err(e) => {
+                return err(
+                    self.fail_sticky(
+                        err_mod::from_io_error(e, self.entries_seen, self.offset)
+                    )
+                );
+            },
+        }
+        total += n as u64;
+    }
+    try self.finish_current_entry();
+    return ok(total);
+}
+
+/// Safely extracts all entries from this TAR stream into `dest_dir` using `ExtractOptions.defaults()`.
+pub fn TarReader.extract_to<ref P: PathLike>(self: &mut Self, dest_dir: P) fails ArchiveError {
+    return self.extract_to_with(move dest_dir, ExtractOptions.defaults());
+}
+
+/// Safely extracts all entries from this TAR stream into `dest_dir` under `opts`.
+///
+/// Enforces `ArchiveLimits`, zip-slip / path traversal checks, symlink/hardlink rejection by
+/// default, and parent directory symlink confinement before creating any file or directory.
+pub fn TarReader.extract_to_with<ref P: PathLike>(
+    self: &mut Self,
+    dest_dir: P,
+    opts: ExtractOptions
+) fails ArchiveError {
+    try err_mod::validate_limits(&opts.limits);
+    self.lim = opts.limits;
+    let canonical_root = try apath::prepare_dest_root(dest_dir.as_path_view());
+
+    while (true) {
+        let entry_opt = try self.next_entry();
+        if let entry = move entry_opt {
+            let idx = if (self.entries_seen > 0) { self.entries_seen - 1 } else { 0 };
+            let off = self.offset;
+            match entry.kind {
+                .directory => {
+                    if (apath::is_root_dot_dir(entry.name.view())) {
+                        continue;
+                    }
+                    let rel = try apath::validate_archive_path_at(
+                        entry.name.view().bytes(),
+                        opts.limits.max_path_bytes,
+                        idx,
+                        off
+                    );
+                    discard try apath::resolve_confined_target(
+                        canonical_root.view(),
+                        rel.view(),
+                        true,
+                        idx,
+                        off
+                    );
+                },
+                .file => {
+                    let rel = try apath::validate_archive_path_at(
+                        entry.name.view().bytes(),
+                        opts.limits.max_path_bytes,
+                        idx,
+                        off
+                    );
+                    let target = try apath::resolve_confined_target(
+                        canonical_root.view(),
+                        rel.view(),
+                        false,
+                        idx,
+                        off
+                    );
+                    var f = try apath::create_confined_file(target.view(), &opts, idx, off);
+                    var chunk: u8[IO_CHUNK] = [0; IO_CHUNK];
+                    while (self.entry_remaining > 0) {
+                        let got = match self.read(&mut chunk) {
+                            ok(n) => n,
+                            err(e) => {
+                                return err(
+                                    self.fail_sticky(
+                                        err_mod::from_io_error(
+                                            e,
+                                            self.entries_seen,
+                                            self.offset
+                                        )
+                                    )
+                                );
+                            },
+                        };
+                        if (got == 0) {
+                            break;
+                        }
+                        match write_all(&mut f, chunk[0..got]) {
+                            ok() => {},
+                            err(e) => {
+                                return err(
+                                    self.fail_sticky(
+                                        err_mod::from_io_error(
+                                            e,
+                                            self.entries_seen,
+                                            self.offset
+                                        )
+                                    )
+                                );
+                            },
+                        }
+                    }
+                    try self.finish_current_entry();
+                },
+                .symlink => {
+                    if (!opts.allow_symlinks) {
+                        return err(err_mod::make_error_at(.unsafe_link, idx, off));
+                    }
+                    let rel = try apath::validate_archive_path_at(
+                        entry.name.view().bytes(),
+                        opts.limits.max_path_bytes,
+                        idx,
+                        off
+                    );
+                    let link_target = try apath::validate_symlink_target(
+                        rel.view(),
+                        entry.link_name.view().bytes(),
+                        opts.limits.max_path_bytes,
+                        idx,
+                        off
+                    );
+                    let target_path = try apath::resolve_confined_target(
+                        canonical_root.view(),
+                        rel.view(),
+                        false,
+                        idx,
+                        off
+                    );
+                    try apath::create_confined_symlink(
+                        target_path.view(),
+                        link_target.view(),
+                        &opts,
+                        idx,
+                        off
+                    );
+                },
+                .hardlink => {
+                    if (!opts.allow_hardlinks) {
+                        return err(err_mod::make_error_at(.unsafe_link, idx, off));
+                    }
+                    let rel = try apath::validate_archive_path_at(
+                        entry.name.view().bytes(),
+                        opts.limits.max_path_bytes,
+                        idx,
+                        off
+                    );
+                    let link_target = try apath::validate_archive_path_at(
+                        entry.link_name.view().bytes(),
+                        opts.limits.max_path_bytes,
+                        idx,
+                        off
+                    );
+                    let target_path = try apath::resolve_confined_target(
+                        canonical_root.view(),
+                        rel.view(),
+                        false,
+                        idx,
+                        off
+                    );
+                    try apath::materialize_confined_hardlink(
+                        canonical_root.view(),
+                        target_path.view(),
+                        link_target.view(),
+                        &opts,
+                        idx,
+                        off
+                    );
+                },
+                .other => {
+                    return err(err_mod::make_error_at(.unsupported, idx, off));
+                },
+            }
+        } else {
+            break;
+        }
+    }
+    return ok();
+}
+
+// ---- TAR Writer ----
+
+/// Streaming USTAR/PAX TAR archive writer over any `std::io::Write`.
+pub ref struct TarWriter<ref W: Write> {
+    inner: W;
+    entry_count: usize;
+    finished: bool;
+}
+
+/// Creates a `TarWriter` streaming to `inner`.
+pub fn TarWriter.new(inner: W): Self from inner {
+    return TarWriter<W> { inner: move inner, entry_count: 0, finished: false };
+}
+
+fn write_octal_field(dst: SliceMut<u8>, value: u64) {
+    // Leaves final byte as NUL; digits right-aligned with leading '0'.
+    var i: usize = 0;
+    while (i < dst.len()) {
+        dst[i] = b'0';
+        i += 1;
+    }
+    if (dst.len() == 0) {
+        return;
+    }
+    dst[dst.len() - 1] = 0;
+    if (dst.len() < 2) {
+        return;
+    }
+    var pos = dst.len() - 1;
+    var v = value;
+    while (pos > 0) {
+        pos -= 1;
+        dst[pos] = (b'0' + ((v & 7) as u8));
+        v = v >> 3;
+    }
+}
+
+fn write_checksum_field(hdr: SliceMut<u8>) {
+    var i: usize = 148;
+    while (i < 156) {
+        hdr[i] = b' ';
+        i += 1;
+    }
+    var sum: u64 = 0;
+    i = 0;
+    while (i < BLOCK_SIZE) {
+        sum += hdr[i] as u64;
+        i += 1;
+    }
+    write_octal_field(hdr[148..155], sum);
+    hdr[155] = b' ';
+}
+
+fn copy_trunc(dst: SliceMut<u8>, src: Slice<u8>) {
+    var n = src.len();
+    if (n > dst.len()) {
+        n = dst.len();
+    }
+    var i: usize = 0;
+    while (i < n) {
+        dst[i] = src[i];
+        i += 1;
+    }
+}
+
+fn split_ustar_path(path: Slice<u8>): usize? {
+    if (path.len() <= 100) {
+        return 0;
+    }
+    // Find a '/' split point where prefix <= 155 and suffix <= 100 and suffix non-empty.
+    var i: usize = 0;
+    var best: usize? = null;
+    while (i < path.len()) {
+        if (path[i] == b'/' && i > 0 && i <= 155 && (path.len() - i - 1) > 0 && (path.len() - i - 1) <= 100) {
+            best = i;
+        }
+        i += 1;
+    }
+    return best;
+}
+
+fn push_decimal_str(out: &mut ArrayList<u8>, val: u64) fails ArchiveError {
+    var tmp: u8[24] = [0; 24];
+    var len: usize = 0;
+    var v = val;
+    if (v == 0) {
+        tmp[0] = b'0';
+        len = 1;
+    } else {
+        while (v > 0) {
+            tmp[len] = (b'0' + ((v % 10) as u8));
+            v = v / 10;
+            len += 1;
+        }
+    }
+    var i = len;
+    while (i > 0) {
+        i -= 1;
+        match out.try_push(tmp[i]) {
+            ok() => {},
+            err(_) => {
+                return err(err_mod::make_error(.out_of_memory));
+            },
+        }
+    }
+    return ok();
+}
+
+fn append_pax_record(out: &mut ArrayList<u8>, key: StringView, value: Slice<u8>) fails ArchiveError {
+    // Format: "<len> <key>=<value>\n" where <len> includes itself.
+    let base_len = 1 + key.bytes().len() + 1 + value.len() + 1; // space + key + '=' + val + '\n'
+    var digits: usize = 1;
+    var cap: usize = 10;
+    while (base_len + digits >= cap) {
+        digits += 1;
+        cap *= 10;
+    }
+    let total_len = base_len + digits;
+    try push_decimal_str(out, total_len as u64);
+    match out.try_push(b' ') {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    match out.try_extend_from_slice(key.bytes()) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    match out.try_push(b'=') {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    match out.try_extend_from_slice(value) {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    match out.try_push(b'\n') {
+        ok() => {},
+        err(_) => {
+            return err(err_mod::make_error(.out_of_memory));
+        },
+    }
+    return ok();
+}
+
+fn check_writer_name(bytes: Slice<u8>, entry_idx: usize) fails ArchiveError {
+    if (bytes.len() == 0) {
+        return err(err_mod::make_error_at(.invalid_path, entry_idx, 0));
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (bytes[i] == 0) {
+            return err(err_mod::make_error_at(.invalid_path, entry_idx, 0));
+        }
+        i += 1;
+    }
+    if (!utf8::validate(bytes)) {
+        return err(err_mod::make_error_at(.invalid_path, entry_idx, 0));
+    }
+    return ok();
+}
+
+fn TarWriter.write_all_checked(self: &mut Self, bytes: Slice<u8>) fails ArchiveError {
+    match write_all(&mut self.inner, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(err_mod::from_io_error(e, self.entry_count, 0));
+        },
+    }
+}
+
+fn TarWriter.write_header_block(
+    self: &mut Self,
+    name: Slice<u8>,
+    link_name: Slice<u8>,
+    typeflag: u8,
+    size: u64,
+    mode: u32,
+    mtime: i64
+) fails ArchiveError {
+    if (self.finished) {
+        return err(err_mod::make_error_at(.invalid_config, self.entry_count, 0));
+    }
+    try check_writer_name(name, self.entry_count);
+    var i: usize = 0;
+    while (i < link_name.len()) {
+        if (link_name[i] == 0) {
+            return err(err_mod::make_error_at(.invalid_path, self.entry_count, 0));
+        }
+        i += 1;
+    }
+
+    var need_pax = false;
+    let split_pos = split_ustar_path(name);
+    if (split_pos == null) {
+        need_pax = true;
+    }
+    if (link_name.len() > 100 || size > USTAR_MAX_OCTAL_SIZE) {
+        need_pax = true;
+    }
+
+    if (need_pax) {
+        var pax = ArrayList<u8>.new();
+        if (split_pos == null) {
+            try append_pax_record(&mut pax, "path", name);
+        }
+        if (link_name.len() > 100) {
+            try append_pax_record(&mut pax, "linkpath", link_name);
+        }
+        if (size > USTAR_MAX_OCTAL_SIZE) {
+            var dec = ArrayList<u8>.new();
+            try push_decimal_str(&mut dec, size);
+            try append_pax_record(&mut pax, "size", dec.as_slice());
+        }
+        var phdr: u8[BLOCK_SIZE] = [0; BLOCK_SIZE];
+        copy_trunc(phdr[0..100], "PaxHeader".bytes());
+        write_octal_field(phdr[100..108], 0x1A4);
+        write_octal_field(phdr[108..116], 0);
+        write_octal_field(phdr[116..124], 0);
+        write_octal_field(phdr[124..136], pax.len() as u64);
+        write_octal_field(phdr[136..148], 0);
+        phdr[156] = b'x';
+        copy_trunc(phdr[257..263], "ustar\0".bytes());
+        phdr[263] = b'0';
+        phdr[264] = b'0';
+        write_checksum_field(&mut phdr);
+        try self.write_all_checked(&phdr);
+        try self.write_all_checked(pax.as_slice());
+        let ppad = pad_to_512(pax.len() as u64);
+        if (ppad > 0) {
+            var zeros: u8[BLOCK_SIZE] = [0; BLOCK_SIZE];
+            try self.write_all_checked(zeros[0..ppad]);
+        }
+    }
+
+    var hdr: u8[BLOCK_SIZE] = [0; BLOCK_SIZE];
+    if let s = split_pos {
+        if (s == 0) {
+            copy_trunc(hdr[0..100], name);
+        } else {
+            copy_trunc(hdr[345..500], name[0..s]);
+            copy_trunc(hdr[0..100], name[(s + 1)..name.len()]);
+        }
+    } else {
+        copy_trunc(hdr[0..100], name);
+    }
+    if (link_name.len() > 0) {
+        copy_trunc(hdr[157..257], link_name);
+    }
+    write_octal_field(hdr[100..108], (mode & USTAR_MAX_OCTAL_MODE) as u64);
+    write_octal_field(hdr[108..116], 0);
+    write_octal_field(hdr[116..124], 0);
+    let hdr_size: u64 = if (size > USTAR_MAX_OCTAL_SIZE) { 0 } else { size };
+    write_octal_field(hdr[124..136], hdr_size);
+    let hdr_mtime: u64 = if (mtime < 0) { 0 } else { mtime as u64 };
+    write_octal_field(hdr[136..148], hdr_mtime & USTAR_MAX_OCTAL_SIZE);
+    hdr[156] = typeflag;
+    copy_trunc(hdr[257..263], "ustar\0".bytes());
+    hdr[263] = b'0';
+    hdr[264] = b'0';
+    write_checksum_field(&mut hdr);
+    try self.write_all_checked(&hdr);
+    return ok();
+}
+
+/// Writes a regular file entry with default mode `0o644` and `mtime = 0`.
+pub fn TarWriter.add_bytes<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>) fails ArchiveError {
+    return self.add_file_entry(move name, data, 0x1A4, 0);
+}
+
+/// Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`.
+pub fn TarWriter.add_file_entry<ref T: Text>(
+    self: &mut Self,
+    name: T,
+    data: Slice<u8>,
+    mode: u32,
+    mtime: i64
+) fails ArchiveError {
+    let nb = name.view().bytes();
+    let empty_link: u8[0] = [];
+    try self.write_header_block(nb, &empty_link, b'0', data.len() as u64, mode, mtime);
+    try self.write_all_checked(data);
+    let pad = pad_to_512(data.len() as u64);
+    if (pad > 0) {
+        var zeros: u8[BLOCK_SIZE] = [0; BLOCK_SIZE];
+        try self.write_all_checked(zeros[0..pad]);
+    }
+    self.entry_count += 1;
+    return ok();
+}
+
+/// Writes a directory entry with default mode `0o755` and `mtime = 0`.
+pub fn TarWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError {
+    return self.add_dir_with(move name, 0x1ED, 0);
+}
+
+/// Writes a directory entry with explicit POSIX `mode` and Unix `mtime`.
+pub fn TarWriter.add_dir_with<ref T: Text>(self: &mut Self, name: T, mode: u32, mtime: i64) fails ArchiveError {
+    let nb = name.view().bytes();
+    let empty_link: u8[0] = [];
+    try self.write_header_block(nb, &empty_link, b'5', 0, mode, mtime);
+    self.entry_count += 1;
+    return ok();
+}
+
+/// Writes a symbolic link entry `name` pointing to `target`.
+pub fn TarWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError {
+    let nb = name.view().bytes();
+    let tb = target.view().bytes();
+    if (tb.len() == 0) {
+        return err(err_mod::make_error_at(.invalid_path, self.entry_count, 0));
+    }
+    try self.write_header_block(nb, tb, b'2', 0, 0x1FF, 0);
+    self.entry_count += 1;
+    return ok();
+}
+
+/// Streams a regular file entry of exact byte length `size` from `r`.
+pub fn TarWriter.add_entry_from<ref T: Text, ref R: Read>(
+    self: &mut Self,
+    name: T,
+    size: u64,
+    mode: u32,
+    mtime: i64,
+    r: &mut R
+) fails ArchiveError {
+    let nb = name.view().bytes();
+    let empty_link: u8[0] = [];
+    try self.write_header_block(nb, &empty_link, b'0', size, mode, mtime);
+    var rem = size;
+    var chunk: u8[IO_CHUNK] = [0; IO_CHUNK];
+    while (rem > 0) {
+        var ask = IO_CHUNK;
+        if (rem < (ask as u64)) {
+            ask = rem as usize; // bounded: < IO_CHUNK
+        }
+        match r.read(chunk[0..ask]) {
+            ok(n) => {
+                if (n == 0) {
+                    return err(
+                        err_mod::make_error_at(.unexpected_eof, self.entry_count, 0)
+                    );
+                }
+                if (n > ask) {
+                    return err(
+                        err_mod::from_io_error(
+                            IoError { kind: IoErrorKind.other, code: 0 },
+                            self.entry_count,
+                            0
+                        )
+                    );
+                }
+                try self.write_all_checked(chunk[0..n]);
+                rem -= n as u64;
+            },
+            err(e) => {
+                match e.kind {
+                    .interrupted => {},
+                    _ => {
+                        return err(err_mod::from_io_error(e, self.entry_count, 0));
+                    },
+                }
+            },
+        }
+    }
+    let pad = pad_to_512(size);
+    if (pad > 0) {
+        var zeros: u8[BLOCK_SIZE] = [0; BLOCK_SIZE];
+        try self.write_all_checked(zeros[0..pad]);
+    }
+    self.entry_count += 1;
+    return ok();
+}
+
+/// Writes the two 512-byte zero end-of-archive blocks. Idempotent if already finished.
+pub fn TarWriter.finish(self: &mut Self) fails ArchiveError {
+    if (self.finished) {
+        return ok();
+    }
+    var zeros: u8[BLOCK_SIZE * 2] = [0; BLOCK_SIZE * 2];
+    try self.write_all_checked(&zeros);
+    self.finished = true;
+    return ok();
+}
