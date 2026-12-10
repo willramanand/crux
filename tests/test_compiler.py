@@ -66718,6 +66718,18 @@ fn main(): i32 {
     let big_dec = match base32::decode(view_ascii(bw.as_bytes())) { ok(v) => move v, err(_) => { return 172; } };
     if (!eq_bytes(big_dec.as_slice(), &big)) { return 173; }
 
+    // Exact 640-byte and 1280-byte chunk boundaries in write_to.
+    var bw_640 = ByteWriter.new();
+    match base32::write_to(&mut bw_640, (&big)[0..640]) { ok() => {}, err(_) => { return 220; } };
+    if (bw_640.as_bytes().len() != 1024) { return 221; }
+    let dec_640 = match base32::decode(view_ascii(bw_640.as_bytes())) { ok(v) => move v, err(_) => { return 222; } };
+    if (!eq_bytes(dec_640.as_slice(), (&big)[0..640])) { return 223; }
+    var bw_1280 = ByteWriter.new();
+    match base32::write_to(&mut bw_1280, (&big)[0..1280]) { ok() => {}, err(_) => { return 224; } };
+    if (bw_1280.as_bytes().len() != 2048) { return 225; }
+    let dec_1280 = match base32::decode(view_ascii(bw_1280.as_bytes())) { ok(v) => move v, err(_) => { return 226; } };
+    if (!eq_bytes(dec_1280.as_slice(), (&big)[0..1280])) { return 227; }
+
     var stack_out: u8[16] = [0; 16];
     var fbuf = fmt::Buffer.over(&mut stack_out);
     match base32::write_hex_nopad_to(&mut fbuf, "foobar".bytes()) { ok() => {}, err(_) => { return 174; } };
@@ -66872,12 +66884,24 @@ fn main(): i32 {
     let blk_multi = match pem::parse(&pem_multi) { ok(b) => move b, err(_) => { return 23; } };
     if (blk_multi.label != "RSA PRIVATE KEY" || !eq_bytes(blk_multi.data.as_slice(), &payload)) { return 24; }
 
-    // Streaming write_to into fixed stack fmt::Buffer (zero heap).
+    // Streaming write_to into fixed stack fmt::Buffer (zero heap) + exact 48/96-byte chunk boundaries.
     var raw_buf: u8[128] = [0; 128];
     var fbuf = fmt::Buffer.over(&mut raw_buf);
     match pem::write_to(&mut fbuf, "X509 CRL", "hello".bytes()) { ok() => {}, err(_) => { return 25; } };
     let blk_stream = match pem::parse(view_ascii_pem(fbuf.as_bytes())) { ok(b) => move b, err(_) => { return 26; } };
     if (blk_stream.label != "X509 CRL" || !eq_bytes(blk_stream.data.as_slice(), "hello".bytes())) { return 27; }
+
+    var b48_buf: u8[128] = [0; 128];
+    var f48 = fmt::Buffer.over(&mut b48_buf);
+    match pem::write_to(&mut f48, "A", (&payload)[0..48]) { ok() => {}, err(_) => { return 28; } };
+    let blk_48 = match pem::parse(view_ascii_pem(f48.as_bytes())) { ok(b) => move b, err(_) => { return 29; } };
+    if (!eq_bytes(blk_48.data.as_slice(), (&payload)[0..48])) { return 100; }
+
+    var b96_buf: u8[256] = [0; 256];
+    var f96 = fmt::Buffer.over(&mut b96_buf);
+    match pem::write_to(&mut f96, "A", (&payload)[0..96]) { ok() => {}, err(_) => { return 101; } };
+    let blk_96 = match pem::parse(view_ascii_pem(f96.as_bytes())) { ok(b) => move b, err(_) => { return 102; } };
+    if (!eq_bytes(blk_96.data.as_slice(), (&payload)[0..96])) { return 103; }
 
     // RFC 7468: skip explanatory text outside boundaries, CRLF + LF, trailing spaces on boundaries, whitespace in body.
     let bundle = "Bag Attributes\r\n  friendlyName: test\r\n-----BEGIN CERTIFICATE-----   \t\r\nZm 9v\tYg==\r\n-----END CERTIFICATE-----  \r\ncomment between blocks\n-----BEGIN PUBLIC KEY-----\n\n  YWJj \n-----END PUBLIC KEY-----";
@@ -67020,10 +67044,18 @@ fn main(): i32 {
     let xss = "<script>alert(\"xss\" & '1')</script>";
     if (escape::escape_attr(xss) != "&lt;script&gt;alert(&quot;xss&quot; &amp; &#39;1&#39;)&lt;/script&gt;") { return 23; }
 
-    // Zero-alloc SliceMut<u8> buffer forms.
+    // Zero-alloc SliceMut<u8> buffer forms (including exact-fit, empty, and consecutive entities).
     var buf_t: u8[32] = [0; 32];
     let nt = match escape::escape_text_to("a<b>&", &mut buf_t) { ok(n) => n, err(_) => { return 30; } };
     if (view_utf8((&buf_t)[0..nt]) != "a&lt;b&gt;&amp;") { return 31; }
+    var exact_t: u8[15] = [0; 15];
+    let nt_ex = match escape::escape_text_to("a<b>&", &mut exact_t) { ok(n) => n, err(_) => { return 130; } };
+    if (nt_ex != 15 || view_utf8(&exact_t) != "a&lt;b&gt;&amp;") { return 131; }
+    var zero_t: u8[0] = [];
+    let nt_zero = match escape::escape_text_to("", &mut zero_t) { ok(n) => n, err(_) => { return 132; } };
+    if (nt_zero != 0) { return 133; }
+    let nt_consec = match escape::escape_text_to("&&", &mut buf_t) { ok(n) => n, err(_) => { return 134; } };
+    if (view_utf8((&buf_t)[0..nt_consec]) != "&amp;&amp;") { return 135; }
     var short_t: u8[14] = [0; 14];
     if (match escape::escape_text_to("a<b>&", &mut short_t) { ok(_) => 0, err(e) => esc_err(e), } != 1) { return 32; }
 
@@ -67116,6 +67148,38 @@ fn main(): i32 {
         self.assertNotIn("SSL_", ir_text)
         self.assertNotIn("OPENSSL_", ir_text)
         self.assertNotIn("aws_lc", ir_text)
+
+    def test_std_encoding_g24_doc_check(self):
+        """Downstream doc-check and `cruxc doc` on std::encoding::{base32, pem, escape} emit zero E0704/errors."""
+        src = self.fixture(
+            "module encoding_doc_user;\n"
+            "import std::encoding::base32;\n"
+            "import std::encoding::escape;\n"
+            "import std::encoding::pem;\n"
+            "/// Entry point.\n"
+            "pub fn run(): i32 {\n"
+            "    let a = base32::encode(\"hi\".bytes());\n"
+            "    let b = escape::escape_text(\"a&b\");\n"
+            "    let c = pem::DEFAULT_MAX_LABEL_LEN;\n"
+            "    if (a.is_empty() || b.is_empty() || c == 0) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="encoding_doc_user.cx",
+        )
+        res = self.invoke("check", src, "--format", "json", "--doc-check")
+        data = self.envelope(res)
+        self.assertEqual(res.returncode, 0, data)
+        errors = [d for d in data.get("diagnostics", []) if d.get("severity") == "error"]
+        self.assertEqual(errors, [], errors)
+
+        std_enc = ROOT / "stdlib" / "std" / "encoding"
+        for mod_name in ("base32.cx", "pem.cx", "escape.cx"):
+            with self.subTest(module=mod_name):
+                out_json = src.with_name(f"{mod_name}.doc.json")
+                doc_res = self.invoke("doc", std_enc / mod_name, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
 
     def test_std_http_percent_and_form_encode(self):
         code = """module test_std_http_percent_and_form_encode;

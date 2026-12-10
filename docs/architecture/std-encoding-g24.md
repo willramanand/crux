@@ -246,7 +246,7 @@ pub enum EscapeError impl Eq, fmt::Describe {
     buffer_too_small,
     invalid_entity,
     invalid_codepoint,
-    io { pub error: io::Error },
+    io wraps io::Error,
 }
 
 pub fn unescape<ref T: Text>(src: T): String fails EscapeError

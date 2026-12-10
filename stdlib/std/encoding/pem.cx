@@ -507,10 +507,12 @@ fn write_to_view(w: &mut Write, label: StringView, data: Slice<u8>) fails PemWri
     var line: u8[65] = [0; 65];
     var i: usize = 0;
     while (i < data.len()) {
-        var end = i + 48;
-        if (end > data.len()) {
-            end = data.len();
+        let rem = data.len() - i;
+        var chunk: usize = 48;
+        if (rem < chunk) {
+            chunk = rem;
         }
+        let end = i + chunk;
         let n = encode_b64_chunk_48(data[i..end], &mut line);
         line[n] = b'\n';
         try write_all(&mut wr, (&line)[0..n + 1]);

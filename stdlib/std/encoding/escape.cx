@@ -154,20 +154,14 @@ fn escape_to_mode(src: StringView, dst: SliceMut<u8>, mode: u8): usize fails Esc
             if (run_len > dst.len() - out_pos) {
                 return err(EscapeError.buffer_too_small);
             }
-            var k: usize = 0;
-            while (k < run_len) {
-                dst[out_pos + k] = bytes[run_start + k];
-                k += 1;
+            if (run_len > 0) {
+                slice::copy_from(dst[out_pos..out_pos + run_len], bytes[run_start..i]);
+                out_pos += run_len;
             }
-            out_pos += run_len;
             if (rep.len() > dst.len() - out_pos) {
                 return err(EscapeError.buffer_too_small);
             }
-            k = 0;
-            while (k < rep.len()) {
-                dst[out_pos + k] = rep[k];
-                k += 1;
-            }
+            slice::copy_from(dst[out_pos..out_pos + rep.len()], rep);
             out_pos += rep.len();
             run_start = i + 1;
         }
@@ -177,10 +171,8 @@ fn escape_to_mode(src: StringView, dst: SliceMut<u8>, mode: u8): usize fails Esc
     if (tail_len > dst.len() - out_pos) {
         return err(EscapeError.buffer_too_small);
     }
-    var k: usize = 0;
-    while (k < tail_len) {
-        dst[out_pos + k] = bytes[run_start + k];
-        k += 1;
+    if (tail_len > 0) {
+        slice::copy_from(dst[out_pos..out_pos + tail_len], bytes[run_start..len]);
     }
     return ok(out_pos + tail_len);
 }
@@ -443,7 +435,8 @@ fn unescape_view(src: StringView): String fails EscapeError {
 
 /// Unescapes XML 1.0 predefined entities and valid numeric character references in a single non-recursive pass.
 ///
-/// @fails Returns `EscapeError.invalid_entity` on unknown/unterminated entities, or `EscapeError.invalid_codepoint` on `0`, surrogates, or values above `U+10FFFF`.
+/// @fails invalid_entity on unknown or unterminated entities.
+/// @fails invalid_codepoint on `0`, surrogates, or values above `U+10FFFF`.
 pub fn unescape<ref T: Text>(src: T): String fails EscapeError {
     return unescape_view(src.view());
 }

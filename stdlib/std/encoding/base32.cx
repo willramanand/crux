@@ -629,7 +629,7 @@ fn encode_into_slice(
 ): usize {
     var i: usize = 0;
     var j: usize = 0;
-    while (i + 5 <= src.len()) {
+    while (src.len() - i >= 5) {
         let b0 = src[i] as u32;
         let b1 = src[i + 1] as u32;
         let b2 = src[i + 2] as u32;
@@ -760,7 +760,7 @@ fn write_with<ref W: Write>(
     // 640 raw bytes = 128 5-byte quanta = 1024 encoded ASCII bytes.
     var buf: u8[1024] = [0; 1024];
     var i: usize = 0;
-    while (i + 640 <= src.len()) {
+    while (src.len() - i >= 640) {
         let written = encode_into_slice(src[i..i + 640], &mut buf, alphabet, false);
         try write_all(w, (&buf)[0..written]);
         i += 640;
@@ -1027,28 +1027,28 @@ pub fn encode_hex_nopad(src: Slice<u8>): String {
 
 /// Encodes `src` using padded standard Base32 into `dst`, returning bytes written.
 ///
-/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+/// @fails buffer_too_small if `dst.len()` is insufficient or output length overflows.
 pub fn encode_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
     return encode_to_with(src, move dst, STD_ALPHABET.bytes(), true);
 }
 
 /// Encodes `src` using unpadded standard Base32 into `dst`, returning bytes written.
 ///
-/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+/// @fails buffer_too_small if `dst.len()` is insufficient or output length overflows.
 pub fn encode_nopad_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
     return encode_to_with(src, move dst, STD_ALPHABET.bytes(), false);
 }
 
 /// Encodes `src` using padded extended hex Base32 into `dst`, returning bytes written.
 ///
-/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+/// @fails buffer_too_small if `dst.len()` is insufficient or output length overflows.
 pub fn encode_hex_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
     return encode_to_with(src, move dst, HEX_ALPHABET.bytes(), true);
 }
 
 /// Encodes `src` using unpadded extended hex Base32 into `dst`, returning bytes written.
 ///
-/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+/// @fails buffer_too_small if `dst.len()` is insufficient or output length overflows.
 pub fn encode_hex_nopad_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
     return encode_to_with(src, move dst, HEX_ALPHABET.bytes(), false);
 }
