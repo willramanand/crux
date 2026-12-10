@@ -4,8 +4,7 @@ Status: design (2026-12-10). Scope: `stdlib/std/uuid.cx`, `stdlib/std/math/decim
 `stdlib/std/random/os.cx` (`OsRng` / `try_fill`), and transition re-exports in
 `stdlib/std/sql/types.cx`.
 
-References: `docs/architecture/std-vocabulary.md` (V6, V7, V23, V28, E4),
-`docs/architecture/std-context.md` (§2 V6, V7).
+Vocabulary targets: V6, V7, V23, V28, E4.
 
 ---
 
@@ -95,7 +94,8 @@ wire codecs (`Uuid { bytes: ... }`) working with zero layout changes.
 - `Uuid.from_u128(v: u128): Uuid` / `Uuid.to_u128(self: &Self): u128` (big-endian).
 - `Uuid.from_fields(d1: u32, d2: u16, d3: u16, d4: u8[8]): Uuid` /
   `Uuid.to_fields(self: &Self): (u32, u16, u16, u8[8])` (RFC 9562 big-endian fields; supports
-  mixed-endian COM `Guid` interoperability without importing `std::os::windows::com`).
+  mixed-endian COM `Guid` interoperability without importing `std::os::windows::com` — `com::Guid`
+  itself exposes raw fields and `equals` without `from_uuid`/`to_uuid` wrappers).
 - `Uuid.is_nil(self: &Self): bool` / `Uuid.is_max(self: &Self): bool`
 - `Uuid.variant(self: &Self): Variant` — decodes RFC 9562 §4.1 variant bits in `bytes[8]`.
 - `Uuid.version(self: &Self): Version` and `Uuid.version_num(self: &Self): u8` — returns `.nil`
@@ -246,7 +246,7 @@ Rounding semantics (for a discarded remainder `r` relative to `0.5` ULP):
   - `add(self: &Self, other: &Self): Decimal fails DecimalError` (result scale = `max(s1, s2)`)
   - `sub(self: &Self, other: &Self): Decimal fails DecimalError` (result scale = `max(s1, s2)`)
   - `mul(self: &Self, other: &Self): Decimal fails DecimalError` (result scale = `s1 + s2`, failing `.overflow` if `> MAX_SCALE`)
-  - `div(self: &Self, other: &Self): Decimal fails DecimalError` (exact terminating division or rounded `.half_even` at `max(s1, s2, 28)` fractional digits, trailing fractional zeros trimmed; fails `.division_by_zero` on zero divisor)
+  - `div(self: &Self, other: &Self): Decimal fails DecimalError` (exact terminating division or rounded `.half_even` at `max(s1, s2) + b_digits + 28` fractional digits — or `max(s1, s2) + 28` when `other.precision() == 1` — clamped to `MAX_SCALE`, trailing fractional zeros beyond `max(s1, s2)` trimmed; fails `.division_by_zero` on zero divisor)
   - `div_with(self: &Self, other: &Self, scale: usize, mode: RoundingMode): Decimal fails DecimalError`
   - `rem(self: &Self, other: &Self): Decimal fails DecimalError` (`self - (self / other).trunc() * other`, result scale = `max(s1, s2)`)
   - `round(self: &Self, scale: usize, mode: RoundingMode): Decimal fails DecimalError` (rounds only when `self.scale() > scale`; leaves smaller scales untouched)
@@ -278,8 +278,9 @@ pub fn parse_uuid(text: StringView): Uuid fails SqlError
 ```
 
 Internal `std::sql` callers that propagate `SqlError` via `try` (`sql::value`, `sql::pg::codec`,
-`sql::pg::conn`) call `types::parse_decimal` / `types::parse_uuid`. `std::sql` retains `Uuid.to_text`
-compatibility where needed until V28 (`to_text` -> `to_string`).
+`sql::pg::conn`) call `types::parse_decimal` / `types::parse_uuid`. `Uuid.to_text` was removed in
+favor of `Uuid.to_string()` (and SQL/test callers were updated accordingly), while `Date.to_text`,
+`Time.to_text`, and `Timestamp.to_text` remain on `std::sql::types` until V28 (`to_text` -> `to_string`).
 
 ---
 

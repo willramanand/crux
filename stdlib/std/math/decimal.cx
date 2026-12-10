@@ -360,7 +360,7 @@ pub fn Decimal.parse(text: StringView): Decimal fails DecimalError {
     var fp = ArrayList<u8>.new();
     if (point <= 0) {
         let lead_zeros = (-point) as usize;
-        if (lead_zeros + all.len() > MAX_SCALE * 2) {
+        if (lead_zeros > MAX_SCALE || all.len() > MAX_SCALE - lead_zeros) {
             return err(DecimalError.overflow);
         }
         for (var z: usize = 0; z < lead_zeros; z += 1) {
@@ -378,6 +378,9 @@ pub fn Decimal.parse(text: StringView): Decimal fails DecimalError {
         }
     } else {
         let p = point as usize;
+        if (all.len() - p > MAX_SCALE) {
+            return err(DecimalError.overflow);
+        }
         ip.extend_from_slice(all.as_slice()[0..p]);
         fp.extend_from_slice(all.as_slice()[p..all.len()]);
     }
@@ -1219,7 +1222,7 @@ pub fn Decimal.mul(self: &Self, other: &Self): Decimal fails DecimalError {
     let (a_neg, a_int, a_frac) = split_canonical(self);
     let (b_neg, b_int, b_frac) = split_canonical(other);
 
-    if (a_frac.len() > MAX_SCALE - b_frac.len()) {
+    if (a_frac.len() > MAX_SCALE || b_frac.len() > MAX_SCALE || a_frac.len() > MAX_SCALE - b_frac.len()) {
         return err(DecimalError.overflow);
     }
     let out_scale = a_frac.len() + b_frac.len();

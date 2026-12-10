@@ -365,8 +365,15 @@ pub fn Uuid.parse(text: StringView): Uuid fails UuidError {
     var b = text.bytes();
     var require_hyphenated = false;
     if (b.len() == 45) {
-        if (!text.slice(0, 9).eq_ignore_ascii_case("urn:uuid:")) {
-            return err(UuidError.invalid_format);
+        let prefix = "urn:uuid:".bytes();
+        for (var p: usize = 0; p < 9; p += 1) {
+            var ch = b[p];
+            if (ch >= b'A' && ch <= b'Z') {
+                ch = ch + 32;
+            }
+            if (ch != prefix[p]) {
+                return err(UuidError.invalid_format);
+            }
         }
         b = b[9..45];
         require_hyphenated = true;

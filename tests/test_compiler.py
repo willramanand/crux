@@ -69086,6 +69086,9 @@ fn main(): i32 {
     if (!expect_err("urn:foo:6f9619ff-8b86-d011-b42d-00c04fc964ff", UuidError.invalid_format)) { return 45; }
     if (!expect_err("urn:uuid:6f9619ff8b86d011b42d00c04fc964ff", UuidError.invalid_format)) { return 46; }
     if (!expect_err("6f9619ff-8b86-d011-b42d-00c04fc964fg", UuidError.invalid_hex)) { return 47; }
+    // 45-byte UTF-8 inputs where byte 9 falls mid-scalar must fail cleanly instead of panicking.
+    if (!expect_err("12345678\u{00e9}aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", UuidError.invalid_format)) { return 48; }
+    if (!expect_err("urn:uuid\u{00e9}6f9619ff-8b86-d011-b42d-00c04fc964", UuidError.invalid_format)) { return 49; }
 
     // 5. v4 CSPRNG and deterministic Rng
     let v4_a = match Uuid.v4() { ok(u) => u, err(_) => { return 50; } };
@@ -69306,6 +69309,34 @@ fn main(): i32 {
         ok(_) => { return 70; },
         err(e) => { if (e != DecimalError.overflow) { return 71; } },
     }
+    if (!expect_parse_err("0.1e-131072", DecimalError.overflow)) { return 72; }
+    var over_scale_s = String.with_capacity(MAX_SCALE + 8);
+    over_scale_s.push_str("12.");
+    for (var z: usize = 0; z < MAX_SCALE; z += 1) {
+        over_scale_s.push('0');
+    }
+    over_scale_s.push_str("e-1");
+    if (!expect_parse_err(over_scale_s.view(), DecimalError.overflow)) { return 73; }
+    let at_max_scale = match Decimal.parse("0.1e-131071") {
+        ok(v) => move v,
+        err(_) => { return 74; },
+    };
+    if (at_max_scale.scale() != MAX_SCALE) { return 75; }
+    match at_max_scale.mul(&d("0.1")) {
+        ok(_) => { return 76; },
+        err(e) => { if (e != DecimalError.overflow) { return 77; } },
+    }
+    var exact_scale_s = String.with_capacity(MAX_SCALE + 8);
+    exact_scale_s.push_str("12.");
+    for (var z: usize = 1; z < MAX_SCALE; z += 1) {
+        exact_scale_s.push('0');
+    }
+    exact_scale_s.push_str("e-1");
+    let at_max_else = match Decimal.parse(exact_scale_s.view()) {
+        ok(v) => move v,
+        err(_) => { return 78; },
+    };
+    if (at_max_else.scale() != MAX_SCALE) { return 79; }
 
     // 6. All 6 rounding modes + rescale + carry + negative zero normalization
     if (try_round("2.5", 0, RoundingMode.half_even) != "2" || try_round("3.5", 0, RoundingMode.half_even) != "4") { return 80; }
