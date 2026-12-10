@@ -1,0 +1,53 @@
+/// Vendor-neutral metrics and distributed tracing (`std::diag`, G1.5,
+/// `docs/architecture/std-diag.md`).
+///
+/// Follows the `.NET System.Diagnostics` model:
+/// - **Zero-cost no-op default**: recording metrics with no `MetricListener` registered is a
+///   single atomic check + return (zero heap allocations); starting a span with no `TraceListener`
+///   returns an inert zero-allocation `Span`.
+/// - **Explicit context propagation**: `Tracer.start_span` takes an explicit `parent: &SpanContext?`
+///   without thread-local magic.
+/// - **Listener extension points**: packages (such as `tally` for OTLP export) implement
+///   `MetricListener` / `TraceListener` and hold the RAII `ListenerGuard` returned by registration.
+///
+/// Layer: os.
+module std::diag;
+
+pub import std::diag::value::OwnedTag;
+pub import std::diag::value::OwnedValue;
+pub import std::diag::value::Tag;
+pub import std::diag::value::Value;
+pub import std::diag::value::ValueKind;
+
+pub import std::diag::metric::Counter;
+pub import std::diag::metric::CounterF64;
+pub import std::diag::metric::Gauge;
+pub import std::diag::metric::GaugeF64;
+pub import std::diag::metric::Histogram;
+pub import std::diag::metric::InstrumentInfo;
+pub import std::diag::metric::InstrumentKind;
+pub import std::diag::metric::Meter;
+pub import std::diag::metric::MetricValue;
+pub import std::diag::metric::metrics_enabled;
+
+pub import std::diag::trace::Span;
+pub import std::diag::trace::SpanContext;
+pub import std::diag::trace::SpanEvent;
+pub import std::diag::trace::SpanId;
+pub import std::diag::trace::SpanKind;
+pub import std::diag::trace::SpanRecord;
+pub import std::diag::trace::SpanStatus;
+pub import std::diag::trace::SpanStatusCode;
+pub import std::diag::trace::TRACE_FLAG_SAMPLED;
+pub import std::diag::trace::TraceContextError;
+pub import std::diag::trace::TraceId;
+pub import std::diag::trace::Tracer;
+pub import std::diag::trace::trace_enabled;
+
+pub import std::diag::listener::ListenerGuard;
+pub import std::diag::listener::MetricListener;
+pub import std::diag::listener::TraceListener;
+pub import std::diag::listener::register_metric_listener;
+pub import std::diag::listener::register_metric_listener_shared;
+pub import std::diag::listener::register_trace_listener;
+pub import std::diag::listener::register_trace_listener_shared;

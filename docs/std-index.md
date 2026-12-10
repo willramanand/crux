@@ -56,6 +56,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::sha2` (28 items, `stdlib/std/crypto/sha2.cx`)
 - `std::crypto::sha3` (28 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
+- `std::diag` (35 items, `stdlib/std/diag.cx`)
+- `std::diag::listener` (8 items, `stdlib/std/diag/listener.cx`)
+- `std::diag::metric` (38 items, `stdlib/std/diag/metric.cx`)
+- `std::diag::trace` (71 items, `stdlib/std/diag/trace.cx`)
+- `std::diag::value` (35 items, `stdlib/std/diag/value.cx`)
 - `std::dylib` (14 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
 - `std::encoding` (41 items, `stdlib/std/encoding.cx`)
@@ -1641,6 +1646,218 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Secret.generate` | fn | `pub fn Secret.generate(): Secret fails Error` | Generates a fresh X25519 secret seeded exclusively from `std::random::os`. |
 | `Secret.public_key` | fn | `pub fn Secret.public_key(self: &Self): PublicKey` | Derives the corresponding 32-byte X25519 public key. |
 | `Secret.diffie_hellman` | fn | `pub fn Secret.diffie_hellman(self: &Self, peer: &PublicKey): SharedSecret fails Error` | Computes the X25519 shared secret with `peer`. |
+
+## `std::diag`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `OwnedTag` | re-export | `pub import std::diag::value::OwnedTag` |  |
+| `OwnedValue` | re-export | `pub import std::diag::value::OwnedValue` |  |
+| `Tag` | re-export | `pub import std::diag::value::Tag` |  |
+| `Value` | re-export | `pub import std::diag::value::Value` |  |
+| `ValueKind` | re-export | `pub import std::diag::value::ValueKind` |  |
+| `Counter` | re-export | `pub import std::diag::metric::Counter` |  |
+| `CounterF64` | re-export | `pub import std::diag::metric::CounterF64` |  |
+| `Gauge` | re-export | `pub import std::diag::metric::Gauge` |  |
+| `GaugeF64` | re-export | `pub import std::diag::metric::GaugeF64` |  |
+| `Histogram` | re-export | `pub import std::diag::metric::Histogram` |  |
+| `InstrumentInfo` | re-export | `pub import std::diag::metric::InstrumentInfo` |  |
+| `InstrumentKind` | re-export | `pub import std::diag::metric::InstrumentKind` |  |
+| `Meter` | re-export | `pub import std::diag::metric::Meter` |  |
+| `MetricValue` | re-export | `pub import std::diag::metric::MetricValue` |  |
+| `metrics_enabled` | re-export | `pub import std::diag::metric::metrics_enabled` |  |
+| `Span` | re-export | `pub import std::diag::trace::Span` |  |
+| `SpanContext` | re-export | `pub import std::diag::trace::SpanContext` |  |
+| `SpanEvent` | re-export | `pub import std::diag::trace::SpanEvent` |  |
+| `SpanId` | re-export | `pub import std::diag::trace::SpanId` |  |
+| `SpanKind` | re-export | `pub import std::diag::trace::SpanKind` |  |
+| `SpanRecord` | re-export | `pub import std::diag::trace::SpanRecord` |  |
+| `SpanStatus` | re-export | `pub import std::diag::trace::SpanStatus` |  |
+| `SpanStatusCode` | re-export | `pub import std::diag::trace::SpanStatusCode` |  |
+| `TRACE_FLAG_SAMPLED` | re-export | `pub import std::diag::trace::TRACE_FLAG_SAMPLED` |  |
+| `TraceContextError` | re-export | `pub import std::diag::trace::TraceContextError` |  |
+| `TraceId` | re-export | `pub import std::diag::trace::TraceId` |  |
+| `Tracer` | re-export | `pub import std::diag::trace::Tracer` |  |
+| `trace_enabled` | re-export | `pub import std::diag::trace::trace_enabled` |  |
+| `ListenerGuard` | re-export | `pub import std::diag::listener::ListenerGuard` |  |
+| `MetricListener` | re-export | `pub import std::diag::listener::MetricListener` |  |
+| `TraceListener` | re-export | `pub import std::diag::listener::TraceListener` |  |
+| `register_metric_listener` | re-export | `pub import std::diag::listener::register_metric_listener` |  |
+| `register_metric_listener_shared` | re-export | `pub import std::diag::listener::register_metric_listener_shared` |  |
+| `register_trace_listener` | re-export | `pub import std::diag::listener::register_trace_listener` |  |
+| `register_trace_listener_shared` | re-export | `pub import std::diag::listener::register_trace_listener_shared` |  |
+
+## `std::diag::listener`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MetricListener` | interface | `pub interface MetricListener` | Listener receiving synchronous metric measurements whenever any metric instrument records. |
+| `TraceListener` | interface | `pub interface TraceListener` | Listener receiving completed `SpanRecord`s when spans end. |
+| `ListenerGuard` | struct | `pub struct ListenerGuard` | RAII subscription guard returned by `register_metric_listener` and `register_trace_listener`. |
+| `ListenerGuard.detach` | fn | `pub fn ListenerGuard.detach(var self: Self)` | Detaches this guard so the listener stays registered until process exit. |
+| `register_metric_listener` | fn | `pub fn register_metric_listener<L: MetricListener + Share + Transfer>(listener: L): ListenerGuard` | Registers a `MetricListener` and returns its RAII `ListenerGuard`. |
+| `register_metric_listener_shared` | fn | `pub fn register_metric_listener_shared<L: MetricListener + Share + Transfer>(listener: AtomicShared<L> ): ListenerGuard` | Registers a shared `MetricListener` (`AtomicShared<L>`) and returns its RAII `ListenerGuard`. |
+| `register_trace_listener` | fn | `pub fn register_trace_listener<L: TraceListener + Share + Transfer>(listener: L): ListenerGuard` | Registers a `TraceListener` and returns its RAII `ListenerGuard`. |
+| `register_trace_listener_shared` | fn | `pub fn register_trace_listener_shared<L: TraceListener + Share + Transfer>(listener: AtomicShared<L> ): ListenerGuard` | Registers a shared `TraceListener` (`AtomicShared<L>`) and returns its RAII `ListenerGuard`. |
+
+## `std::diag::metric`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `InstrumentKind:` | enum | `pub enum InstrumentKind: u8 impl Eq, fmt::Describe` | Metric instrument kind reported in `InstrumentInfo`. |
+| `InstrumentKind.eq` | fn | `pub fn InstrumentKind.eq(self: &Self, other: &Self): bool` | Equality check for `InstrumentKind`. |
+| `InstrumentKind.description` | fn | `pub fn InstrumentKind.description(self: &Self): StringView` | Human-readable description of an `InstrumentKind`. |
+| `InstrumentInfo` | struct | `pub struct InstrumentInfo` | Metadata describing a registered metric instrument and its owning `Meter`. |
+| `MetricValue` | enum | `pub enum MetricValue impl Eq` | Measurement payload delivered to a `MetricListener`. |
+| `MetricValue.eq` | fn | `pub fn MetricValue.eq(self: &Self, other: &Self): bool` | Structural equality for `MetricValue`. |
+| `metrics_enabled` | fn | `pub fn metrics_enabled(): bool` | Returns `true` when at least one `MetricListener` is currently registered. |
+| `Meter` | struct | `pub struct Meter` | Factory for metric instruments scoped to a library or component name and version. |
+| `Meter.new` | fn | `pub fn Meter.new<ref N: Text, ref V: Text>(name: N, version: V): Meter` | Creates a `Meter` named `name` with semantic `version`. |
+| `Meter.clone` | fn | `pub fn Meter.clone(self: &Self): Meter` | Clones this `Meter` handle (atomic reference-count increment). |
+| `Meter.name` | fn | `pub fn Meter.name(self: &Self): StringView from self` | Returns this meter's name. |
+| `Meter.version` | fn | `pub fn Meter.version(self: &Self): StringView from self` | Returns this meter's version string. |
+| `Meter.counter` | fn | `pub fn Meter.counter<ref N: Text, ref U: Text, ref D: Text>(self: &Self, name: N, unit: U, description: D ): Counter` | Creates an unsigned integer monotonic `Counter` on this meter. |
+| `Meter.counter_f64` | fn | `pub fn Meter.counter_f64<ref N: Text, ref U: Text, ref D: Text>(self: &Self, name: N, unit: U, description: D ): CounterF64` | Creates a floating-point monotonic `CounterF64` on this meter. |
+| `Meter.gauge` | fn | `pub fn Meter.gauge<ref N: Text, ref U: Text, ref D: Text>(self: &Self, name: N, unit: U, description: D ): Gauge` | Creates a signed integer point-in-time `Gauge` on this meter. |
+| `Meter.gauge_f64` | fn | `pub fn Meter.gauge_f64<ref N: Text, ref U: Text, ref D: Text>(self: &Self, name: N, unit: U, description: D ): GaugeF64` | Creates a floating-point point-in-time `GaugeF64` on this meter. |
+| `Meter.histogram` | fn | `pub fn Meter.histogram<ref N: Text, ref U: Text, ref D: Text>(self: &Self, name: N, unit: U, description: D ): Histogram` | Creates a floating-point distribution `Histogram` on this meter. |
+| `Counter` | struct | `pub struct Counter` | Monotonic unsigned 64-bit integer counter (`add`, `inc`). |
+| `Counter.clone` | fn | `pub fn Counter.clone(self: &Self): Counter` | Clones this `Counter` handle. |
+| `Counter.info` | fn | `pub fn Counter.info(self: &Self): &InstrumentInfo from self` | Returns this counter's metadata. |
+| `Counter.add` | fn | `pub fn Counter.add(self: &Self, delta: u64, tags: Slice<Tag>)` | Adds `delta` with `tags` (no-op when no `MetricListener` is registered). |
+| `Counter.inc` | fn | `pub fn Counter.inc(self: &Self, tags: Slice<Tag>)` | Increments this counter by `1` with `tags`. |
+| `CounterF64` | struct | `pub struct CounterF64` | Monotonic 64-bit floating-point counter (`add`). |
+| `CounterF64.clone` | fn | `pub fn CounterF64.clone(self: &Self): CounterF64` | Clones this `CounterF64` handle. |
+| `CounterF64.info` | fn | `pub fn CounterF64.info(self: &Self): &InstrumentInfo from self` | Returns this counter's metadata. |
+| `CounterF64.add` | fn | `pub fn CounterF64.add(self: &Self, delta: f64, tags: Slice<Tag>)` | Adds non-negative `delta` with `tags` (ignores negative or `NaN` deltas, and is a no-op when no `MetricListener` is registered). |
+| `Gauge` | struct | `pub struct Gauge` | Signed 64-bit integer point-in-time gauge (`set`). |
+| `Gauge.clone` | fn | `pub fn Gauge.clone(self: &Self): Gauge` | Clones this `Gauge` handle. |
+| `Gauge.info` | fn | `pub fn Gauge.info(self: &Self): &InstrumentInfo from self` | Returns this gauge's metadata. |
+| `Gauge.set` | fn | `pub fn Gauge.set(self: &Self, value: i64, tags: Slice<Tag>)` | Sets the gauge to `value` with `tags` (no-op when no `MetricListener` is registered). |
+| `GaugeF64` | struct | `pub struct GaugeF64` | 64-bit floating-point point-in-time gauge (`set`). |
+| `GaugeF64.clone` | fn | `pub fn GaugeF64.clone(self: &Self): GaugeF64` | Clones this `GaugeF64` handle. |
+| `GaugeF64.info` | fn | `pub fn GaugeF64.info(self: &Self): &InstrumentInfo from self` | Returns this gauge's metadata. |
+| `GaugeF64.set` | fn | `pub fn GaugeF64.set(self: &Self, value: f64, tags: Slice<Tag>)` | Sets the gauge to `value` with `tags` (no-op when no `MetricListener` is registered). |
+| `Histogram` | struct | `pub struct Histogram` | 64-bit floating-point distribution histogram (`record`). |
+| `Histogram.clone` | fn | `pub fn Histogram.clone(self: &Self): Histogram` | Clones this `Histogram` handle. |
+| `Histogram.info` | fn | `pub fn Histogram.info(self: &Self): &InstrumentInfo from self` | Returns this histogram's metadata. |
+| `Histogram.record` | fn | `pub fn Histogram.record(self: &Self, value: f64, tags: Slice<Tag>)` | Records `value` with `tags` (ignores `NaN`, and is a no-op when no `MetricListener` is registered). |
+
+## `std::diag::trace`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TRACE_FLAG_SAMPLED:` | const | `pub const TRACE_FLAG_SAMPLED: u8 = 1` | W3C Trace Context `sampled` flag bit (`0x01`). |
+| `TraceId` | struct | `pub struct TraceId impl Eq, hash::Hash` | 16-byte W3C Trace Context trace identifier. |
+| `TraceId.zero` | fn | `pub fn TraceId.zero(): TraceId` | Returns the all-zero (invalid) `TraceId`. |
+| `TraceId.from_bytes` | fn | `pub fn TraceId.from_bytes(bytes: u8[16]): TraceId` | Wraps raw 16 bytes into a `TraceId`. |
+| `TraceId.random` | fn | `pub fn TraceId.random(): TraceId` | Generates a non-zero random `TraceId` using the OS CSPRNG. |
+| `TraceId.is_valid` | fn | `pub fn TraceId.is_valid(self: &Self): bool` | Returns `true` when at least one byte is non-zero. |
+| `TraceId.as_bytes` | fn | `pub fn TraceId.as_bytes(self: &Self): Slice<u8> from self` | Borrows the 16 raw bytes of this `TraceId`. |
+| `TraceId.from_hex` | fn | `pub fn TraceId.from_hex<ref S: Text>(hex: S): TraceId?` | Parses 32 hexadecimal characters into a valid (non-zero) `TraceId`, or `null`. |
+| `TraceId.to_hex` | fn | `pub fn TraceId.to_hex(self: &Self): String` | Formats this `TraceId` as 32 lowercase hexadecimal characters. |
+| `TraceId.write_hex` | fn | `pub fn TraceId.write_hex<ref W: io::Write>(self: &Self, w: &mut W) fails io::Error` | Writes this `TraceId` as 32 lowercase hexadecimal ASCII bytes into `w`. |
+| `TraceId.eq` | fn | `pub fn TraceId.eq(self: &Self, other: &Self): bool` | Structural equality for `TraceId`. |
+| `TraceId.hash` | fn | `pub fn TraceId.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the 16 bytes of this `TraceId` into `state`. |
+| `SpanId` | struct | `pub struct SpanId impl Eq, hash::Hash` | 8-byte W3C Trace Context span identifier. |
+| `SpanId.zero` | fn | `pub fn SpanId.zero(): SpanId` | Returns the all-zero (invalid) `SpanId`. |
+| `SpanId.from_bytes` | fn | `pub fn SpanId.from_bytes(bytes: u8[8]): SpanId` | Wraps raw 8 bytes into a `SpanId`. |
+| `SpanId.random` | fn | `pub fn SpanId.random(): SpanId` | Generates a non-zero random `SpanId` using the OS CSPRNG. |
+| `SpanId.is_valid` | fn | `pub fn SpanId.is_valid(self: &Self): bool` | Returns `true` when at least one byte is non-zero. |
+| `SpanId.as_bytes` | fn | `pub fn SpanId.as_bytes(self: &Self): Slice<u8> from self` | Borrows the 8 raw bytes of this `SpanId`. |
+| `SpanId.from_hex` | fn | `pub fn SpanId.from_hex<ref S: Text>(hex: S): SpanId?` | Parses 16 hexadecimal characters into a valid (non-zero) `SpanId`, or `null`. |
+| `SpanId.to_hex` | fn | `pub fn SpanId.to_hex(self: &Self): String` | Formats this `SpanId` as 16 lowercase hexadecimal characters. |
+| `SpanId.write_hex` | fn | `pub fn SpanId.write_hex<ref W: io::Write>(self: &Self, w: &mut W) fails io::Error` | Writes this `SpanId` as 16 lowercase hexadecimal ASCII bytes into `w`. |
+| `SpanId.eq` | fn | `pub fn SpanId.eq(self: &Self, other: &Self): bool` | Structural equality for `SpanId`. |
+| `SpanId.hash` | fn | `pub fn SpanId.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the 8 bytes of this `SpanId` into `state`. |
+| `TraceContextError` | enum | `pub enum TraceContextError impl Eq, fmt::Describe` | Error returned when parsing a W3C `traceparent` header fails. |
+| `TraceContextError.eq` | fn | `pub fn TraceContextError.eq(self: &Self, other: &Self): bool` | Equality check for `TraceContextError`. |
+| `TraceContextError.description` | fn | `pub fn TraceContextError.description(self: &Self): StringView` | Human-readable description of a `TraceContextError`. |
+| `SpanContext` | struct | `pub struct SpanContext impl Eq` | Immutable trace propagation context carried explicitly across calls (`&SpanContext?`). |
+| `SpanContext.new` | fn | `pub fn SpanContext.new(trace_id: TraceId, span_id: SpanId, trace_flags: u8, is_remote: bool): SpanContext` | Constructs a `SpanContext`. |
+| `SpanContext.invalid` | fn | `pub fn SpanContext.invalid(): SpanContext` | Returns an invalid empty `SpanContext` with all-zero IDs. |
+| `SpanContext.is_valid` | fn | `pub fn SpanContext.is_valid(self: &Self): bool` | Returns `true` when both `trace_id` and `span_id` are non-zero. |
+| `SpanContext.is_sampled` | fn | `pub fn SpanContext.is_sampled(self: &Self): bool` | Returns `true` when `TRACE_FLAG_SAMPLED` is set. |
+| `SpanContext.eq` | fn | `pub fn SpanContext.eq(self: &Self, other: &Self): bool` | Structural equality for `SpanContext`. |
+| `SpanContext.parse_traceparent` | fn | `pub fn SpanContext.parse_traceparent<ref S: Text>(header: S): SpanContext fails TraceContextError` | Parses a W3C Trace Context `traceparent` header (`00-<32hex>-<16hex>-<2hex>`). |
+| `SpanContext.format_traceparent` | fn | `pub fn SpanContext.format_traceparent(self: &Self): String` | Formats this `SpanContext` as a W3C `traceparent` header value (`00-<trace>-<span>-<flags>`). |
+| `SpanContext.write_traceparent` | fn | `pub fn SpanContext.write_traceparent<ref W: io::Write>(self: &Self, w: &mut W) fails io::Error` | Writes this `SpanContext` in W3C `traceparent` format into `w`. |
+| `SpanKind:` | enum | `pub enum SpanKind: u8 impl Eq, fmt::Describe` | Relationship of a span to its caller and callee. |
+| `SpanKind.eq` | fn | `pub fn SpanKind.eq(self: &Self, other: &Self): bool` | Equality check for `SpanKind`. |
+| `SpanKind.description` | fn | `pub fn SpanKind.description(self: &Self): StringView` | Human-readable description of a `SpanKind`. |
+| `SpanStatusCode:` | enum | `pub enum SpanStatusCode: u8 impl Eq, fmt::Describe` | Completion status code for a `Span`. |
+| `SpanStatusCode.eq` | fn | `pub fn SpanStatusCode.eq(self: &Self, other: &Self): bool` | Equality check for `SpanStatusCode`. |
+| `SpanStatusCode.description` | fn | `pub fn SpanStatusCode.description(self: &Self): StringView` | Human-readable description of a `SpanStatusCode`. |
+| `SpanStatus` | struct | `pub struct SpanStatus impl Eq` | Completion status of a `Span`. |
+| `SpanStatus.unset` | fn | `pub fn SpanStatus.unset(): SpanStatus` | Returns `SpanStatus` with code `.unset` and empty message. |
+| `SpanStatus.ok` | fn | `pub fn SpanStatus.ok(): SpanStatus` | Returns `SpanStatus` with code `.ok` and empty message. |
+| `SpanStatus.error` | fn | `pub fn SpanStatus.error<ref S: Text>(message: S): SpanStatus` | Returns `SpanStatus` with code `.error` and `message`. |
+| `SpanStatus.clone` | fn | `pub fn SpanStatus.clone(self: &Self): SpanStatus` | Clones this `SpanStatus`. |
+| `SpanStatus.eq` | fn | `pub fn SpanStatus.eq(self: &Self, other: &Self): bool` | Structural equality for `SpanStatus`. |
+| `SpanEvent` | struct | `pub struct SpanEvent impl Eq` | Timestamped annotation event attached to a `Span`. |
+| `SpanEvent.clone` | fn | `pub fn SpanEvent.clone(self: &Self): SpanEvent` | Clones this `SpanEvent`. |
+| `SpanEvent.eq` | fn | `pub fn SpanEvent.eq(self: &Self, other: &Self): bool` | Structural equality for `SpanEvent`. |
+| `SpanRecord` | struct | `pub struct SpanRecord` | Completed span snapshot delivered to registered `TraceListener`s when a `Span` ends. |
+| `SpanRecord.duration` | fn | `pub fn SpanRecord.duration(self: &Self): Duration` | Returns the elapsed `Duration` of this completed span (`end_time - start_time`). |
+| `SpanRecord.clone` | fn | `pub fn SpanRecord.clone(self: &Self): SpanRecord` | Clones this `SpanRecord` (useful for exporters buffering spans asynchronously). |
+| `trace_enabled` | fn | `pub fn trace_enabled(): bool` | Returns `true` when at least one `TraceListener` is currently registered. |
+| `Tracer` | struct | `pub struct Tracer` | Factory for `Span`s scoped to a library or component name and version (`.NET ActivitySource`). |
+| `Tracer.new` | fn | `pub fn Tracer.new<ref N: Text, ref V: Text>(name: N, version: V): Tracer` | Creates a `Tracer` named `name` with semantic `version`. |
+| `Tracer.clone` | fn | `pub fn Tracer.clone(self: &Self): Tracer` | Clones this `Tracer` handle (atomic reference-count increment). |
+| `Tracer.name` | fn | `pub fn Tracer.name(self: &Self): StringView from self` | Returns this tracer's name. |
+| `Tracer.version` | fn | `pub fn Tracer.version(self: &Self): StringView from self` | Returns this tracer's version string. |
+| `Span` | struct | `pub struct Span` | RAII trace span / activity (`.NET Activity`). |
+| `Tracer.start_span` | fn | `pub fn Tracer.start_span<ref N: Text>(self: &Self, name: N, parent: &SpanContext?, kind: SpanKind ): Span` | Starts a `Span` named `name` with optional explicit `parent` context (no thread-locals). |
+| `Tracer.start_span_with_tags` | fn | `pub fn Tracer.start_span_with_tags<ref N: Text>(self: &Self, name: N, parent: &SpanContext?, kind: SpanKind, tags: Slice<Tag> ): Span` | Starts a `Span` named `name` with initial `tags` and optional explicit `parent` context. |
+| `Span.is_recording` | fn | `pub fn Span.is_recording(self: &Self): bool` | Returns `true` if this span is actively recording for at least one `TraceListener`. |
+| `Span.context` | fn | `pub fn Span.context(self: &Self): &SpanContext from self` | Borrows this span's propagation context (`SpanContext`). |
+| `Span.set_tag` | fn | `pub fn Span.set_tag(self: &mut Self, tag: Tag)` | Attaches a single attribute tag to this span (no-op when not recording). |
+| `Span.set_tags` | fn | `pub fn Span.set_tags(self: &mut Self, tags: Slice<Tag>)` | Attaches multiple attribute tags to this span (no-op when not recording). |
+| `Span.add_event` | fn | `pub fn Span.add_event<ref N: Text>(self: &mut Self, name: N, tags: Slice<Tag>)` | Records a timestamped event with optional `tags` on this span (no-op when not recording). |
+| `Span.set_status` | fn | `pub fn Span.set_status(self: &mut Self, status: SpanStatus)` | Sets the span's final status (no-op when not recording). |
+| `Span.set_ok` | fn | `pub fn Span.set_ok(self: &mut Self)` | Marks this span's status as `.ok` (no-op when not recording). |
+| `Span.set_error` | fn | `pub fn Span.set_error<ref M: Text>(self: &mut Self, message: M)` | Marks this span's status as `.error` with `message` (zero-alloc no-op when not recording). |
+| `Span.end` | fn | `pub fn Span.end(var self: Self)` | Explicitly ends this span before scope exit and notifies registered `TraceListener`s. |
+
+## `std::diag::value`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ValueKind:` | enum | `pub enum ValueKind: u8 impl Eq, fmt::Describe` | Discriminant tag for `Value` and `OwnedValue`. |
+| `ValueKind.eq` | fn | `pub fn ValueKind.eq(self: &Self, other: &Self): bool` | Equality check for `ValueKind`. |
+| `ValueKind.description` | fn | `pub fn ValueKind.description(self: &Self): StringView` | Human-readable description of a `ValueKind`. |
+| `Value.from_i64` | fn | `pub fn Value.from_i64(v: i64): Value` | Constructs a signed 64-bit integer `Value`. |
+| `Value.from_u64` | fn | `pub fn Value.from_u64(v: u64): Value` | Constructs an unsigned 64-bit integer `Value`. |
+| `Value.from_f64` | fn | `pub fn Value.from_f64(v: f64): Value` | Constructs a 64-bit floating-point `Value`. |
+| `Value.from_bool` | fn | `pub fn Value.from_bool(v: bool): Value` | Constructs a boolean `Value`. |
+| `Value.from_str` | fn | `pub fn Value.from_str(v: StringView): Value from v` | Constructs a borrowed string `Value`. |
+| `Value.kind` | fn | `pub fn Value.kind(self: &Self): ValueKind` | Returns the discriminant kind of this `Value`. |
+| `Value.to_owned` | fn | `pub fn Value.to_owned(self: &Self): OwnedValue` | Converts this borrowed `Value` into an owned `OwnedValue` (allocating only for `.str`). |
+| `Value.eq` | fn | `pub fn Value.eq(self: &Self, other: &Self): bool` | Structural equality for `Value`. |
+| `Tag` | ref struct | `pub ref struct Tag impl Eq` | Borrowed key/value diagnostic attribute attached to metrics, spans, or events. |
+| `Tag.of` | fn | `pub fn Tag.of(key: StringView, value: Value): Tag from key, value` | Constructs a `Tag` from `(key, value)`. |
+| `Tag.i64` | fn | `pub fn Tag.i64(key: StringView, value: i64): Tag from key` | Constructs an `i64` `Tag`. |
+| `Tag.u64` | fn | `pub fn Tag.u64(key: StringView, value: u64): Tag from key` | Constructs a `u64` `Tag`. |
+| `Tag.f64` | fn | `pub fn Tag.f64(key: StringView, value: f64): Tag from key` | Constructs an `f64` `Tag`. |
+| `Tag.bool` | fn | `pub fn Tag.bool(key: StringView, value: bool): Tag from key` | Constructs a `bool` `Tag`. |
+| `Tag.str` | fn | `pub fn Tag.str(key: StringView, value: StringView): Tag from key, value` | Constructs a string `Tag` borrowing `key` and `value`. |
+| `Tag.to_owned` | fn | `pub fn Tag.to_owned(self: &Self): OwnedTag` | Copies this borrowed `Tag` into an `OwnedTag`. |
+| `Tag.eq` | fn | `pub fn Tag.eq(self: &Self, other: &Self): bool` | Structural equality for `Tag`. |
+| `OwnedValue` | enum | `pub enum OwnedValue impl Eq` | Owned diagnostic attribute value suitable for storage in `SpanRecord`s and async exporters. |
+| `OwnedValue.kind` | fn | `pub fn OwnedValue.kind(self: &Self): ValueKind` | Returns the discriminant kind of this `OwnedValue`. |
+| `OwnedValue.clone` | fn | `pub fn OwnedValue.clone(self: &Self): OwnedValue` | Clones this `OwnedValue`. |
+| `OwnedValue.as_value` | fn | `pub fn OwnedValue.as_value(self: &Self): Value from self` | Borrows this `OwnedValue` as a `Value`. |
+| `OwnedValue.eq` | fn | `pub fn OwnedValue.eq(self: &Self, other: &Self): bool` | Structural equality for `OwnedValue`. |
+| `OwnedTag` | struct | `pub struct OwnedTag impl Eq` | Owned key/value diagnostic attribute stored on `SpanRecord` and `SpanEvent`. |
+| `OwnedTag.of` | fn | `pub fn OwnedTag.of(key: String, value: OwnedValue): OwnedTag` | Constructs an `OwnedTag` from owned `(key, value)`. |
+| `OwnedTag.i64` | fn | `pub fn OwnedTag.i64<ref K: Text>(key: K, value: i64): OwnedTag` | Constructs an `i64` `OwnedTag`. |
+| `OwnedTag.u64` | fn | `pub fn OwnedTag.u64<ref K: Text>(key: K, value: u64): OwnedTag` | Constructs a `u64` `OwnedTag`. |
+| `OwnedTag.f64` | fn | `pub fn OwnedTag.f64<ref K: Text>(key: K, value: f64): OwnedTag` | Constructs an `f64` `OwnedTag`. |
+| `OwnedTag.bool` | fn | `pub fn OwnedTag.bool<ref K: Text>(key: K, value: bool): OwnedTag` | Constructs a `bool` `OwnedTag`. |
+| `OwnedTag.str` | fn | `pub fn OwnedTag.str<ref K: Text, ref V: Text>(key: K, value: V): OwnedTag` | Constructs a string `OwnedTag`. |
+| `OwnedTag.clone` | fn | `pub fn OwnedTag.clone(self: &Self): OwnedTag` | Clones this `OwnedTag`. |
+| `OwnedTag.as_tag` | fn | `pub fn OwnedTag.as_tag(self: &Self): Tag from self` | Borrows this `OwnedTag` as a `Tag`. |
+| `OwnedTag.eq` | fn | `pub fn OwnedTag.eq(self: &Self, other: &Self): bool` | Structural equality for `OwnedTag`. |
 
 ## `std::dylib`
 

@@ -1,0 +1,391 @@
+/// Thread-safe metric and trace listener interfaces, registration, and RAII `ListenerGuard`
+/// lifecycle management (`std::diag::listener`).
+///
+/// Layer: os.
+module std::diag::listener;
+
+import std::collection::ArrayList;
+import std::diag::metric;
+import std::diag::metric::InstrumentInfo;
+import std::diag::metric::MetricValue;
+import std::diag::trace;
+import std::diag::trace::SpanRecord;
+import std::diag::value::Tag;
+import std::memory;
+import std::memory::core as mem_core;
+import std::sync::AtomicShared;
+import std::sync::Condvar;
+import std::sync::Mutex;
+import std::sync::Once;
+import std::thread;
+
+const NO_SLOT: u32 = 4294967295;
+
+/// Listener receiving synchronous metric measurements whenever any metric instrument records.
+///
+/// Implementations must be `Share + Transfer` and fast/non-blocking (for example buffering into a
+/// lock-free ring or atomic counter map for background export).
+pub interface MetricListener {
+    /// Invoked synchronously when a `Counter`, `CounterF64`, `Gauge`, `GaugeF64`, or `Histogram`
+    /// records a measurement.
+    fn on_metric(
+        self: &Self,
+        info: &InstrumentInfo,
+        value: MetricValue,
+        tags: Slice<Tag>
+    );
+}
+
+/// Listener receiving completed `SpanRecord`s when spans end.
+///
+/// Implementations must be `Share + Transfer`.
+pub interface TraceListener {
+    /// Invoked synchronously when a recording `Span` ends via `end()` or `drop fn Span`.
+    fn on_span_end(self: &Self, span: &SpanRecord);
+}
+
+struct ErasedMetric {
+    call: own Fn(&InstrumentInfo, MetricValue, Slice<Tag>): void;
+}
+
+/// Invariant: constructed solely from `AtomicShared<L>` where `L: MetricListener + Share + Transfer`.
+ErasedMetric impl unsafe Share, unsafe Transfer;
+
+struct ErasedTrace {
+    call: own Fn(&SpanRecord): void;
+}
+
+/// Invariant: constructed solely from `AtomicShared<L>` where `L: TraceListener + Share + Transfer`.
+ErasedTrace impl unsafe Share, unsafe Transfer;
+
+struct Slot<L> {
+    gen: u32;
+    listener: AtomicShared<L>?;
+    active_tids: ArrayList<u64>;
+}
+
+struct RegistryInner<L> {
+    slots: ArrayList<Slot<L>>;
+    free: ArrayList<u32>;
+    active_count: u32;
+}
+
+struct Registry<L: Share + Transfer> {
+    mu: Mutex<RegistryInner<L>>;
+    cv: Condvar;
+}
+
+/// Invariant: all mutable state is guarded by `mu` (`Mutex`), `cv` (`Condvar`) is thread-safe,
+/// and `L: Share + Transfer` allows concurrent listener dispatch and cross-thread drop.
+Registry<L: Share + Transfer> impl unsafe Share;
+/// Invariant: `Registry` owns its mutex, condvar, and `L: Share + Transfer` listener slots.
+Registry<L: Share + Transfer> impl unsafe Transfer;
+
+fn new_registry<L: Share + Transfer>(): Registry<L> {
+    return Registry<L> {
+        mu: Mutex<RegistryInner<L>>.new(
+            RegistryInner<L> {
+                slots: ArrayList<Slot<L>>.new(),
+                free: ArrayList<u32>.new(),
+                active_count: 0,
+            }
+        ),
+        cv: Condvar.new(),
+    };
+}
+
+struct Snapshot<L> {
+    slot: u32;
+    gen: u32;
+    listener: AtomicShared<L>;
+}
+
+fn has_other_tid(tids: &ArrayList<u64>, me: u64): bool {
+    var i: usize = 0;
+    while (i < tids.len()) {
+        if (tids[i] != me) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn remove_one_tid(tids: &mut ArrayList<u64>, me: u64) {
+    var i: usize = 0;
+    while (i < tids.len()) {
+        if (tids[i] == me) {
+            discard tids.swap_remove(i);
+            return;
+        }
+        i += 1;
+    }
+}
+
+fn registry_register<L: Share + Transfer>(
+    reg: &Registry<L>,
+    item: AtomicShared<L>,
+    on_count: fn(u32): void
+): (u32, u32) {
+    var guard = reg.mu.lock();
+    let inner = guard.get_mut();
+    var slot: u32 = NO_SLOT;
+    var gen: u32 = 0;
+    if let reused = inner.free.pop() {
+        slot = reused;
+        let idx = slot as usize;
+        inner.slots[idx].listener = move item;
+        gen = inner.slots[idx].gen;
+    } else {
+        slot = inner.slots.len() as u32; // bounded: active listener slot count < u32::MAX
+        inner.slots.push(
+            Slot<L> { gen: 0, listener: move item, active_tids: ArrayList<u64>.new() }
+        );
+    }
+    inner.active_count += 1;
+    on_count(inner.active_count);
+    return (slot, gen);
+}
+
+fn registry_unregister<L: Share + Transfer>(
+    reg: &Registry<L>,
+    slot: u32,
+    gen: u32,
+    on_count: fn(u32): void
+) {
+    var taken: AtomicShared<L>? = null;
+    {
+        var guard = reg.mu.lock();
+        let inner = guard.get_mut();
+        let idx = slot as usize;
+        if (idx >= inner.slots.len() || inner.slots[idx].gen != gen) {
+            return;
+        }
+        let had = memory::replace(&mut inner.slots[idx].listener, null);
+        if (had == null) {
+            return;
+        }
+        taken = move had;
+        inner.slots[idx].gen = inner.slots[idx].gen +% 1;
+        inner.free.push(slot);
+        inner.active_count -= 1;
+        on_count(inner.active_count);
+        let me = thread::current_id().as_u64();
+        while (has_other_tid(&guard.get().slots[idx].active_tids, me)) {
+            reg.cv.wait(&mut guard);
+        }
+    }
+    // Drop the listener outside the mutex so destructors may take locks or unregister guards.
+    taken = null;
+}
+
+fn registry_dispatch<L: Share + Transfer, F: Fn(&L): void>(reg: &Registry<L>, invoke: F) {
+    let me = thread::current_id().as_u64();
+    var first: Snapshot<L>? = null;
+    var rest: ArrayList<Snapshot<L>>? = null;
+    {
+        var guard = reg.mu.lock();
+        let inner = guard.get_mut();
+        var i: usize = 0;
+        while (i < inner.slots.len()) {
+            var cloned: AtomicShared<L>? = null;
+            if let l = &inner.slots[i].listener {
+                cloned = l.clone();
+            }
+            if let item = move cloned {
+                inner.slots[i].active_tids.push(me);
+                let snap = Snapshot<L> {
+                    slot: i as u32, // bounded: active listener slot count < u32::MAX
+                    gen: inner.slots[i].gen,
+                    listener: move item,
+                };
+                if (first == null) {
+                    first = move snap;
+                } else {
+                    if (rest == null) {
+                        rest = ArrayList<Snapshot<L>>.new();
+                    }
+                    if let list = &mut rest {
+                        list.push(move snap);
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    if (first == null) {
+        return;
+    }
+    if let f = &first {
+        invoke(f.listener.get());
+    }
+    if let list = &rest {
+        var j: usize = 0;
+        while (j < list.len()) {
+            invoke(list[j].listener.get());
+            j += 1;
+        }
+    }
+    {
+        var guard = reg.mu.lock();
+        let inner = guard.get_mut();
+        if let f = &first {
+            let idx = f.slot as usize;
+            if (idx < inner.slots.len()) {
+                remove_one_tid(&mut inner.slots[idx].active_tids, me);
+            }
+        }
+        if let list = &rest {
+            var k: usize = 0;
+            while (k < list.len()) {
+                let idx = list[k].slot as usize;
+                if (idx < inner.slots.len()) {
+                    remove_one_tid(&mut inner.slots[idx].active_tids, me);
+                }
+                k += 1;
+            }
+        }
+        reg.cv.notify_all();
+    }
+    // Release snapshotted AtomicShared handles outside `mu`.
+    first = null;
+    rest = null;
+}
+
+static METRIC_REG: Once<Registry<ErasedMetric>> = Once.new();
+static TRACE_REG: Once<Registry<ErasedTrace>> = Once.new();
+
+fn dispatch_metric_impl(info: &InstrumentInfo, value: MetricValue, tags: Slice<Tag>) {
+    if let reg = METRIC_REG.get() {
+        registry_dispatch(
+            reg,
+            fn(l: &ErasedMetric) {
+                let f = &l.call;
+                f(info, value, tags);
+            }
+        );
+    }
+}
+
+fn dispatch_trace_impl(span: &SpanRecord) {
+    if let reg = TRACE_REG.get() {
+        registry_dispatch(
+            reg,
+            fn(l: &ErasedTrace) {
+                let f = &l.call;
+                f(span);
+            }
+        );
+    }
+}
+
+type MetricDispatchFn = fn(&InstrumentInfo, MetricValue, Slice<Tag>);
+type TraceDispatchFn = fn(&SpanRecord);
+
+fn update_metric_count(count: u32) {
+    let f: MetricDispatchFn = dispatch_metric_impl;
+    unsafe {
+        metric::set_metric_hook(mem_core::transmute<usize>(f), count);
+    }
+}
+
+fn update_trace_count(count: u32) {
+    let f: TraceDispatchFn = dispatch_trace_impl;
+    unsafe {
+        trace::set_trace_hook(mem_core::transmute<usize>(f), count);
+    }
+}
+
+enum ListenerKind: u8 {
+    metric = 0,
+    trace = 1,
+}
+
+/// RAII subscription guard returned by `register_metric_listener` and `register_trace_listener`.
+///
+/// Dropping the guard unregisters the listener and blocks until any invocation running on another
+/// thread finishes (matching `std::context::DoneHook`). Dropping a guard from inside its own
+/// callback on the same thread does not deadlock. Call `detach()` to keep the listener registered
+/// for the remainder of the process lifetime.
+pub struct ListenerGuard {
+    kind: ListenerKind;
+    slot: u32;
+    gen: u32;
+}
+
+/// Detaches this guard so the listener stays registered until process exit.
+pub fn ListenerGuard.detach(var self: Self) {
+    self.slot = NO_SLOT;
+}
+
+/// Unregisters the listener and waits for any in-flight invocation on other threads to complete.
+drop fn ListenerGuard(self: &mut ListenerGuard) {
+    if (self.slot == NO_SLOT) {
+        return;
+    }
+    let slot = self.slot;
+    let gen = self.gen;
+    self.slot = NO_SLOT;
+    match self.kind {
+        .metric => {
+            if let reg = METRIC_REG.get() {
+                registry_unregister(reg, slot, gen, update_metric_count);
+            }
+        },
+        .trace => {
+            if let reg = TRACE_REG.get() {
+                registry_unregister(reg, slot, gen, update_trace_count);
+            }
+        },
+    }
+}
+
+/// Registers a `MetricListener` and returns its RAII `ListenerGuard`.
+pub fn register_metric_listener<L: MetricListener + Share + Transfer>(listener: L): ListenerGuard {
+    return register_metric_listener_shared(AtomicShared.new(move listener));
+}
+
+/// Registers a shared `MetricListener` (`AtomicShared<L>`) and returns its RAII `ListenerGuard`.
+pub fn register_metric_listener_shared<L: MetricListener + Share + Transfer>(
+    listener: AtomicShared<L>
+): ListenerGuard {
+    let erased = AtomicShared.new(
+        ErasedMetric {
+            call: new fn [move listener](
+                info: &InstrumentInfo,
+                value: MetricValue,
+                tags: Slice<Tag>
+            ) {
+                listener.get().on_metric(info, value, tags);
+            },
+        }
+    );
+    let reg = METRIC_REG.get_or_init(
+        fn(): Registry<ErasedMetric> => new_registry<ErasedMetric>()
+    );
+    let (slot, gen) = registry_register(reg, move erased, update_metric_count);
+    return ListenerGuard { kind: .metric, slot: slot, gen: gen };
+}
+
+/// Registers a `TraceListener` and returns its RAII `ListenerGuard`.
+pub fn register_trace_listener<L: TraceListener + Share + Transfer>(listener: L): ListenerGuard {
+    return register_trace_listener_shared(AtomicShared.new(move listener));
+}
+
+/// Registers a shared `TraceListener` (`AtomicShared<L>`) and returns its RAII `ListenerGuard`.
+pub fn register_trace_listener_shared<L: TraceListener + Share + Transfer>(
+    listener: AtomicShared<L>
+): ListenerGuard {
+    let erased = AtomicShared.new(
+        ErasedTrace {
+            call: new fn [move listener](span: &SpanRecord) {
+                listener.get().on_span_end(span);
+            },
+        }
+    );
+    let reg = TRACE_REG.get_or_init(
+        fn(): Registry<ErasedTrace> => new_registry<ErasedTrace>()
+    );
+    let (slot, gen) = registry_register(reg, move erased, update_trace_count);
+    return ListenerGuard { kind: .trace, slot: slot, gen: gen };
+}
