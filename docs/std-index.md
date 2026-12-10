@@ -92,7 +92,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::hash` (29 items, `stdlib/std/hash.cx`)
 - `std::hash::crc32` (9 items, `stdlib/std/hash/crc32.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (79 items, `stdlib/std/http.cx`)
+- `std::http` (78 items, `stdlib/std/http.cx`)
 - `std::http::client` (25 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
 - `std::http::conditional` (14 items, `stdlib/std/http/conditional.cx`)
@@ -106,8 +106,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::multipart` (17 items, `stdlib/std/http/multipart.cx`)
 - `std::http::parser` (6 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
-- `std::http::router` (81 items, `stdlib/std/http/router.cx`)
-- `std::http::server` (68 items, `stdlib/std/http/server.cx`)
+- `std::http::router` (80 items, `stdlib/std/http/router.cx`)
+- `std::http::server` (61 items, `stdlib/std/http/server.cx`)
 - `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (55 items, `stdlib/std/http/types.cx`)
 - `std::io` (30 items, `stdlib/std/io.cx`)
@@ -2885,7 +2885,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `RequestContext` | re-export | `pub import std::http::router::RequestContext` |  |
 | `RouteMeta` | re-export | `pub import std::http::router::RouteMeta` |  |
 | `RouteTemplate` | re-export | `pub import std::http::router::RouteTemplate` |  |
-| `ShutdownToken` | re-export | `pub import std::http::router::ShutdownToken` |  |
 | `BodySource` | re-export | `pub import std::http::server::BodySource` |  |
 | `Exchange` | re-export | `pub import std::http::server::Exchange` |  |
 | `ExchangeFn` | re-export | `pub import std::http::server::ExchangeFn` |  |
@@ -3257,7 +3256,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `BodyStream` | re-export | `pub import std::http::server::BodyStream` |  |
 | `ReloadableTls` | re-export | `pub import std::http::server::ReloadableTls` |  |
-| `ShutdownToken` | re-export | `pub import std::http::server::ShutdownToken` |  |
 | `ConfigErrorKind:` | enum | `pub enum ConfigErrorKind: u8 impl fmt::Describe` | Categories of route or controller configuration errors reported before listening. |
 | `ConfigErrorKind.description` | fn | `pub fn ConfigErrorKind.description(self: &Self): StringView` | Human-readable description for `ConfigErrorKind`. |
 | `ConfigError` | struct | `pub struct ConfigError impl fmt::Describe` | Configuration or route-registration error caught during setup or `app.validate_routes()`. |
@@ -3375,13 +3373,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Server.handle` | fn | `pub fn Server.handle(self: &Self, ex: Exchange): Response` | Runs the handler on `ex`. |
 | `Server.dispatch` | fn | `pub fn Server.dispatch(self: &Self, req: Request): Response` | Runs the handler on an in-memory `Request` without sockets (body = `req.body_buf`). |
 | `error_response_for_http` | fn | `pub fn error_response_for_http(e: &HttpError): Response` | Maps a request-parse `HttpError` to the problem response the server writes before closing: 431 (header too large), 413 (body too large), 408 (timeout), 415, else 400. |
-| `ShutdownToken` | struct | `pub struct ShutdownToken` | Cooperative graceful shutdown coordinator (legacy; `Server.serve*`, `App.serve*`, and `h3` use `std::context::Context` directly, and `ShutdownToken` is removed in Step 3.4). |
-| `ShutdownToken.new` | fn | `pub fn ShutdownToken.new(): Self` | Creates a new active `ShutdownToken`. |
-| `ShutdownToken.clone` | fn | `pub fn ShutdownToken.clone(self: &Self): Self` | Clones a handle referring to the same underlying shutdown state. |
-| `ShutdownToken.shutdown` | fn | `pub fn ShutdownToken.shutdown(self: &Self)` | Signals workers and accept loops to stop accepting new connections and close keep-alive sessions. |
-| `ShutdownToken.is_shutdown` | fn | `pub fn ShutdownToken.is_shutdown(self: &Self): bool` | Returns `true` once `shutdown()` has been signaled. |
-| `ShutdownToken.active_connections` | fn | `pub fn ShutdownToken.active_connections(self: &Self): usize` | Returns the current number of active worker connections tracked by this token. |
-| `ShutdownToken.wait_drained` | fn | `pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool` | Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`. |
 | `serve_conn` | fn | `pub fn serve_conn<ref S: io::Read + io::Write>(h: &ExchangeHandler, stream: &mut S, remote_addr: StringView, ctx: &Context )` | Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`), lazily reading request bodies only when the handler calls `ex.read_body()` / `ex.body_stream()`,... |
 | `serve_h2_conn` | fn | `pub fn serve_h2_conn<H: ExchangeHandler + Share + Transfer, S: io::Read + io::Write>(h: &H, stream: &mut S, remote_addr: StringView, ctx: &Context )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown when `ctx` is done. |
 | `serve_one` | fn | `pub fn serve_one<H: ExchangeHandler + Share + Transfer>(h: &H, listener: &TcpListener, ctx: &Context ) fails IoError` | Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests), bounded by `ctx`. |

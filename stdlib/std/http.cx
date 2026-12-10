@@ -1,6 +1,6 @@
 /// Cross-platform HTTP/1.1 and HTTP/2 (`h2` over TLS ALPN) foundation (`Method`, `Status`,
 /// `Headers`, `Uri`, `Request`, `Response`, `HttpReader`, `Server`, `Exchange`, `App`,
-/// `RequestContext`, `ServerLimits`, `ShutdownToken`, `ChunkProducer`).
+/// `RequestContext`, `ServerLimits`, `ChunkProducer`).
 ///
 /// Conditional-request and safe-path helpers (`etag_from_stat`, `if_none_match_matches`,
 /// `parse_range_header`, `parse_safe_path`, `safe_join`) come from `std::http::conditional`.
@@ -66,7 +66,6 @@ pub import std::http::router::ReloadableTls;
 pub import std::http::router::RequestContext;
 pub import std::http::router::RouteMeta;
 pub import std::http::router::RouteTemplate;
-pub import std::http::router::ShutdownToken;
 pub import std::http::server::BodySource;
 pub import std::http::server::Exchange;
 pub import std::http::server::ExchangeFn;

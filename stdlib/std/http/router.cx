@@ -1,8 +1,7 @@
 /// HTTP/1.1 and HTTP/2 (`h2`) router, route template matcher and middleware/policy/after-hook
 /// pipeline (`App`, `RequestContext`, `RouteTemplate`, `RouteMeta`, `ConfigError`). `App.serve*`
 /// validate routes, then run the app on the `std::http::server` transport (`ReloadableTls`
-/// and `BodyStream` are re-exported from there; `ShutdownToken` remains temporarily until
-/// Step 3.4).
+/// and `BodyStream` are re-exported from there).
 ///
 /// Layer: os.
 module std::http::router;
@@ -24,7 +23,6 @@ pub import std::http::server::ReloadableTls;
 import std::http::server::ExchangeHandler;
 import std::http::server::Service;
 import std::http::server as transport;
-pub import std::http::server::ShutdownToken;
 import std::http::types::HttpError;
 import std::http::types::Method;
 import std::http::types::QueryParam;

@@ -1,6 +1,6 @@
 /// HTTP/1.1 and HTTP/2 (`h2`) transport: TCP / TLS accept loops, h1 shards, connection worker
 /// pool, ALPN, `Expect: 100-continue`, slowloris / deadline guards and graceful drain (`Server`,
-/// `Exchange`, `BodyStream`, `Service`, `ShutdownToken`, `ReloadableTls`).
+/// `Exchange`, `BodyStream`, `Service`, `ReloadableTls`).
 ///
 /// A `Server` knows nothing about routes: one handler sees every request as a `&mut Exchange`
 /// (the request plus its lazy body) and returns the `Response`. Frameworks such as
@@ -640,11 +640,6 @@ fn Drain.clone(self: &Self): Self {
     return Drain { inner: self.inner.clone() };
 }
 
-fn Drain.active_connections(self: &Self): usize {
-    let guard = self.inner.get().active.lock();
-    return *guard.get();
-}
-
 fn Drain.wait_drained(self: &Self, timeout: Duration): bool {
     let state = self.inner.get();
     let started = Instant.now();
@@ -683,51 +678,6 @@ fn Drain.try_acquire_slot(self: &Self, max_connections: usize): ConnSlotGuard? {
     let count = guard.get_mut();
     *count += 1;
     return ConnSlotGuard { drain: self.clone() };
-}
-
-struct ShutdownState {
-    src: CancelSource;
-    drain: Drain;
-}
-
-/// Cooperative graceful shutdown coordinator (legacy; `Server.serve*`, `App.serve*`, and `h3`
-/// use `std::context::Context` directly, and `ShutdownToken` is removed in Step 3.4).
-pub struct ShutdownToken {
-    inner: AtomicShared<ShutdownState>;
-}
-
-/// Creates a new active `ShutdownToken`.
-pub fn ShutdownToken.new(): Self {
-    return ShutdownToken {
-        inner: AtomicShared.new(
-            ShutdownState { src: CancelSource.new(), drain: Drain.new(), }
-        ),
-    };
-}
-
-/// Clones a handle referring to the same underlying shutdown state.
-pub fn ShutdownToken.clone(self: &Self): Self {
-    return ShutdownToken { inner: self.inner.clone() };
-}
-
-/// Signals workers and accept loops to stop accepting new connections and close keep-alive sessions.
-pub fn ShutdownToken.shutdown(self: &Self) {
-    self.inner.get().src.cancel();
-}
-
-/// Returns `true` once `shutdown()` has been signaled.
-pub fn ShutdownToken.is_shutdown(self: &Self): bool {
-    return self.inner.get().src.context().is_done();
-}
-
-/// Returns the current number of active worker connections tracked by this token.
-pub fn ShutdownToken.active_connections(self: &Self): usize {
-    return self.inner.get().drain.active_connections();
-}
-
-/// Waits up to `timeout` for all tracked connections to finish; returns `true` if `active_connections() == 0`.
-pub fn ShutdownToken.wait_drained(self: &Self, timeout: Duration): bool {
-    return self.inner.get().drain.wait_drained(timeout);
 }
 
 fn wait_tcp_ready_or_cancel(tcp: &TcpStream, wait_timeout: Duration, ctx: &Context): bool {

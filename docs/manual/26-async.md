@@ -282,6 +282,10 @@ wait (a `Done` with a deadline, or a `timer::Sleep`) takes one. Beyond that the 
 missing: only a cancel, or a polling executor, finishes the wait. A later pending poll tries
 again. Linux has no such cap (one timer descriptor each, bounded by the descriptor limit).
 
+Blocking `std::net` operations and `std::http` servers and clients (`Server.serve*`,
+`App.serve*`, `h3::serve*`, `Client`, `H3Client`) take `&Context` directly so the same scope
+drives shutdown and request cancellation.
+
 Signals end a scope through `os::signal::cancel_on(signals, canceller)`: Ctrl-C (`interrupt`),
 SIGTERM or a console close (`terminate`), SIGHUP (`hangup`, POSIX only) cancel it. A watcher
 thread runs the cancel, never the signal handler. Dropping the returned `SignalCancel` puts back
