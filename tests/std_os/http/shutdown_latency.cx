@@ -870,7 +870,7 @@ fn new_h3_noop_server(workers: usize): sync::AtomicShared<http::Server> {
     return sync::AtomicShared.new(move srv);
 }
 
-fn check_h3_shutdown_mode(workers: usize, runs: usize, bit: i32): i32 {
+fn check_h3_shutdown_mode(workers: usize, runs: usize, settle_ms: u64, bit: i32): i32 {
     let hosts: StringView[1] = ["localhost"];
     var samples = ArrayList<u64>.new();
     var run: usize = 0;
@@ -918,8 +918,10 @@ fn check_h3_shutdown_mode(workers: usize, runs: usize, bit: i32): i32 {
                 };
             }
         );
-        // Let demux / shards / poller settle into idle OS waits.
-        thread::sleep(Duration.from_millis(20));
+        if (settle_ms > 0) {
+            // Let demux / shards / poller settle into idle OS waits.
+            thread::sleep(Duration.from_millis(settle_ms));
+        }
         let t0 = Instant.now();
         src.cancel();
         let drained = (move h_srv).join();
@@ -929,20 +931,26 @@ fn check_h3_shutdown_mode(workers: usize, runs: usize, bit: i32): i32 {
         }
         samples.push(us);
     }
-    sort_u64(&mut samples);
-    let median_us = samples[samples.len() / 2];
-    if (median_us > scaled_ms(10) * 1000) {
-        return bit;
+    if (settle_ms > 0) {
+        sort_u64(&mut samples);
+        let median_us = samples[samples.len() / 2];
+        if (median_us > scaled_ms(10) * 1000) {
+            return bit;
+        }
     }
     return 0;
 }
 
-// Bit 512: Idle HTTP/3 server shutdown latency (sharded + pooled, 10 runs each, median < 10 ms scaled).
+// Bit 512: Idle HTTP/3 server shutdown latency (sharded + pooled, 10 runs each, median < 10 ms scaled),
+// plus immediate-cancel Dekker wakeup checks across sharded workers.
 fn check_h3_shutdown_latency(): i32 {
-    if (check_h3_shutdown_mode(4, 10, 512) != 0) {
+    if (check_h3_shutdown_mode(4, 10, 20, 512) != 0) {
         return 512;
     }
-    if (check_h3_shutdown_mode(1, 10, 512) != 0) {
+    if (check_h3_shutdown_mode(1, 10, 20, 512) != 0) {
+        return 512;
+    }
+    if (check_h3_shutdown_mode(4, 5, 0, 512) != 0) {
         return 512;
     }
     return 0;
@@ -1084,13 +1092,13 @@ fn check_h3_deadline_drain_no_spin(): i32 {
         fn [move ent](ex: &mut http::Exchange): http::Response {
             discard move ex;
             ent.get().store(true);
-            thread::sleep(Duration.from_millis(350));
+            thread::sleep(Duration.from_millis(scaled_ms(350)));
             return http::Response.text(200, "slow-ok");
         }
     ).with_limits(limits);
     let shared = sync::AtomicShared.new(move srv);
     let ss = shared.clone();
-    let sctx = Context.timeout(Duration.from_millis(80));
+    let sctx = Context.timeout(Duration.from_millis(scaled_ms(80)));
     let h_srv = thread::start(
         fn [move ss, move ep, move sctx](): bool {
             var srv_ep = move ep;
@@ -1098,7 +1106,7 @@ fn check_h3_deadline_drain_no_spin(): i32 {
                 &ss,
                 &mut srv_ep,
                 &sctx,
-                Duration.from_millis(250)
+                Duration.from_millis(scaled_ms(250))
             ) {
                 ok(d) => d,
                 err(_) => false,
@@ -1134,7 +1142,7 @@ fn check_h3_deadline_drain_no_spin(): i32 {
     };
     discard client.endpoint().pump(Duration.from_millis(20));
     let t_wait = Instant.now();
-    while (!entered.get().load() && t_wait.elapsed().as_millis() < 2000) {
+    while (!entered.get().load() && t_wait.elapsed().as_millis() < scaled_ms(2000)) {
         discard client.endpoint().pump(Duration.from_millis(10));
     }
     if (!entered.get().load()) {
@@ -1142,8 +1150,8 @@ fn check_h3_deadline_drain_no_spin(): i32 {
         discard (move h_srv).join();
         return 2048;
     }
-    // Wait until the 80 ms context deadline has passed so drain is active.
-    thread::sleep(Duration.from_millis(90));
+    // Wait until the scaled 80 ms context deadline has passed so drain is active.
+    thread::sleep(Duration.from_millis(scaled_ms(90)));
     let cpu_before = process::cpu_time().as_micros();
     let drained = (move h_srv).join();
     let cpu_after = process::cpu_time().as_micros();
