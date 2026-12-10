@@ -156,6 +156,8 @@ fn Writer.record_attr_name(self: &mut Self, name: Slice<u8>) fails XmlError {
     if (n >= self.options.max_attributes) {
         return err(XmlError.from_kind(.too_many_attributes));
     }
+    var use_hash = false;
+    var insert_slot: usize = 0;
     if (n < ATTR_HASH_THRESHOLD) {
         let buf = self.attr_names_buf.as_slice();
         var i: usize = 0;
@@ -168,6 +170,7 @@ fn Writer.record_attr_name(self: &mut Self, name: Slice<u8>) fails XmlError {
             i += 1;
         }
     } else {
+        use_hash = true;
         if (self.attr_buckets.len() == 0) {
             try rebuild_writer_attr_buckets(
                 &mut self.attr_buckets,
@@ -192,7 +195,7 @@ fn Writer.record_attr_name(self: &mut Self, name: Slice<u8>) fails XmlError {
         while (true) {
             let entry = self.attr_buckets[slot];
             if (entry == 0) {
-                self.attr_buckets[slot] = (n + 1) as u32;
+                insert_slot = slot;
                 break;
             }
             let idx = (entry - 1) as usize;
@@ -204,6 +207,7 @@ fn Writer.record_attr_name(self: &mut Self, name: Slice<u8>) fails XmlError {
             slot = (slot + 1) & mask;
         }
     }
+    let old_buf_len = self.attr_names_buf.len();
     match collection::try_extend_from_slice(&mut self.attr_names_buf, name) {
         ok() => {},
         err(_) => {
@@ -212,9 +216,13 @@ fn Writer.record_attr_name(self: &mut Self, name: Slice<u8>) fails XmlError {
     }
     match self.attr_names_ends.try_push(self.attr_names_buf.len()) {
         ok() => {
+            if (use_hash) {
+                self.attr_buckets[insert_slot] = (n + 1) as u32;
+            }
             return ok();
         },
         err(_) => {
+            self.attr_names_buf.truncate(old_buf_len);
             return err(XmlError.from_kind(.out_of_memory));
         },
     }

@@ -68708,6 +68708,48 @@ fn expect_err_with(src: StringView, opts: xml::XmlOptions, want: xml::XmlErrorKi
     }
 }
 
+fn expect_err_line(src: StringView, want: xml::XmlErrorKind, want_line: u64, code_base: i32): i32 {
+    var r = xml::from_str(src);
+    while (true) {
+        match r.next_event() {
+            ok(k) => {
+                if (k == .eof) { return code_base; }
+            },
+            err(e) => {
+                if (e.kind != want || e.line != want_line) { return code_base + 1; }
+                return 0;
+            },
+        }
+    }
+}
+
+fn expect_event_text_with(
+    src: StringView,
+    opts: xml::XmlOptions,
+    want_kind: xml::EventKind,
+    want_text: StringView,
+    code_base: i32
+): i32 {
+    var r = match xml::from_str_with(src, opts) {
+        ok(v) => move v,
+        err(_) => { return code_base; },
+    };
+    var matched = false;
+    while (true) {
+        let k = match r.next_event() {
+            ok(v) => v,
+            err(_) => { return code_base + 1; },
+        };
+        if (k == .eof) { break; }
+        if (k == want_kind) {
+            if (r.text() != want_text) { return code_base + 2; }
+            matched = true;
+        }
+    }
+    if (!matched) { return code_base + 3; }
+    return 0;
+}
+
 fn main(): i32 {
     var rc: i32 = 0;
 
@@ -68771,6 +68813,12 @@ fn main(): i32 {
     rc = expect_err_bytes(&bad_utf8, .invalid_utf8, 116); if (rc != 0) { return rc; }
     let bad_bom: u8[5] = [0xEF, 0x00, b'<', b'a', b'/'];
     rc = expect_err_bytes(&bad_bom, .invalid_utf8, 118); if (rc != 0) { return rc; }
+    let fullwidth_excl: u8[7] = [0xEF, 0xBC, 0x81, b'<', b'a', b'/', b'>'];
+    rc = expect_err_bytes(&fullwidth_excl, .unexpected_token, 204); if (rc != 0) { return rc; }
+
+    // Bare CR line tracking in read_attr_value and read_pi.
+    rc = expect_err_line("<a k=\"x\ry\"><1bad/>", .invalid_name, 2, 200); if (rc != 0) { return rc; }
+    rc = expect_err_line("<?pi a\rb?><1bad/>", .invalid_name, 2, 202); if (rc != 0) { return rc; }
 
     // 5. DTD / XXE / Billion-Laughs rejection (default AND with allow_empty_doctype: true).
     rc = expect_err_str("<!DOCTYPE root><root/>", .dtd_forbidden, 120); if (rc != 0) { return rc; }
@@ -68809,6 +68857,26 @@ fn main(): i32 {
     rc = expect_err_with("<a k=\"hello\"/>", tok_opt, .token_too_large, 148); if (rc != 0) { return rc; }
     rc = expect_err_with("<!--hello--><a/>", tok_opt, .token_too_large, 150); if (rc != 0) { return rc; }
     rc = expect_err_with("<a><![CDATA[hello]]></a>", tok_opt, .token_too_large, 152); if (rc != 0) { return rc; }
+    rc = expect_err_with("<?pi hello?><a/>", tok_opt, .token_too_large, 210); if (rc != 0) { return rc; }
+
+    // Exact max_token_bytes bounds on comment, CDATA, and PI (including empty CDATA at max_token_bytes = 1).
+    var tok1_opt = xml::XmlOptions.defaults();
+    tok1_opt.max_token_bytes = 1;
+    rc = expect_event_text_with("<a><![CDATA[]]></a>", tok1_opt, .cdata, "", 220); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<a><![CDATA[a]]></a>", tok1_opt, .cdata, "a", 224); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<!--a--><a/>", tok1_opt, .comment, "a", 228); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<?pi ?><a/>", tok1_opt, .processing_instruction, "", 232); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<?pi ??><a/>", tok1_opt, .processing_instruction, "?", 236); if (rc != 0) { return rc; }
+    rc = expect_err_with("<?pi ???><a/>", tok1_opt, .token_too_large, 238); if (rc != 0) { return rc; }
+    rc = expect_err_with("<a><![CDATA[a]]]></a>", tok1_opt, .token_too_large, 240); if (rc != 0) { return rc; }
+
+    rc = expect_event_text_with("<!--abcd--><a/>", tok_opt, .comment, "abcd", 244); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<!--a-bc--><a/>", tok_opt, .comment, "a-bc", 248); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<a><![CDATA[abcd]]></a>", tok_opt, .cdata, "abcd", 252); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<a><![CDATA[a]]b]]></a>", tok_opt, .cdata, "a]]b", 256); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<a><![CDATA[abc]]]></a>", tok_opt, .cdata, "abc]", 260); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<?pi abcd?><a/>", tok_opt, .processing_instruction, "abcd", 264); if (rc != 0) { return rc; }
+    rc = expect_event_text_with("<?pi a?bc?><a/>", tok_opt, .processing_instruction, "a?bc", 268); if (rc != 0) { return rc; }
 
     var nm_opt = xml::XmlOptions.defaults();
     nm_opt.max_name_bytes = 3;

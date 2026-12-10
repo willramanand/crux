@@ -358,9 +358,11 @@ fn Reader.check_bom(self: &mut Self) fails XmlError {
     let b0_opt = try self.peek_byte();
     if let b0 = b0_opt {
         if (b0 == 0xEF) {
-            discard try self.consume_byte();
-            try self.expect_byte(0xBB, .invalid_utf8, .invalid_utf8);
-            try self.expect_byte(0xBF, .invalid_utf8, .invalid_utf8);
+            var seq: u8[4] = [0; 4];
+            let (cp, _) = try self.read_utf8_scalar_to(&mut seq);
+            if (cp != 0xFEFF) {
+                return err(self.err_here(.unexpected_token));
+            }
             self.cur_col = 1;
         }
     }
@@ -778,6 +780,9 @@ fn Reader.read_attr_value(self: &mut Self, quote: u8): (usize, usize) fails XmlE
             let nxt_opt = try self.peek_byte();
             if ((nxt_opt ?? 0) == b'\n') {
                 discard try self.consume_byte();
+            } else {
+                self.cur_line += 1;
+                self.cur_col = 1;
             }
             try self.push_tok_byte(b' ', start, max_tok, .token_too_large);
             continue;
@@ -995,18 +1000,18 @@ fn Reader.read_comment(self: &mut Self): EventKind fails XmlError {
                 let nxt_opt = try self.peek_byte();
                 if ((nxt_opt ?? 0) == b'>') {
                     discard try self.consume_byte();
-                    if (self.tok_buf.len() > start) {
-                        self.tok_buf.truncate(self.tok_buf.len() - 1);
-                    }
+                    dash_run = 0;
                     break;
                 }
                 return err(self.err_here(.invalid_comment));
             }
             dash_run = 1;
-            try self.push_tok_byte(b'-', start, max_tok, .token_too_large);
             continue;
         }
-        dash_run = 0;
+        if (dash_run == 1) {
+            try self.push_tok_byte(b'-', start, max_tok, .token_too_large);
+            dash_run = 0;
+        }
         if (b == b'\r') {
             let nxt_opt = try self.peek_byte();
             if ((nxt_opt ?? 0) == b'\n') {
@@ -1099,15 +1104,19 @@ fn Reader.read_cdata(self: &mut Self): EventKind fails XmlError {
         if (b == b']') {
             if (bracket_run < 2) {
                 bracket_run += 1;
+            } else {
+                try self.push_tok_byte(b']', start, max_tok, .token_too_large);
             }
-            try self.push_tok_byte(b']', start, max_tok, .token_too_large);
             continue;
         }
         if (b == b'>' && bracket_run >= 2) {
-            self.tok_buf.truncate(self.tok_buf.len() - 2);
+            bracket_run = 0;
             break;
         }
-        bracket_run = 0;
+        while (bracket_run > 0) {
+            try self.push_tok_byte(b']', start, max_tok, .token_too_large);
+            bracket_run -= 1;
+        }
         if (b == b'\r') {
             let nxt_opt = try self.peek_byte();
             if ((nxt_opt ?? 0) == b'\n') {
@@ -1309,15 +1318,25 @@ fn Reader.read_pi(self: &mut Self, allow_xml_decl: bool): EventKind fails XmlErr
 
     while (true) {
         let b = try self.consume_or(.unexpected_eof);
-        if (q_seen && b == b'>') {
-            self.tok_buf.truncate(self.tok_buf.len() - 1);
-            break;
+        if (q_seen) {
+            if (b == b'>') {
+                q_seen = false;
+                break;
+            }
+            try self.push_tok_byte(b'?', data_start, max_tok, .token_too_large);
+            q_seen = false;
         }
-        q_seen = b == b'?';
+        if (b == b'?') {
+            q_seen = true;
+            continue;
+        }
         if (b == b'\r') {
             let nxt_opt = try self.peek_byte();
             if ((nxt_opt ?? 0) == b'\n') {
                 discard try self.consume_byte();
+            } else {
+                self.cur_line += 1;
+                self.cur_col = 1;
             }
             try self.push_tok_byte(b'\n', data_start, max_tok, .token_too_large);
             continue;
