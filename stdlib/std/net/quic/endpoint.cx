@@ -50,7 +50,10 @@ struct InboxBatch {
 }
 
 fn InboxBatch.new(): Self {
-    return InboxBatch { bytes: ArrayList<u8>.new(), meta: ArrayList<InboxMeta>.new() };
+    return InboxBatch {
+        bytes: ArrayList<u8>.new(),
+        meta: ArrayList<InboxMeta>.new()
+    };
 }
 
 // The demux -> shard hand-off of one `Endpoint.split` shard.
@@ -84,15 +87,21 @@ struct FirstFlightRoutes {
 }
 
 fn FirstFlightRoutes.new(): Self {
-    return FirstFlightRoutes { map: Map<u64, FirstFlightRoute>.new(), next: 0, swept: Instant.now() };
+    return FirstFlightRoutes {
+        map: Map<u64, FirstFlightRoute>.new(),
+        next: 0,
+        swept: Instant.now()
+    };
 }
 
 fn FirstFlightRoutes.sweep(self: &mut Self, now: Instant) {
     self.swept = now;
     let ttl = Duration.from_millis(FIRST_FLIGHT_TTL_MS);
-    self.map.retain(fn (_k: &u64, r: &mut FirstFlightRoute): bool {
-        return now.duration_since(r.at) < ttl;
-    });
+    self.map.retain(
+        fn(_k: &u64, r: &mut FirstFlightRoute): bool {
+            return now.duration_since(r.at) < ttl;
+        }
+    );
 }
 
 // Shard for `datagram`: its remembered or newly chosen first-flight shard, else the CID hash.
@@ -107,7 +116,9 @@ fn FirstFlightRoutes.route(self: &mut Self, router: &ShardRouter, datagram: Slic
             // Sweep once per TTL, or once a second when full: a full table of fresh entries
             // costs no per-packet scan.
             let since = now.duration_since(self.swept);
-            if (since >= Duration.from_millis(FIRST_FLIGHT_TTL_MS) || (self.map.len() >= FIRST_FLIGHT_MAX && since >= Duration.from_secs(1))) {
+            if (since >= Duration.from_millis(FIRST_FLIGHT_TTL_MS) || (self.map.len() >= FIRST_FLIGHT_MAX && since >= Duration.from_secs(
+                1
+            ))) {
                 self.sweep(now);
             }
             if (self.map.len() < FIRST_FLIGHT_MAX) {
@@ -313,17 +324,47 @@ fn demux_packet(
 /// for the socket to become readable when nothing was pending. Returns `true` if any datagram
 /// was read. Fails with `invalid_input` if `self` was not split, or on a fatal socket error.
 pub fn Endpoint.demux(self: &mut Self, max_wait: Duration): bool fails Error {
+    if (max_wait <= Duration.from_millis(0)) {
+        if (self.outs.is_empty()) {
+            return err(Error.new(.invalid_input));
+        }
+        return demux_rx(
+            self.sock.get(),
+            &self.outs,
+            &self.router,
+            &mut self.first,
+            &mut self.rx_buf
+        );
+    }
+    return self.demux_ctx(&Context.timeout(max_wait));
+}
+
+/// Context-bounded demultiplexer step: reads pending datagrams, or waits until the socket becomes
+/// readable or `ctx` is done before draining once more.
+pub(std) fn Endpoint.demux_ctx(self: &mut Self, ctx: &Context): bool fails Error {
     if (self.outs.is_empty()) {
         return err(Error.new(.invalid_input));
     }
-    var did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.first, &mut self.rx_buf);
-    if (!did && max_wait > Duration.from_millis(0)) {
-        match self.sock.get().wait_readable(&Context.timeout(max_wait)) {
+    var did = try demux_rx(
+        self.sock.get(),
+        &self.outs,
+        &self.router,
+        &mut self.first,
+        &mut self.rx_buf
+    );
+    if (!did && !(*ctx).is_done()) {
+        match self.sock.get().wait_readable(ctx) {
             ok(_) => {},
             // non-fatal: transient poll failure falls through to the retry below
             err(_) => {},
         }
-        did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.first, &mut self.rx_buf);
+        did = try demux_rx(
+            self.sock.get(),
+            &self.outs,
+            &self.router,
+            &mut self.first,
+            &mut self.rx_buf
+        );
     }
     return ok(did);
 }
@@ -382,7 +423,12 @@ fn drain_inbox(ib: &ShardInbox, eng: &mut Engine, spare: &mut InboxBatch): bool 
     var i: usize = 0;
     while (i < spare.meta.len()) {
         let m = spare.meta[i];
-        eng.handle_datagram(now, m.from, &spare.bytes.as_slice()[m.off..m.off + m.len], m.ecn);
+        eng.handle_datagram(
+            now,
+            m.from,
+            &spare.bytes.as_slice()[m.off..m.off + m.len],
+            m.ecn
+        );
         i += 1;
     }
     return true;
@@ -447,12 +493,14 @@ fn flush_tx(sock: &udp::UdpSocket, eng: &mut Engine, tx: &mut Transmit): bool fa
     var n: usize = 0;
     while (n < IO_BATCH_CAP && eng.poll_transmit(Instant.now(), tx)) {
         let sent = if (tx.segment_size > 0) {
-            sock.send_batch(&udp::Batch {
-                target: tx.to,
-                payload: tx.payload.as_slice(),
-                segment_size: tx.segment_size,
-                ecn: tx.ecn,
-            })
+            sock.send_batch(
+                &udp::Batch {
+                    target: tx.to,
+                    payload: tx.payload.as_slice(),
+                    segment_size: tx.segment_size,
+                    ecn: tx.ecn,
+                }
+            )
         } else {
             sock.send_to_ecn(tx.payload.as_slice(), tx.to, tx.ecn)
         };
@@ -621,6 +669,17 @@ pub fn Endpoint.pump_with(
     events: &mut ArrayList<poll::PollEvent>,
     max_wait: Duration
 ): bool fails Error {
+    return self.pump_with_limit(poller, events, max_wait);
+}
+
+/// Optional-limit variant of `pump_with` (`null` waits indefinitely until a socket event, QUIC
+/// timer deadline, or `PollWaker` signal).
+pub(std) fn Endpoint.pump_with_limit(
+    self: &mut Self,
+    poller: &mut poll::Poller,
+    events: &mut ArrayList<poll::PollEvent>,
+    max_wait: Duration?
+): bool fails Error {
     events.clear();
     let t1 = try self.flush();
     let r1 = try self.drain();
@@ -635,12 +694,22 @@ pub fn Endpoint.pump_with(
             wait_dur = Duration.from_millis(0);
         } else {
             let t_wait = dl.duration_since(now);
-            if (t_wait < wait_dur) {
+            if let cur = wait_dur {
+                if (t_wait < cur) {
+                    wait_dur = t_wait;
+                }
+            } else {
                 wait_dur = t_wait;
             }
         }
     }
-    if (wait_dur > Duration.from_millis(0)) {
+    var should_wait = true;
+    if let cur = wait_dur {
+        if (cur <= Duration.from_millis(0)) {
+            should_wait = false;
+        }
+    }
+    if (should_wait) {
         match poller.wait(events, wait_dur) {
             ok(_) => {},
             // non-fatal: transient poll failure falls through to TX/RX retry
@@ -673,7 +742,9 @@ pub fn NextEvent.poll(self: &mut Self, cx: &mut task::Context): task::Poll<NextO
     // A split endpoint has no reactor path: a shard's packets come from its inbox and the
     // demux's go to the shards, so waiting on the socket here would never wake.
     if (self.ep.inbox != null || !self.ep.outs.is_empty()) {
-        return task::Poll<NextOutcome>.ready { value: .error { error: Error.new(.invalid_input) } };
+        return task::Poll<NextOutcome>.ready {
+            value: .error { error: Error.new(.invalid_input) }
+        };
     }
     var iter: usize = 0;
     while (iter < 16) {

@@ -5,6 +5,7 @@
 // drains, and the endpoint was really split (64 also covers the pooled fallback). Exit = bitmask.
 module test_h3_shards;
 
+import std::context::CancelSource;
 import std::http;
 import std::http::h3;
 import std::net::addr as addr;
@@ -78,16 +79,16 @@ fn main(): i32 {
         },
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = shutdown.clone();
+    let sctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move ep, move stok](): bool {
+        fn [move sa, move ep, move sctx](): bool {
             var srv_ep = move ep;
             let drained = match h3::serve_endpoint_with_drain(
                 &sa,
                 &mut srv_ep,
-                &stok,
+                &sctx,
                 Duration.from_secs(5)
             ) {
                 ok(d) => d,
@@ -169,7 +170,7 @@ fn main(): i32 {
         bad = bad | 32;
     }
 
-    shutdown.shutdown();
+    shutdown.cancel();
     c1.close();
     c2.close();
     if (!(move h_srv).join()) {

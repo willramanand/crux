@@ -4,6 +4,7 @@
 module test_h3_trailers;
 
 import std::collection::ArrayList;
+import std::context::CancelSource;
 import std::http;
 import std::http::h3;
 import std::http::qpack;
@@ -69,11 +70,15 @@ fn send_with_trailers(client: &mut h3::H3Client, body: &mut String): u16 {
     let cid = (*client).conn_id();
     let sid = match (*client).endpoint().engine().open_bidi_stream(cid) {
         ok(s) => s,
-        err(_) => { return 1; },
+        err(_) => {
+            return 1;
+        },
     };
     match (*client).endpoint().engine().write(cid, sid, wire.as_slice(), true) {
         ok(_) => {},
-        err(_) => { return 2; },
+        err(_) => {
+            return 2;
+        },
     }
     (*client).track_stream(sid);
     match (*client).await_response(sid, Duration.from_secs(4)) {
@@ -89,61 +94,88 @@ fn send_with_trailers(client: &mut h3::H3Client, body: &mut String): u16 {
 
 fn main(): i32 {
     var app = http::App.new();
-    app.post("/who", fn (ctx: &mut http::RequestContext): http::Response {
-        var out = String.new();
-        let users = ctx.req.headers.get_all("x-user");
-        var i: usize = 0;
-        while (i < users.len()) {
-            out.push_str(users[i].view());
-            out.push_str(";");
-            i += 1;
+    app.post(
+        "/who",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            var out = String.new();
+            let users = ctx.req.headers.get_all("x-user");
+            var i: usize = 0;
+            while (i < users.len()) {
+                out.push_str(users[i].view());
+                out.push_str(";");
+                i += 1;
+            }
+            if (ctx.req.headers.contains("x-extra")) {
+                out.push_str("extra;");
+            }
+            match ctx.read_body() {
+                ok(b) => {
+                    out.push_str(String.from_utf8_lossy(b).view());
+                },
+                err(_) => {
+                    out.push_str("<body-err>");
+                },
+            }
+            return http::Response.text(200, out.view());
         }
-        if (ctx.req.headers.contains("x-extra")) {
-            out.push_str("extra;");
-        }
-        match ctx.read_body() {
-            ok(b) => {
-                out.push_str(String.from_utf8_lossy(b).view());
-            },
-            err(_) => {
-                out.push_str("<body-err>");
-            },
-        }
-        return http::Response.text(200, out.view());
-    });
+    );
 
     let hosts: StringView[1] = ["localhost"];
     let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
         ok(i) => move i,
-        err(_) => { return 100; },
+        err(_) => {
+            return 100;
+        },
     };
     let pin = ident.cert_hash();
     let scfg = match h3::server_config(move ident) {
         ok(c) => move c,
-        err(_) => { return 101; },
+        err(_) => {
+            return 101;
+        },
     };
-    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+    var ep = match quic::Endpoint.server(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        move scfg
+    ) {
         ok(e) => move e,
-        err(_) => { return 102; },
+        err(_) => {
+            return 102;
+        },
     };
     let port = match ep.local_addr() {
         ok(a) => a.port,
-        err(_) => { return 103; },
+        err(_) => {
+            return 103;
+        },
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = shutdown.clone();
-    let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
-        var srv_ep = move ep;
-        return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(2)) {
-            ok(d) => d,
-            err(_) => false,
-        };
-    });
-    var client = match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+    let sctx = shutdown.context();
+    let h_srv = thread::start(
+        fn [move sa, move ep, move sctx](): bool {
+            var srv_ep = move ep;
+            return match h3::serve_endpoint_with_drain(
+                &sa,
+                &mut srv_ep,
+                &sctx,
+                Duration.from_secs(2)
+            ) {
+                ok(d) => d,
+                err(_) => false,
+            };
+        }
+    );
+    var client = match h3::H3Client.connect(
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
         ok(c) => move c,
-        err(_) => { return 104; },
+        err(_) => {
+            return 104;
+        },
     };
 
     var bad: i32 = 0;
@@ -157,7 +189,7 @@ fn main(): i32 {
     }
 
     client.close();
-    shutdown.shutdown();
+    shutdown.cancel();
     discard (move h_srv).join();
     return bad;
 }

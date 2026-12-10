@@ -7,6 +7,7 @@ import std::collection::ArrayList;
 import std::compress::Limits;
 import std::compress::gzip;
 import std::compress::zstd;
+import std::context::CancelSource;
 import std::env;
 import std::fs;
 import std::http;
@@ -1572,17 +1573,17 @@ fn main(): i32 {
 
     let shared_app = sync::AtomicShared.new(move app);
     let shared_tls = sync::AtomicShared.new(move srv_ctx);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
     let stls = shared_tls.clone();
-    let stok = shutdown.clone();
+    let sctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move stls, move listener, move stok](): bool {
+        fn [move sa, move stls, move listener, move sctx](): bool {
             return http::App.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,
-                &stok,
+                &sctx,
                 Duration.from_secs(5)
             );
         }
@@ -1636,7 +1637,7 @@ fn main(): i32 {
     let raw_tcfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&h1_a[..]) {
         ok(c) => move c,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             cleanup_tree(&work_root);
             return bad | 128;
@@ -1645,7 +1646,7 @@ fn main(): i32 {
     let raw_cli = match tls::ClientContext.new(move raw_tcfg) {
         ok(c) => move c,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             cleanup_tree(&work_root);
             return bad | 128;
@@ -1700,7 +1701,7 @@ fn main(): i32 {
         bad = bad | 16384;
     }
 
-    shutdown.shutdown();
+    shutdown.cancel();
     discard (move h_srv).join();
     cleanup_tree(&work_root);
     return bad;

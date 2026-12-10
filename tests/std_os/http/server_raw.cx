@@ -632,8 +632,8 @@ fn h3_case(via_service: bool): i32 {
             return fail_bit;
         },
     };
-    let shutdown = http::ShutdownToken.new();
-    let stok = shutdown.clone();
+    let shutdown = CancelSource.new();
+    let sctx = shutdown.context();
     let shared = sync::AtomicShared.new(
         http::Server.new(
             fn(ex: &mut http::Exchange): http::Response {
@@ -642,13 +642,13 @@ fn h3_case(via_service: bool): i32 {
         )
     );
     let h_srv = thread::start(
-        fn [move ep, move stok, move shared, move via_service](): bool {
+        fn [move ep, move sctx, move shared, move via_service](): bool {
             var srv_ep = move ep;
             if (via_service) {
                 return match h3::serve_endpoint_with_drain(
                     &shared,
                     &mut srv_ep,
-                    &stok,
+                    &sctx,
                     Duration.from_secs(2)
                 ) {
                     ok(d) => d,
@@ -662,7 +662,7 @@ fn h3_case(via_service: bool): i32 {
                 },
                 http::ServerLimits.default(),
                 &mut srv_ep,
-                &stok,
+                &sctx,
                 Duration.from_secs(2)
             ) {
                 ok(d) => d,
@@ -703,7 +703,7 @@ fn h3_case(via_service: bool): i32 {
             bad = fail_bit;
         },
     }
-    shutdown.shutdown();
+    shutdown.cancel();
     if (!(move h_srv).join()) {
         bad = fail_bit;
     }

@@ -5,7 +5,7 @@
 module test_slowloris;
 
 import std::collection::ArrayList;
-import std::context::Context;
+import std::context::{CancelSource, Context};
 import std::http;
 import std::io;
 import std::net::addr as addr;
@@ -44,7 +44,9 @@ fn read_all(s: &mut tcp::TcpStream): ArrayList<u8> {
                     out.push(buf[i]);
                 }
             },
-            err(_) => { break; },
+            err(_) => {
+                break;
+            },
         }
     }
     return move out;
@@ -55,31 +57,50 @@ fn main(): i32 {
     limits.read_timeout = Duration.from_secs(2);
     limits.header_timeout = Duration.from_secs(1);
     var app = http::App.new().with_limits(limits);
-    app.get("/ok", fn (ctx: &mut http::RequestContext): http::Response {
-        discard move ctx;
-        return http::Response.text(200, "ok");
-    });
+    app.get(
+        "/ok",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            return http::Response.text(200, "ok");
+        }
+    );
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => { return 100; },
+        err(_) => {
+            return 100;
+        },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => { return 101; },
+        err(_) => {
+            return 101;
+        },
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = shutdown.clone();
-    let h_srv = thread::start(fn [move sa, move listener, move stok](): bool {
-        return http::App.serve_with_drain(&sa, &listener, &stok, Duration.from_secs(2));
-    });
+    let sctx = shutdown.context();
+    let h_srv = thread::start(
+        fn [move sa, move listener, move sctx](): bool {
+            return http::App.serve_with_drain(
+                &sa,
+                &listener,
+                &sctx,
+                Duration.from_secs(2)
+            );
+        }
+    );
     var bad: i32 = 0;
 
     // Case 1: trickle (one byte / 150 ms, never finishing the head) for up to 6 s.
-    var slow = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var slow = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
         ok(c) => move c,
-        err(_) => { return 102; },
+        err(_) => {
+            return 102;
+        },
     };
     // Short reads double as the trickle clock: write one byte, wait up to 150 ms for a reply.
     discard slow.set_read_timeout(Duration.from_millis(150));
@@ -124,19 +145,27 @@ fn main(): i32 {
     discard move slow;
 
     // Case 2: a whole request on a new connection is still served.
-    var fast = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.v4(127, 0, 0, 1, port)) {
+    var fast = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
         ok(c) => move c,
-        err(_) => { return 104; },
+        err(_) => {
+            return 104;
+        },
     };
     discard fast.set_read_timeout(Duration.from_secs(8));
-    discard io::write_all(&mut fast, "GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes());
+    discard io::write_all(
+        &mut fast,
+        "GET /ok HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()
+    );
     let resp = read_all(&mut fast);
     if (!starts_with(&resp, "HTTP/1.1 200")) {
         bad = bad | 2;
     }
     discard move fast;
 
-    shutdown.shutdown();
+    shutdown.cancel();
     discard (move h_srv).join();
     return bad;
 }

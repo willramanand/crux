@@ -7,6 +7,7 @@ module http_bench_server;
 // Binds 127.0.0.1:0, prints "READY <port>", serves until killed.
 
 import std::collection::ArrayList;
+import std::context::CancelSource;
 import std::env;
 import std::fmt::Buffer;
 import std::fs;
@@ -14,7 +15,6 @@ import std::http::App;
 import std::http::RequestContext;
 import std::http::Response;
 import std::http::ServerLimits;
-import std::http::ShutdownToken;
 import std::http::h3;
 import std::io;
 import std::json as json;
@@ -74,28 +74,42 @@ fn build_app(): App {
         }
     }
     var app = App.new().with_limits(limits);
-    app.get("/plaintext", fn(_ctx: &mut RequestContext): Response {
-        return Response.text(200, "Hello, World!");
-    });
+    app.get(
+        "/plaintext",
+        fn(_ctx: &mut RequestContext): Response {
+            return Response.text(200, "Hello, World!");
+        }
+    );
     // Blocking handler (run.py row `slow50ms`): the other routes' latency must not suffer.
-    app.get("/slow", fn(_ctx: &mut RequestContext): Response {
-        thread::sleep(Duration.from_millis(50));
-        return Response.text(200, "Hello, World!");
-    });
-    app.get("/json", fn(_ctx: &mut RequestContext): Response {
-        let m = Message { message: String.from("Hello, World!") };
-        return Response.json<Message>(200, &m);
-    });
-    app.post("/echo", fn(ctx: &mut RequestContext): Response {
-        let body = match ctx.read_body() {
-            ok(b) => b,
-            err(_) => { return Response.text(400, "bad body"); },
-        };
-        // One memcpy into the response (Rust / Go hand the body buffer straight back).
-        var data = ArrayList<u8>.new();
-        data.extend_from_slice(body);
-        return Response.bytes(200, "application/octet-stream", move data);
-    });
+    app.get(
+        "/slow",
+        fn(_ctx: &mut RequestContext): Response {
+            thread::sleep(Duration.from_millis(50));
+            return Response.text(200, "Hello, World!");
+        }
+    );
+    app.get(
+        "/json",
+        fn(_ctx: &mut RequestContext): Response {
+            let m = Message { message: String.from("Hello, World!") };
+            return Response.json<Message>(200, &m);
+        }
+    );
+    app.post(
+        "/echo",
+        fn(ctx: &mut RequestContext): Response {
+            let body = match ctx.read_body() {
+                ok(b) => b,
+                err(_) => {
+                    return Response.text(400, "bad body");
+                },
+            };
+            // One memcpy into the response (Rust / Go hand the body buffer straight back).
+            var data = ArrayList<u8>.new();
+            data.extend_from_slice(body);
+            return Response.bytes(200, "application/octet-stream", move data);
+        }
+    );
     return move app;
 }
 
@@ -105,83 +119,112 @@ fn main(): i32 {
         return 2;
     }
     let proto = args[1].as_bytes();
-    let cert_pem = match fs::read_file(&args[2],AllocRef.heap()) {
+    let cert_pem = match fs::read_file(&args[2], AllocRef.heap()) {
         ok(b) => move b,
-        err(_) => { return 3; },
+        err(_) => {
+            return 3;
+        },
     };
-    let key_pem = match fs::read_file(&args[3],AllocRef.heap()) {
+    let key_pem = match fs::read_file(&args[3], AllocRef.heap()) {
         ok(b) => move b,
-        err(_) => { return 4; },
+        err(_) => {
+            return 4;
+        },
     };
     let app = AtomicShared.new(build_app());
     match app.get().validate_routes() {
         ok() => {},
-        err(_) => { return 5; },
+        err(_) => {
+            return 5;
+        },
     }
-    let token = ShutdownToken.new();
+    let src = CancelSource.new();
+    let srv_ctx = src.context();
     let any_addr = net::SocketAddr.v4(127, 0, 0, 1, 0);
 
     if (slice::eq<u8>(proto, "h1".bytes())) {
         let listener = match TcpListener.bind(any_addr) {
             ok(l) => move l,
-            err(_) => { return 10; },
+            err(_) => {
+                return 10;
+            },
         };
         let port = match listener.local_addr() {
             ok(a) => a.port,
-            err(_) => { return 11; },
+            err(_) => {
+                return 11;
+            },
         };
         print_ready(port);
-        App.serve(&app, &listener, &token);
+        App.serve(&app, &listener, &srv_ctx);
         return 0;
     }
     if (slice::eq<u8>(proto, "h2".bytes())) {
         let id = match tls::Identity.from_pem(cert_pem.as_slice(), key_pem.as_slice()) {
             ok(i) => move i,
-            err(_) => { return 20; },
+            err(_) => {
+                return 20;
+            },
         };
         let alpn: StringView[1] = ["h2"];
         let cfg = match tls::ServerConfig.new(move id).with_alpn(&alpn[..]) {
             ok(c) => move c,
-            err(_) => { return 21; },
+            err(_) => {
+                return 21;
+            },
         };
         let ctx = match tls::ServerContext.new(move cfg) {
             ok(c) => move c,
-            err(_) => { return 22; },
+            err(_) => {
+                return 22;
+            },
         };
         let shared_ctx = AtomicShared.new(move ctx);
         let listener = match TcpListener.bind(any_addr) {
             ok(l) => move l,
-            err(_) => { return 23; },
+            err(_) => {
+                return 23;
+            },
         };
         let port = match listener.local_addr() {
             ok(a) => a.port,
-            err(_) => { return 24; },
+            err(_) => {
+                return 24;
+            },
         };
         print_ready(port);
-        App.serve_tls(&app, &listener, &shared_ctx, &token);
+        App.serve_tls(&app, &listener, &shared_ctx, &srv_ctx);
         return 0;
     }
     if (slice::eq<u8>(proto, "h3".bytes())) {
         let id = match quic::Identity.from_pem(cert_pem.as_slice(), key_pem.as_slice()) {
             ok(i) => move i,
-            err(_) => { return 30; },
+            err(_) => {
+                return 30;
+            },
         };
         var scfg = match h3::server_config(move id) {
             ok(c) => move c,
-            err(_) => { return 31; },
+            err(_) => {
+                return 31;
+            },
         };
         scfg.limits.max_connections = 4096;
         scfg.limits.max_idle_timeout = Duration.from_secs(60);
         var ep = match quic::Endpoint.server(any_addr, move scfg) {
             ok(e) => move e,
-            err(_) => { return 32; },
+            err(_) => {
+                return 32;
+            },
         };
         let port = match ep.local_addr() {
             ok(a) => a.port,
-            err(_) => { return 33; },
+            err(_) => {
+                return 33;
+            },
         };
         print_ready(port);
-        return match h3::serve_endpoint(&app, &mut ep, &token) {
+        return match h3::serve_endpoint(&app, &mut ep, &srv_ctx) {
             ok() => 0,
             err(_) => 34,
         };

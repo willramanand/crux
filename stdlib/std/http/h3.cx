@@ -11,6 +11,10 @@ module std::http::h3;
 import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::collection::Map;
+import std::context::Canceller;
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::DoneHook;
 import std::fs::File;
 import std::http::message::ChunkPoll;
 import std::http::message::ChunkProducer;
@@ -20,7 +24,6 @@ import std::http::message::ResponseBody;
 import std::http::qpack;
 import std::http::qpack::QpackHeader;
 import std::http::server::Service;
-import std::http::server::ShutdownToken;
 import std::http::types::Headers;
 import std::http::types::Method;
 import std::http::types::QueryParam;
@@ -313,7 +316,11 @@ fn read_stream_bounded(
 
 // Reads and drops everything readable on `stream` without accumulating it (QPACK streams of a
 // static-only decoder, unknown streams). Returns `true` once the peer finished the stream.
-fn discard_stream_bytes(eng: &mut quic::Engine, conn: quic::ConnId, stream: quic::StreamId): bool {
+fn discard_stream_bytes(
+    eng: &mut quic::Engine,
+    conn: quic::ConnId,
+    stream: quic::StreamId
+): bool {
     var scratch: u8[4096] = [0; 4096];
     while (true) {
         match eng.read(conn, stream, &mut scratch[..]) {
@@ -887,7 +894,9 @@ fn process_control_stream(sc: &mut H3ServerConn): u64? {
         let p_end = hdr_end + (flen as usize);
         if (ftype == FRAME_SETTINGS) {
             sc.saw_client_settings = true;
-            if let err_code = validate_settings_payload(&sc.ctrl_in_buf.as_slice()[hdr_end..p_end]) {
+            if let err_code = validate_settings_payload(
+                &sc.ctrl_in_buf.as_slice()[hdr_end..p_end]
+            ) {
                 return err_code;
             }
         }
@@ -1291,7 +1300,13 @@ fn handle_uni_stream_data(
                     budget = cap - unread;
                 }
                 var got: usize = 0;
-                if let n = read_stream_bounded(eng, sc.conn, stream, &mut sc.ctrl_in_buf, budget) {
+                if let n = read_stream_bounded(
+                    eng,
+                    sc.conn,
+                    stream,
+                    &mut sc.ctrl_in_buf,
+                    budget
+                ) {
                     got = n;
                 } else {
                     return;
@@ -1353,13 +1368,22 @@ fn handle_uni_stream_data(
             break;
         }
         var got: usize = 0;
-        if let n = read_stream_bounded(eng, sc.conn, stream, &mut sc.uni_streams[u_idx].buf, 1) {
+        if let n = read_stream_bounded(
+            eng,
+            sc.conn,
+            stream,
+            &mut sc.uni_streams[u_idx].buf,
+            1
+        ) {
             got = n;
         } else {
             return;
         }
         pos = 0;
-        if let t = qpack::decode_varint(sc.uni_streams[u_idx].buf.as_slice(), &mut pos) {
+        if let t = qpack::decode_varint(
+            sc.uni_streams[u_idx].buf.as_slice(),
+            &mut pos
+        ) {
             stype = t;
             known = true;
         } else if (got == 0) {
@@ -1385,7 +1409,9 @@ fn handle_uni_stream_data(
         }
         sc.ctrl_in_stream = stream.raw;
         if (pos < entry.buf.len()) {
-            sc.ctrl_in_buf.extend_from_slice(&entry.buf.as_slice()[pos..entry.buf.len()]);
+            sc.ctrl_in_buf.extend_from_slice(
+                &entry.buf.as_slice()[pos..entry.buf.len()]
+            );
         }
     } else if (stype == STREAM_TYPE_PUSH) {
         discard eng.close(Instant.now(), sc.conn, H3_FRAME_UNEXPECTED);
@@ -1472,7 +1498,13 @@ fn handle_bidi_stream_data(
             budget = cap - unread;
         }
         var got: usize = 0;
-        if let n = read_stream_bounded(eng, sc.conn, stream, &mut sc.req_streams[r_idx].buf, budget) {
+        if let n = read_stream_bounded(
+            eng,
+            sc.conn,
+            stream,
+            &mut sc.req_streams[r_idx].buf,
+            budget
+        ) {
             got = n;
         } else {
             return;
@@ -1524,7 +1556,7 @@ fn total_active_work(conns: &ArrayList<H3ServerConn>, in_flight: usize): usize {
     return total;
 }
 
-fn goaways_sent(eng: &mut quic::Engine,conns: &ArrayList<H3ServerConn>): bool {
+fn goaways_sent(eng: &mut quic::Engine, conns: &ArrayList<H3ServerConn>): bool {
     var i: usize = 0;
     while (i < (*conns).len()) {
         let c = &(*conns)[i];
@@ -1572,7 +1604,12 @@ fn send_goaways(eng: &mut quic::Engine, conns: &mut ArrayList<H3ServerConn>) {
             }
             conns[gi].goaway_id = gid;
             let g_frame = build_goaway_frame(gid);
-            discard eng.write(conns[gi].conn, conns[gi].ctrl_out_stream, g_frame.as_slice(), false);
+            discard eng.write(
+                conns[gi].conn,
+                conns[gi].ctrl_out_stream,
+                g_frame.as_slice(),
+                false
+            );
         }
         gi += 1;
     }
@@ -1622,7 +1659,9 @@ fn process_h3_events(
                         if (!conns[idx].ctrl_out_opened) {
                             match eng.open_uni_stream(conn) {
                                 ok(cs) => {
-                                    let wire = build_settings_stream_init(limits.max_header_bytes);
+                                    let wire = build_settings_stream_init(
+                                        limits.max_header_bytes
+                                    );
                                     discard eng.write(conn, cs, wire.as_slice(), false);
                                     conns[idx].ctrl_out_opened = true;
                                     conns[idx].ctrl_out_stream = cs;
@@ -1774,7 +1813,10 @@ struct H3ShardShared {
     spare_ready: Condvar;
     waker: poll::PollWaker;
     app: AtomicShared<H3Service>;
-    shutdown: ShutdownToken;
+    ctx: Context;
+    cancel: Canceller;
+    demux_cancel: Canceller;
+    alive_shards: AtomicShared<Atomic<usize>>;
     drain_timeout: Duration;
     live: AtomicShared<Atomic<usize>>;
     finished: Atomic<bool>;
@@ -1794,7 +1836,12 @@ fn H3Core.adopt(self: &mut Self, s: &H3ShardShared): bool {
     var any = !back.is_empty();
     while (true) {
         if let d = back.pop() {
-            deliver_response(self.ep.engine(), &mut self.conns, &self.conn_index, move d);
+            deliver_response(
+                self.ep.engine(),
+                &mut self.conns,
+                &self.conn_index,
+                move d
+            );
             discard s.owed.fetch_sub_wrapping(1);
         } else {
             break;
@@ -1805,15 +1852,26 @@ fn H3Core.adopt(self: &mut Self, s: &H3ShardShared): bool {
 
 // Ends the shard: closes its connections, flushes, and records the outcome.
 fn h3_shard_finish(s: &H3ShardShared, core: &mut H3Core) {
-    s.clean.store(total_active_work(&core.conns, s.owed.load()) == 0 && core.ready.is_empty());
-    discard core.ep.pump_once(Duration.from_millis(5));
-    var ci: usize = 0;
-    while (ci < core.conns.len()) {
-        discard core.ep.engine().close(Instant.now(), core.conns[ci].conn, H3_NO_ERROR);
-        ci += 1;
+    s.clean.store(
+        total_active_work(&core.conns, s.owed.load()) == 0 && core.ready.is_empty()
+    );
+    if (!core.conns.is_empty()) {
+        discard core.ep.pump_once(Duration.from_millis(5));
+        var ci: usize = 0;
+        while (ci < core.conns.len()) {
+            discard core.ep.engine().close(
+                Instant.now(),
+                core.conns[ci].conn,
+                H3_NO_ERROR
+            );
+            ci += 1;
+        }
+        discard core.ep.pump_once(Duration.from_millis(5));
     }
-    discard core.ep.pump_once(Duration.from_millis(5));
     s.finished.store_explicit(true, .release);
+    if (s.alive_shards.get().fetch_sub_wrapping(1) == 1) {
+        s.demux_cancel.cancel();
+    }
     s.park.get().wake();
     {
         var g = s.spares.lock();
@@ -1829,7 +1887,7 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
     let app = s.app.get();
     let live = s.live.get();
     while (true) {
-        if (!core.draining && s.shutdown.is_shutdown()) {
+        if (!core.draining && s.ctx.is_done()) {
             core.draining = true;
             core.drain_started = Instant.now();
             send_goaways(core.ep.engine(), &mut core.conns);
@@ -1837,24 +1895,44 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
         var progressed = core.adopt(s);
         // Idle drain ends only once every GOAWAY has left the send queue, so the final close
         // does not discard it and clients learn which requests to retry.
-        if (core.draining && ((total_active_work(&core.conns, s.owed.load()) == 0 && core.ready.is_empty() && goaways_sent(core.ep.engine(), &core.conns)) || core.drain_started.elapsed() >= s.drain_timeout)) {
+        if (core.draining && ((total_active_work(&core.conns, s.owed.load()) == 0 && core.ready.is_empty() && goaways_sent(
+            core.ep.engine(),
+            &core.conns
+        )) || core.drain_started.elapsed() >= s.drain_timeout)) {
             h3_shard_finish(s, &mut *core);
             return false;
         }
-        var wait_budget = if (progressed || !core.ready.is_empty()) {
+        var wait_budget: Duration? = if (progressed || !core.ready.is_empty()) {
             Duration.from_millis(0)
         } else if (any_outbound_streams(&core.conns)) {
             Duration.from_millis(1)
         } else {
-            Duration.from_millis(25)
+            null
         };
         if (core.draining) {
             let elapsed = core.drain_started.elapsed();
-            if (elapsed < s.drain_timeout && s.drain_timeout - elapsed < wait_budget) {
-                wait_budget = s.drain_timeout - elapsed;
+            let rem = if (elapsed >= s.drain_timeout) {
+                Duration.from_millis(0)
+            } else {
+                s.drain_timeout - elapsed
+            };
+            if let cur = wait_budget {
+                if (rem < cur) {
+                    wait_budget = rem;
+                }
+            } else {
+                wait_budget = rem;
+            }
+        } else if let rem = s.ctx.remaining() {
+            if let cur = wait_budget {
+                if (rem < cur) {
+                    wait_budget = rem;
+                }
+            } else {
+                wait_budget = rem;
             }
         }
-        match core.ep.pump_with(&mut core.poller, &mut core.events, wait_budget) {
+        match core.ep.pump_with_limit(&mut core.poller, &mut core.events, wait_budget) {
             ok(_) => {},
             err(e) => {
                 {
@@ -1862,12 +1940,20 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
                     *g.get_mut() = e;
                 }
                 // Stop every shard: the demux would keep routing new connections here.
-                s.shutdown.shutdown();
+                s.cancel.cancel();
                 h3_shard_finish(s, &mut *core);
                 return false;
             },
         }
-        if (process_h3_events(app, core.ep.engine(), &mut core.conns, &mut core.conn_index, &mut core.ready, live, core.draining)) {
+        if (process_h3_events(
+            app,
+            core.ep.engine(),
+            &mut core.conns,
+            &mut core.conn_index,
+            &mut core.ready,
+            live,
+            core.draining
+        )) {
             progressed = true;
         }
         // Run handlers inline. The core (with the requests still waiting in `ready`) is parked
@@ -1876,7 +1962,9 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
         if (!core.ready.is_empty()) {
             progressed = true;
             while (!core.ready.is_empty()) {
-                let H3WorkItem { conn: c, stream: sid, is_head: head, req: rq } = core.ready.remove(0);
+                let H3WorkItem { conn: c, stream: sid, is_head: head, req: rq } = core.ready.remove(
+                    0
+                );
                 discard s.owed.fetch_add_wrapping(1);
                 {
                     var g = s.slot.lock();
@@ -1900,7 +1988,12 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
                 if let b = move back {
                     core = move b;
                     discard s.owed.fetch_sub_wrapping(1);
-                    deliver_response(core.ep.engine(), &mut core.conns, &core.conn_index, move done);
+                    deliver_response(
+                        core.ep.engine(),
+                        &mut core.conns,
+                        &core.conn_index,
+                        move done
+                    );
                 } else {
                     // Handed off: the new owner delivers the response.
                     {
@@ -1923,7 +2016,7 @@ fn h3_drive(s: &H3ShardShared, core_in: own H3Core): bool {
                         var g = s.error.lock();
                         *g.get_mut() = e;
                     }
-                    s.shutdown.shutdown();
+                    s.cancel.cancel();
                     h3_shard_finish(s, &mut *core);
                     return false;
                 },
@@ -1944,7 +2037,9 @@ fn h3_wait_spare(s: &H3ShardShared): (own H3Core)? {
             q.idle -= 1;
             return move core;
         }
-        if (s.finished.load_explicit(.acquire) || started.elapsed() >= Duration.from_millis(H3_SPARE_IDLE_MS)) {
+        if (s.finished.load_explicit(.acquire) || started.elapsed() >= Duration.from_millis(
+            H3_SPARE_IDLE_MS
+        )) {
             q.idle -= 1;
             return null;
         }
@@ -1964,8 +2059,7 @@ fn h3_runner(sh: AtomicShared<H3ShardShared>, first: (own H3Core)?): i32 {
             }
         }
         next = h3_wait_spare(s);
-        if let _c = &next {
-        } else {
+        if let _c = &next {} else {
             return 0;
         }
     }
@@ -1974,7 +2068,10 @@ fn h3_runner(sh: AtomicShared<H3ShardShared>, first: (own H3Core)?): i32 {
 
 // Monitor: hands a core parked longer than H3_HANDOFF_US (and confirmed across two monitor ticks
 // in the same handler invocation) to a spare runner.
-fn h3_monitor(shards: ArrayList<AtomicShared<H3ShardShared>>, park_sh: AtomicShared<H3MonitorPark>): i32 {
+fn h3_monitor(
+    shards: ArrayList<AtomicShared<H3ShardShared>>,
+    park_sh: AtomicShared<H3MonitorPark>
+): i32 {
     let park = park_sh.get();
     var armed_seq = ArrayList<u64>.new();
     var k: usize = 0;
@@ -2010,7 +2107,9 @@ fn h3_monitor(shards: ArrayList<AtomicShared<H3ShardShared>>, park_sh: AtomicSha
             var stolen: (own H3Core)? = null;
             {
                 var g = s.slot.lock();
-                if (s.busy_since.load_explicit(.acquire) == since && s.busy_seq.load_explicit(.acquire) == seq) {
+                if (s.busy_since.load_explicit(.acquire) == since && s.busy_seq.load_explicit(
+                    .acquire
+                ) == seq) {
                     stolen = memory::replace(g.get_mut(), null);
                     s.busy_since.store_explicit(0, .release);
                 }
@@ -2026,9 +2125,11 @@ fn h3_monitor(shards: ArrayList<AtomicShared<H3ShardShared>>, park_sh: AtomicSha
                 }
                 if (need_spawn) {
                     let sc = shards[i - 1].clone();
-                    discard thread::start(fn [move sc](): i32 {
-                        return h3_runner(move sc, null);
-                    });
+                    discard thread::start(
+                        fn [move sc](): i32 {
+                            return h3_runner(move sc, null);
+                        }
+                    );
                 } else {
                     s.spare_ready.notify_one();
                 }
@@ -2038,22 +2139,27 @@ fn h3_monitor(shards: ArrayList<AtomicShared<H3ShardShared>>, park_sh: AtomicSha
             return 0;
         }
         if (!any_busy) {
-            // Sleep until a runner parks a core (or a shard finishes). `sleeping` is stored
-            // before re-reading `busy_since` and runners store `busy_since` before reading
-            // `sleeping` (both seq_cst), so one side always sees the other.
+            // Sleep until a runner parks a core or all shards finish. `sleeping` is stored before
+            // re-reading `busy_since` and `finished`, and runners/finish store those before reading
+            // `sleeping` (all seq_cst / acq_rel), so one side always sees the other.
             park.sleeping.store(true);
             var busy_now = false;
+            var all_done_now = true;
             var j: usize = 0;
             while (j < shards.len()) {
-                if (shards[j].get().busy_since.load() != 0) {
+                let sj = shards[j].get();
+                if (sj.busy_since.load() != 0) {
                     busy_now = true;
+                }
+                if (!sj.finished.load_explicit(.acquire)) {
+                    all_done_now = false;
                 }
                 j += 1;
             }
-            if (!busy_now) {
+            if (!busy_now && !all_done_now) {
                 var g = park.woken.lock();
                 if (!*g.get()) {
-                    discard park.cv.wait_timeout(&mut g, Duration.from_millis(1000));
+                    park.cv.wait(&mut g);
                 }
                 *g.get_mut() = false;
             }
@@ -2075,7 +2181,7 @@ struct H3ShardedOutcome {
 fn serve_h3_sharded(
     app: &AtomicShared<H3Service>,
     endpoint: &mut quic::Endpoint,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): H3ShardedOutcome? {
     var n = (*app).get().limits().workers;
@@ -2110,11 +2216,19 @@ fn serve_h3_sharded(
             return null;
         },
     };
-    let park = AtomicShared.new(H3MonitorPark {
-        sleeping: Atomic<bool>.new(false),
-        woken: Mutex.new(false),
-        cv: Condvar.new(),
-    });
+    let shard_src = CancelSource.child_of(ctx);
+    let shard_ctx = shard_src.context();
+    let demux_src = CancelSource.new();
+    let demux_ctx = demux_src.context();
+    let alive_shards = AtomicShared.new(Atomic<usize>.new(n));
+    var hooks = ArrayList<DoneHook>.new();
+    let park = AtomicShared.new(
+        H3MonitorPark {
+            sleeping: Atomic<bool>.new(false),
+            woken: Mutex.new(false),
+            cv: Condvar.new(),
+        }
+    );
     let live = AtomicShared.new(Atomic<usize>.new(0));
     var shards = ArrayList<AtomicShared<H3ShardShared>>.new();
     var cores = ArrayList<own H3Core>.new();
@@ -2124,35 +2238,47 @@ fn serve_h3_sharded(
         // Registration only stores the poller's waker on a shard endpoint: cannot fail.
         discard ep.register(&mut pl);
         let waker = pl.waker();
-        cores.push(new H3Core {
-            ep: move ep,
-            poller: move pl,
-            events: ArrayList<poll::PollEvent>.new(),
-            conns: ArrayList<H3ServerConn>.new(),
-            conn_index: Map<quic::ConnId, usize>.new(),
-            ready: ArrayList<H3WorkItem>.new(),
-            draining: false,
-            drain_started: Instant.now(),
-        });
-        shards.push(AtomicShared.new(H3ShardShared {
-            slot: Mutex.new(null),
-            park: park.clone(),
-            busy_since: Atomic<u64>.new(0),
-            busy_seq: Atomic<u64>.new(0),
-            epoch: Instant.now(),
-            done: Mutex.new(ArrayList<H3DoneItem>.new()),
-            owed: Atomic<usize>.new(0),
-            spares: Mutex.new(H3SpareQueue { cores: ArrayList<own H3Core>.new(), idle: 0 }),
-            spare_ready: Condvar.new(),
-            waker: move waker,
-            app: (*app).clone(),
-            shutdown: (*shutdown).clone(),
-            drain_timeout: drain_timeout,
-            live: live.clone(),
-            finished: Atomic<bool>.new(false),
-            clean: Atomic<bool>.new(true),
-            error: Mutex.new(null),
-        }));
+        hooks.push(shard_ctx.hook_waker(waker.to_waker()));
+        cores.push(
+            new H3Core {
+                ep: move ep,
+                poller: move pl,
+                events: ArrayList<poll::PollEvent>.new(),
+                conns: ArrayList<H3ServerConn>.new(),
+                conn_index: Map<quic::ConnId, usize>.new(),
+                ready: ArrayList<H3WorkItem>.new(),
+                draining: false,
+                drain_started: Instant.now(),
+            }
+        );
+        shards.push(
+            AtomicShared.new(
+                H3ShardShared {
+                    slot: Mutex.new(null),
+                    park: park.clone(),
+                    busy_since: Atomic<u64>.new(0),
+                    busy_seq: Atomic<u64>.new(0),
+                    epoch: Instant.now(),
+                    done: Mutex.new(ArrayList<H3DoneItem>.new()),
+                    owed: Atomic<usize>.new(0),
+                    spares: Mutex.new(
+                        H3SpareQueue { cores: ArrayList<own H3Core>.new(), idle: 0 }
+                    ),
+                    spare_ready: Condvar.new(),
+                    waker: move waker,
+                    app: (*app).clone(),
+                    ctx: shard_ctx.clone(),
+                    cancel: shard_src.canceller(),
+                    demux_cancel: demux_src.canceller(),
+                    alive_shards: alive_shards.clone(),
+                    drain_timeout: drain_timeout,
+                    live: live.clone(),
+                    finished: Atomic<bool>.new(false),
+                    clean: Atomic<bool>.new(true),
+                    error: Mutex.new(null),
+                }
+            )
+        );
     }
     // QUIC timers (ACK delay, pacing, PTO) are ~1 ms; a 15.6 ms Windows tick inflates p99.
     poll::request_fine_timer();
@@ -2161,9 +2287,13 @@ fn serve_h3_sharded(
     while (!cores.is_empty()) {
         let sc = shards[i].clone();
         let core = cores.remove(0);
-        runners.push(thread::start(fn [move sc, move core](): i32 {
-            return h3_runner(move sc, move core);
-        }));
+        runners.push(
+            thread::start(
+                fn [move sc, move core](): i32 {
+                    return h3_runner(move sc, move core);
+                }
+            )
+        );
         i += 1;
     }
     var mon_list = ArrayList<AtomicShared<H3ShardShared>>.new();
@@ -2173,12 +2303,15 @@ fn serve_h3_sharded(
         i += 1;
     }
     let mon_park = park.clone();
-    let monitor = thread::start(fn [move mon_list, move mon_park](): i32 {
-        return h3_monitor(move mon_list, move mon_park);
-    });
+    let monitor = thread::start(
+        fn [move mon_list, move mon_park](): i32 {
+            return h3_monitor(move mon_list, move mon_park);
+        }
+    );
 
     // This thread demultiplexes until every shard has finished draining (they still need
-    // their ACKs and the peers' closes routed while they drain).
+    // their ACKs and the peers' closes routed while they drain; the last shard to finish
+    // cancels `demux_src` so `demux_ctx` wakes immediately).
     var out = H3ShardedOutcome { clean: true, error: null };
     while (true) {
         var all_done = true;
@@ -2192,13 +2325,14 @@ fn serve_h3_sharded(
         if (all_done) {
             break;
         }
-        match (*endpoint).demux(Duration.from_millis(25)) {
+        match (*endpoint).demux_ctx(&demux_ctx) {
             ok(_) => {},
             err(e) => {
                 // Fatal socket error: stop the shards (their sends fail too) and report it.
                 out.error = e;
-                (*shutdown).shutdown();
-                thread::sleep(Duration.from_millis(1));
+                shard_src.cancel();
+                discard demux_ctx.wait(null);
+                break;
             },
         }
     }
@@ -2208,6 +2342,7 @@ fn serve_h3_sharded(
         }
     }
     discard (move monitor).join();
+    hooks.clear();
     i = 0;
     while (i < shards.len()) {
         let s = shards[i].get();
@@ -2228,24 +2363,24 @@ fn serve_h3_sharded(
 fn serve_service_endpoint(
     app: &AtomicShared<H3Service>,
     endpoint: &mut quic::Endpoint,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails quic::Error {
-    if let o = serve_h3_sharded(app, endpoint, shutdown, drain_timeout) {
+    if let o = serve_h3_sharded(app, endpoint, ctx, drain_timeout) {
         let H3ShardedOutcome { clean: c, error: e } = move o;
         if let pe = move e {
             return err(move pe);
         }
         return ok(c);
     }
-    return serve_h3_pooled(app, endpoint, shutdown, drain_timeout);
+    return serve_h3_pooled(app, endpoint, ctx, drain_timeout);
 }
 
 // One event loop for all connections, handlers on a worker pool (single CPU, or no poller).
 fn serve_h3_pooled(
     app: &AtomicShared<H3Service>,
     endpoint: &mut quic::Endpoint,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails quic::Error {
     var conns = ArrayList<H3ServerConn>.new();
@@ -2268,8 +2403,11 @@ fn serve_h3_pooled(
         err(_) => {},
     }
     var h3_waker: poll::PollWaker? = null;
+    var ctx_hook: DoneHook? = null;
     if let pl = &poller_opt {
-        h3_waker = pl.waker();
+        let w = pl.waker();
+        ctx_hook = (*ctx).hook_waker(w.to_waker());
+        h3_waker = move w;
     }
     var poll_events = ArrayList<poll::PollEvent>.new();
     // QUIC timers (ACK delay, pacing, PTO) are ~1 ms; a 15.6 ms Windows tick inflates p99.
@@ -2318,23 +2456,26 @@ fn serve_h3_pooled(
     var ready = ArrayList<H3WorkItem>.new();
 
     while (true) {
-        if (!draining && (*shutdown).is_shutdown()) {
+        if (!draining && (*ctx).is_done()) {
             draining = true;
             drain_started = Instant.now();
             send_goaways((*endpoint).engine(), &mut conns);
         }
         // Idle drain ends only once every GOAWAY has left the send queue, so the final close
         // does not discard it and clients learn which requests to retry.
-        if (draining && ((total_active_work(&conns, in_flight) == 0 && goaways_sent((*endpoint).engine(), &conns)) || drain_started.elapsed() >= drain_timeout)) {
+        if (draining && ((total_active_work(&conns, in_flight) == 0 && goaways_sent(
+            (*endpoint).engine(),
+            &conns
+        )) || drain_started.elapsed() >= drain_timeout)) {
             break;
         }
 
-        // Finished requests wake the poller, so in-flight work needs no short wait; pending
-        // outbound streams (a ChunkProducer waiting on its source) still poll every 1 ms.
-        var wait_budget = if (any_outbound_streams(&conns)) {
+        // Finished requests and `ctx` cancellation wake the poller directly, so idle loops wait
+        // without polling; pending outbound streams (ChunkProducer) still poll every 1 ms.
+        var wait_budget: Duration? = if (any_outbound_streams(&conns)) {
             Duration.from_millis(1)
         } else {
-            Duration.from_millis(25)
+            null
         };
         if (draining) {
             let elapsed = drain_started.elapsed();
@@ -2342,14 +2483,26 @@ fn serve_h3_pooled(
                 break;
             }
             let rem = drain_timeout - elapsed;
-            if (rem < wait_budget) {
+            if let cur = wait_budget {
+                if (rem < cur) {
+                    wait_budget = rem;
+                }
+            } else {
+                wait_budget = rem;
+            }
+        } else if let rem = (*ctx).remaining() {
+            if let cur = wait_budget {
+                if (rem < cur) {
+                    wait_budget = rem;
+                }
+            } else {
                 wait_budget = rem;
             }
         }
 
         var pump_failed = false;
         if let pl = &mut poller_opt {
-            match (*endpoint).pump_with(pl, &mut poll_events, wait_budget) {
+            match (*endpoint).pump_with_limit(pl, &mut poll_events, wait_budget) {
                 ok(_) => {},
                 err(e) => {
                     pump_err = e;
@@ -2357,9 +2510,11 @@ fn serve_h3_pooled(
                 },
             }
         } else {
-            var short = wait_budget;
-            if (short > Duration.from_millis(1)) {
-                short = Duration.from_millis(1);
+            var short = Duration.from_millis(1);
+            if let cur = wait_budget {
+                if (cur < short) {
+                    short = cur;
+                }
             }
             match (*endpoint).pump_once(short) {
                 ok(_) => {},
@@ -2388,13 +2543,26 @@ fn serve_h3_pooled(
                 if (in_flight > 0) {
                     in_flight -= 1;
                 }
-                deliver_response((*endpoint).engine(), &mut conns, &conn_index, move item);
+                deliver_response(
+                    (*endpoint).engine(),
+                    &mut conns,
+                    &conn_index,
+                    move item
+                );
             }
             di += 1;
         }
 
         var progressed = !done_batch.is_empty();
-        if (process_h3_events(app_ref, (*endpoint).engine(), &mut conns, &mut conn_index, &mut ready, &live, draining)) {
+        if (process_h3_events(
+            app_ref,
+            (*endpoint).engine(),
+            &mut conns,
+            &mut conn_index,
+            &mut ready,
+            &live,
+            draining
+        )) {
             progressed = true;
         }
         if (!ready.is_empty()) {
@@ -2438,19 +2606,26 @@ fn serve_h3_pooled(
             discard (move h).join();
         }
     }
+    discard move ctx_hook;
 
     if let pe = move pump_err {
         return err(move pe);
     }
 
     let clean = total_active_work(&conns, in_flight) == 0;
-    discard try (*endpoint).pump_once(Duration.from_millis(5));
-    var ci: usize = 0;
-    while (ci < conns.len()) {
-        discard (*endpoint).engine().close(Instant.now(), conns[ci].conn, H3_NO_ERROR);
-        ci += 1;
+    if (!conns.is_empty()) {
+        discard try (*endpoint).pump_once(Duration.from_millis(5));
+        var ci: usize = 0;
+        while (ci < conns.len()) {
+            discard (*endpoint).engine().close(
+                Instant.now(),
+                conns[ci].conn,
+                H3_NO_ERROR
+            );
+            ci += 1;
+        }
+        discard (*endpoint).pump_once(Duration.from_millis(5));
     }
-    discard (*endpoint).pump_once(Duration.from_millis(5));
     return ok(clean);
 }
 
@@ -2491,43 +2666,42 @@ fn shared_service<S: Service + Share + Transfer>(app: &AtomicShared<S>): AtomicS
 }
 
 /// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint`, calling `handler`
-/// for every request (body = `req.body_buf`, buffered up to `limits.max_body_bytes`), until
-/// `shutdown.shutdown()` is signaled; then sends HTTP/3 `GOAWAY` frames and waits up to
-/// `drain_timeout` for active request streams to finish. Returns `true` if all active streams
-/// drained cleanly before `drain_timeout`. With 3 or more CPUs (`limits.workers`, else the
-/// available parallelism) the endpoint is split into one shard per CPU but one (that CPU runs the
-/// demultiplexer); shards run handlers inline, and the endpoint stays split afterwards. Fewer
-/// CPUs keep one event loop with a handler pool.
+/// for every request (body = `req.body_buf`, buffered up to `limits.max_body_bytes`), until `ctx`
+/// is done; then sends HTTP/3 `GOAWAY` frames and waits up to `drain_timeout` for active request
+/// streams to finish. Returns `true` if all active streams drained cleanly before `drain_timeout`.
+/// With 3 or more CPUs (`limits.workers`, else the available parallelism) the endpoint is split
+/// into one shard per CPU but one (that CPU runs the demultiplexer); shards run handlers inline,
+/// and the endpoint stays split afterwards. Fewer CPUs keep one event loop with a handler pool.
 ///
 /// @fails Returns `quic::Error` on fatal UDP I/O errors.
 pub fn serve_handler_endpoint_with_drain<F: Fn(Request): Response + Share + Transfer>(
     handler: F,
     limits: ServerLimits,
     endpoint: &mut quic::Endpoint,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails quic::Error {
     let svc = handler_service(move handler, limits);
-    return serve_service_endpoint(&svc, endpoint, shutdown, drain_timeout);
+    return serve_service_endpoint(&svc, endpoint, ctx, drain_timeout);
 }
 
-/// Runs the HTTP/3 server loop over `endpoint` with `handler` until `shutdown.shutdown()`,
-/// draining in-flight requests for up to 10 seconds.
+/// Runs the HTTP/3 server loop over `endpoint` with `handler` until `ctx` is done, draining
+/// in-flight requests for up to 10 seconds.
 ///
 /// @fails Returns `quic::Error` on fatal UDP I/O errors.
 pub fn serve_handler_endpoint<F: Fn(Request): Response + Share + Transfer>(
     handler: F,
     limits: ServerLimits,
     endpoint: &mut quic::Endpoint,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) fails quic::Error {
     let svc = handler_service(move handler, limits);
-    discard try serve_service_endpoint(&svc, endpoint, shutdown, Duration.from_secs(10));
+    discard try serve_service_endpoint(&svc, endpoint, ctx, Duration.from_secs(10));
     return ok();
 }
 
 /// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `handler`
-/// concurrently until `shutdown.shutdown()`, draining up to `drain_timeout`.
+/// concurrently until `ctx` is done, draining up to `drain_timeout`.
 ///
 /// @fails Returns `quic::Error` if binding or TLS setup fails.
 pub fn serve_handler_with_drain<F: Fn(Request): Response + Share + Transfer>(
@@ -2535,17 +2709,17 @@ pub fn serve_handler_with_drain<F: Fn(Request): Response + Share + Transfer>(
     limits: ServerLimits,
     addr: net::SocketAddr,
     identity: quic::Identity,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails quic::Error {
     let scfg = try server_config(move identity);
     var ep = try quic::Endpoint.server(addr, move scfg);
     let svc = handler_service(move handler, limits);
-    return serve_service_endpoint(&svc, &mut ep, shutdown, drain_timeout);
+    return serve_service_endpoint(&svc, &mut ep, ctx, drain_timeout);
 }
 
 /// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `handler`
-/// concurrently until `shutdown.shutdown()`, draining up to 10 seconds.
+/// concurrently until `ctx` is done, draining up to 10 seconds.
 ///
 /// @fails Returns `quic::Error` if binding or TLS setup fails.
 pub fn serve_handler<F: Fn(Request): Response + Share + Transfer>(
@@ -2553,82 +2727,76 @@ pub fn serve_handler<F: Fn(Request): Response + Share + Transfer>(
     limits: ServerLimits,
     addr: net::SocketAddr,
     identity: quic::Identity,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) fails quic::Error {
     discard try serve_handler_with_drain(
         move handler,
         limits,
         addr,
         move identity,
-        shutdown,
+        ctx,
         Duration.from_secs(10)
     );
     return ok();
 }
 
 /// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` for `app` (any
-/// `Service`: `std::http::App`, `std::http::Server`, ...) under `app.limits()`, until
-/// `shutdown.shutdown()` is signaled; then sends HTTP/3 `GOAWAY` frames and waits up to
-/// `drain_timeout` for active request streams to finish. Returns `true` if all active streams
-/// drained cleanly before `drain_timeout`. Sharding as in `serve_handler_endpoint_with_drain`.
+/// `Service`: `std::http::App`, `std::http::Server`, ...) under `app.limits()`, until `ctx` is
+/// done; then sends HTTP/3 `GOAWAY` frames and waits up to `drain_timeout` for active request
+/// streams to finish. Returns `true` if all active streams drained cleanly before `drain_timeout`.
+/// Sharding as in `serve_handler_endpoint_with_drain`.
 ///
 /// @fails Returns `quic::Error` on fatal UDP I/O errors.
 pub fn serve_endpoint_with_drain<S: Service + Share + Transfer>(
     app: &AtomicShared<S>,
     endpoint: &mut quic::Endpoint,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails quic::Error {
     let svc = shared_service(app);
-    return serve_service_endpoint(&svc, endpoint, shutdown, drain_timeout);
+    return serve_service_endpoint(&svc, endpoint, ctx, drain_timeout);
 }
 
-/// Runs the HTTP/3 server loop over `endpoint` until `shutdown.shutdown()`, draining in-flight
+/// Runs the HTTP/3 server loop over `endpoint` until `ctx` is done, draining in-flight
 /// requests for up to 10 seconds.
 ///
 /// @fails Returns `quic::Error` on fatal UDP I/O errors.
 pub fn serve_endpoint<S: Service + Share + Transfer>(
     app: &AtomicShared<S>,
     endpoint: &mut quic::Endpoint,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) fails quic::Error {
-    discard try serve_endpoint_with_drain(app, endpoint, shutdown, Duration.from_secs(10));
+    discard try serve_endpoint_with_drain(app, endpoint, ctx, Duration.from_secs(10));
     return ok();
 }
 
 /// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app`
-/// concurrently until `shutdown.shutdown()`, draining up to `drain_timeout`.
+/// concurrently until `ctx` is done, draining up to `drain_timeout`.
 ///
 /// @fails Returns `quic::Error` if binding or TLS setup fails.
 pub fn serve_with_drain<S: Service + Share + Transfer>(
     app: &AtomicShared<S>,
     addr: net::SocketAddr,
     identity: quic::Identity,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails quic::Error {
     let scfg = try server_config(move identity);
     var ep = try quic::Endpoint.server(addr, move scfg);
-    return serve_endpoint_with_drain(app, &mut ep, shutdown, drain_timeout);
+    return serve_endpoint_with_drain(app, &mut ep, ctx, drain_timeout);
 }
 
 /// Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app`
-/// concurrently until `shutdown.shutdown()`, draining up to 10 seconds.
+/// concurrently until `ctx` is done, draining up to 10 seconds.
 ///
 /// @fails Returns `quic::Error` if binding or TLS setup fails.
 pub fn serve<S: Service + Share + Transfer>(
     app: &AtomicShared<S>,
     addr: net::SocketAddr,
     identity: quic::Identity,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) fails quic::Error {
-    discard try serve_with_drain(
-        app,
-        addr,
-        move identity,
-        shutdown,
-        Duration.from_secs(10)
-    );
+    discard try serve_with_drain(app, addr, move identity, ctx, Duration.from_secs(10));
     return ok();
 }
 
@@ -2981,7 +3149,10 @@ fn drain_cli_events(cli: &mut H3Client) fails quic::Error {
                                     } else if (f.0 == FRAME_GOAWAY) {
                                         var gp = f.1;
                                         let g_end = f.1 + f.2;
-                                        if let gid = qpack::decode_varint(&sl[0..g_end], &mut gp) {
+                                        if let gid = qpack::decode_varint(
+                                            &sl[0..g_end],
+                                            &mut gp
+                                        ) {
                                             if (gp == g_end) {
                                                 cli.goaway_id = gid;
                                             }

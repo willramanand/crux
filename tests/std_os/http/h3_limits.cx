@@ -3,6 +3,7 @@
 module test_h3_limits;
 
 import std::collection::ArrayList;
+import std::context::CancelSource;
 import std::http;
 import std::http::h3;
 import std::http::qpack;
@@ -246,16 +247,16 @@ fn main(): i32 {
         },
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = shutdown.clone();
+    let sctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move ep, move stok](): bool {
+        fn [move sa, move ep, move sctx](): bool {
             var srv_ep = move ep;
             return match h3::serve_endpoint_with_drain(
                 &sa,
                 &mut srv_ep,
-                &stok,
+                &sctx,
                 Duration.from_secs(3)
             ) {
                 ok(d) => d,
@@ -363,7 +364,7 @@ fn main(): i32 {
     }
 
     client.close();
-    shutdown.shutdown();
+    shutdown.cancel();
     discard (move h_srv).join();
     return bad;
 }

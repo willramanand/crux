@@ -3,6 +3,7 @@
 module test_cookies;
 
 import std::collection::ArrayList;
+import std::context::CancelSource;
 import std::http;
 import std::io;
 import std::memory::core as memory;
@@ -359,17 +360,17 @@ fn check_wire_h1_and_h2(): bool {
 
     let shared_app = sync::AtomicShared.new(move app);
     let shared_tls = sync::AtomicShared.new(move srv_ctx);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
     let stls = shared_tls.clone();
-    let stok = shutdown.clone();
+    let sctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move stls, move listener, move stok](): bool {
+        fn [move sa, move stls, move listener, move sctx](): bool {
             return http::App.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,
-                &stok,
+                &sctx,
                 Duration.from_secs(5)
             );
         }
@@ -541,7 +542,7 @@ fn check_wire_h1_and_h2(): bool {
         }
     }
 
-    shutdown.shutdown();
+    shutdown.cancel();
     discard (move h_srv).join();
     return h1_ok && h2_ok;
 }

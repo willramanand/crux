@@ -5,6 +5,7 @@ module test_h3_truncated;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::CancelSource;
 import std::http;
 import std::http::h3;
 import std::http::qpack;
@@ -76,18 +77,28 @@ fn truncated_headers_payload(): ArrayList<u8> {
 
 // Sends `wire` + FIN on a fresh connection; returns the response status (0 = none / closed).
 fn send_raw(port: u16, pin: u8[32], wire: Slice<u8>): u16 {
-    var client = match h3::H3Client.connect(addr::SocketAddr.v4(127, 0, 0, 1, port), "localhost", quic::Trust.pinned_one(pin)) {
+    var client = match h3::H3Client.connect(
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
         ok(c) => move c,
-        err(_) => { return 1; },
+        err(_) => {
+            return 1;
+        },
     };
     let cid = client.conn_id();
     let sid = match client.endpoint().engine().open_bidi_stream(cid) {
         ok(s) => s,
-        err(_) => { return 2; },
+        err(_) => {
+            return 2;
+        },
     };
     match client.endpoint().engine().write(cid, sid, wire, true) {
         ok(_) => {},
-        err(_) => { return 3; },
+        err(_) => {
+            return 3;
+        },
     }
     client.track_stream(sid);
     let code = match client.await_response(sid, Duration.from_secs(2)) {
@@ -100,42 +111,63 @@ fn send_raw(port: u16, pin: u8[32], wire: Slice<u8>): u16 {
 
 fn main(): i32 {
     var app = http::App.new();
-    app.post("/echo", fn (ctx: &mut http::RequestContext): http::Response {
-        discard HITS.fetch_add_wrapping_explicit(1, .relaxed);
-        return match ctx.read_body() {
-            ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
-            err(_) => http::Response.text(500, "read failed"),
-        };
-    });
+    app.post(
+        "/echo",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard HITS.fetch_add_wrapping_explicit(1, .relaxed);
+            return match ctx.read_body() {
+                ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+                err(_) => http::Response.text(500, "read failed"),
+            };
+        }
+    );
     let hosts: StringView[1] = ["localhost"];
     let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
         ok(i) => move i,
-        err(_) => { return 100; },
+        err(_) => {
+            return 100;
+        },
     };
     let pin = ident.cert_hash();
     let scfg = match h3::server_config(move ident) {
         ok(c) => move c,
-        err(_) => { return 101; },
+        err(_) => {
+            return 101;
+        },
     };
-    var ep = match quic::Endpoint.server(addr::SocketAddr.v4(127, 0, 0, 1, 0), move scfg) {
+    var ep = match quic::Endpoint.server(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        move scfg
+    ) {
         ok(e) => move e,
-        err(_) => { return 102; },
+        err(_) => {
+            return 102;
+        },
     };
     let port = match ep.local_addr() {
         ok(a) => a.port,
-        err(_) => { return 103; },
+        err(_) => {
+            return 103;
+        },
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = shutdown.clone();
-    let h_srv = thread::start(fn [move sa, move ep, move stok](): bool {
-        var srv_ep = move ep;
-        return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &stok, Duration.from_secs(2)) {
-            ok(d) => d,
-            err(_) => false,
-        };
-    });
+    let sctx = shutdown.context();
+    let h_srv = thread::start(
+        fn [move sa, move ep, move sctx](): bool {
+            var srv_ep = move ep;
+            return match h3::serve_endpoint_with_drain(
+                &sa,
+                &mut srv_ep,
+                &sctx,
+                Duration.from_secs(2)
+            ) {
+                ok(d) => d,
+                err(_) => false,
+            };
+        }
+    );
 
     var bad: i32 = 0;
     let w1 = truncated_data();
@@ -158,7 +190,7 @@ fn main(): i32 {
         bad = bad | 8;
     }
 
-    shutdown.shutdown();
+    shutdown.cancel();
     discard (move h_srv).join();
     return bad;
 }

@@ -8,7 +8,7 @@
 module test_https_hardening;
 
 import std::collection::ArrayList;
-import std::context::Context;
+import std::context::{CancelSource, Context};
 import std::http;
 import std::http::h2;
 import std::io;
@@ -261,7 +261,8 @@ fn check_fail_fast_routes(): bool {
         }
     );
     let shared_bad = sync::AtomicShared.new(move bad_app);
-    let tok = http::ShutdownToken.new();
+    let tok = CancelSource.new();
+    let tctx = tok.context();
     let ip = match addr::IpAddr.parse("127.0.0.1") {
         ok(x) => x,
         err(_) => {
@@ -274,7 +275,7 @@ fn check_fail_fast_routes(): bool {
             return false;
         }
     };
-    let r1 = match http::App.try_serve(&shared_bad, &listener, &tok) {
+    let r1 = match http::App.try_serve(&shared_bad, &listener, &tctx) {
         ok(_) => false,
         err(_) => true,
     };
@@ -293,7 +294,7 @@ fn check_fail_fast_routes(): bool {
         }
     };
     let shared_tls = sync::AtomicShared.new(move sctx);
-    let r2 = match http::App.try_serve_tls(&shared_bad, &listener, &shared_tls, &tok) {
+    let r2 = match http::App.try_serve_tls(&shared_bad, &listener, &shared_tls, &tctx) {
         ok(_) => false,
         err(_) => true,
     };
@@ -301,7 +302,7 @@ fn check_fail_fast_routes(): bool {
         &shared_bad,
         &listener,
         &shared_tls,
-        &tok,
+        &tctx,
         Duration.from_secs(1)
     ) {
         ok(_) => false,
@@ -400,17 +401,17 @@ fn check_h1_date_and_h2_nonblocking_and_reload(): bool {
     };
 
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
     let th = tls_holder.clone();
-    let stok = shutdown.clone();
+    let sctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move th, move listener, move stok](): bool {
+        fn [move sa, move th, move listener, move sctx](): bool {
             return http::App.serve_tls_reloadable(
                 &sa,
                 &listener,
                 &th,
-                &stok,
+                &sctx,
                 Duration.from_secs(5)
             );
         }
@@ -710,7 +711,7 @@ fn check_h1_date_and_h2_nonblocking_and_reload(): bool {
         reload_ok = old_rejected && new_ok;
     }
 
-    shutdown.shutdown();
+    shutdown.cancel();
     discard (move h_srv).join();
     return h1_date_ok && h2_ok && reload_ok;
 }
@@ -749,21 +750,24 @@ fn check_plain_saturation_503(): bool {
         }
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let tok = http::ShutdownToken.new();
+    let tok = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = tok.clone();
+    let tctx = tok.context();
     let h_srv = thread::start(
-        fn [move sa, move listener, move stok](): bool {
+        fn [move sa, move listener, move tctx](): bool {
             return http::App.serve_with_drain(
                 &sa,
                 &listener,
-                &stok,
+                &tctx,
                 Duration.from_secs(5)
             );
         }
     );
 
-    var c1 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+    var c1 = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.new(ip, port)
+    ) {
         ok(s) => move s,
         err(_) => {
             return false;
@@ -795,7 +799,10 @@ fn check_plain_saturation_503(): bool {
         }
     }
 
-    var c2 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+    var c2 = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.new(ip, port)
+    ) {
         ok(s) => move s,
         err(_) => {
             return false;
@@ -818,7 +825,7 @@ fn check_plain_saturation_503(): bool {
     }
     discard move c2;
     discard move c1;
-    tok.shutdown();
+    tok.cancel();
     discard (move h_srv).join();
 
     let s2 = String.from_utf8_lossy(got2.as_slice());
@@ -883,24 +890,27 @@ fn check_tls_handshake_and_idle_timeouts(): bool {
         }
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let tok = http::ShutdownToken.new();
+    let tok = CancelSource.new();
     let sa = shared_app.clone();
     let stls = shared_tls.clone();
-    let stok = tok.clone();
+    let tctx = tok.context();
     let h_srv = thread::start(
-        fn [move sa, move stls, move listener, move stok](): bool {
+        fn [move sa, move stls, move listener, move tctx](): bool {
             return http::App.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,
-                &stok,
+                &tctx,
                 Duration.from_secs(5)
             );
         }
     );
 
     // 1) Silent TCP client never sends ClientHello -> closed after handshake_timeout (~200ms).
-    var raw_silent = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+    var raw_silent = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.new(ip, port)
+    ) {
         ok(s) => move s,
         err(_) => {
             return false;
@@ -973,7 +983,7 @@ fn check_tls_handshake_and_idle_timeouts(): bool {
     let idle_ms = t_idle.elapsed().as_millis();
     discard ts.shutdown();
 
-    tok.shutdown();
+    tok.cancel();
     discard (move h_srv).join();
     return hs_closed && hs_ms < 1500 && got_pong && idle_closed && idle_ms < 1500;
 }
@@ -1012,24 +1022,27 @@ fn check_body_min_rate_408(): bool {
         }
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let tok = http::ShutdownToken.new();
+    let tok = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = tok.clone();
+    let tctx = tok.context();
     let h_srv = thread::start(
-        fn [move sa, move listener, move stok](): bool {
+        fn [move sa, move listener, move tctx](): bool {
             return http::App.serve_with_drain(
                 &sa,
                 &listener,
-                &stok,
+                &tctx,
                 Duration.from_secs(5)
             );
         }
     );
 
-    var c = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+    var c = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.new(ip, port)
+    ) {
         ok(s) => move s,
         err(_) => {
-            tok.shutdown();
+            tok.cancel();
             discard (move h_srv).join();
             return false;
         }
@@ -1078,7 +1091,7 @@ fn check_body_min_rate_408(): bool {
     }
     let elapsed_ms = t0.elapsed().as_millis();
     discard move c;
-    tok.shutdown();
+    tok.cancel();
     discard (move h_srv).join();
 
     let resp_txt = String.from_utf8_lossy(raw.as_slice());
@@ -1111,10 +1124,10 @@ fn check_h2_peer_half_close_slow_stream(): bool {
             return false;
         }
     };
-    let tok = http::ShutdownToken.new();
-    let stok = tok.clone();
+    let tok = CancelSource.new();
+    let tctx = tok.context();
     let h_srv = thread::start(
-        fn [move listener, move stok](): bool {
+        fn [move listener, move tctx](): bool {
             var acc = match listener.accept() {
                 ok(a) => move a,
                 err(_) => {
@@ -1123,13 +1136,12 @@ fn check_h2_peer_half_close_slow_stream(): bool {
             };
             var conn = move acc.0;
             discard conn.set_read_timeout(Duration.from_millis(25));
-            let tok_i = stok.clone();
             h2::serve_h2_conn_shared(
                 &mut conn,
                 http::ServerLimits.default(),
                 "127.0.0.1:0",
-                fn [move tok_i](): bool {
-                    return tok_i.is_shutdown();
+                fn [move tctx](): bool {
+                    return tctx.is_done();
                 },
                 tcp_ready,
                 fn(req: http::Request): http::Response {
@@ -1142,10 +1154,13 @@ fn check_h2_peer_half_close_slow_stream(): bool {
         }
     );
 
-    var c = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+    var c = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.new(ip, port)
+    ) {
         ok(s) => move s,
         err(_) => {
-            tok.shutdown();
+            tok.cancel();
             discard (move h_srv).join();
             return false;
         }
@@ -1245,7 +1260,7 @@ fn check_h2_peer_half_close_slow_stream(): bool {
         nghttp2::nghttp2_session_del(sess);
     }
     discard move c;
-    tok.shutdown();
+    tok.cancel();
     discard (move h_srv).join();
     return got_closed && body_ok;
 }

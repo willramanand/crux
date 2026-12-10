@@ -1,7 +1,8 @@
 /// HTTP/1.1 and HTTP/2 (`h2`) router, route template matcher and middleware/policy/after-hook
 /// pipeline (`App`, `RequestContext`, `RouteTemplate`, `RouteMeta`, `ConfigError`). `App.serve*`
-/// validate routes, then run the app on the `std::http::server` transport (`ShutdownToken`,
-/// `ReloadableTls` and `BodyStream` are re-exported from there).
+/// validate routes, then run the app on the `std::http::server` transport (`ReloadableTls`
+/// and `BodyStream` are re-exported from there; `ShutdownToken` remains temporarily until
+/// Step 3.4).
 ///
 /// Layer: os.
 module std::http::router;
@@ -1476,235 +1477,201 @@ pub fn App.has_server_events(self: &Self): bool {
     return !self.server_events.is_empty();
 }
 
-/// Serves HTTP/1.1 requests over `stream` with cooperative shutdown checks on keep-alive transitions.
-pub fn App.serve_conn_with_shutdown<ref S: io::Read + io::Write>(
-    self: &Self,
-    stream: &mut S,
-    remote_addr: StringView,
-    shutdown: &ShutdownToken
-) {
-    let ctx = (*shutdown).context();
-    transport::serve_conn(self, stream, remote_addr, &ctx);
-}
-
-/// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`),
+/// Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to
+/// `limits.max_requests_per_conn`), stopping keep-alive transitions once `ctx` is done, and
 /// lazily reading request bodies only when the matched handler calls `ctx.read_body()`.
 pub fn App.serve_conn<ref S: io::Read + io::Write>(
     self: &Self,
     stream: &mut S,
-    remote_addr: StringView
+    remote_addr: StringView,
+    ctx: &Context
 ) {
-    transport::serve_conn(self, stream, remote_addr, &Context.none());
+    transport::serve_conn(self, stream, remote_addr, ctx);
 }
 
-/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown.
+/// Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown
+/// when `ctx` is done.
 ///
 /// A generic `S` has no readiness probe, so during a bulk send peer frames (RST_STREAM,
 /// WINDOW_UPDATE) are read only once the send stalls; the built-in TCP / TLS servers probe the
 /// socket and read them between bounded flushes.
-pub fn App.serve_h2_conn_with_shutdown<S: io::Read + io::Write>(
-    self: &Self,
-    stream: &mut S,
-    remote_addr: StringView,
-    shutdown: &ShutdownToken
-) {
-    let ctx = (*shutdown).context();
-    transport::serve_h2_conn(self, stream, remote_addr, &ctx);
-}
-
-/// Serves multiplexed HTTP/2 (`h2`) requests over `stream`.
 pub fn App.serve_h2_conn<S: io::Read + io::Write>(
     self: &Self,
     stream: &mut S,
-    remote_addr: StringView
+    remote_addr: StringView,
+    ctx: &Context
 ) {
-    transport::serve_h2_conn(self, stream, remote_addr, &Context.none());
+    transport::serve_h2_conn(self, stream, remote_addr, ctx);
 }
 
-/// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests).
+/// Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests),
+/// bounded by `ctx`.
 ///
-/// @fails Returns `io::Error` if `listener.accept()` fails.
-pub fn App.serve_one(self: &Self, listener: &TcpListener) fails IoError {
-    return transport::serve_one(self, listener, &Context.none());
+/// @fails Returns `io::Error` if `listener.accept()` fails or `ctx` is done before accept.
+pub fn App.serve_one(self: &Self, listener: &TcpListener, ctx: &Context) fails IoError {
+    return transport::serve_one(self, listener, ctx);
 }
 
-/// Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly.
+/// Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly,
+/// bounded by `ctx`.
 ///
-/// @fails Returns `TlsError` if accepting TCP or TLS handshake fails.
-pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) fails TlsError {
-    return transport::serve_one_tls(self, listener, tls_ctx, &Context.none());
+/// @fails Returns `TlsError` if accepting TCP or TLS handshake fails or `ctx` is done.
+pub fn App.serve_one_tls(
+    self: &Self,
+    listener: &TcpListener,
+    tls_ctx: &ServerContext,
+    ctx: &Context
+) fails TlsError {
+    return transport::serve_one_tls(self, listener, tls_ctx, ctx);
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 accept loop until
-/// `shutdown.shutdown()` is signaled, draining up to `drain_timeout`.
+/// `ctx` is done, draining up to `drain_timeout`.
 ///
 /// @fails Returns `ConfigError` if `app.validate_routes()` fails.
 pub fn App.try_serve_with_drain(
     app: &AtomicShared<App>,
     listener: &TcpListener,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    return ok(transport::serve_with_token(app, listener, shutdown, drain_timeout));
+    return ok(transport::serve_with_drain(app, listener, ctx, drain_timeout));
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 server loop until
-/// `shutdown.shutdown()`, draining up to 10 seconds.
+/// `ctx` is done, draining up to 10 seconds.
 ///
 /// @fails Returns `ConfigError` if `app.validate_routes()` fails.
-pub fn App.try_serve(
-    app: &AtomicShared<App>,
-    listener: &TcpListener,
-    shutdown: &ShutdownToken
-): bool fails ConfigError {
-    return App.try_serve_with_drain(app, listener, shutdown, Duration.from_secs(10));
+pub fn App.try_serve(app: &AtomicShared<App>, listener: &TcpListener, ctx: &Context): bool fails ConfigError {
+    return App.try_serve_with_drain(app, listener, ctx, Duration.from_secs(10));
 }
 
-/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `shutdown.shutdown()` is signaled,
-/// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
-/// active connections drained before `drain_timeout` (or `false` if route validation failed).
+/// Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `ctx` is done, then waits up
+/// to `drain_timeout` for active worker connections to finish. Returns `true` if all active
+/// connections drained before `drain_timeout` (or `false` if route validation failed).
 pub fn App.serve_with_drain(
     app: &AtomicShared<App>,
     listener: &TcpListener,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
-    return match App.try_serve_with_drain(app, listener, shutdown, drain_timeout) {
+    return match App.try_serve_with_drain(app, listener, ctx, drain_timeout) {
         ok(drained) => drained,
         err(_) => false, // non-fatal: caller checks return bool; use try_serve_with_drain for ConfigError
     };
 }
 
-/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `shutdown.shutdown()`,
-/// draining in-flight connections for up to 10 seconds.
-pub fn App.serve(
-    app: &AtomicShared<App>,
-    listener: &TcpListener,
-    shutdown: &ShutdownToken
-) {
-    discard App.serve_with_drain(app, listener, shutdown, Duration.from_secs(10));
+/// Runs a bounded concurrent plaintext HTTP/1.1 server loop until `ctx` is done, draining
+/// in-flight connections for up to 10 seconds.
+pub fn App.serve(app: &AtomicShared<App>, listener: &TcpListener, ctx: &Context) {
+    discard App.serve_with_drain(app, listener, ctx, Duration.from_secs(10));
 }
 
-/// Validates routes fail-fast and runs a bounded concurrent HTTPS accept loop until
-/// `shutdown.shutdown()` is signaled, draining up to `drain_timeout`.
+/// Validates routes fail-fast and runs a bounded concurrent HTTPS accept loop until `ctx` is done,
+/// draining up to `drain_timeout`.
 ///
 /// @fails Returns `ConfigError` if `app.validate_routes()` fails.
 pub fn App.try_serve_tls_with_drain(
     app: &AtomicShared<App>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
-    return ok(
-        transport::serve_tls_with_token(app, listener, tls_ctx, shutdown, drain_timeout)
-    );
+    return ok(transport::serve_tls_with_drain(app, listener, tls_ctx, ctx, drain_timeout));
 }
 
-/// Validates routes fail-fast and runs a bounded concurrent HTTPS server loop until
-/// `shutdown.shutdown()`, draining up to 10 seconds.
+/// Validates routes fail-fast and runs a bounded concurrent HTTPS server loop until `ctx` is done,
+/// draining up to 10 seconds.
 ///
 /// @fails Returns `ConfigError` if `app.validate_routes()` fails.
 pub fn App.try_serve_tls(
     app: &AtomicShared<App>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ): bool fails ConfigError {
     return App.try_serve_tls_with_drain(
         app,
         listener,
         tls_ctx,
-        shutdown,
+        ctx,
         Duration.from_secs(10)
     );
 }
 
-/// Runs a bounded concurrent HTTPS accept loop until `shutdown.shutdown()` is signaled,
-/// then waits up to `drain_timeout` for active worker connections to finish. Returns `true` if all
-/// active connections drained before `drain_timeout` (or `false` if route validation failed).
+/// Runs a bounded concurrent HTTPS accept loop until `ctx` is done, then waits up to
+/// `drain_timeout` for active worker connections to finish. Returns `true` if all active
+/// connections drained before `drain_timeout` (or `false` if route validation failed).
 pub fn App.serve_tls_with_drain(
     app: &AtomicShared<App>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
-    return match App.try_serve_tls_with_drain(app, listener, tls_ctx, shutdown, drain_timeout) {
+    return match App.try_serve_tls_with_drain(app, listener, tls_ctx, ctx, drain_timeout) {
         ok(drained) => drained,
         err(_) => false, // non-fatal: caller checks return bool; use try_serve_tls_with_drain for ConfigError
     };
 }
 
-/// Runs a bounded concurrent HTTPS server loop until `shutdown.shutdown()`,
-/// draining in-flight connections for up to 10 seconds.
+/// Runs a bounded concurrent HTTPS server loop until `ctx` is done, draining in-flight connections
+/// for up to 10 seconds.
 pub fn App.serve_tls(
     app: &AtomicShared<App>,
     listener: &TcpListener,
     tls_ctx: &AtomicShared<ServerContext>,
-    shutdown: &ShutdownToken
+    ctx: &Context
 ) {
-    discard App.serve_tls_with_drain(
-        app,
-        listener,
-        tls_ctx,
-        shutdown,
-        Duration.from_secs(10)
-    );
+    discard App.serve_tls_with_drain(app, listener, tls_ctx, ctx, Duration.from_secs(10));
 }
 
 /// Validates routes fail-fast and runs a bounded concurrent HTTPS accept loop reading the latest
-/// `ServerContext` from `tls_holder` on each accepted connection.
+/// `ServerContext` from `tls_holder` on each accepted connection until `ctx` is done.
 ///
 /// @fails Returns `ConfigError` if `app.validate_routes()` fails.
 pub fn App.try_serve_tls_reloadable(
     app: &AtomicShared<App>,
     listener: &TcpListener,
     tls_holder: &ReloadableTls,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool fails ConfigError {
     try (*app).get().validate_routes();
     return ok(
-        transport::serve_tls_reloadable_with_token(
-            app,
-            listener,
-            tls_holder,
-            shutdown,
-            drain_timeout
-        )
+        transport::serve_tls_reloadable(app, listener, tls_holder, ctx, drain_timeout)
     );
 }
 
 /// Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder`
-/// on each accepted connection, draining up to `drain_timeout`.
+/// on each accepted connection until `ctx` is done, draining up to `drain_timeout`.
 pub fn App.serve_tls_reloadable(
     app: &AtomicShared<App>,
     listener: &TcpListener,
     tls_holder: &ReloadableTls,
-    shutdown: &ShutdownToken,
+    ctx: &Context,
     drain_timeout: Duration
 ): bool {
-    return match App.try_serve_tls_reloadable(
-        app,
-        listener,
-        tls_holder,
-        shutdown,
-        drain_timeout
-    ) {
+    return match App.try_serve_tls_reloadable(app, listener, tls_holder, ctx, drain_timeout) {
         ok(drained) => drained,
         err(_) => false, // non-fatal: caller checks return bool; use try_serve_tls_reloadable for ConfigError
     };
 }
 
-/// Runs a sequential accept loop over plaintext TCP `listener`.
-pub fn App.serve_listener(self: &Self, listener: &TcpListener) {
-    transport::serve_listener(self, listener, &Context.none());
+/// Runs a sequential accept loop over plaintext TCP `listener` until `ctx` is done or accept fails.
+pub fn App.serve_listener(self: &Self, listener: &TcpListener, ctx: &Context) {
+    transport::serve_listener(self, listener, ctx);
 }
 
-/// Runs a sequential accept loop over TLS `listener` using `tls_ctx`.
-pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext) {
-    transport::serve_tls_listener(self, listener, tls_ctx, &Context.none());
+/// Runs a sequential accept loop over TLS `listener` using `tls_ctx` until `ctx` is done or accept fails.
+pub fn App.serve_tls_listener(
+    self: &Self,
+    listener: &TcpListener,
+    tls_ctx: &ServerContext,
+    ctx: &Context
+) {
+    transport::serve_tls_listener(self, listener, tls_ctx, ctx);
 }

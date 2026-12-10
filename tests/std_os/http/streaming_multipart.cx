@@ -4,7 +4,7 @@
 module test_streaming_multipart;
 
 import std::collection::ArrayList;
-import std::context::Context;
+import std::context::{CancelSource, Context};
 import std::crypto::sha2;
 import std::env;
 import std::fs;
@@ -540,15 +540,15 @@ fn check_expect_100_and_417(): bool {
         },
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = shutdown.clone();
+    let sctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move listener, move stok](): bool {
+        fn [move sa, move listener, move sctx](): bool {
             return http::App.serve_with_drain(
                 &sa,
                 &listener,
-                &stok,
+                &sctx,
                 Duration.from_secs(3)
             );
         }
@@ -556,10 +556,13 @@ fn check_expect_100_and_417(): bool {
 
     // 1. Expect: 100-continue on /private -> 403, NO 100 Continue, Connection: close, EOF.
     {
-        var c1 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+        var c1 = match tcp::TcpStream.connect(
+            &Context.none(),
+            addr::SocketAddr.new(ip, port)
+        ) {
             ok(c) => move c,
             err(_) => {
-                shutdown.shutdown();
+                shutdown.cancel();
                 discard (move h_srv).join();
                 return false;
             },
@@ -572,7 +575,7 @@ fn check_expect_100_and_417(): bool {
         if (r1.view().find("100 Continue") != null || r1.view().find("403 Forbidden") == null || r1.view().find(
             "Connection: close"
         ) == null || !eof1) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
@@ -581,10 +584,13 @@ fn check_expect_100_and_417(): bool {
     // 2. Expect: 100-continue (with whitespace/mixed case) on /upload-expect -> sends 100 Continue,
     // then client sends body, gets 200 + body, then keep-alive GET /ping succeeds!
     {
-        var c2 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+        var c2 = match tcp::TcpStream.connect(
+            &Context.none(),
+            addr::SocketAddr.new(ip, port)
+        ) {
             ok(c) => move c,
             err(_) => {
-                shutdown.shutdown();
+                shutdown.cancel();
                 discard (move h_srv).join();
                 return false;
             },
@@ -595,14 +601,14 @@ fn check_expect_100_and_417(): bool {
         );
         let (r100, eof100) = read_until_str(&mut c2, "HTTP/1.1 100 Continue\r\n\r\n", 2000);
         if (eof100 || r100.view().find("HTTP/1.1 100 Continue\r\n\r\n") == null) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
         discard io::write_all(&mut c2, "hello-100-continue".bytes());
         let (r200, _) = read_until_str(&mut c2, "hello-100-continue", 2000);
         if (r200.view().find("200 OK") == null || r200.view().find("hello-100-continue") == null) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
@@ -612,7 +618,7 @@ fn check_expect_100_and_417(): bool {
         );
         let (rping, _) = read_until_str(&mut c2, "pong", 2000);
         if (rping.view().find("200 OK") == null || rping.view().find("pong") == null) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
@@ -620,10 +626,13 @@ fn check_expect_100_and_417(): bool {
 
     // 3. Expect: unknown and Expect: 100-continue, foo -> immediate 417 + Connection: close.
     {
-        var c3 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+        var c3 = match tcp::TcpStream.connect(
+            &Context.none(),
+            addr::SocketAddr.new(ip, port)
+        ) {
             ok(c) => move c,
             err(_) => {
-                shutdown.shutdown();
+                shutdown.cancel();
                 discard (move h_srv).join();
                 return false;
             },
@@ -636,16 +645,19 @@ fn check_expect_100_and_417(): bool {
         if (r417.view().find("417 Expectation Failed") == null || r417.view().find(
             "Connection: close"
         ) == null || !eof417) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
     }
     {
-        var c4 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+        var c4 = match tcp::TcpStream.connect(
+            &Context.none(),
+            addr::SocketAddr.new(ip, port)
+        ) {
             ok(c) => move c,
             err(_) => {
-                shutdown.shutdown();
+                shutdown.cancel();
                 discard (move h_srv).join();
                 return false;
             },
@@ -658,7 +670,7 @@ fn check_expect_100_and_417(): bool {
         if (r417b.view().find("417 Expectation Failed") == null || r417b.view().find(
             "Connection: close"
         ) == null || !eof417b) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
@@ -666,10 +678,13 @@ fn check_expect_100_and_417(): bool {
 
     // 4. HTTP/1.0 with Expect: 100-continue must NOT emit 100 Continue.
     {
-        var c5 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+        var c5 = match tcp::TcpStream.connect(
+            &Context.none(),
+            addr::SocketAddr.new(ip, port)
+        ) {
             ok(c) => move c,
             err(_) => {
-                shutdown.shutdown();
+                shutdown.cancel();
                 discard (move h_srv).join();
                 return false;
             },
@@ -682,7 +697,7 @@ fn check_expect_100_and_417(): bool {
         if (r10.view().find("100 Continue") != null || r10.view().find("200 OK") == null || r10.view().find(
             "hello"
         ) == null || !eof10) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
@@ -690,10 +705,13 @@ fn check_expect_100_and_417(): bool {
 
     // 5. H1Conn shard Content-Length > limits.max_body_bytes (512) with ctx.read_body() -> 413 Payload Too Large.
     {
-        var c6 = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+        var c6 = match tcp::TcpStream.connect(
+            &Context.none(),
+            addr::SocketAddr.new(ip, port)
+        ) {
             ok(c) => move c,
             err(_) => {
-                shutdown.shutdown();
+                shutdown.cancel();
                 discard (move h_srv).join();
                 return false;
             },
@@ -711,13 +729,13 @@ fn check_expect_100_and_417(): bool {
         if (r413.view().find("413 Payload Too Large") == null || r413.view().find(
             "Connection: close"
         ) == null || !eof413) {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         }
     }
 
-    shutdown.shutdown();
+    shutdown.cancel();
     return (move h_srv).join();
 }
 
@@ -866,15 +884,15 @@ fn check_50mib_streaming_multipart(): bool {
         },
     };
     let shared_app = sync::AtomicShared.new(move app);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
-    let stok = shutdown.clone();
+    let sctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move listener, move stok](): bool {
+        fn [move sa, move listener, move sctx](): bool {
             return http::App.serve_with_drain(
                 &sa,
                 &listener,
-                &stok,
+                &sctx,
                 Duration.from_secs(10)
             );
         }
@@ -886,10 +904,13 @@ fn check_50mib_streaming_multipart(): bool {
     let total_payload: usize = 52428800; // 50 MiB
     let total_len: u64 = (prefix.byte_len() + total_payload + suffix.byte_len()) as u64;
 
-    var cli = match tcp::TcpStream.connect(&Context.none(), addr::SocketAddr.new(ip, port)) {
+    var cli = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.new(ip, port)
+    ) {
         ok(c) => move c,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
@@ -907,7 +928,7 @@ fn check_50mib_streaming_multipart(): bool {
     match io::write_all(&mut cli, req_head.view().bytes()) {
         ok() => {},
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
@@ -915,7 +936,7 @@ fn check_50mib_streaming_multipart(): bool {
     match io::write_all(&mut cli, prefix.bytes()) {
         ok() => {},
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
@@ -939,7 +960,7 @@ fn check_50mib_streaming_multipart(): bool {
         match io::write_all(&mut cli, (&pattern)[0..step]) {
             ok() => {},
             err(_) => {
-                shutdown.shutdown();
+                shutdown.cancel();
                 discard (move h_srv).join();
                 return false;
             },
@@ -950,7 +971,7 @@ fn check_50mib_streaming_multipart(): bool {
     match io::write_all(&mut cli, suffix.bytes()) {
         ok() => {},
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
@@ -963,7 +984,7 @@ fn check_50mib_streaming_multipart(): bool {
     let (resp_str, _) = read_until_str(&mut cli, expected_body.view(), 30000);
     if (resp_str.view().find("200 OK") == null || resp_str.view().find(expected_body.view()) == null) {
         discard fs::remove_file(&temp_upload_path());
-        shutdown.shutdown();
+        shutdown.cancel();
         discard (move h_srv).join();
         return false;
     }
@@ -982,7 +1003,7 @@ fn check_50mib_streaming_multipart(): bool {
     };
     discard fs::remove_file(&temp_upload_path());
 
-    shutdown.shutdown();
+    shutdown.cancel();
     let drained = (move h_srv).join();
     return drained && disk_ok && ping_str.view().find("pong") != null;
 }
@@ -1098,17 +1119,17 @@ fn check_h2_body_stream_and_body_form(): bool {
     };
     let shared_app = sync::AtomicShared.new(move app);
     let shared_tls = sync::AtomicShared.new(move sctx);
-    let shutdown = http::ShutdownToken.new();
+    let shutdown = CancelSource.new();
     let sa = shared_app.clone();
     let stls = shared_tls.clone();
-    let stok = shutdown.clone();
+    let cctx = shutdown.context();
     let h_srv = thread::start(
-        fn [move sa, move listener, move stls, move stok](): bool {
+        fn [move sa, move listener, move stls, move cctx](): bool {
             return http::App.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,
-                &stok,
+                &cctx,
                 Duration.from_secs(5)
             );
         }
@@ -1119,7 +1140,7 @@ fn check_h2_body_stream_and_body_form(): bool {
     let tcfg = match tls::ClientConfig.new(move trust).with_alpn(&c_alpns[..]) {
         ok(c) => move c,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
@@ -1127,7 +1148,7 @@ fn check_h2_body_stream_and_body_form(): bool {
     let c_h2 = match http::Client.with_tls(http::ClientConfig.default(), move tcfg) {
         ok(c) => move c,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
@@ -1141,26 +1162,26 @@ fn check_h2_body_stream_and_body_form(): bool {
     ) {
         ok(r) => move r,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
     };
     if (r1.status.code != 200 || !eq_sv(r1.http_version.view(), "HTTP/2")) {
-        shutdown.shutdown();
+        shutdown.cancel();
         discard (move h_srv).join();
         return false;
     }
     let t1 = match r1.text() {
         ok(s) => s,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
     };
     if (!eq_sv(t1, "28:streaming-over-http2-payload")) {
-        shutdown.shutdown();
+        shutdown.cancel();
         discard (move h_srv).join();
         return false;
     }
@@ -1187,31 +1208,31 @@ fn check_h2_body_stream_and_body_form(): bool {
     ) {
         ok(r) => move r,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
     };
     if (r2.status.code != 200) {
-        shutdown.shutdown();
+        shutdown.cancel();
         discard (move h_srv).join();
         return false;
     }
     let t2 = match r2.text() {
         ok(s) => s,
         err(_) => {
-            shutdown.shutdown();
+            shutdown.cancel();
             discard (move h_srv).join();
             return false;
         },
     };
     if (!eq_sv(t2, "client_credentials|read write+all")) {
-        shutdown.shutdown();
+        shutdown.cancel();
         discard (move h_srv).join();
         return false;
     }
 
-    shutdown.shutdown();
+    shutdown.cancel();
     return (move h_srv).join();
 }
 
