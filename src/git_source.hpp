@@ -66,8 +66,8 @@ std::string git_resolve_short_rev(const std::string& url, const std::string& rev
 // Selects the highest semver tag from `tags` matching `req` (using `<package>-vX.Y.Z` /
 // `<package>-X.Y.Z` when `package` is set and any such tag exists, else `vX.Y.Z` / `X.Y.Z`).
 std::optional<GitTagRef> select_semver_tag(const std::vector<GitTagRef>& tags,
-                                             const std::vector<std::string>& reqs,
-                                             std::string_view package = {});
+                                           const std::vector<std::string>& reqs,
+                                           std::string_view package = {});
 // Returns true if `tag` is a semver tag (for `package` if non-empty) matching all `reqs`.
 bool tag_matches_semver_reqs(std::string_view tag, const std::vector<std::string>& reqs,
                              std::string_view package = {}, bool has_pkg_prefixed_tags = false);

@@ -2158,7 +2158,7 @@ int run_project(int argc, char** argv) {
         std::string lto;       // R10.3: `--lto=off|thin`; wins over the manifest
         std::string backend;   // Phase 5A: `--backend=auto|fast|llvm`
         std::optional<bool>
-            dev_shared_deps_flag;     // Phase 8B: `--dev-shared-deps|--no-dev-shared-deps`
+            dev_shared_deps_flag; // Phase 8B: `--dev-shared-deps|--no-dev-shared-deps`
         std::string git_url, git_rev, git_tag, git_branch, git_version, git_subdir, git_package;
         bool has_git_url = false, has_git_rev = false, has_git_tag = false, has_git_branch = false,
              has_git_version = false, has_git_subdir = false, has_git_package = false;
@@ -2721,8 +2721,7 @@ int run_project(int argc, char** argv) {
                 (has_git_tag && git_tag.empty()) || (has_git_branch && git_branch.empty()) ||
                 (has_git_version && git_version.empty()) ||
                 (has_git_subdir && git_subdir.empty()) || (has_git_package && git_package.empty());
-            if (positional.size() != 1 || empty_git_arg ||
-                path.empty() == !has_git_url) {
+            if (positional.size() != 1 || empty_git_arg || path.empty() == !has_git_url) {
                 throw cp::Error(
                     "PKG0001",
                     "add requires an alias and either --path DIRECTORY or --git URL "

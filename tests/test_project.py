@@ -1145,6 +1145,27 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('app',msg)
         self.assertIn('mid',msg)
 
+        # Three-way semver conflict: app (>=1.0) is compatible with both a_mid (^1.0) and
+        # b_mid (^2.0), so the diagnostic names the actual conflicting pair (a_mid and b_mid).
+        a_mid=self.new('a_mid',True)
+        (a_mid/'crux.toml').write_text('[package]\nname = "a_mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                       f'[dependencies]\ncommon = {{ git = "{url}", version = "^1.0" }}\n')
+        (a_mid/'src/lib.cx').write_text('module lib; import common; pub fn aval():i32{return common::value();}')
+        b_mid=self.new('b_mid',True)
+        (b_mid/'crux.toml').write_text('[package]\nname = "b_mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                       f'[dependencies]\ncommon = {{ git = "{url}", version = "^2.0" }}\n')
+        (b_mid/'src/lib.cx').write_text('module lib; import common; pub fn bval():i32{return common::value();}')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'common = {{ git = "{url}", version = ">=1.0" }}\n'
+                                     'a_mid = { path = "../a_mid" }\n'
+                                     'b_mid = { path = "../b_mid" }\n')
+        failed3=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed3),'PKG0001',failed3)
+        msg3=failed3['diagnostics'][0]['message']
+        self.assertIn('a_mid',msg3)
+        self.assertIn('b_mid',msg3)
+        self.assertNotIn("'app'",msg3)
+
     def test_git_dependency_monorepo_subdir_and_package(self):
         # G0.1: monorepo selection via `subdir` and `package` (workspace members + nested packages),
         # `<pkg>-vX.Y.Z` semver tags, missing/ambiguous package errors (PKG0001).
@@ -1607,6 +1628,146 @@ class ProjectTests(unittest.TestCase):
         weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
         self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.1.0'])
         self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+    def test_git_dependency_subdir_version_with_package_tag_locked(self):
+        # Review 3 item 1: when `spec.package` is empty (`subdir` + `version`), `locked_selection`
+        # searches bare semver tags first even when a `<pkg>-` prefixed tag lives on the same commit.
+        repo=Path(tempfile.mkdtemp(prefix='subver-',dir=WORK))
+        url=repo.as_uri()
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/weft"]\n')
+        (repo/'packages/weft/src').mkdir(parents=True)
+        (repo/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','v0.1.5 and weft-v0.2.0')
+        self.git(repo,'tag','v0.1.5')
+        self.git(repo,'tag','weft-v0.2.0')
+
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\nweft = {{ git = "{url}", tag = "weft-v0.2.0", subdir = "packages/weft" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import weft; pub fn mval():i32{return weft::value();}')
+        app=self.new('app')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     'mid = { path = "../mid" }\n'
+                                     f'weft = {{ git = "{url}", version = "^0.1", subdir = "packages/weft" }}\n')
+        (app/'src/main.cx').write_text('module main; import mid; import weft;\n'
+                                       'fn main():i32{if(weft::value()==42 && mid::mval()==42){return 0;}return 1;}')
+
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.2.0'])
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+    def test_git_dependency_nested_path_with_package_and_subdir_unification(self):
+        # Review 3 item 2: non-nested `package` and `subdir` git groups still unify when a nested
+        # checkout path dependency (`pkga -> weft`) also shares `(git, subdir)`, while preserving
+        # nested conflict diagnostics when commits diverge.
+        repo=Path(tempfile.mkdtemp(prefix='nestunify-',dir=WORK))
+        url=repo.as_uri()
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/a", "packages/weft"]\n')
+        (repo/'packages/weft/src').mkdir(parents=True)
+        (repo/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 20;}')
+        (repo/'packages/a/src').mkdir(parents=True)
+        (repo/'packages/a/crux.toml').write_text('[package]\nname = "pkga"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                                 '[dependencies]\nweft = { path = "../weft", version = "0.1.0" }\n')
+        (repo/'packages/a/src/lib.cx').write_text('module lib; import weft; pub fn aval():i32{return weft::value();}')
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','v0.1.0')
+        rev1=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v0.1.0')
+        self.git(repo,'tag','weft-v0.1.0')
+
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'commit','-q','-am','weft-v0.1.2')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','weft-v0.1.2')
+
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\nweft = {{ git = "{url}", version = "^0.1", subdir = "packages/weft" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import weft; pub fn mval():i32{return weft::value();}')
+        app=self.new('app')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'pkga = {{ git = "{url}", rev = "{rev2}", subdir = "packages/a" }}\n'
+                                     f'weft = {{ git = "{url}", version = "^0.1", package = "weft" }}\n'
+                                     'mid = { path = "../mid" }\n')
+        (app/'src/main.cx').write_text('module main; import pkga; import weft; import mid;\n'
+                                       'fn main():i32{if(pkga::aval()==42 && weft::value()==42 && mid::mval()==42){return 0;}return 1;}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        weft_rows=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft']
+        self.assertEqual(len(weft_rows),1)
+        self.assertEqual((weft_rows[0]['rev'],weft_rows[0]['tag']),(rev2,'weft-v0.1.2'))
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env)
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+        # Divergent nested checkout path dep still reports PKG0001 naming the nested requirer.
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'pkga = {{ git = "{url}", rev = "{rev1}", subdir = "packages/a" }}\n'
+                                     f'weft = {{ git = "{url}", version = "^0.1", package = "weft" }}\n'
+                                     'mid = { path = "../mid" }\n')
+        failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0001',failed)
+        self.assertIn('pkga',failed['diagnostics'][0]['message'])
+
+    def test_git_dependency_ssh_url_and_terminal_prompt(self):
+        # Review 3 item 3: `ssh://` URLs pass validation and invoke git with GIT_TERMINAL_PROMPT=0,
+        # failing cleanly with PKG0002 rather than prompting, while SCP-like `git@host:path` is
+        # rejected upfront with PKG0001 without invoking git.
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        bin_dir=Path(tempfile.mkdtemp(prefix='sshgit-',dir=WORK))
+        log_file=bin_dir/'git.log'
+        if os.name=='nt':
+            fake=bin_dir/'git.bat'
+            fake.write_text('@echo off\r\n'
+                            'if "%~1"=="--version" (\r\n'
+                            '  echo git version 2.45.0\r\n'
+                            '  exit /b 0\r\n'
+                            ')\r\n'
+                            '>> "%CRUX_TEST_LOG%" echo prompt=%GIT_TERMINAL_PROMPT% args=%*\r\n'
+                            'echo %* | findstr /C:"\\"init\\"" >nul && exit /b 0\r\n'
+                            'exit /b 1\r\n')
+        else:
+            fake=bin_dir/'git'
+            fake.write_text('#!/bin/sh\n'
+                            'if [ "$1" = "--version" ]; then\n'
+                            '  echo "git version 2.45.0"\n'
+                            '  exit 0\n'
+                            'fi\n'
+                            'printf "prompt=%s args=%s\\n" "$GIT_TERMINAL_PROMPT" "$*" >> "$CRUX_TEST_LOG"\n'
+                            'for arg in "$@"; do\n'
+                            '  if [ "$arg" = "init" ]; then\n'
+                            '    exit 0\n'
+                            '  fi\n'
+                            'done\n'
+                            'exit 1\n')
+            fake.chmod(0o755)
+        env=dict(os.environ,CRUX_HOME=str(home),CRUX_GIT=str(fake),CRUX_TEST_LOG=str(log_file),
+                 GIT_TERMINAL_PROMPT='1')
+        app=self.new('app')
+        rev='a'*40
+
+        self.set_dependency(app,f'{{ git = "git@example.com:org/repo.git", tag = "v1.0.0" }}')
+        rejected=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(rejected),'PKG0001',rejected)
+        self.assertFalse(log_file.exists(),'SCP-like URL must be rejected before running git')
+
+        ssh_url='ssh://git@example.com/org/repo.git'
+        self.set_dependency(app,f'{{ git = "{ssh_url}", tag = "v1.0.0" }}')
+        failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0002',failed)
+        logged=log_file.read_text()
+        self.assertIn('prompt=0',logged)
+        self.assertIn('protocol.ssh.allow=always',logged)
+        self.assertIn(ssh_url,logged)
 
     def test_lib_table_builds_a_library(self):
         # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the

@@ -590,7 +590,7 @@ std::string_view trim_spaces(std::string_view s) {
     return s;
 }
 std::optional<std::vector<SemVerComparator>> parse_semver_req(std::string_view req,
-                                                            bool& is_wildcard) {
+                                                              bool& is_wildcard) {
     is_wildcard = false;
     if (req.empty() || req.size() > max_git_selector_bytes || req.front() == '-' ||
         req.find("..") != std::string_view::npos) {
@@ -761,10 +761,16 @@ struct ScratchDir {
     explicit ScratchDir(fs::path p) : path(std::move(p)) {}
     ~ScratchDir() {
         if (!path.empty()) {
-            remove_tree(path);
+            try {
+                remove_tree(path);
+            } catch (...) {
+                path.clear();
+            }
         }
     }
-    void release() noexcept { path.clear(); }
+    void release() noexcept {
+        path.clear();
+    }
 };
 Scratch create_git_scratch(const fs::path& cache, const std::string& prefix) {
     std::error_code error;
@@ -978,12 +984,13 @@ bool tag_matches_semver_reqs(std::string_view tag, const std::vector<std::string
     if (has_pkg_prefixed_tags && !parsed->second) {
         return false;
     }
-    return std::all_of(reqs.begin(), reqs.end(),
-                       [&](const std::string& req) { return semver_req_matches(parsed->first, req); });
+    return std::all_of(reqs.begin(), reqs.end(), [&](const std::string& req) {
+        return semver_req_matches(parsed->first, req);
+    });
 }
 std::optional<GitTagRef> select_semver_tag(const std::vector<GitTagRef>& tags,
-                                             const std::vector<std::string>& reqs,
-                                             std::string_view package) {
+                                           const std::vector<std::string>& reqs,
+                                           std::string_view package) {
     const bool pkg_only = has_package_semver_tags(tags, package);
     std::optional<std::pair<SemVer, GitTagRef>> best;
     for (const auto& item : tags) {
@@ -1015,8 +1022,8 @@ std::string git_resolve_tag(const std::string& url, const std::string& tag, GitF
     const auto where = create_git_scratch(cache, "ls-");
     const ScratchDir cleanup{where.repository.parent_path()};
     const std::string ref = "refs/tags/" + tag;
-    const auto out = run_git(where, {"ls-remote", "--tags", "--", url, ref, ref + "^{}"},
-                             git_ls_remote_limit);
+    const auto out =
+        run_git(where, {"ls-remote", "--tags", "--", url, ref, ref + "^{}"}, git_ls_remote_limit);
     if (out.exit_code != 0 || out.truncated) {
         fail("PKG0002", "git ls-remote failed for " + url + ": " + shown(out.err));
     }
@@ -1044,8 +1051,7 @@ std::string git_resolve_branch(const std::string& url, const std::string& branch
     const auto where = create_git_scratch(cache, "ls-");
     const ScratchDir cleanup{where.repository.parent_path()};
     const std::string ref = "refs/heads/" + branch;
-    const auto out =
-        run_git(where, {"ls-remote", "--heads", "--", url, ref}, git_ls_remote_limit);
+    const auto out = run_git(where, {"ls-remote", "--heads", "--", url, ref}, git_ls_remote_limit);
     if (out.exit_code != 0 || out.truncated) {
         fail("PKG0002", "git ls-remote failed for " + url + ": " + shown(out.err));
     }
@@ -1113,14 +1119,14 @@ std::string git_resolve_short_rev(const std::string& url, const std::string& rev
     const auto cache = open_git_cache();
     const auto where = create_git_scratch(cache, "rev-");
     const ScratchDir cleanup{where.repository.parent_path()};
-    if (auto fetched = run_git(where, {"fetch", "-q", "--no-tags", "--", url, "+refs/*:refs/fetched/*"});
+    if (auto fetched =
+            run_git(where, {"fetch", "-q", "--no-tags", "--", url, "+refs/*:refs/fetched/*"});
         fetched.exit_code != 0) {
         fail("PKG0002", "git dependency fetch failed (exit " + std::to_string(fetched.exit_code) +
                             "): " + shown(fetched.err));
     }
     auto resolved = run_git(where, {"rev-parse", "--verify", "-q", rev_spec + "^{commit}", "--"});
-    while (!resolved.out.empty() &&
-           (resolved.out.back() == '\n' || resolved.out.back() == '\r')) {
+    while (!resolved.out.empty() && (resolved.out.back() == '\n' || resolved.out.back() == '\r')) {
         resolved.out.pop_back();
     }
     if (resolved.exit_code != 0 || !valid_git_rev(resolved.out) ||
