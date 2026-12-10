@@ -672,6 +672,7 @@ fn h3_case(via_service: bool): i32 {
     );
     var bad: i32 = 0;
     match h3::H3Client.connect(
+        &Context.none(),
         addr::SocketAddr.v4(127, 0, 0, 1, port),
         "localhost",
         quic::Trust.pinned_one(pin)
@@ -681,7 +682,7 @@ fn h3_case(via_service: bool): i32 {
             match http::Request.new(.post, "/echo") {
                 ok(r) => {
                     let req = (move r).with_bytes_body("h3body".bytes());
-                    match client.send(&req, Duration.from_secs(4)) {
+                    match client.send(&Context.none(), &req, Duration.from_secs(4)) {
                         ok(resp) => {
                             let body = String.from_utf8_lossy(resp.body_bytes());
                             if (resp.status.code != 200 || !sv_eq(body.view(), "echo:h3body")) {

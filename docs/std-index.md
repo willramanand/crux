@@ -109,7 +109,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::router` (81 items, `stdlib/std/http/router.cx`)
 - `std::http::server` (68 items, `stdlib/std/http/server.cx`)
 - `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
-- `std::http::types` (53 items, `stdlib/std/http/types.cx`)
+- `std::http::types` (55 items, `stdlib/std/http/types.cx`)
 - `std::io` (30 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
@@ -2936,10 +2936,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Client.new` | fn | `pub fn Client.new(): Self fails tls::TlsError` | Creates a `Client` using `ClientConfig.default()` and OS root certificates (`ALPN ["h2", "http/1.1"]`). |
 | `Client.with_config` | fn | `pub fn Client.with_config(cfg: ClientConfig): Self fails tls::TlsError` | Creates a `Client` with `cfg` and OS root certificates. |
 | `Client.with_tls` | fn | `pub fn Client.with_tls(cfg: ClientConfig, tls_cfg: tls::ClientConfig): Self fails tls::TlsError` | Creates a `Client` with `cfg` and custom `tls_cfg` (for custom CAs, certificate pinning, or TLS bounds). |
-| `Client.send` | fn | `pub fn Client.send(self: &Self, req: ClientRequest): ClientResponse fails HttpError` | Sends `req`, following redirects per `ClientConfig.redirect` and enforcing all timeouts and limits. |
-| `Client.get` | fn | `pub fn Client.get(self: &Self, url: StringView): ClientResponse fails HttpError` | Sends an HTTP `GET` request to `url`. |
-| `Client.post_bytes` | fn | `pub fn Client.post_bytes(self: &Self, url: StringView, content_type: StringView, body: Slice<u8> ): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` with `Content-Type: content_type` and raw `body` bytes. |
-| `Client.post_json` | fn | `pub fn Client.post_json<T: json::Encode>(self: &Self, url: StringView, val: &T): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` with JSON-encoded `val` and `Content-Type: application/json`. |
+| `Client.send` | fn | `pub fn Client.send(self: &Self, ctx: &Context, req: ClientRequest): ClientResponse fails HttpError` | Sends `req` under `ctx`, following redirects per `ClientConfig.redirect` and enforcing `min(ctx.deadline, total_timeout)` and limits. |
+| `Client.get` | fn | `pub fn Client.get(self: &Self, ctx: &Context, url: StringView): ClientResponse fails HttpError` | Sends an HTTP `GET` request to `url` under `ctx`. |
+| `Client.post_bytes` | fn | `pub fn Client.post_bytes(self: &Self, ctx: &Context, url: StringView, content_type: StringView, body: Slice<u8> ): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` under `ctx` with `Content-Type: content_type` and raw `body` bytes. |
+| `Client.post_json` | fn | `pub fn Client.post_json<T: json::Encode>(self: &Self, ctx: &Context, url: StringView, val: &T ): ClientResponse fails HttpError` | Sends an HTTP `POST` request to `url` under `ctx` with JSON-encoded `val` and `Content-Type: application/json`. |
 
 ## `std::http::compress`
 
@@ -3138,14 +3138,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `serve_with_drain` | fn | `pub fn serve_with_drain<S: Service + Share + Transfer>(app: &AtomicShared<S>, addr: net::SocketAddr, identity: quic::Identity, ctx: &Context, drain_timeout: Duration ): bool fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app` concurrently until `ctx` is done, draining up to `drain_timeout`. |
 | `serve` | fn | `pub fn serve<S: Service + Share + Transfer>(app: &AtomicShared<S>, addr: net::SocketAddr, identity: quic::Identity, ctx: &Context ) fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app` concurrently until `ctx` is done, draining up to 10 seconds. |
 | `H3Client` | struct | `pub struct H3Client` | Multiplexed HTTP/3 client session backed by a single QUIC connection (`std::net::quic::Endpoint`). |
-| `H3Client.connect` | fn | `pub fn H3Client.connect(remote: net::SocketAddr, server_name: StringView, trust: quic::Trust ): Self fails quic::Error` | Connects an HTTP/3 client to `remote` expecting TLS identity `server_name` and verifying via `trust`. |
+| `H3Client.connect` | fn | `pub fn H3Client.connect(ctx: &Context, remote: net::SocketAddr, server_name: StringView, trust: quic::Trust ): Self fails quic::Error` | Connects an HTTP/3 client to `remote` under `ctx`, expecting TLS identity `server_name` and verifying via `trust`. |
 | `H3Client.endpoint` | fn | `pub fn H3Client.endpoint(self: &mut Self): &mut quic::Endpoint from self` | Borrows the underlying `quic::Endpoint` for low-level inspection or raw QUIC stream tests. |
 | `H3Client.conn_id` | fn | `pub fn H3Client.conn_id(self: &Self): quic::ConnId` | Returns the active QUIC connection handle `ConnId`. |
 | `H3Client.start_request` | fn | `pub fn H3Client.start_request(self: &mut Self, req: &Request): quic::StreamId fails quic::Error` | Starts sending HTTP/3 request `req` on a newly opened bidirectional stream without blocking for its response, enabling full stream multiplexing over `self`. |
 | `H3Client.track_stream` | fn | `pub fn H3Client.track_stream(self: &mut Self, stream: quic::StreamId)` | Ensures response state tracking exists for an externally opened raw bidirectional `stream` on `self.engine()`. |
-| `H3Client.await_response` | fn | `pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout: Duration): Response fails quic::Error` | Waits up to `timeout` for the HTTP/3 response on `stream` to complete and returns `Response`. |
-| `H3Client.await_goaway` | fn | `pub fn H3Client.await_goaway(self: &mut Self, timeout: Duration): u64 fails quic::Error` | Waits up to `timeout` for the server's GOAWAY and returns its stream id: requests on streams at or above it were not processed and may be retried on a new connection. |
-| `H3Client.send` | fn | `pub fn H3Client.send(self: &mut Self, req: &Request, timeout: Duration): Response fails quic::Error` | Sends HTTP/3 request `req` and waits up to `timeout` for its complete `Response`. |
+| `H3Client.await_response` | fn | `pub fn H3Client.await_response(self: &mut Self, ctx: &Context, stream: quic::StreamId, timeout: Duration ): Response fails quic::Error` | Waits under `ctx` (up to `timeout`) for the HTTP/3 response on `stream` to complete and returns `Response`. |
+| `H3Client.await_goaway` | fn | `pub fn H3Client.await_goaway(self: &mut Self, ctx: &Context, timeout: Duration): u64 fails quic::Error` | Waits under `ctx` (up to `timeout`) for the server's GOAWAY and returns its stream id: requests on streams at or above it were not processed and may be retried on a new connection. |
+| `H3Client.send` | fn | `pub fn H3Client.send(self: &mut Self, ctx: &Context, req: &Request, timeout: Duration): Response fails quic::Error` | Sends HTTP/3 request `req` under `ctx` and waits up to `timeout` for its complete `Response`. |
 | `H3Client.close` | fn | `pub fn H3Client.close(self: &mut Self)` | Closes the underlying QUIC HTTP/3 connection cleanly with `H3_NO_ERROR`. |
 
 ## `std::http::message`
@@ -3454,11 +3454,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Status.internal_server_error` | fn | `pub fn Status.internal_server_error(): Self` | `500 Internal Server Error` |
 | `Status.reason` | fn | `pub fn Status.reason(self: &Self): StringView` | Standard HTTP reason phrase for `self.code`. |
 | `Status.description` | fn | `pub fn Status.description(self: &Self): StringView` | Human-readable reason phrase for `fmt::Describe`. |
-| `HttpErrorKind:` | enum | `pub enum HttpErrorKind: u8` | Portable HTTP error categories. |
+| `HttpErrorKind:` | enum | `pub enum HttpErrorKind: u8 impl fmt::Describe` | Portable HTTP error categories. |
+| `HttpErrorKind.description` | fn | `pub fn HttpErrorKind.description(self: &Self): StringView` | Human-readable description for `fmt::Describe`. |
 | `HttpError` | struct | `pub struct HttpError impl fmt::Describe` | HTTP parsing, framing, or transport error. |
 | `HttpError.of` | fn | `pub fn HttpError.of(kind: HttpErrorKind): Self` | Constructs an `HttpError` with default text for `kind`. |
 | `HttpError.with_detail` | fn | `pub fn HttpError.with_detail(kind: HttpErrorKind, detail: StringView): Self` | Constructs an `HttpError` with a custom diagnostic `detail`. |
 | `HttpError.from_io` | fn | `pub fn HttpError.from_io(err_val: io::Error): Self` | Converts a transport `std::io::Error` into an `HttpError`. |
+| `HttpError.from_reason` | fn | `pub fn HttpError.from_reason(reason: Reason): Self` | Maps a `std::context::Reason` into the matching `HttpError`. |
 | `HttpError.description` | fn | `pub fn HttpError.description(self: &Self): StringView` | Human-readable description for `fmt::Describe`. |
 | `is_valid_header_name` | fn | `pub fn is_valid_header_name(name: StringView): bool` | Returns `true` if `name` is a valid non-empty RFC 9110 header token. |
 | `is_valid_header_value` | fn | `pub fn is_valid_header_value(val: StringView): bool` | Returns `true` if `val` contains no NUL, CR, LF, or disallowed control bytes. |

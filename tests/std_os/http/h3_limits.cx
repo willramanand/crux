@@ -3,7 +3,7 @@
 module test_h3_limits;
 
 import std::collection::ArrayList;
-import std::context::CancelSource;
+import std::context::{CancelSource, Context};
 import std::http;
 import std::http::h3;
 import std::http::qpack;
@@ -97,7 +97,7 @@ fn raw_status(
         },
     }
     (*client).track_stream(sid);
-    match (*client).await_response(sid, Duration.from_secs(4)) {
+    match (*client).await_response(&Context.none(), sid, Duration.from_secs(4)) {
         ok(r) => {
             *body = String.from_utf8_lossy(r.body_bytes());
             return r.status.code;
@@ -266,6 +266,7 @@ fn main(): i32 {
     );
 
     var client = match h3::H3Client.connect(
+        &Context.none(),
         addr::SocketAddr.v4(127, 0, 0, 1, port),
         "localhost",
         quic::Trust.pinned_one(pin)
@@ -353,7 +354,7 @@ fn main(): i32 {
             return 27;
         },
     };
-    let resp = match client.send(&r_ok, Duration.from_secs(4)) {
+    let resp = match client.send(&Context.none(), &r_ok, Duration.from_secs(4)) {
         ok(r) => move r,
         err(_) => {
             return 27;

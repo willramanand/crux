@@ -4,6 +4,7 @@
 module std::http::types;
 
 import std::collection::ArrayList;
+import std::context::Reason;
 import std::fmt;
 import std::io;
 import std::ops::Eq;
@@ -213,7 +214,7 @@ pub fn Status.description(self: &Self): StringView {
 }
 
 /// Portable HTTP error categories.
-pub enum HttpErrorKind: u8 {
+pub enum HttpErrorKind: u8 impl fmt::Describe {
     invalid_request = 0,
     invalid_uri,
     invalid_header,
@@ -224,6 +225,8 @@ pub enum HttpErrorKind: u8 {
     io,
     /// The request head was not received within `ServerLimits.header_timeout` (HTTP 408).
     timeout,
+    /// The operation was cancelled via `std::context::Context`.
+    cancelled,
 }
 
 fn err_kind_summary(k: HttpErrorKind): StringView {
@@ -237,7 +240,13 @@ fn err_kind_summary(k: HttpErrorKind): StringView {
         .protocol => "HTTP protocol error",
         .io => "underlying transport I/O error",
         .timeout => "request head not received in time",
+        .cancelled => "HTTP operation cancelled",
     };
+}
+
+/// Human-readable description for `fmt::Describe`.
+pub fn HttpErrorKind.description(self: &Self): StringView {
+    return err_kind_summary(*self);
 }
 
 /// HTTP parsing, framing, or transport error.
@@ -260,7 +269,18 @@ pub fn HttpError.with_detail(kind: HttpErrorKind, detail: StringView): Self {
 
 /// Converts a transport `std::io::Error` into an `HttpError`.
 pub fn HttpError.from_io(err_val: io::Error): Self {
-    return HttpError { kind: .io, detail: String.from(err_val.description()) };
+    return match err_val.kind {
+        .cancelled => HttpError.of(.cancelled),
+        _ => HttpError { kind: .io, detail: String.from(err_val.description()) },
+    };
+}
+
+/// Maps a `std::context::Reason` into the matching `HttpError`.
+pub fn HttpError.from_reason(reason: Reason): Self {
+    return match reason {
+        .cancelled => HttpError.of(.cancelled),
+        .deadline_exceeded => HttpError.with_detail(.timeout, "HTTP operation deadline exceeded"),
+    };
 }
 
 /// Human-readable description for `fmt::Describe`.

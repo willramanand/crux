@@ -3,7 +3,7 @@
 // not retry a request that already ran. Exit = bitmask.
 module test_h3_goaway;
 
-import std::context::CancelSource;
+import std::context::{CancelSource, Context};
 import std::http;
 import std::http::h3;
 import std::net::addr as addr;
@@ -70,6 +70,7 @@ fn main(): i32 {
         }
     );
     var client = match h3::H3Client.connect(
+        &Context.none(),
         addr::SocketAddr.v4(127, 0, 0, 1, port),
         "localhost",
         quic::Trust.pinned_one(pin)
@@ -88,7 +89,7 @@ fn main(): i32 {
                 return 105;
             },
         };
-        let ok200 = match client.send(&r, Duration.from_secs(4)) {
+        let ok200 = match client.send(&Context.none(), &r, Duration.from_secs(4)) {
             ok(resp) => resp.status.code == 200,
             err(_) => false,
         };
@@ -98,7 +99,7 @@ fn main(): i32 {
         n += 1;
     }
     shutdown.cancel();
-    match client.await_goaway(Duration.from_secs(3)) {
+    match client.await_goaway(&Context.none(), Duration.from_secs(3)) {
         ok(gid) => {
             if (gid != 8) {
                 bad = bad | 2;

@@ -5,7 +5,7 @@ module test_h3_truncated;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
-import std::context::CancelSource;
+import std::context::{CancelSource, Context};
 import std::http;
 import std::http::h3;
 import std::http::qpack;
@@ -78,6 +78,7 @@ fn truncated_headers_payload(): ArrayList<u8> {
 // Sends `wire` + FIN on a fresh connection; returns the response status (0 = none / closed).
 fn send_raw(port: u16, pin: u8[32], wire: Slice<u8>): u16 {
     var client = match h3::H3Client.connect(
+        &Context.none(),
         addr::SocketAddr.v4(127, 0, 0, 1, port),
         "localhost",
         quic::Trust.pinned_one(pin)
@@ -101,7 +102,7 @@ fn send_raw(port: u16, pin: u8[32], wire: Slice<u8>): u16 {
         },
     }
     client.track_stream(sid);
-    let code = match client.await_response(sid, Duration.from_secs(2)) {
+    let code = match client.await_response(&Context.none(), sid, Duration.from_secs(2)) {
         ok(r) => r.status.code,
         err(_) => 0,
     };

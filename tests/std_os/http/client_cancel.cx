@@ -1,0 +1,1537 @@
+// std-context Step 3.3: `http::Client` and `H3Client` `&Context` threading,
+// `HttpErrorKind.cancelled`, `min(ctx.deadline, total_timeout)` deadline composition,
+// mid-body cancel latency (< 50 ms scaled), and pooled connection security (cancelled or
+// timed-out connections are closed and never returned to the pool; completed ones call
+// `clear_context()`). Exit = bitmask of failed cases (0 = all pass).
+module test_http_client_cancel;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::env;
+import std::http;
+import std::http::h3;
+import std::io;
+import std::net::addr as addr;
+import std::net::quic;
+import std::net::tcp;
+import std::net::tls;
+import std::os::wait::WaitOutcome;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn scaled_ms(base: u64): u64 {
+    return (base * scale_pct() + 99) / 100;
+}
+
+fn sv_eq(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn push_u16(dst: &mut String, v: u16) {
+    var buf: u8[8] = [0; 8];
+    var len: usize = 0;
+    var n = v;
+    if (n == 0) {
+        dst.push_str("0");
+        return;
+    }
+    while (n > 0) {
+        buf[len] = (48 + (n % 10)) as u8;
+        n = n / 10;
+        len += 1;
+    }
+    var rev = ArrayList<u8>.new();
+    while (len > 0) {
+        len -= 1;
+        rev.push(buf[len]);
+    }
+    dst.push_str(String.from_utf8_lossy(rev.as_slice()).view());
+}
+
+fn url_for(scheme: StringView, host: StringView, port: u16, path: StringView): String {
+    var out = String.from(scheme);
+    out.push_str("://");
+    out.push_str(host);
+    out.push_str(":");
+    push_u16(&mut out, port);
+    out.push_str(path);
+    return move out;
+}
+
+// Bit 1: Pre-cancelled context and pre-expired deadline fail immediately without connecting.
+fn check_precancelled(): bool {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+    let client = match http::Client.new() {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    let url = url_for("http", "127.0.0.1", port, "/never");
+
+    let src = CancelSource.new();
+    src.cancel();
+    let t0 = Instant.now();
+    match client.get(&src.context(), url.view()) {
+        ok(_) => {
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.cancelled) {
+                return false;
+            }
+        },
+    }
+    if (t0.elapsed().as_millis() >= scaled_ms(50)) {
+        return false;
+    }
+
+    // Expired context deadline also fails before connecting.
+    let expired = Context.timeout(ms(0));
+    thread::sleep(ms(2));
+    match client.get(&expired, url.view()) {
+        ok(_) => {
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.timeout) {
+                return false;
+            }
+        },
+    }
+
+    // Listener never received a connection attempt.
+    match l.wait_readable(&Context.timeout(ms(1))) {
+        ok(wo) => {
+            match wo {
+                .timed_out => {},
+                _ => {
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    return true;
+}
+
+// Bit 2: Cancel mid-body against a slow loopback HTTP/1.1 server -> HttpErrorKind.cancelled < 50 ms scaled.
+fn check_h1_mid_body_cancel(): bool {
+    let client = match http::Client.new() {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    let bound_ms = scaled_ms(50);
+    var worst_us: u64 = 0;
+
+    for (var run: i32 = 0; run < 5; run += 1) {
+        let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+            ok(x) => move x,
+            err(_) => {
+                return false;
+            },
+        };
+        let port = match l.local_addr() {
+            ok(a) => a.port,
+            err(_) => {
+                return false;
+            },
+        };
+
+        let partial_sent = sync::AtomicShared.new(Atomic<bool>.new(false));
+        let stop_srv = CancelSource.new();
+        let ps_srv = partial_sent.clone();
+        let srv_ctx = stop_srv.context();
+        let h_srv = thread::start(
+            fn [move l, move ps_srv, move srv_ctx](): i32 {
+                var conn = match l.accept() {
+                    ok(p) => move p.0,
+                    err(_) => {
+                        return 1;
+                    },
+                };
+                discard conn.set_read_timeout(ms(3000));
+                var reader = http::HttpReader.new(http::ServerLimits.default());
+                discard reader.read_head(
+                    &mut conn,
+                    http::ServerLimits.default(),
+                    "127.0.0.1"
+                );
+                let head = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nPART1-";
+                match io::write_all(&mut conn, head.bytes()) {
+                    ok() => {},
+                    err(_) => {
+                        return 2;
+                    },
+                }
+                ps_srv.get().store_explicit(true, .release);
+                discard srv_ctx.wait(ms(3000));
+                return 0;
+            }
+        );
+
+        let src = CancelSource.new();
+        let canceller = src.canceller();
+        let ps_cancel = partial_sent.clone();
+        let h_cancel = thread::start(
+            fn [move ps_cancel, move canceller](): Instant {
+                while (!ps_cancel.get().load_explicit(.acquire)) {
+                    thread::sleep(ms(1));
+                }
+                // Give the client thread time to consume PART1- and block waiting for the rest of the body.
+                thread::sleep(ms(20));
+                let fired = Instant.now();
+                canceller.cancel();
+                return fired;
+            }
+        );
+
+        let url = url_for("http", "127.0.0.1", port, "/slow-body");
+        let res = client.get(&src.context(), url.view());
+        let done_at = Instant.now();
+        let fired_at = (move h_cancel).join();
+        stop_srv.cancel();
+        discard (move h_srv).join();
+
+        match move res {
+            ok(_) => {
+                return false;
+            },
+            err(e) => {
+                if (e.kind != http::HttpErrorKind.cancelled) {
+                    return false;
+                }
+            },
+        }
+        let lat_us = done_at.duration_since(fired_at).as_micros();
+        if (lat_us > worst_us) {
+            worst_us = lat_us;
+        }
+        if (lat_us > bound_ms * 1000) {
+            return false;
+        }
+    }
+    discard worst_us;
+    return true;
+}
+
+// Bit 4: Cancel mid-body over HTTPS (both HTTP/2 and HTTP/1.1 over TLS) -> HttpErrorKind.cancelled < 50 ms scaled.
+fn check_https_mid_body_cancel(allow_h2: bool): bool {
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        },
+    };
+    let pin = ident.cert_hash();
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+
+    let partial_sent = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let srv_stop = CancelSource.new();
+    var app = http::App.new();
+    let ps_h = partial_sent.clone();
+    let sc_h = srv_stop.context();
+    app.get(
+        "/slow-stream",
+        fn [move ps_h, move sc_h](ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            var step: i32 = 0;
+            let ps_c = ps_h.clone();
+            let sc_c = sc_h.clone();
+            return http::Response.chunked(
+                200,
+                "text/plain",
+                new fn [move step, move ps_c, move sc_c](buf: &mut ArrayList<u8>): http::ChunkPoll {
+                    step += 1;
+                    if (step == 1) {
+                        buf.extend_from_slice("tls-part1-".bytes());
+                        ps_c.get().store_explicit(true, .release);
+                        return .ready;
+                    }
+                    discard sc_c.wait(ms(3000));
+                    return .done;
+                }
+            );
+        }
+    );
+    let sa = sync::AtomicShared.new(move app);
+    let srv_tok = srv_stop.context();
+    let srv_alpns: StringView[2] = ["h2", "http/1.1"];
+    let t_srv_cfg = match tls::ServerConfig.new(move ident).with_alpn(&srv_alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    let sctx = match tls::ServerContext.new(move t_srv_cfg) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        },
+    };
+    let stls = sync::AtomicShared.new(move sctx);
+    let h_srv = thread::start(
+        fn [move sa, move l, move stls, move srv_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &l, &stls, &srv_tok, ms(2000));
+        }
+    );
+
+    var ccfg = http::ClientConfig.default();
+    ccfg.allow_http2 = allow_h2;
+    let client = match http::Client.with_tls(
+        ccfg,
+        tls::ClientConfig.new(tls::Trust.pinned_one(pin))
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    let src = CancelSource.new();
+    let canceller = src.canceller();
+    let ps_cancel = partial_sent.clone();
+    let h_cancel = thread::start(
+        fn [move ps_cancel, move canceller](): Instant {
+            while (!ps_cancel.get().load_explicit(.acquire)) {
+                thread::sleep(ms(1));
+            }
+            thread::sleep(ms(25));
+            let fired = Instant.now();
+            canceller.cancel();
+            return fired;
+        }
+    );
+
+    let url = url_for("https", "localhost", port, "/slow-stream");
+    let res = client.get(&src.context(), url.view());
+    let done_at = Instant.now();
+    let fired_at = (move h_cancel).join();
+    srv_stop.cancel();
+    discard (move h_srv).join();
+
+    match move res {
+        ok(_) => {
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.cancelled) {
+                return false;
+            }
+        },
+    }
+    let lat_us = done_at.duration_since(fired_at).as_micros();
+    return lat_us <= scaled_ms(50) * 1000;
+}
+
+// Bit 8: Effective request deadline composes min(ctx.deadline, total_timeout).
+fn check_deadline_min_composition(): bool {
+    var app = http::App.new();
+    let srv_stop = CancelSource.new();
+    let sc_h = srv_stop.context();
+    app.get(
+        "/hang",
+        fn [move sc_h](ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            discard sc_h.wait(ms(4000));
+            return http::Response.text(200, "late");
+        }
+    );
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+    let sa = sync::AtomicShared.new(move app);
+    let st = srv_stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move l, move st](): bool {
+            return http::App.serve_with_drain(&sa, &l, &st, ms(2000));
+        }
+    );
+    let url = url_for("http", "127.0.0.1", port, "/hang");
+
+    // Case A: ctx deadline (80 ms) < total_timeout (5000 ms) -> times out near 80 ms.
+    var cfg_a = http::ClientConfig.default();
+    cfg_a.read_timeout = ms(5000);
+    cfg_a.total_timeout = ms(5000);
+    let cli_a = match http::Client.with_config(cfg_a) {
+        ok(c) => move c,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let ta = Instant.now();
+    match cli_a.get(&Context.timeout(ms(80)), url.view()) {
+        ok(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.timeout) {
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+    if (ta.elapsed().as_millis() >= scaled_ms(600)) {
+        srv_stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    // Case B: total_timeout (80 ms) < ctx deadline (5000 ms) -> times out near 80 ms.
+    var cfg_b = http::ClientConfig.default();
+    cfg_b.read_timeout = ms(5000);
+    cfg_b.total_timeout = ms(80);
+    let cli_b = match http::Client.with_config(cfg_b) {
+        ok(c) => move c,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let tb = Instant.now();
+    match cli_b.get(&Context.timeout(ms(5000)), url.view()) {
+        ok(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.timeout) {
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+    srv_stop.cancel();
+    discard (move h_srv).join();
+    if (tb.elapsed().as_millis() >= scaled_ms(600)) {
+        return false;
+    }
+    return true;
+}
+
+// Bit 16: SECURITY TEST — A pooled keep-alive connection whose request is cancelled or timed out
+// mid-body MUST be closed/discarded and NEVER returned to the pool (fresh conn opened next, zero
+// response bleed).
+fn check_pooled_cancel_and_timeout_not_reused(): bool {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+
+    let accept_count = sync::AtomicShared.new(Atomic<u32>.new(0));
+    let mid_ready = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let mid_timed = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let srv_stop = CancelSource.new();
+
+    let ac_srv = accept_count.clone();
+    let mr_srv = mid_ready.clone();
+    let mt_srv = mid_timed.clone();
+    let sc_srv = srv_stop.context();
+
+    // Server expects 3 connections:
+    // Conn 1: Request 1 (/warm -> "ok", keep-alive), Request 2 (/slow-cancel -> partial body,
+    //         pauses, then tries to send leftover smuggle bytes if socket weren't closed).
+    // Conn 2: Request 3 (/clean1 -> "clean-1", keep-alive), Request 4 (/slow-timeout -> partial
+    //         body, pauses so client times out mid-body).
+    // Conn 3: Request 5 (/clean2 -> "clean-2", keep-alive).
+    let h_srv = thread::start(
+        fn [move l, move ac_srv, move mr_srv, move mt_srv, move sc_srv](): i32 {
+            var limits = http::ServerLimits.default();
+
+            // Conn 1
+            var c1 = match l.accept() {
+                ok(p) => move p.0,
+                err(_) => {
+                    return 1;
+                },
+            };
+            discard ac_srv.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            discard c1.set_read_timeout(ms(3000));
+            var r1 = http::HttpReader.new(limits);
+            // Req 1 (/warm)
+            match r1.read_head(&mut c1, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 2;
+                    }
+                },
+                err(_) => {
+                    return 2;
+                },
+            }
+            discard io::write_all(
+                &mut c1,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok".bytes()
+            );
+            // Req 2 (/slow-cancel) on the SAME pooled connection
+            match r1.read_head(&mut c1, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 3;
+                    }
+                },
+                err(_) => {
+                    return 3;
+                },
+            }
+            discard io::write_all(
+                &mut c1,
+                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: keep-alive\r\n\r\nFIRST-".bytes()
+            );
+            mr_srv.get().store_explicit(true, .release);
+            thread::sleep(ms(100));
+            // Attempt to flush leftover payload bytes: client must have closed c1 so these never
+            // reach any subsequent request.
+            discard io::write_all(&mut c1, "SMUGGLED-BYTES".bytes());
+
+            // Conn 2
+            var c2 = match l.accept() {
+                ok(p) => move p.0,
+                err(_) => {
+                    return 4;
+                },
+            };
+            discard ac_srv.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            discard c2.set_read_timeout(ms(3000));
+            var r2 = http::HttpReader.new(limits);
+            // Req 3 (/clean1)
+            match r2.read_head(&mut c2, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 5;
+                    }
+                },
+                err(_) => {
+                    return 5;
+                },
+            }
+            discard io::write_all(
+                &mut c2,
+                "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: keep-alive\r\n\r\nclean-1".bytes()
+            );
+            // Req 4 (/slow-timeout) on pooled c2
+            match r2.read_head(&mut c2, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 6;
+                    }
+                },
+                err(_) => {
+                    return 6;
+                },
+            }
+            discard io::write_all(
+                &mut c2,
+                "HTTP/1.1 200 OK\r\nContent-Length: 20\r\nConnection: keep-alive\r\n\r\nHALF--".bytes()
+            );
+            mt_srv.get().store_explicit(true, .release);
+            discard sc_srv.wait(ms(1500));
+
+            // Conn 3
+            var c3 = match l.accept() {
+                ok(p) => move p.0,
+                err(_) => {
+                    return 7;
+                },
+            };
+            discard ac_srv.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            discard c3.set_read_timeout(ms(3000));
+            var r3 = http::HttpReader.new(limits);
+            match r3.read_head(&mut c3, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 8;
+                    }
+                },
+                err(_) => {
+                    return 8;
+                },
+            }
+            discard io::write_all(
+                &mut c3,
+                "HTTP/1.1 200 OK\r\nContent-Length: 7\r\nConnection: keep-alive\r\n\r\nclean-2".bytes()
+            );
+            return 0;
+        }
+    );
+
+    var cfg = http::ClientConfig.default();
+    cfg.max_idle_per_host = 4;
+    let client = match http::Client.with_config(cfg) {
+        ok(c) => move c,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    // Req 1: Warm the pool with Conn 1.
+    let resp1 = match client.get(
+        &Context.none(),
+        url_for("http", "127.0.0.1", port, "/warm").view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    match resp1.text() {
+        ok(t) => {
+            if (!sv_eq(t, "ok")) {
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+    if (accept_count.get().load_explicit(.acquire) != 1) {
+        srv_stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    // Req 2: Reuses pooled Conn 1, then cancels mid-body.
+    let src2 = CancelSource.new();
+    let canc2 = src2.canceller();
+    let mr_c = mid_ready.clone();
+    let h_c2 = thread::start(
+        fn [move mr_c, move canc2](): i32 {
+            while (!mr_c.get().load_explicit(.acquire)) {
+                thread::sleep(ms(1));
+            }
+            thread::sleep(ms(20));
+            canc2.cancel();
+            return 0;
+        }
+    );
+    match client.get(
+        &src2.context(),
+        url_for("http", "127.0.0.1", port, "/slow-cancel").view()
+    ) {
+        ok(_) => {
+            discard (move h_c2).join();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.cancelled) {
+                discard (move h_c2).join();
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+    discard (move h_c2).join();
+    // Wait past server's leftover write attempt; Conn 1 must NOT have been returned to pool.
+    thread::sleep(ms(120));
+
+    // Req 3: Must open Conn 2 (accept_count == 2) and return exact "clean-1".
+    let resp3 = match client.get(
+        &Context.none(),
+        url_for("http", "127.0.0.1", port, "/clean1").view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    if (accept_count.get().load_explicit(.acquire) != 2) {
+        srv_stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+    match resp3.text() {
+        ok(t) => {
+            if (!sv_eq(t, "clean-1")) {
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+
+    // Req 4: Reuses pooled Conn 2 and times out mid-body via ctx deadline.
+    match client.get(
+        &Context.timeout(ms(80)),
+        url_for("http", "127.0.0.1", port, "/slow-timeout").view()
+    ) {
+        ok(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.timeout) {
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+
+    // Req 5: Timed-out Conn 2 must NOT be reused -> must open Conn 3 (accept_count == 3) and return "clean-2".
+    let resp5 = match client.get(
+        &Context.none(),
+        url_for("http", "127.0.0.1", port, "/clean2").view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    srv_stop.cancel();
+    let srv_rc = (move h_srv).join();
+    if (srv_rc != 0 || accept_count.get().load_explicit(.acquire) != 3) {
+        return false;
+    }
+    match resp5.text() {
+        ok(t) => {
+            if (!sv_eq(t, "clean-2")) {
+                return false;
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    return true;
+}
+
+// Bit 32: Pooled keep-alive connection that succeeds normally calls `clear_context()` before
+// returning to the pool, so cancelling the earlier request's Context afterwards does not kill
+// the pooled connection.
+fn check_pooled_success_clears_context(): bool {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+    let accept_count = sync::AtomicShared.new(Atomic<u32>.new(0));
+    let ac_srv = accept_count.clone();
+    let h_srv = thread::start(
+        fn [move l, move ac_srv](): i32 {
+            var conn = match l.accept() {
+                ok(p) => move p.0,
+                err(_) => {
+                    return 1;
+                },
+            };
+            discard ac_srv.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            discard conn.set_read_timeout(ms(3000));
+            var reader = http::HttpReader.new(http::ServerLimits.default());
+            for (var i: i32 = 0; i < 2; i += 1) {
+                match reader.read_head(
+                    &mut conn,
+                    http::ServerLimits.default(),
+                    "127.0.0.1"
+                ) {
+                    ok(h_opt) => {
+                        if (h_opt == null) {
+                            return 2;
+                        }
+                    },
+                    err(_) => {
+                        return 2;
+                    },
+                }
+                discard io::write_all(
+                    &mut conn,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: keep-alive\r\n\r\nok".bytes()
+                );
+            }
+            return 0;
+        }
+    );
+
+    var cfg = http::ClientConfig.default();
+    cfg.max_idle_per_host = 4;
+    let client = match http::Client.with_config(cfg) {
+        ok(c) => move c,
+        err(_) => {
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let src1 = CancelSource.new();
+    let url = url_for("http", "127.0.0.1", port, "/ok");
+    match client.get(&src1.context(), url.view()) {
+        ok(r) => {
+            if (r.status.code != 200) {
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+        err(_) => {
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+    // Cancel src1 AFTER Request 1 succeeded and returned the conn to the pool.
+    src1.cancel();
+
+    // Request 2 must reuse that same pooled connection (accept_count == 1) and succeed.
+    match client.get(&Context.none(), url.view()) {
+        ok(r) => {
+            if (r.status.code != 200) {
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+        err(_) => {
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+    let rc = (move h_srv).join();
+    return rc == 0 && accept_count.get().load_explicit(.acquire) == 1;
+}
+
+// Bit 128: Pooled HTTP/2 over TLS connection cancelled mid-body is closed and never reused
+// (next request opens a fresh TLS connection).
+fn check_h2_pooled_cancel_not_reused(): bool {
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        },
+    };
+    let pin = ident.cert_hash();
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+
+    let req_count = sync::AtomicShared.new(Atomic<u32>.new(0));
+    let mid_sent = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let srv_stop = CancelSource.new();
+
+    var app = http::App.new();
+    let rc_1 = req_count.clone();
+    app.get(
+        "/warm",
+        fn [move rc_1](ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            discard rc_1.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            return http::Response.text(200, "h2-warm");
+        }
+    );
+    let ms_h = mid_sent.clone();
+    let ss_h = srv_stop.context();
+    app.get(
+        "/slow",
+        fn [move ms_h, move ss_h](ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            var step: i32 = 0;
+            let ms_c = ms_h.clone();
+            let ss_c = ss_h.clone();
+            return http::Response.chunked(
+                200,
+                "text/plain",
+                new fn [move step, move ms_c, move ss_c](buf: &mut ArrayList<u8>): http::ChunkPoll {
+                    step += 1;
+                    if (step == 1) {
+                        buf.extend_from_slice("h2-part1-".bytes());
+                        ms_c.get().store_explicit(true, .release);
+                        return .ready;
+                    }
+                    discard ss_c.wait(ms(3000));
+                    return .done;
+                }
+            );
+        }
+    );
+    app.get(
+        "/clean",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            return http::Response.text(200, "h2-clean");
+        }
+    );
+
+    let sa = sync::AtomicShared.new(move app);
+    let srv_alpns: StringView[2] = ["h2", "http/1.1"];
+    let t_srv_cfg = match tls::ServerConfig.new(move ident).with_alpn(&srv_alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    let sctx = match tls::ServerContext.new(move t_srv_cfg) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        },
+    };
+    let stls = sync::AtomicShared.new(move sctx);
+    let st = srv_stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move l, move stls, move st](): bool {
+            return http::App.serve_tls_with_drain(&sa, &l, &stls, &st, ms(2000));
+        }
+    );
+
+    var ccfg = http::ClientConfig.default();
+    ccfg.max_idle_per_host = 4;
+    ccfg.allow_http2 = true;
+    let client = match http::Client.with_tls(
+        ccfg,
+        tls::ClientConfig.new(tls::Trust.pinned_one(pin))
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    // Req 1: Warm H2 pooled connection.
+    let r1 = match client.get(
+        &Context.none(),
+        url_for("https", "localhost", port, "/warm").view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    if (r1.status.code != 200 || !sv_eq(r1.http_version.view(), "HTTP/2")) {
+        srv_stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    // Req 2: Reuse pooled H2 connection, then cancel mid-body.
+    let src2 = CancelSource.new();
+    let canc2 = src2.canceller();
+    let ms_c2 = mid_sent.clone();
+    let h_c2 = thread::start(
+        fn [move ms_c2, move canc2](): i32 {
+            while (!ms_c2.get().load_explicit(.acquire)) {
+                thread::sleep(ms(1));
+            }
+            thread::sleep(ms(25));
+            canc2.cancel();
+            return 0;
+        }
+    );
+    match client.get(
+        &src2.context(),
+        url_for("https", "localhost", port, "/slow").view()
+    ) {
+        ok(_) => {
+            discard (move h_c2).join();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.cancelled) {
+                discard (move h_c2).join();
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+    discard (move h_c2).join();
+
+    // Req 3: Must open a fresh H2 connection and return exact "h2-clean" with zero bleed.
+    let r3 = match client.get(
+        &Context.none(),
+        url_for("https", "localhost", port, "/clean").view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    srv_stop.cancel();
+    discard (move h_srv).join();
+
+    if (r3.status.code != 200 || !sv_eq(r3.http_version.view(), "HTTP/2")) {
+        return false;
+    }
+    match r3.text() {
+        ok(t) => {
+            return sv_eq(t, "h2-clean");
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+// Bit 64: H3Client `&Context` cancellation (pre-cancelled connect, await_response cancel < 50 ms
+// scaled, await_goaway cancel < 50 ms scaled).
+fn check_h3_client_cancel(): bool {
+    var app = http::App.new();
+    let entered = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let handler_stop = CancelSource.new();
+    let ent_h = entered.clone();
+    let hs_h = handler_stop.context();
+    app.get(
+        "/slow",
+        fn [move ent_h, move hs_h](ctx: &mut http::RequestContext): http::Response {
+            discard move ctx;
+            ent_h.get().store_explicit(true, .release);
+            discard hs_h.wait(ms(4000));
+            return http::Response.text(200, "late");
+        }
+    );
+
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return false;
+        },
+    };
+    let pin = ident.cert_hash();
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    var ep = match quic::Endpoint.server(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        move scfg
+    ) {
+        ok(e) => move e,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match ep.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+
+    // 1) Pre-cancelled H3Client.connect fails immediately.
+    let pre = CancelSource.new();
+    pre.cancel();
+    let t_pre = Instant.now();
+    match h3::H3Client.connect(
+        &pre.context(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
+        ok(_) => {
+            return false;
+        },
+        err(e) => {
+            if (e.kind != quic::ErrorKind.io) {
+                return false;
+            }
+        },
+    }
+    if (t_pre.elapsed().as_millis() >= scaled_ms(50)) {
+        return false;
+    }
+
+    let sa = sync::AtomicShared.new(move app);
+    let srv_stop = CancelSource.new();
+    let st = srv_stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move ep, move st](): bool {
+            var srv_ep = move ep;
+            return match h3::serve_endpoint_with_drain(&sa, &mut srv_ep, &st, ms(2000)) {
+                ok(d) => d,
+                err(_) => false,
+            };
+        }
+    );
+
+    var client = match h3::H3Client.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            handler_stop.cancel();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    // 2) Cancel H3Client.await_response while handler is blocked -> wakes < 50 ms scaled via waker.
+    let req = match http::Request.new(.get, "/slow") {
+        ok(r) => move r,
+        err(_) => {
+            client.close();
+            handler_stop.cancel();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let sid = match client.start_request(&req) {
+        ok(s) => s,
+        err(_) => {
+            client.close();
+            handler_stop.cancel();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    discard client.endpoint().pump(ms(10));
+    let src_resp = CancelSource.new();
+    let canc_resp = src_resp.canceller();
+    let ent_c = entered.clone();
+    let h_cr = thread::start(
+        fn [move ent_c, move canc_resp](): Instant {
+            while (!ent_c.get().load_explicit(.acquire)) {
+                thread::sleep(ms(1));
+            }
+            thread::sleep(ms(20));
+            let fired = Instant.now();
+            canc_resp.cancel();
+            return fired;
+        }
+    );
+    let res_resp = client.await_response(&src_resp.context(), sid, ms(5000));
+    let done_resp = Instant.now();
+    let fired_resp = (move h_cr).join();
+    match move res_resp {
+        ok(_) => {
+            client.close();
+            handler_stop.cancel();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != quic::ErrorKind.io) {
+                client.close();
+                handler_stop.cancel();
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+    if (done_resp.duration_since(fired_resp).as_micros() > scaled_ms(50) * 1000) {
+        client.close();
+        handler_stop.cancel();
+        srv_stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    // 3) H3Client.send with ctx deadline < timeout times out near ctx deadline.
+    let t_dl = Instant.now();
+    match client.send(&Context.timeout(ms(80)), &req, ms(5000)) {
+        ok(_) => {
+            client.close();
+            handler_stop.cancel();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != quic::ErrorKind.io) {
+                client.close();
+                handler_stop.cancel();
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+    if (t_dl.elapsed().as_millis() >= scaled_ms(600)) {
+        client.close();
+        handler_stop.cancel();
+        srv_stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    // 4) Cancel H3Client.await_goaway while idle -> wakes < 50 ms scaled via waker.
+    let src_ga = CancelSource.new();
+    let canc_ga = src_ga.canceller();
+    let h_cga = thread::start(
+        fn [move canc_ga](): Instant {
+            thread::sleep(ms(20));
+            let fired = Instant.now();
+            canc_ga.cancel();
+            return fired;
+        }
+    );
+    let res_ga = client.await_goaway(&src_ga.context(), ms(5000));
+    let done_ga = Instant.now();
+    let fired_ga = (move h_cga).join();
+    client.close();
+    handler_stop.cancel();
+    srv_stop.cancel();
+    discard (move h_srv).join();
+
+    match res_ga {
+        ok(_) => {
+            return false;
+        },
+        err(e) => {
+            if (e.kind != quic::ErrorKind.io) {
+                return false;
+            }
+        },
+    }
+    if (done_ga.duration_since(fired_ga).as_micros() > scaled_ms(50) * 1000) {
+        return false;
+    }
+    return true;
+}
+
+// Bit 256: Pooled keep-alive connection cancelled mid-headers (`saw_resp == false`) MUST be closed
+// and NEVER returned to the pool or retried on the next request.
+fn check_pooled_mid_headers_cancel_not_reused(): bool {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => {
+            return false;
+        },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return false;
+        },
+    };
+    let accept_count = sync::AtomicShared.new(Atomic<u32>.new(0));
+    let req2_read = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let srv_stop = CancelSource.new();
+
+    let ac_srv = accept_count.clone();
+    let r2_srv = req2_read.clone();
+    let sc_srv = srv_stop.context();
+
+    let h_srv = thread::start(
+        fn [move l, move ac_srv, move r2_srv, move sc_srv](): i32 {
+            var limits = http::ServerLimits.default();
+
+            var c1 = match l.accept() {
+                ok(p) => move p.0,
+                err(_) => {
+                    return 1;
+                },
+            };
+            discard ac_srv.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            discard c1.set_read_timeout(ms(3000));
+            var r1 = http::HttpReader.new(limits);
+            match r1.read_head(&mut c1, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 2;
+                    }
+                },
+                err(_) => {
+                    return 2;
+                },
+            }
+            discard io::write_all(
+                &mut c1,
+                "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: keep-alive\r\n\r\nwarm".bytes()
+            );
+
+            // Second request on pooled c1: read head, send ZERO bytes, wait so client cancels mid-headers.
+            match r1.read_head(&mut c1, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 3;
+                    }
+                },
+                err(_) => {
+                    return 3;
+                },
+            }
+            r2_srv.get().store_explicit(true, .release);
+            discard sc_srv.wait(ms(1500));
+
+            // Next request MUST arrive on a fresh Conn 2.
+            var c2 = match l.accept() {
+                ok(p) => move p.0,
+                err(_) => {
+                    return 4;
+                },
+            };
+            discard ac_srv.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            discard c2.set_read_timeout(ms(3000));
+            var r2 = http::HttpReader.new(limits);
+            match r2.read_head(&mut c2, limits, "127.0.0.1") {
+                ok(h_opt) => {
+                    if (h_opt == null) {
+                        return 5;
+                    }
+                },
+                err(_) => {
+                    return 5;
+                },
+            }
+            discard io::write_all(
+                &mut c2,
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nfresh".bytes()
+            );
+            return 0;
+        }
+    );
+
+    var cfg = http::ClientConfig.default();
+    cfg.max_idle_per_host = 4;
+    let client = match http::Client.with_config(cfg) {
+        ok(c) => move c,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    let r1 = match client.get(
+        &Context.none(),
+        url_for("http", "127.0.0.1", port, "/warm").view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    match r1.text() {
+        ok(t) => {
+            if (!sv_eq(t, "warm")) {
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+
+    let src2 = CancelSource.new();
+    let canc2 = src2.canceller();
+    let r2_c = req2_read.clone();
+    let h_c2 = thread::start(
+        fn [move r2_c, move canc2](): i32 {
+            while (!r2_c.get().load_explicit(.acquire)) {
+                thread::sleep(ms(1));
+            }
+            thread::sleep(ms(20));
+            canc2.cancel();
+            return 0;
+        }
+    );
+    match client.get(
+        &src2.context(),
+        url_for("http", "127.0.0.1", port, "/hang-hdr").view()
+    ) {
+        ok(_) => {
+            discard (move h_c2).join();
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+        err(e) => {
+            if (e.kind != http::HttpErrorKind.cancelled) {
+                discard (move h_c2).join();
+                srv_stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+    }
+    discard (move h_c2).join();
+
+    let r3 = match client.get(
+        &Context.none(),
+        url_for("http", "127.0.0.1", port, "/fresh").view()
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    srv_stop.cancel();
+    let srv_rc = (move h_srv).join();
+    if (srv_rc != 0 || accept_count.get().load_explicit(.acquire) != 2) {
+        return false;
+    }
+    match r3.text() {
+        ok(t) => {
+            return sv_eq(t, "fresh");
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_precancelled()) {
+        bad = bad | 1;
+    }
+    if (!check_h1_mid_body_cancel()) {
+        bad = bad | 2;
+    }
+    if (!check_https_mid_body_cancel(false)) {
+        bad = bad | 4;
+    }
+    if (!check_https_mid_body_cancel(true)) {
+        bad = bad | 4;
+    }
+    if (!check_deadline_min_composition()) {
+        bad = bad | 8;
+    }
+    if (!check_pooled_cancel_and_timeout_not_reused()) {
+        bad = bad | 16;
+    }
+    if (!check_pooled_success_clears_context()) {
+        bad = bad | 32;
+    }
+    if (!check_h3_client_cancel()) {
+        bad = bad | 64;
+    }
+    if (!check_h2_pooled_cancel_not_reused()) {
+        bad = bad | 128;
+    }
+    if (!check_pooled_mid_headers_cancel_not_reused()) {
+        bad = bad | 256;
+    }
+    return bad;
+}

@@ -1158,6 +1158,7 @@ fn check_h2_body_stream_and_body_form(): bool {
     push_u64_dec(&mut url1, port as u64);
     url1.push_str("/h2-stream");
     let r1 = match c_h2.send(
+        &Context.none(),
         http::ClientRequest.post(url1.view()).body_text("streaming-over-http2-payload")
     ) {
         ok(r) => move r,
@@ -1204,6 +1205,7 @@ fn check_h2_body_stream_and_body_form(): bool {
     push_u64_dec(&mut url2, port as u64);
     url2.push_str("/form");
     let r2 = match c_h2.send(
+        &Context.none(),
         http::ClientRequest.post(url2.view()).body_form(pairs.as_slice())
     ) {
         ok(r) => move r,

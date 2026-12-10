@@ -452,6 +452,7 @@ fn find_subslice(hay: Slice<u8>, needle: Slice<u8>, start: usize): usize? {
 
 fn io_to_http_error(e: IoError): HttpError {
     return match e.kind {
+        .cancelled => HttpError.of(.cancelled),
         .timed_out => HttpError.with_detail(.timeout, "multipart read timed out"),
         .message_too_long => HttpError.of(.body_too_large),
         .invalid_data => HttpError.with_detail(
@@ -473,6 +474,7 @@ fn http_to_io_error(he: &HttpError): IoError {
         .protocol => IoErrorKind.invalid_data,
         .invalid_uri => IoErrorKind.invalid_data,
         .io => IoErrorKind.other,
+        .cancelled => IoErrorKind.cancelled,
     };
     return IoError { kind: kind, code: 0 };
 }

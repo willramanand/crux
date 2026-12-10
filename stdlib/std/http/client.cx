@@ -7,6 +7,7 @@ module std::http::client;
 
 import std::collection::ArrayList;
 import std::context::Context;
+import std::context::Reason;
 import std::http::types::Headers;
 import std::http::types::HttpError;
 import std::http::types::HttpErrorKind;
@@ -31,7 +32,6 @@ import std::sync::Mutex;
 import std::sys::vendor::llhttp;
 import std::sys::vendor::nghttp2;
 import std::time::Duration;
-import std::time::Instant;
 
 const READ_CHUNK_BYTES: usize = 8192;
 const EMPTY_SENTINEL: u8 = 0;
@@ -761,21 +761,20 @@ fn resolve_location(base: &ParsedUrl, location: StringView): String fails HttpEr
 
 // ---------- Timeout & error helpers ----------
 
-fn remaining_until(deadline: Instant?): Duration? fails HttpError {
-    if let dl = deadline {
-        let now = Instant.now();
-        if (now >= dl) {
-            return err(HttpError.with_detail(.timeout, "request exceeded total_timeout"));
-        }
-        return ok(dl.duration_since(now));
+fn check_http_ctx(ctx: &Context): void fails HttpError {
+    if let r = (*ctx).reason() {
+        return err(HttpError.from_reason(r));
     }
-    return ok(null);
+    return ok();
 }
 
-fn min_timeout(step_limit: Duration, deadline: Instant?): Duration fails HttpError {
-    let rem_opt = try remaining_until(deadline);
+fn min_timeout(step_limit: Duration, ctx: &Context): Duration fails HttpError {
+    try check_http_ctx(ctx);
     var effective = step_limit;
-    if let rem = rem_opt {
+    if let rem = (*ctx).remaining() {
+        if (rem.is_zero()) {
+            return err(HttpError.from_reason(Reason.deadline_exceeded));
+        }
         if (rem < effective) {
             effective = rem;
         }
@@ -787,24 +786,23 @@ fn min_timeout(step_limit: Duration, deadline: Instant?): Duration fails HttpErr
 }
 
 fn io_err_to_http(e: io::Error): HttpError {
-    let is_to = match e.kind {
-        .timed_out => true,
-        _ => false,
+    return match e.kind {
+        .cancelled => HttpError.of(.cancelled),
+        .timed_out => HttpError.with_detail(.timeout, "HTTP socket operation timed out"),
+        _ => HttpError.from_io(e),
     };
-    if (is_to) {
-        return HttpError.with_detail(.timeout, "HTTP socket operation timed out");
-    }
-    return HttpError.from_io(e);
 }
 
 fn tls_err_to_http(e: tls::TlsError): HttpError {
     if let ik = e.io_kind {
-        let is_to = match ik {
-            .timed_out => true,
-            _ => false,
-        };
-        if (is_to) {
-            return HttpError.with_detail(.timeout, "TLS operation timed out");
+        match ik {
+            .cancelled => {
+                return HttpError.of(.cancelled);
+            },
+            .timed_out => {
+                return HttpError.with_detail(.timeout, "TLS operation timed out");
+            },
+            _ => {},
         }
     }
     let is_io = match e.kind {
@@ -833,8 +831,8 @@ fn apply_tcp_timeout_dur(tcp: &TcpStream, eff: Duration): HttpError? {
     return null;
 }
 
-fn apply_socket_timeouts(tcp: &TcpStream, read_to: Duration, deadline: Instant?) fails HttpError {
-    let eff = try min_timeout(read_to, deadline);
+fn apply_socket_timeouts(tcp: &TcpStream, read_to: Duration, ctx: &Context) fails HttpError {
+    let eff = try min_timeout(read_to, ctx);
     if let e = apply_tcp_timeout_dur(tcp, eff) {
         return err(move e);
     }
@@ -1218,11 +1216,11 @@ fn run_h1_exchange<ref S: io::Read + io::Write + io::Flush, F: Fn(&S, Duration):
     wire_req: Slice<u8>,
     is_head: bool,
     cfg: &ClientConfig,
-    deadline: Instant?,
+    ctx: &Context,
     saw_any_resp_byte: &mut bool
 ): H1ExchangeResult fails HttpError {
     {
-        let eff = try min_timeout((*cfg).read_timeout, deadline);
+        let eff = try min_timeout((*cfg).read_timeout, ctx);
         if let te = set_timeout(&*stream, eff) {
             return err(move te);
         }
@@ -1266,6 +1264,7 @@ fn run_h1_exchange<ref S: io::Read + io::Write + io::Flush, F: Fn(&S, Duration):
     var info_count: usize = 0;
 
     while (true) {
+        try check_http_ctx(ctx);
         if (buf_pos < buf.len()) {
             let start = buf_pos;
             let avail = buf.len() - start;
@@ -1318,7 +1317,7 @@ fn run_h1_exchange<ref S: io::Read + io::Write + io::Flush, F: Fn(&S, Duration):
         buf.clear();
         buf_pos = 0;
         {
-            let eff = try min_timeout((*cfg).read_timeout, deadline);
+            let eff = try min_timeout((*cfg).read_timeout, ctx);
             if let te = set_timeout(&*stream, eff) {
                 return err(move te);
             }
@@ -1333,6 +1332,7 @@ fn run_h1_exchange<ref S: io::Read + io::Write + io::Flush, F: Fn(&S, Duration):
             },
         }
         if (n == 0) {
+            try check_http_ctx(ctx);
             var fin: llhttp::llhttp_errno_t = .HPE_OK;
             unsafe {
                 parser.settings = (&raw mut settings).cast<void>();
@@ -1992,9 +1992,10 @@ fn H2Conn.send_request(
     req: &ClientRequest,
     parsed: &ParsedUrl,
     cfg: &ClientConfig,
-    deadline: Instant?,
+    ctx: &Context,
     saw_any_resp_byte: &mut bool
 ): ClientResponse fails HttpError {
+    try check_http_ctx(ctx);
     if (self.state.saw_goaway) {
         return err(
             HttpError.with_detail(.protocol, "HTTP/2 connection already received GOAWAY")
@@ -2090,7 +2091,7 @@ fn H2Conn.send_request(
 
     var rbuf: u8[READ_CHUNK_BYTES] = [0; READ_CHUNK_BYTES];
     while (true) {
-        try apply_socket_timeouts(self.tls.get_ref(), (*cfg).read_timeout, deadline);
+        try apply_socket_timeouts(self.tls.get_ref(), (*cfg).read_timeout, ctx);
         try h2_flush_send(self.session, &mut self.tls);
 
         if let ek = self.state.err_kind {
@@ -2171,6 +2172,7 @@ fn H2Conn.send_request(
     }
 
     self.state.req_body.clear();
+    try check_http_ctx(ctx);
     if (!self.state.end_stream && !self.state.stream_closed) {
         return err(
             HttpError.with_detail(.protocol, "unexpected EOF while reading HTTP/2 response")
@@ -2448,10 +2450,11 @@ fn Client.checkin_transport(self: &Self, key: PoolKey, transport: PooledTranspor
     discard move evicted;
 }
 
-fn Client.open_transport(self: &Self, parsed: &ParsedUrl, deadline: Instant?): PooledTransport fails HttpError {
-    let conn_to = try min_timeout(self.config.connect_timeout, deadline);
+fn Client.open_transport(self: &Self, ctx: &Context, parsed: &ParsedUrl): PooledTransport fails HttpError {
+    try check_http_ctx(ctx);
+    let conn_ctx = (*ctx).with_timeout(self.config.connect_timeout);
     var tcp = match TcpStream.connect_host(
-        &Context.timeout(conn_to),
+        &conn_ctx,
         (*parsed).host.view(),
         (*parsed).port
     ) {
@@ -2461,18 +2464,26 @@ fn Client.open_transport(self: &Self, parsed: &ParsedUrl, deadline: Instant?): P
         },
     };
     discard tcp.set_nodelay(true);
-    try apply_socket_timeouts(&tcp, self.config.read_timeout, deadline);
+    try apply_socket_timeouts(&tcp, self.config.read_timeout, ctx);
 
     if (eq_sv((*parsed).scheme.view(), "http")) {
         return ok(PooledTransport.h1_tcp { stream: move tcp });
     }
 
+    match tcp.set_context(ctx) {
+        ok() => {},
+        err(e) => {
+            return err(io_err_to_http(e));
+        },
+    }
     var tls_stream = match self.tls_ctx.connect((*parsed).host.view(), move tcp) {
         ok(ts) => move ts,
         err(e) => {
-            return err(tls_err_to_http(move e));
+            return err(normalize_tls_err(ctx, move e));
         },
     };
+    tls_stream.get_mut().clear_context();
+    try check_http_ctx(ctx);
     var use_h2 = false;
     if (self.config.allow_http2) {
         if let proto = tls_stream.alpn_protocol() {
@@ -2486,12 +2497,30 @@ fn Client.open_transport(self: &Self, parsed: &ParsedUrl, deadline: Instant?): P
     return ok(PooledTransport.h1_tls { stream: move tls_stream });
 }
 
+fn normalize_tls_err(ctx: &Context, e: tls::TlsError): HttpError {
+    if let r = (*ctx).reason() {
+        return HttpError.from_reason(r);
+    }
+    return tls_err_to_http(move e);
+}
+
+fn normalize_attempt_err(ctx: &Context, e: HttpError): HttpError {
+    if (e.kind != HttpErrorKind.cancelled) {
+        if let r = (*ctx).reason() {
+            if (r == .cancelled) {
+                return HttpError.of(.cancelled);
+            }
+        }
+    }
+    return move e;
+}
+
 fn Client.send_single_attempt(
     self: &Self,
+    ctx: &Context,
     req: &ClientRequest,
     parsed: &ParsedUrl,
     transport: PooledTransport,
-    deadline: Instant?,
     saw_any_resp_byte: &mut bool
 ): ClientResponse fails HttpError {
     var tr = move transport;
@@ -2502,8 +2531,14 @@ fn Client.send_single_attempt(
     match move tr {
         .h1_tcp { stream } => {
             var s = move stream;
+            match s.set_context(ctx) {
+                ok() => {},
+                err(e) => {
+                    return err(io_err_to_http(e));
+                },
+            }
             let wire = try serialize_h1_request(req, parsed, want_ka);
-            let res = try run_h1_exchange(
+            let res = match run_h1_exchange(
                 &mut s,
                 fn(st: &TcpStream, eff: Duration): HttpError? {
                     return apply_tcp_timeout_dur(st, eff);
@@ -2511,18 +2546,31 @@ fn Client.send_single_attempt(
                 wire.as_slice(),
                 is_head,
                 &self.config,
-                deadline,
+                ctx,
                 saw_any_resp_byte
-            );
-            if (res.keep_alive) {
+            ) {
+                ok(r) => move r,
+                err(e) => {
+                    // `s` is dropped (closing the socket) and never returned to the pool.
+                    return err(normalize_attempt_err(ctx, move e));
+                },
+            };
+            s.clear_context();
+            if (res.keep_alive && !(*ctx).is_done()) {
                 self.checkin_transport(move key, PooledTransport.h1_tcp { stream: move s });
             }
             return ok(move res.resp);
         },
         .h1_tls { stream } => {
             var s = move stream;
+            match s.get_mut().set_context(ctx) {
+                ok() => {},
+                err(e) => {
+                    return err(io_err_to_http(e));
+                },
+            }
             let wire = try serialize_h1_request(req, parsed, want_ka);
-            let res = try run_h1_exchange(
+            let res = match run_h1_exchange(
                 &mut s,
                 fn(st: &tls::TlsStream<TcpStream>, eff: Duration): HttpError? {
                     return apply_tcp_timeout_dur((*st).get_ref(), eff);
@@ -2530,24 +2578,44 @@ fn Client.send_single_attempt(
                 wire.as_slice(),
                 is_head,
                 &self.config,
-                deadline,
+                ctx,
                 saw_any_resp_byte
-            );
-            if (res.keep_alive) {
+            ) {
+                ok(r) => move r,
+                err(e) => {
+                    // `s` is dropped (closing the socket) and never returned to the pool.
+                    return err(normalize_attempt_err(ctx, move e));
+                },
+            };
+            s.get_mut().clear_context();
+            if (res.keep_alive && !(*ctx).is_done()) {
                 self.checkin_transport(move key, PooledTransport.h1_tls { stream: move s });
             }
             return ok(move res.resp);
         },
         .h2_tls { conn } => {
             var c = move conn;
-            let resp = try c.send_request(
+            match c.tls.get_mut().set_context(ctx) {
+                ok() => {},
+                err(e) => {
+                    return err(io_err_to_http(e));
+                },
+            }
+            let resp = match c.send_request(
                 req,
                 parsed,
                 &self.config,
-                deadline,
+                ctx,
                 saw_any_resp_byte
-            );
-            if (c.is_reusable()) {
+            ) {
+                ok(r) => move r,
+                err(e) => {
+                    // `c` is dropped (closing the socket) and never returned to the pool.
+                    return err(normalize_attempt_err(ctx, move e));
+                },
+            };
+            c.tls.get_mut().clear_context();
+            if (c.is_reusable() && !(*ctx).is_done()) {
                 self.checkin_transport(move key, PooledTransport.h2_tls { conn: move c });
             }
             return ok(move resp);
@@ -2555,53 +2623,51 @@ fn Client.send_single_attempt(
     }
 }
 
-fn Client.send_once(
-    self: &Self,
-    req: &ClientRequest,
-    parsed: &ParsedUrl,
-    deadline: Instant?
-): ClientResponse fails HttpError {
+fn Client.send_once(self: &Self, ctx: &Context, req: &ClientRequest, parsed: &ParsedUrl): ClientResponse fails HttpError {
     let key = make_pool_key(parsed);
     let is_https = eq_sv((*parsed).scheme.view(), "https");
 
     if let pooled = self.checkout_transport(&key, is_https) {
         var saw_resp = false;
-        match self.send_single_attempt(req, parsed, move pooled, deadline, &mut saw_resp) {
+        match self.send_single_attempt(ctx, req, parsed, move pooled, &mut saw_resp) {
             ok(resp) => {
                 return ok(move resp);
             },
             err(e) => {
                 // Only retry on a fresh connection if the pooled connection failed before any
-                // response bytes arrived and total_timeout has not elapsed.
-                if (saw_resp || e.kind == HttpErrorKind.timeout || e.kind == HttpErrorKind.invalid_header || e.kind == HttpErrorKind.invalid_uri) {
+                // response bytes arrived and ctx/total_timeout has not cancelled or elapsed.
+                if (saw_resp || e.kind == HttpErrorKind.cancelled || e.kind == HttpErrorKind.timeout || e.kind == HttpErrorKind.invalid_header || e.kind == HttpErrorKind.invalid_uri) {
                     return err(move e);
                 }
-                discard try remaining_until(deadline);
+                try check_http_ctx(ctx);
             },
         }
     }
 
-    let fresh = try self.open_transport(parsed, deadline);
+    try check_http_ctx(ctx);
+    let fresh = try self.open_transport(ctx, parsed);
     var saw_resp_fresh = false;
-    return self.send_single_attempt(req, parsed, move fresh, deadline, &mut saw_resp_fresh);
+    return self.send_single_attempt(ctx, req, parsed, move fresh, &mut saw_resp_fresh);
 }
 
 fn is_redirect_status(code: u16): bool {
     return code == 301 || code == 302 || code == 303 || code == 307 || code == 308;
 }
 
-/// Sends `req`, following redirects per `ClientConfig.redirect` and enforcing all timeouts and limits.
+/// Sends `req` under `ctx`, following redirects per `ClientConfig.redirect` and enforcing
+/// `min(ctx.deadline, total_timeout)` and limits.
 ///
-/// @fails Returns `HttpError` on invalid URL/headers, timeout, limit violation, TLS/protocol failure, or I/O error.
-pub fn Client.send(self: &Self, req: ClientRequest): ClientResponse fails HttpError {
-    let deadline = Instant.now().checked_add(self.config.total_timeout);
+/// @fails Returns `HttpError` on cancellation, invalid URL/headers, timeout, limit violation, TLS/protocol failure, or I/O error.
+pub fn Client.send(self: &Self, ctx: &Context, req: ClientRequest): ClientResponse fails HttpError {
+    try check_http_ctx(ctx);
+    let req_ctx = (*ctx).with_timeout(self.config.total_timeout);
     var cur_req = move req;
     var hops: usize = 0;
 
     while (true) {
-        discard try remaining_until(deadline);
+        try check_http_ctx(&req_ctx);
         let parsed = try parse_url(cur_req.url.view());
-        let resp = try self.send_once(&cur_req, &parsed, deadline);
+        let resp = try self.send_once(&req_ctx, &cur_req, &parsed);
 
         if (!is_redirect_status(resp.status.code)) {
             return ok(move resp);
@@ -2672,30 +2738,36 @@ pub fn Client.send(self: &Self, req: ClientRequest): ClientResponse fails HttpEr
     }
 }
 
-/// Sends an HTTP `GET` request to `url`.
+/// Sends an HTTP `GET` request to `url` under `ctx`.
 ///
-/// @fails Returns `HttpError` on invalid URL, timeout, limit violation, protocol failure, or I/O error.
-pub fn Client.get(self: &Self, url: StringView): ClientResponse fails HttpError {
-    return self.send(ClientRequest.get(url));
+/// @fails Returns `HttpError` on cancellation, invalid URL, timeout, limit violation, protocol failure, or I/O error.
+pub fn Client.get(self: &Self, ctx: &Context, url: StringView): ClientResponse fails HttpError {
+    return self.send(ctx, ClientRequest.get(url));
 }
 
-/// Sends an HTTP `POST` request to `url` with `Content-Type: content_type` and raw `body` bytes.
+/// Sends an HTTP `POST` request to `url` under `ctx` with `Content-Type: content_type` and raw `body` bytes.
 ///
-/// @fails Returns `HttpError` on invalid URL/content_type, timeout, limit violation, protocol failure, or I/O error.
+/// @fails Returns `HttpError` on cancellation, invalid URL/content_type, timeout, limit violation, protocol failure, or I/O error.
 pub fn Client.post_bytes(
     self: &Self,
+    ctx: &Context,
     url: StringView,
     content_type: StringView,
     body: Slice<u8>
 ): ClientResponse fails HttpError {
     var req = ClientRequest.post(url).body_bytes(body);
     try req.headers.set("Content-Type", content_type);
-    return self.send(move req);
+    return self.send(ctx, move req);
 }
 
-/// Sends an HTTP `POST` request to `url` with JSON-encoded `val` and `Content-Type: application/json`.
+/// Sends an HTTP `POST` request to `url` under `ctx` with JSON-encoded `val` and `Content-Type: application/json`.
 ///
-/// @fails Returns `HttpError` on invalid URL, timeout, limit violation, protocol failure, or I/O error.
-pub fn Client.post_json<T: json::Encode>(self: &Self, url: StringView, val: &T): ClientResponse fails HttpError {
-    return self.send(ClientRequest.post(url).body_json<T>(val));
+/// @fails Returns `HttpError` on cancellation, invalid URL, timeout, limit violation, protocol failure, or I/O error.
+pub fn Client.post_json<T: json::Encode>(
+    self: &Self,
+    ctx: &Context,
+    url: StringView,
+    val: &T
+): ClientResponse fails HttpError {
+    return self.send(ctx, ClientRequest.post(url).body_json<T>(val));
 }

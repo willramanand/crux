@@ -409,6 +409,7 @@ fn check_h3(bad: &mut i32): bool {
         }
     );
     var client = match h3::H3Client.connect(
+        &Context.none(),
         addr::SocketAddr.v4(127, 0, 0, 1, port),
         "localhost",
         quic::Trust.pinned_one(pin)
@@ -432,7 +433,11 @@ fn check_h3(bad: &mut i32): bool {
     };
     // Pump the client (start_request only queues) so `/held` reaches the server and its body is
     // pending before `/release` is sent; it must not complete yet.
-    let early = match client.await_response(s_held, Duration.from_millis(300)) {
+    let early = match client.await_response(
+        &Context.none(),
+        s_held,
+        Duration.from_millis(300)
+    ) {
         ok(_) => true,
         err(_) => false,
     };
@@ -452,14 +457,22 @@ fn check_h3(bad: &mut i32): bool {
             return false;
         },
     };
-    let fast = match client.await_response(s_ok, Duration.from_secs(3)) {
+    let fast = match client.await_response(
+        &Context.none(),
+        s_ok,
+        Duration.from_secs(3)
+    ) {
         ok(r) => r.status.code == 200,
         err(_) => false,
     };
     if (!fast) {
         *bad = *bad | 8;
     }
-    let held = match client.await_response(s_held, Duration.from_secs(5)) {
+    let held = match client.await_response(
+        &Context.none(),
+        s_held,
+        Duration.from_secs(5)
+    ) {
         ok(r) => r.status.code == 200 && sv_eq(
             String.from_utf8_lossy(r.body_bytes()).view(),
             "released"
@@ -475,7 +488,7 @@ fn check_h3(bad: &mut i32): bool {
             return false;
         },
     };
-    let slow = match client.send(&r_slow, Duration.from_secs(3)) {
+    let slow = match client.send(&Context.none(), &r_slow, Duration.from_secs(3)) {
         ok(r) => r.status.code == 200 && sv_eq(
             String.from_utf8_lossy(r.body_bytes()).view(),
             "hello-world"

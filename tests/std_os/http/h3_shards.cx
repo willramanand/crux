@@ -5,7 +5,7 @@
 // drains, and the endpoint was really split (64 also covers the pooled fallback). Exit = bitmask.
 module test_h3_shards;
 
-import std::context::CancelSource;
+import std::context::{CancelSource, Context};
 import std::http;
 import std::http::h3;
 import std::net::addr as addr;
@@ -23,7 +23,7 @@ fn get(client: &mut h3::H3Client, path: StringView): bool {
             return false;
         },
     };
-    return match client.send(&r, Duration.from_secs(4)) {
+    return match client.send(&Context.none(), &r, Duration.from_secs(4)) {
         ok(resp) => resp.status.code == 200,
         err(_) => false,
     };
@@ -103,7 +103,12 @@ fn main(): i32 {
     var bad: i32 = 0;
 
     // Handoff: /ok on the slow request's connection answers long before /slow does.
-    var c1 = match h3::H3Client.connect(srv, "localhost", quic::Trust.pinned_one(pin)) {
+    var c1 = match h3::H3Client.connect(
+        &Context.none(),
+        srv,
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
         ok(c) => move c,
         err(_) => {
             return 104;
@@ -130,7 +135,7 @@ fn main(): i32 {
     if (t0.elapsed() >= Duration.from_millis(900)) {
         bad = bad | 2;
     }
-    match c1.await_response(slow_sid, Duration.from_secs(4)) {
+    match c1.await_response(&Context.none(), slow_sid, Duration.from_secs(4)) {
         ok(resp) => {
             if (resp.status.code != 200) {
                 bad = bad | 4;
@@ -142,7 +147,12 @@ fn main(): i32 {
     }
 
     // One connection budget (2) across shards: c1 + c2 fit, c3 is refused.
-    var c2 = match h3::H3Client.connect(srv, "localhost", quic::Trust.pinned_one(pin)) {
+    var c2 = match h3::H3Client.connect(
+        &Context.none(),
+        srv,
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
         ok(c) => move c,
         err(_) => {
             return 107;
@@ -152,7 +162,12 @@ fn main(): i32 {
         bad = bad | 8;
     }
     var refused = true;
-    match h3::H3Client.connect(srv, "localhost", quic::Trust.pinned_one(pin)) {
+    match h3::H3Client.connect(
+        &Context.none(),
+        srv,
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
         ok(c) => {
             var c3 = move c;
             if (get(&mut c3, "/ok")) {

@@ -15,6 +15,7 @@ import std::context::Canceller;
 import std::context::CancelSource;
 import std::context::Context;
 import std::context::DoneHook;
+import std::context::Reason;
 import std::fs::File;
 import std::http::message::ChunkPoll;
 import std::http::message::ChunkProducer;
@@ -2830,6 +2831,7 @@ fn remove_cli_resp_at(cli: &mut H3Client, idx: usize): H3CliRespStream {
 /// Multiplexed HTTP/3 client session backed by a single QUIC connection (`std::net::quic::Endpoint`).
 pub struct H3Client {
     ep: quic::Endpoint;
+    poller: poll::Poller?;
     conn: quic::ConnId;
     authority: String;
     ctrl_stream: quic::StreamId;
@@ -2843,51 +2845,105 @@ pub struct H3Client {
     resp_index: Map<quic::StreamId, usize>;
 }
 
-/// Connects an HTTP/3 client to `remote` expecting TLS identity `server_name` and verifying via `trust`.
+drop fn H3Client(self: &mut H3Client) {
+    // Drop the poller before `ep` closes its UDP socket.
+    self.poller = null;
+}
+
+fn h3_cli_setup_poller(ep: &quic::Endpoint): poll::Poller? {
+    match poll::Poller.new() {
+        ok(p) => {
+            var pl = move p;
+            match (*ep).register(&mut pl) {
+                ok() => {
+                    return move pl;
+                },
+                err(_) => {},
+            }
+        },
+        err(_) => {},
+    }
+    return null;
+}
+
+fn h3_cli_pump_fallback(ep: &mut quic::Endpoint, wait_budget: Duration): bool fails quic::Error {
+    let step = if (wait_budget < Duration.from_millis(25)) {
+        wait_budget
+    } else {
+        Duration.from_millis(25)
+    };
+    return (*ep).pump_once(step);
+}
+
+/// Connects an HTTP/3 client to `remote` under `ctx`, expecting TLS identity `server_name` and verifying via `trust`.
 ///
-/// @fails Returns `quic::Error` on configuration, UDP bind, or QUIC/TLS handshake failure.
+/// @fails Returns `quic::Error` on cancellation, configuration, UDP bind, or QUIC/TLS handshake failure.
 pub fn H3Client.connect(
+    ctx: &Context,
     remote: net::SocketAddr,
     server_name: StringView,
     trust: quic::Trust
 ): Self fails quic::Error {
+    if let r = (*ctx).reason() {
+        return err(quic::Error.from_io(r.to_io_error()));
+    }
     let cfg = try client_config(move trust);
     let bind_addr = match remote.ip {
         .v4 { addr: _ } => net::SocketAddr.v4(0, 0, 0, 0, 0),
         .v6 { addr: _ } => net::SocketAddr.v6(net::Ipv6Addr.unspecified(), 0),
     };
     var ep = try quic::Endpoint.client(bind_addr, move cfg);
+    var poller_opt = h3_cli_setup_poller(&ep);
+    var poll_events = ArrayList<poll::PollEvent>.new();
     let conn = try ep.engine().connect(Instant.now(), remote, server_name);
-    let started = Instant.now();
-    var ready = false;
-    while (!ready) {
-        let elapsed = started.elapsed();
-        if (elapsed >= Duration.from_secs(10)) {
-            return err(quic::Error.new(.io));
+    let wait_ctx = (*ctx).with_timeout(Duration.from_secs(10));
+    {
+        var hook: DoneHook? = null;
+        if let pl = &poller_opt {
+            let w = pl.waker();
+            hook = wait_ctx.hook_waker(w.to_waker());
         }
-        let rem = Duration.from_secs(10) - elapsed;
-        let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
-        discard try ep.pump_once(step);
-        while (true) {
-            let ev_opt = ep.engine().poll_event();
-            if let ev = move ev_opt {
-                match move ev {
-                    .connected { conn: ev_c } => {
-                        if (ev_c == conn) {
-                            ready = true;
-                        }
-                    },
-                    .closed { conn: ev_c, reason: _ } => {
-                        if (ev_c == conn) {
-                            return err(quic::Error.new(.closed));
-                        }
-                    },
-                    _ => {},
-                }
+        var ready = false;
+        while (!ready) {
+            if let r = wait_ctx.reason() {
+                return err(quic::Error.from_io(r.to_io_error()));
+            }
+            let rem = wait_ctx.remaining() ?? Duration.from_secs(10);
+            if (rem.is_zero()) {
+                return err(
+                    quic::Error.from_io(Reason.deadline_exceeded.to_io_error())
+                );
+            }
+            if let pl = &mut poller_opt {
+                discard try ep.pump_with_limit(pl, &mut poll_events, rem);
             } else {
-                break;
+                discard try h3_cli_pump_fallback(&mut ep, rem);
+            }
+            while (true) {
+                let ev_opt = ep.engine().poll_event();
+                if let ev = move ev_opt {
+                    match move ev {
+                        .connected { conn: ev_c } => {
+                            if (ev_c == conn) {
+                                ready = true;
+                            }
+                        },
+                        .closed { conn: ev_c, reason: _ } => {
+                            if (ev_c == conn) {
+                                return err(quic::Error.new(.closed));
+                            }
+                        },
+                        _ => {},
+                    }
+                } else {
+                    break;
+                }
             }
         }
+        discard move hook;
+    }
+    if let r = wait_ctx.reason() {
+        return err(quic::Error.from_io(r.to_io_error()));
     }
     let ctrl_s = try ep.engine().open_uni_stream(conn);
     let settings_wire = build_settings_stream_init(16384);
@@ -2896,6 +2952,7 @@ pub fn H3Client.connect(
     return ok(
         H3Client {
             ep: move ep,
+            poller: move poller_opt,
             conn: conn,
             authority: String.from(server_name),
             ctrl_stream: ctrl_s,
@@ -3218,12 +3275,26 @@ pub fn H3Client.track_stream(self: &mut Self, stream: quic::StreamId) {
     }
 }
 
-/// Waits up to `timeout` for the HTTP/3 response on `stream` to complete and returns `Response`.
+/// Waits under `ctx` (up to `timeout`) for the HTTP/3 response on `stream` to complete and returns `Response`.
 ///
-/// @fails Returns `quic::Error` on timeout, connection closure, or malformed response frames.
-pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout: Duration): Response fails quic::Error {
+/// @fails Returns `quic::Error` on cancellation, timeout, connection closure, or malformed response frames.
+pub fn H3Client.await_response(
+    self: &mut Self,
+    ctx: &Context,
+    stream: quic::StreamId,
+    timeout: Duration
+): Response fails quic::Error {
+    if let r = (*ctx).reason() {
+        return err(quic::Error.from_io(r.to_io_error()));
+    }
     self.track_stream(stream);
-    let started = Instant.now();
+    let wait_ctx = (*ctx).with_timeout(timeout);
+    var hook: DoneHook? = null;
+    if let pl = &self.poller {
+        let w = pl.waker();
+        hook = wait_ctx.hook_waker(w.to_waker());
+    }
+    var poll_events = ArrayList<poll::PollEvent>.new();
     while (true) {
         try drain_cli_events(self);
         if let ri = find_cli_resp_idx(&self.resp_index, stream) {
@@ -3241,53 +3312,84 @@ pub fn H3Client.await_response(self: &mut Self, stream: quic::StreamId, timeout:
                 );
             }
         }
-        let elapsed = started.elapsed();
-        if (elapsed >= timeout) {
-            return err(quic::Error.new(.io));
+        if let r = wait_ctx.reason() {
+            return err(quic::Error.from_io(r.to_io_error()));
         }
-        let rem = timeout - elapsed;
-        let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
-        discard try self.ep.pump_once(step);
+        let wait_budget = wait_ctx.remaining() ?? timeout;
+        if (wait_budget.is_zero()) {
+            return err(quic::Error.from_io(Reason.deadline_exceeded.to_io_error()));
+        }
+        if let pl = &mut self.poller {
+            discard try self.ep.pump_with_limit(pl, &mut poll_events, wait_budget);
+        } else {
+            discard try h3_cli_pump_fallback(&mut self.ep, wait_budget);
+        }
     }
 }
 
-/// Waits up to `timeout` for the server's GOAWAY and returns its stream id: requests on streams
+/// Waits under `ctx` (up to `timeout`) for the server's GOAWAY and returns its stream id: requests on streams
 /// at or above it were not processed and may be retried on a new connection.
 ///
-/// @fails Returns `quic::Error` (`.io`) on timeout, or on connection failure.
-pub fn H3Client.await_goaway(self: &mut Self, timeout: Duration): u64 fails quic::Error {
-    let started = Instant.now();
+/// @fails Returns `quic::Error` (`.io`) on cancellation or timeout, or on connection failure.
+pub fn H3Client.await_goaway(self: &mut Self, ctx: &Context, timeout: Duration): u64 fails quic::Error {
+    if let r = (*ctx).reason() {
+        return err(quic::Error.from_io(r.to_io_error()));
+    }
+    let wait_ctx = (*ctx).with_timeout(timeout);
+    var hook: DoneHook? = null;
+    if let pl = &self.poller {
+        let w = pl.waker();
+        hook = wait_ctx.hook_waker(w.to_waker());
+    }
+    var poll_events = ArrayList<poll::PollEvent>.new();
     while (true) {
         try drain_cli_events(self);
         if let gid = self.goaway_id {
             return ok(gid);
         }
-        let elapsed = started.elapsed();
-        if (elapsed >= timeout) {
-            return err(quic::Error.new(.io));
+        if let r = wait_ctx.reason() {
+            return err(quic::Error.from_io(r.to_io_error()));
         }
-        let rem = timeout - elapsed;
-        let step = if (rem < Duration.from_millis(25)) { rem } else { Duration.from_millis(25) };
-        match self.ep.pump_once(step) {
-            ok(_) => {},
-            err(e) => {
-                // The server may close right after its GOAWAY: read what already arrived.
-                discard drain_cli_events(self);
-                if let gid = self.goaway_id {
-                    return ok(gid);
-                }
-                return err(move e);
-            },
+        let wait_budget = wait_ctx.remaining() ?? timeout;
+        if (wait_budget.is_zero()) {
+            return err(quic::Error.from_io(Reason.deadline_exceeded.to_io_error()));
+        }
+        var pump_err: quic::Error? = null;
+        if let pl = &mut self.poller {
+            match self.ep.pump_with_limit(pl, &mut poll_events, wait_budget) {
+                ok(_) => {},
+                err(e) => {
+                    pump_err = e;
+                },
+            }
+        } else {
+            match h3_cli_pump_fallback(&mut self.ep, wait_budget) {
+                ok(_) => {},
+                err(e) => {
+                    pump_err = e;
+                },
+            }
+        }
+        if let pe = move pump_err {
+            // The server may close right after its GOAWAY: read what already arrived.
+            discard drain_cli_events(self);
+            if let gid = self.goaway_id {
+                return ok(gid);
+            }
+            return err(move pe);
         }
     }
 }
 
-/// Sends HTTP/3 request `req` and waits up to `timeout` for its complete `Response`.
+/// Sends HTTP/3 request `req` under `ctx` and waits up to `timeout` for its complete `Response`.
 ///
-/// @fails Returns `quic::Error` on stream send, timeout, or response decoding failure.
-pub fn H3Client.send(self: &mut Self, req: &Request, timeout: Duration): Response fails quic::Error {
+/// @fails Returns `quic::Error` on cancellation, stream send, timeout, or response decoding failure.
+pub fn H3Client.send(self: &mut Self, ctx: &Context, req: &Request, timeout: Duration): Response fails quic::Error {
+    if let r = (*ctx).reason() {
+        return err(quic::Error.from_io(r.to_io_error()));
+    }
     let sid = try self.start_request(req);
-    return self.await_response(sid, timeout);
+    return self.await_response(ctx, sid, timeout);
 }
 
 /// Closes the underlying QUIC HTTP/3 connection cleanly with `H3_NO_ERROR`.

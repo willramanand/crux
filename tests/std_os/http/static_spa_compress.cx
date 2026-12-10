@@ -7,7 +7,7 @@ import std::collection::ArrayList;
 import std::compress::Limits;
 import std::compress::gzip;
 import std::compress::zstd;
-import std::context::CancelSource;
+import std::context::{CancelSource, Context};
 import std::env;
 import std::fs;
 import std::http;
@@ -670,7 +670,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_idx = match client.send(move r_idx) {
+    let resp_idx = match client.send(&Context.none(), move r_idx) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -737,7 +737,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_304 = match client.send(move r_304) {
+    let resp_304 = match client.send(&Context.none(), move r_304) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -756,7 +756,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_js = match client.send(move r_js) {
+    let resp_js = match client.send(&Context.none(), move r_js) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -801,7 +801,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_css = match client.send(move r_css) {
+    let resp_css = match client.send(&Context.none(), move r_css) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -836,7 +836,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_png = match client.send(move r_png) {
+    let resp_png = match client.send(&Context.none(), move r_png) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -865,7 +865,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_woff = match client.send(move r_woff) {
+    let resp_woff = match client.send(&Context.none(), move r_woff) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -890,7 +890,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_wasm = match client.send(move r_wasm) {
+    let resp_wasm = match client.send(&Context.none(), move r_wasm) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -919,7 +919,7 @@ fn run_client_checks(
     // 7) No Accept-Encoding header -> uncompressed, Vary: Accept-Encoding still present.
     url = String.from(base_url);
     url.push_str("/index.html");
-    let resp_plain = match client.get(url.view()) {
+    let resp_plain = match client.get(&Context.none(), url.view()) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -948,7 +948,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_rng1 = match client.send(move r_rng1) {
+    let resp_rng1 = match client.send(&Context.none(), move r_rng1) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -966,7 +966,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_rng2 = match client.send(move r_rng2) {
+    let resp_rng2 = match client.send(&Context.none(), move r_rng2) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -984,7 +984,7 @@ fn run_client_checks(
             return false;
         },
     };
-    let resp_rng416 = match client.send(move r_rng416) {
+    let resp_rng416 = match client.send(&Context.none(), move r_rng416) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -997,7 +997,7 @@ fn run_client_checks(
     // 9) SPA fallback /accounts/1042 -> 200 index.html; /api/v1/missing -> 404; /assets/missing.js -> 404.
     url = String.from(base_url);
     url.push_str("/accounts/1042");
-    let resp_spa = match client.get(url.view()) {
+    let resp_spa = match client.get(&Context.none(), url.view()) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -1008,7 +1008,7 @@ fn run_client_checks(
     }
     url = String.from(base_url);
     url.push_str("/api/v1/missing");
-    let resp_api = match client.get(url.view()) {
+    let resp_api = match client.get(&Context.none(), url.view()) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -1019,7 +1019,7 @@ fn run_client_checks(
     }
     url = String.from(base_url);
     url.push_str("/assets/missing.js");
-    let resp_mjs = match client.get(url.view()) {
+    let resp_mjs = match client.get(&Context.none(), url.view()) {
         ok(r) => move r,
         err(_) => {
             return false;
@@ -1033,7 +1033,7 @@ fn run_client_checks(
     url = String.from(base_url);
     url.push_str("/index.html");
     let r_head = http::ClientRequest.new(.head, url.view());
-    let resp_head = match client.send(move r_head) {
+    let resp_head = match client.send(&Context.none(), move r_head) {
         ok(r) => move r,
         err(_) => {
             return false;

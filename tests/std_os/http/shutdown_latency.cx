@@ -1114,6 +1114,7 @@ fn check_h3_deadline_drain_no_spin(): i32 {
         }
     );
     var client = match h3::H3Client.connect(
+        &Context.none(),
         addr::SocketAddr.v4(127, 0, 0, 1, port),
         "localhost",
         quic::Trust.pinned_one(pin)
