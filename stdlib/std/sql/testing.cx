@@ -634,7 +634,7 @@ fn FakeSink.param_copied(self: &mut Self, p: &SqlParam) {
             self.out.push_str(v.view());
         },
         .uuid_val { v } => {
-            self.out.push_str(v.to_text().view());
+            self.out.push_str(v.to_string().view());
         },
     }
 }
@@ -665,7 +665,7 @@ fn FakeSink.decimal(self: &mut Self, v: &Decimal): bool {
 
 fn FakeSink.uuid(self: &mut Self, v: &Uuid): bool {
     self.out.push_str(" uuid:");
-    self.out.push_str(v.to_text().view());
+    self.out.push_str(v.to_string().view());
     return true;
 }
 

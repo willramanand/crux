@@ -122,6 +122,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::log` (3 items, `stdlib/std/log.cx`)
 - `std::log::json_logger` (16 items, `stdlib/std/log/json_logger.cx`)
 - `std::math` (421 items, `stdlib/std/math.cx`)
+- `std::math::decimal` (49 items, `stdlib/std/math/decimal.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (31 items, `stdlib/std/memory.cx`)
 - `std::memory::alloc_ref` (8 items, `stdlib/std/memory/alloc_ref.cx`)
@@ -164,7 +165,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::random` (11 items, `stdlib/std/random.cx`)
 - `std::random::dist` (8 items, `stdlib/std/random/dist.cx`)
 - `std::random::normal_tables` (3 items, `stdlib/std/random/normal_tables.cx`)
-- `std::random::os` (3 items, `stdlib/std/random/os.cx`)
+- `std::random::os` (8 items, `stdlib/std/random/os.cx`)
 - `std::random::rng` (1 items, `stdlib/std/random/rng.cx`)
 - `std::random::splitmix` (4 items, `stdlib/std/random/splitmix.cx`)
 - `std::random::xoshiro` (6 items, `stdlib/std/random/xoshiro.cx`)
@@ -174,7 +175,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::slice` (91 items, `stdlib/std/slice.cx`)
 - `std::slice::sort` (9 items, `stdlib/std/slice/sort.cx`)
 - `std::source` (10 items, `stdlib/std/source.cx`)
-- `std::sql` (92 items, `stdlib/std/sql.cx`)
+- `std::sql` (95 items, `stdlib/std/sql.cx`)
 - `std::sql::async_sql` (130 items, `stdlib/std/sql/async_sql.cx`)
 - `std::sql::async_sql::mysql` (47 items, `stdlib/std/sql/async_sql/mysql.cx`)
 - `std::sql::async_sql::pg` (37 items, `stdlib/std/sql/async_sql/pg.cx`)
@@ -208,7 +209,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sql::tds::rpc` (47 items, `stdlib/std/sql/tds/rpc.cx`)
 - `std::sql::tds::token` (97 items, `stdlib/std/sql/tds/token.cx`)
 - `std::sql::testing` (18 items, `stdlib/std/sql/testing.cx`)
-- `std::sql::types` (26 items, `stdlib/std/sql/types.cx`)
+- `std::sql::types` (19 items, `stdlib/std/sql/types.cx`)
 - `std::sql::value` (121 items, `stdlib/std/sql/value.cx`)
 - `std::sql::wire::buf` (81 items, `stdlib/std/sql/wire/buf.cx`)
 - `std::sql::wire::cache` (11 items, `stdlib/std/sql/wire/cache.cx`)
@@ -256,6 +257,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::time::duration` (21 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
 - `std::time::system` (46 items, `stdlib/std/time/system.cx`)
+- `std::uuid` (44 items, `stdlib/std/uuid.cx`)
 - `std::validate` (21 items, `stdlib/std/validate.cx`)
 
 ## `std::arch`
@@ -4264,6 +4266,60 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `isize.saturating_to_i64` | fn | `pub fn isize.saturating_to_i64(self: Self): i64` | Saturating conversion from `isize` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
 | `isize.try_to_i64` | fn | `pub fn isize.try_to_i64(self: Self): i64?` | Fallible conversion from `isize` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
 
+## `std::math::decimal`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_SCALE:` | const | `pub const MAX_SCALE: usize = 131072` | Maximum decimal exponent / scale supported by `Decimal` (`131072`, matching PostgreSQL NUMERIC). |
+| `DecimalError` | enum | `pub enum DecimalError impl ops::Eq, fmt::Describe` | Error returned when parsing, converting, rounding, or performing arithmetic on `Decimal`. |
+| `DecimalError.eq` | fn | `pub fn DecimalError.eq(self: &Self, other: &Self): bool` | Equality check for `DecimalError`. |
+| `DecimalError.description` | fn | `pub fn DecimalError.description(self: &Self): StringView` | Human-readable description of a `DecimalError`. |
+| `RoundingMode` | enum | `pub enum RoundingMode impl ops::Eq, fmt::Describe` | Rounding strategy used by `Decimal.round`, `Decimal.rescale`, and `Decimal.div_with`. |
+| `RoundingMode.eq` | fn | `pub fn RoundingMode.eq(self: &Self, other: &Self): bool` | Equality check for `RoundingMode`. |
+| `RoundingMode.description` | fn | `pub fn RoundingMode.description(self: &Self): StringView` | Human-readable name of a `RoundingMode`. |
+| `Decimal` | struct | `pub struct Decimal impl ops::Eq, ops::Order, Hash, fmt::Describe, Parse` | Exact decimal number stored in canonical ASCII text form (optional `-`, integer digits without leading zeros except `0`, optional `.` and fractional digits; never `-0`). |
+| `Decimal.zero` | fn | `pub fn Decimal.zero(): Decimal` | Returns `0`. |
+| `Decimal.one` | fn | `pub fn Decimal.one(): Decimal` | Returns `1`. |
+| `Decimal.parse` | fn | `pub fn Decimal.parse(text: StringView): Decimal fails DecimalError` | Parses decimal text: optional sign, digits with an optional `.` (`.5` and `5.` accepted), and an optional exponent (`1.5e3`; `\|exponent\| <= 131072`). |
+| `Decimal.parse_str` | fn | `pub fn Decimal.parse_str(text: StringView): Decimal fails DecimalError` | `string::Parse` conformance (`"12.34".parse<Decimal>()`). |
+| `Decimal.from_i64` | fn | `pub fn Decimal.from_i64(v: i64): Decimal` | Constructs an exact `Decimal` from an `i64`. |
+| `Decimal.from_u64` | fn | `pub fn Decimal.from_u64(v: u64): Decimal` | Constructs an exact `Decimal` from a `u64`. |
+| `Decimal.from_i128` | fn | `pub fn Decimal.from_i128(v: i128): Decimal` | Constructs an exact `Decimal` from an `i128`. |
+| `Decimal.from_u128` | fn | `pub fn Decimal.from_u128(v: u128): Decimal` | Constructs an exact `Decimal` from a `u128`. |
+| `Decimal.from_parts` | fn | `pub fn Decimal.from_parts(mantissa: i128, scale: usize): Decimal fails DecimalError` | Constructs a `Decimal` representing `mantissa * 10^(-scale)`. |
+| `Decimal.from_unsigned_parts` | fn | `pub fn Decimal.from_unsigned_parts(negative: bool, mantissa: u128, scale: usize): Decimal fails DecimalError` | Constructs a `Decimal` from `(negative, mantissa, scale)` representing `(-1)^negative * mantissa * 10^(-scale)`. |
+| `Decimal.clone` | fn | `pub fn Decimal.clone(self: &Self): Decimal` | Returns a copy of this `Decimal`. |
+| `Decimal.view` | fn | `pub fn Decimal.view(self: &Self): StringView from self` | Canonical text view (`-12.340`, `0.5`, `7`), borrowing `self`. |
+| `Decimal.description` | fn | `pub fn Decimal.description(self: &Self): StringView` | `fmt::Describe` conformance (canonical decimal text). |
+| `Decimal.to_string` | fn | `pub fn Decimal.to_string(self: &Self): String` | Returns an owned canonical `String`. |
+| `Decimal.format_to` | fn | `pub fn Decimal.format_to(self: &Self, out: &mut String)` | Appends the canonical decimal text to `out`. |
+| `Decimal.write_to` | fn | `pub fn Decimal.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError` | Writes the canonical decimal text to `out`. |
+| `Decimal.scale` | fn | `pub fn Decimal.scale(self: &Self): usize` | Digits after the point (`1.250` -> `3`, `7` -> `0`). |
+| `Decimal.precision` | fn | `pub fn Decimal.precision(self: &Self): usize` | Significant digits a SQL `NUMERIC(p, s)` needs for this value: integer digits (none for a leading `0`) plus the scale, at least `1`. |
+| `Decimal.is_zero` | fn | `pub fn Decimal.is_zero(self: &Self): bool` | Returns `true` if this decimal equals zero (`0`, `0.00`, ...). |
+| `Decimal.is_negative` | fn | `pub fn Decimal.is_negative(self: &Self): bool` | Returns `true` if this decimal is strictly less than zero. |
+| `Decimal.is_positive` | fn | `pub fn Decimal.is_positive(self: &Self): bool` | Returns `true` if this decimal is strictly greater than zero. |
+| `Decimal.is_integer` | fn | `pub fn Decimal.is_integer(self: &Self): bool` | Returns `true` if this decimal has no non-zero fractional digits (`12.00` is `true`). |
+| `Decimal.normalize` | fn | `pub fn Decimal.normalize(self: &Self): Decimal` | Returns a copy with trailing fractional zeros (and trailing `.` if integer) removed. |
+| `Decimal.eq` | fn | `pub fn Decimal.eq(self: &Self, other: &Self): bool` | Numeric equality (`1.50 == 1.5`, `0.00 == 0`). |
+| `Decimal.compare` | fn | `pub fn Decimal.compare(self: &Self, other: &Self): ops::Ordering` | Numeric total ordering (`-1.5 < 0 == 0.00 < 1.50 == 1.5`). |
+| `Decimal.hash` | fn | `pub fn Decimal.hash(self: &Self, state: &mut SipHash13)` | Feeds the normalized (trailing-zero-trimmed) canonical bytes into `state`, preserving `a == b => a.hash == b.hash`. |
+| `Decimal.to_i64` | fn | `pub fn Decimal.to_i64(self: &Self): i64 fails DecimalError` | Converts this decimal to an exact `i64`. |
+| `Decimal.to_i128` | fn | `pub fn Decimal.to_i128(self: &Self): i128 fails DecimalError` | Converts this decimal to an exact `i128`. |
+| `Decimal.neg` | fn | `pub fn Decimal.neg(self: &Self): Decimal` | Negates `self` (preserving scale; zero remains non-negative). |
+| `Decimal.abs` | fn | `pub fn Decimal.abs(self: &Self): Decimal` | Absolute value of `self` (preserving scale). |
+| `Decimal.add` | fn | `pub fn Decimal.add(self: &Self, other: &Self): Decimal fails DecimalError` | Exact addition (`self + other`), preserving `max(self.scale(), other.scale())`. |
+| `Decimal.sub` | fn | `pub fn Decimal.sub(self: &Self, other: &Self): Decimal fails DecimalError` | Exact subtraction (`self - other`), preserving `max(self.scale(), other.scale())`. |
+| `Decimal.mul` | fn | `pub fn Decimal.mul(self: &Self, other: &Self): Decimal fails DecimalError` | Exact multiplication (`self * other`), with result scale `self.scale() + other.scale()`. |
+| `Decimal.div` | fn | `pub fn Decimal.div(self: &Self, other: &Self): Decimal fails DecimalError` | Division (`self / other`). |
+| `Decimal.div_with` | fn | `pub fn Decimal.div_with(self: &Self, other: &Self, scale: usize, mode: RoundingMode): Decimal fails DecimalError` | Division rounded to an explicit fractional `scale` using `mode`. |
+| `Decimal.rem` | fn | `pub fn Decimal.rem(self: &Self, other: &Self): Decimal fails DecimalError` | Exact truncated remainder (`self % other`): `self - (self / other).trunc() * other`, preserving `max(self.scale(), other.scale())`. |
+| `Decimal.round` | fn | `pub fn Decimal.round(self: &Self, scale: usize, mode: RoundingMode): Decimal fails DecimalError` | Rounds `self` to at most `scale` fractional digits using `mode` (values whose current scale is already `<= scale` are returned unchanged). |
+| `Decimal.rescale` | fn | `pub fn Decimal.rescale(self: &Self, scale: usize, mode: RoundingMode): Decimal fails DecimalError` | Rescales `self` to exactly `scale` fractional digits (padding trailing zeros when growing, or rounding with `mode` when shrinking). |
+| `Decimal.floor` | fn | `pub fn Decimal.floor(self: &Self): Decimal` | Rounds toward negative infinity to scale 0. |
+| `Decimal.ceil` | fn | `pub fn Decimal.ceil(self: &Self): Decimal` | Rounds toward positive infinity to scale 0. |
+| `Decimal.trunc` | fn | `pub fn Decimal.trunc(self: &Self): Decimal` | Truncates fractional digits toward zero (scale 0). |
+
 ## `std::math::linalg`
 
 | Item | Kind | Signature | Doc |
@@ -5844,7 +5900,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `try_fill` | fn | `pub fn try_fill(out: SliceMut<u8>): bool` | Fills `out` with cryptographically strong random bytes from the host OS, returning `false` if the OS random source failed or is unsupported on this target. |
 | `fill` | fn | `pub fn fill(out: SliceMut<u8>)` | Fills `out` with cryptographically strong random bytes from the host OS. |
+| `OsRng` | struct | `pub struct OsRng impl Rng` | Operating-system CSPRNG adapter implementing `std::random::rng::Rng`. |
+| `OsRng.new` | fn | `pub fn OsRng.new(): Self` | Returns an `OsRng` handle. |
+| `OsRng.try_fill_bytes` | fn | `pub fn OsRng.try_fill_bytes(self: &mut Self, out: SliceMut<u8>): bool` | Fills `out` from the OS CSPRNG, returning `false` on OS RNG failure. |
+| `OsRng.next_u64` | fn | `pub fn OsRng.next_u64(self: &mut Self): u64` | Returns a random 64-bit word from the OS CSPRNG (panics if the OS source fails). |
 | `seed_u64` | fn | `pub fn seed_u64(): u64` | Returns a random 64-bit seed obtained from the OS CSPRNG. |
 | `seed_u64x2` | fn | `pub fn seed_u64x2(): (u64, u64)` | Returns a 128-bit random seed pair `(k0, k1)` obtained in a single OS CSPRNG call. |
 
@@ -6102,9 +6163,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SqlCancel` | re-export | `pub import std::sql::control::SqlCancel` |  |
 | `Date` | re-export | `pub import std::sql::types::Date` |  |
 | `Decimal` | re-export | `pub import std::sql::types::Decimal` |  |
+| `RoundingMode` | re-export | `pub import std::sql::types::RoundingMode` |  |
 | `Time` | re-export | `pub import std::sql::types::Time` |  |
 | `Timestamp` | re-export | `pub import std::sql::types::Timestamp` |  |
 | `Uuid` | re-export | `pub import std::sql::types::Uuid` |  |
+| `parse_decimal` | re-export | `pub import std::sql::types::parse_decimal` |  |
+| `parse_uuid` | re-export | `pub import std::sql::types::parse_uuid` |  |
 | `AutoIncrement` | re-export | `pub import std::sql::value::AutoIncrement` |  |
 | `Column` | re-export | `pub import std::sql::value::Column` |  |
 | `DenyExtraColumns` | re-export | `pub import std::sql::value::DenyExtraColumns` |  |
@@ -7965,6 +8029,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Decimal` | re-export | `pub import std::math::decimal::Decimal` |  |
+| `RoundingMode` | re-export | `pub import std::math::decimal::RoundingMode` |  |
+| `Uuid` | re-export | `pub import std::uuid::Uuid` |  |
 | `Date` | struct | `pub struct Date impl Eq` | A calendar date (SQL `DATE`), proleptic Gregorian, years `1..=9999`. |
 | `Date.new` | fn | `pub fn Date.new(year: i32, month: u8, day: u8): Date fails SqlError` | A validated date. |
 | `Date.eq` | fn | `pub fn Date.eq(self: &Self, other: &Self): bool` | Field-wise equality. |
@@ -7979,18 +8046,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Timestamp.eq` | fn | `pub fn Timestamp.eq(self: &Self, other: &Self): bool` | Field-wise equality. |
 | `Timestamp.parse` | fn | `pub fn Timestamp.parse(text: StringView): Timestamp fails SqlError` | Parses `YYYY-MM-DD HH:MM:SS[.f]` (`T` also accepted as separator). |
 | `Timestamp.to_text` | fn | `pub fn Timestamp.to_text(self: &Self): String` | Canonical `YYYY-MM-DD HH:MM:SS[.f]`. |
-| `Decimal` | struct | `pub struct Decimal impl Eq` | An exact decimal number kept as canonical text (SQL `DECIMAL` / `NUMERIC` / `MONEY`), so values beyond `f64` precision round-trip unchanged. |
-| `Decimal.parse` | fn | `pub fn Decimal.parse(text: StringView): Decimal fails SqlError` | Parses decimal text: optional sign, digits with an optional `.` (`.5` and `5.` accepted), and an optional exponent (`1.5e3`, as SQLite's REAL text and JSON use; \|exponent\| <= 131072). |
-| `Decimal.from_i64` | fn | `pub fn Decimal.from_i64(v: i64): Decimal` | The exact value of `v`. |
-| `Decimal.clone` | fn | `pub fn Decimal.clone(self: &Self): Decimal` | A copy. |
-| `Decimal.view` | fn | `pub fn Decimal.view(self: &Self): StringView from self` | Canonical text (`-12.340`, `0.5`, `7`). |
-| `Decimal.scale` | fn | `pub fn Decimal.scale(self: &Self): usize` | Digits after the point (`1.250` -> 3). |
-| `Decimal.precision` | fn | `pub fn Decimal.precision(self: &Self): usize` | Significant digits a SQL `NUMERIC(p, s)` needs for this value: integer digits (none for a leading `0`) plus the scale, at least 1. |
-| `Decimal.eq` | fn | `pub fn Decimal.eq(self: &Self, other: &Self): bool` | Numeric equality (scale ignored: `1.50 == 1.5`). |
-| `Uuid` | struct | `pub struct Uuid impl Eq` | A 128-bit UUID (SQL Server `UNIQUEIDENTIFIER`, PostgreSQL `UUID`), bytes in RFC 9562 order. |
-| `Uuid.parse` | fn | `pub fn Uuid.parse(text: StringView): Uuid fails SqlError` | Parses 32 hex digits, hyphenated `8-4-4-4-12` or not, optionally in braces (either case). |
-| `Uuid.eq` | fn | `pub fn Uuid.eq(self: &Self, other: &Self): bool` | Byte-wise equality. |
-| `Uuid.to_text` | fn | `pub fn Uuid.to_text(self: &Self): String` | Lowercase hyphenated text (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`). |
+| `parse_decimal` | fn | `pub fn parse_decimal(text: StringView): Decimal fails SqlError` | Parses decimal text via `std::math::decimal::Decimal.parse`, mapping `DecimalError` to `SqlError.type_mismatch`. |
+| `parse_uuid` | fn | `pub fn parse_uuid(text: StringView): Uuid fails SqlError` | Parses UUID text via `std::uuid::Uuid.parse`, mapping `UuidError` to `SqlError.type_mismatch`. |
 
 ## `std::sql::value`
 
@@ -8109,14 +8166,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `types::Timestamp.to_sql_param` | fn | `pub fn types::Timestamp.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.timestamp_val`. |
 | `time_sys::DateTime.from_sql` | fn | `pub fn time_sys::DateTime.from_sql(val: &SqlValue): DateTime fails SqlError` | Decodes timestamp text: with a UTC offset (`+02:00`, `+02`, `Z`) the wall time and offset are kept; zoneless text is read as UTC. |
 | `time_sys::DateTime.to_sql_param` | fn | `pub fn time_sys::DateTime.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes the UTC instant as a zoneless `SqlParam.timestamp_val` (store UTC in `TIMESTAMP` / `DATETIME2` columns). |
-| `types::Decimal.from_sql` | fn | `pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError` | Decodes DECIMAL / NUMERIC text exactly; an INTEGER cell exactly; a REAL cell (SQLite stores NUMERIC-affinity values as REAL) through its shortest round-trip text. |
-| `types::Decimal.from_col` | fn | `pub fn types::Decimal.from_col(col: &SqlCol): Decimal fails SqlError` | Decodes a DECIMAL cell from its text in place (no `SqlValue`); other cells as `from_sql`. |
-| `types::Decimal.bind_to` | fn | `pub fn types::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.decimal`). |
-| `types::Decimal.to_sql_param` | fn | `pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.decimal_val`. |
-| `types::Uuid.from_sql` | fn | `pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError` | Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB. |
-| `types::Uuid.from_col` | fn | `pub fn types::Uuid.from_col(col: &SqlCol): Uuid fails SqlError` | Decodes a UUID cell in place; other cells as `from_sql`. |
-| `types::Uuid.bind_to` | fn | `pub fn types::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.uuid`). |
-| `types::Uuid.to_sql_param` | fn | `pub fn types::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.uuid_val`. |
+| `std_decimal::Decimal.from_sql` | fn | `pub fn std_decimal::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError` | Decodes DECIMAL / NUMERIC text exactly; an INTEGER cell exactly; a REAL cell (SQLite stores NUMERIC-affinity values as REAL) through its shortest round-trip text. |
+| `std_decimal::Decimal.from_col` | fn | `pub fn std_decimal::Decimal.from_col(col: &SqlCol): Decimal fails SqlError` | Decodes a DECIMAL cell from its text in place (no `SqlValue`); other cells as `from_sql`. |
+| `std_decimal::Decimal.bind_to` | fn | `pub fn std_decimal::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.decimal`). |
+| `std_decimal::Decimal.to_sql_param` | fn | `pub fn std_decimal::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.decimal_val`. |
+| `std_uuid::Uuid.from_sql` | fn | `pub fn std_uuid::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError` | Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB. |
+| `std_uuid::Uuid.from_col` | fn | `pub fn std_uuid::Uuid.from_col(col: &SqlCol): Uuid fails SqlError` | Decodes a UUID cell in place; other cells as `from_sql`. |
+| `std_uuid::Uuid.bind_to` | fn | `pub fn std_uuid::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError` | Binds in place (`ParamSink.uuid`). |
+| `std_uuid::Uuid.to_sql_param` | fn | `pub fn std_uuid::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError` | Encodes as `SqlParam.uuid_val`. |
 
 ## `std::sql::wire::buf`
 
@@ -9348,6 +9405,55 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DateTime.parse_iso_date` | fn | `pub fn DateTime.parse_iso_date(text: StringView): DateTime fails TimeParseError` | Parses a strict ISO-8601 calendar date (`YYYY-MM-DD`) into a UTC midnight `DateTime`. |
 | `DateTime.parse_rfc3339` | fn | `pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `DateTime`. |
 | `SystemTime.parse_rfc3339` | fn | `pub fn SystemTime.parse_rfc3339(text: StringView): SystemTime fails TimeParseError` | Parses a strict RFC 3339 date-time string into a `SystemTime`. |
+
+## `std::uuid`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `UuidError` | enum | `pub enum UuidError impl ops::Eq, fmt::Describe` | Error returned when parsing, constructing from a slice, or generating a `Uuid` fails. |
+| `UuidError.eq` | fn | `pub fn UuidError.eq(self: &Self, other: &Self): bool` | Equality check for `UuidError`. |
+| `UuidError.description` | fn | `pub fn UuidError.description(self: &Self): StringView` | Human-readable description of a `UuidError`. |
+| `Variant` | enum | `pub enum Variant impl ops::Eq, fmt::Describe` | RFC 9562 §4.1 UUID variant field (top bits of byte 8). |
+| `Variant.eq` | fn | `pub fn Variant.eq(self: &Self, other: &Self): bool` | Equality check for `Variant`. |
+| `Variant.description` | fn | `pub fn Variant.description(self: &Self): StringView` | Human-readable description of a `Variant`. |
+| `Version` | enum | `pub enum Version impl ops::Eq, fmt::Describe` | RFC 9562 §4.2 UUID version field (high nibble of byte 6). |
+| `Version.eq` | fn | `pub fn Version.eq(self: &Self, other: &Self): bool` | Equality check for `Version`. |
+| `Version.description` | fn | `pub fn Version.description(self: &Self): StringView` | Human-readable description of a `Version`. |
+| `Uuid` | struct | `pub struct Uuid impl ops::Eq, ops::Order, Hash, Parse` | A 128-bit UUID in RFC 9562 big-endian byte order. |
+| `Uuid.nil` | fn | `pub fn Uuid.nil(): Uuid` | The nil UUID (`00000000-0000-0000-0000-000000000000`). |
+| `Uuid.max` | fn | `pub fn Uuid.max(): Uuid` | The max UUID (`ffffffff-ffff-ffff-ffff-ffffffffffff`). |
+| `Uuid.from_bytes` | fn | `pub fn Uuid.from_bytes(bytes: u8[16]): Uuid` | Constructs a `Uuid` from 16 raw bytes in big-endian RFC 9562 order. |
+| `Uuid.from_slice` | fn | `pub fn Uuid.from_slice(bytes: Slice<u8>): Uuid fails UuidError` | Constructs a `Uuid` from a 16-byte slice. |
+| `Uuid.as_bytes` | fn | `pub fn Uuid.as_bytes(self: &Self): Slice<u8> from self` | Borrows the 16 raw bytes of this `Uuid`. |
+| `Uuid.to_bytes` | fn | `pub fn Uuid.to_bytes(self: &Self): u8[16]` | Returns a copy of the 16 raw bytes of this `Uuid`. |
+| `Uuid.from_u128` | fn | `pub fn Uuid.from_u128(v: u128): Uuid` | Constructs a `Uuid` from a big-endian 128-bit unsigned integer. |
+| `Uuid.to_u128` | fn | `pub fn Uuid.to_u128(self: &Self): u128` | Returns this `Uuid` as a big-endian 128-bit unsigned integer. |
+| `Uuid.from_fields` | fn | `pub fn Uuid.from_fields(d1: u32, d2: u16, d3: u16, d4: u8[8]): Uuid` | Constructs a `Uuid` from RFC 9562 big-endian fields `(time_low, time_mid, time_hi_and_version, node)`. |
+| `Uuid.to_fields` | fn | `pub fn Uuid.to_fields(self: &Self): (u32, u16, u16, u8[8])` | Extracts the RFC 9562 big-endian fields `(d1, d2, d3, d4)`. |
+| `Uuid.is_nil` | fn | `pub fn Uuid.is_nil(self: &Self): bool` | Returns `true` if all 16 bytes are zero. |
+| `Uuid.is_max` | fn | `pub fn Uuid.is_max(self: &Self): bool` | Returns `true` if all 16 bytes are `0xFF`. |
+| `Uuid.variant` | fn | `pub fn Uuid.variant(self: &Self): Variant` | Returns the RFC 9562 variant of this `Uuid`. |
+| `Uuid.version_num` | fn | `pub fn Uuid.version_num(self: &Self): u8` | Returns the raw 4-bit version nibble from byte 6. |
+| `Uuid.version` | fn | `pub fn Uuid.version(self: &Self): Version` | Returns the semantic RFC 9562 `Version` of this `Uuid`. |
+| `Uuid.parse` | fn | `pub fn Uuid.parse(text: StringView): Uuid fails UuidError` | Parses a `Uuid` from hyphenated (`8-4-4-4-12`), simple (32 hex), braced (`{8-4-4-4-12}`), or URN (`urn:uuid:8-4-4-4-12`) text, case-insensitive. |
+| `Uuid.parse_str` | fn | `pub fn Uuid.parse_str(text: StringView): Uuid fails UuidError` | `string::Parse` conformance (`"..." .parse<Uuid>()`). |
+| `Uuid.v4` | fn | `pub fn Uuid.v4(): Uuid fails UuidError` | Generates a random RFC 9562 version 4 UUID using the OS CSPRNG. |
+| `Uuid.v4_with` | fn | `pub fn Uuid.v4_with<ref R: Rng>(rng: &mut R): Uuid` | Generates a version 4 UUID using the caller-supplied `Rng` (deterministic when seeded). |
+| `Uuid.v7` | fn | `pub fn Uuid.v7(): Uuid fails UuidError` | Generates a monotonic, timestamp-ordered RFC 9562 version 7 UUID using `SystemTime.now()` and the OS CSPRNG. |
+| `Uuid.v7_at` | fn | `pub fn Uuid.v7_at<ref R: Rng>(at: SystemTime, rng: &mut R): Uuid fails UuidError` | Generates a deterministic RFC 9562 version 7 UUID for `at` using `rng` (does not advance the global monotonic `Uuid.v7()` counter). |
+| `Uuid.format_hyphenated_buf` | fn | `pub fn Uuid.format_hyphenated_buf(self: &Self, out: &mut u8[36])` | Formats lowercase hyphenated `8-4-4-4-12` into `out` without allocating. |
+| `Uuid.format_simple_buf` | fn | `pub fn Uuid.format_simple_buf(self: &Self, out: &mut u8[32])` | Formats lowercase 32-hex without hyphens into `out` without allocating. |
+| `Uuid.format_to` | fn | `pub fn Uuid.format_to(self: &Self, out: &mut String)` | Appends the lowercase hyphenated `8-4-4-4-12` text to `out`. |
+| `Uuid.write_to` | fn | `pub fn Uuid.write_to<ref W: Write>(self: &Self, out: &mut W): void fails IoError` | Writes the lowercase hyphenated `8-4-4-4-12` text to `out`. |
+| `Uuid.to_string` | fn | `pub fn Uuid.to_string(self: &Self): String` | Lowercase hyphenated text (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`). |
+| `Uuid.to_hyphenated` | fn | `pub fn Uuid.to_hyphenated(self: &Self): String` | Lowercase hyphenated text (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`). |
+| `Uuid.to_hyphenated_upper` | fn | `pub fn Uuid.to_hyphenated_upper(self: &Self): String` | Uppercase hyphenated text (`XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`). |
+| `Uuid.to_simple` | fn | `pub fn Uuid.to_simple(self: &Self): String` | Lowercase 32-character hexadecimal text without hyphens. |
+| `Uuid.to_urn` | fn | `pub fn Uuid.to_urn(self: &Self): String` | URN text (`urn:uuid:xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`). |
+| `Uuid.to_braced` | fn | `pub fn Uuid.to_braced(self: &Self): String` | Braced text (`{xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx}`). |
+| `Uuid.eq` | fn | `pub fn Uuid.eq(self: &Self, other: &Self): bool` | Byte-wise equality. |
+| `Uuid.compare` | fn | `pub fn Uuid.compare(self: &Self, other: &Self): ops::Ordering` | Unsigned big-endian lexicographical ordering across the 16 bytes (orders `v7` chronologically). |
+| `Uuid.hash` | fn | `pub fn Uuid.hash(self: &Self, state: &mut SipHash13)` | Feeds the 16 UUID bytes into `state`. |
 
 ## `std::validate`
 

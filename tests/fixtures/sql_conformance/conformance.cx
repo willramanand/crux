@@ -494,8 +494,8 @@ fn case_rich_types(ctx: &Ctx): i32 fails sql::SqlError {
         date: try sql::Date.new(1999, 12, 31),
         time: try sql::Time.new(1, 2, 3, 4000)
     };
-    let dec = try sql::Decimal.parse("12345678901234567890.1234567890");
-    let u = try sql::Uuid.parse("6F9619FF-8B86-D011-B42D-00C04FC964FF");
+    let dec = try sql::parse_decimal("12345678901234567890.1234567890");
+    let u = try sql::parse_uuid("6F9619FF-8B86-D011-B42D-00C04FC964FF");
     let id1: i64 = 1;
     if ((try c.exec_args(ins, &id1, &d, &t, &ts, &dec, &u)) != 1) {
         return ok(1);
@@ -507,8 +507,8 @@ fn case_rich_types(ctx: &Ctx): i32 fails sql::SqlError {
         date: try sql::Date.new(9999, 12, 31),
         time: try sql::Time.new(23, 59, 59, 999999000)
     };
-    let dec2 = try sql::Decimal.parse("-0.0000000001");
-    let u2 = try sql::Uuid.parse("00000000-0000-0000-0000-000000000000");
+    let dec2 = try sql::parse_decimal("-0.0000000001");
+    let u2 = try sql::parse_uuid("00000000-0000-0000-0000-000000000000");
     let id2: i64 = 2;
     discard try c.exec_args(ins, &id2, &d2, &t2, &ts2, &dec2, &u2);
     let id3: i64 = 3;
@@ -1162,7 +1162,7 @@ fn case_bad_sql_and_params(ctx: &Ctx): i32 fails sql::SqlError {
     }
     if (!ctx.is_sqlite()) {
         // A decimal scale past SQLSMALLINT (ODBC's DecimalDigits) is refused before binding.
-        let tiny = try sql::Decimal.parse("1e-40000");
+        let tiny = try sql::parse_decimal("1e-40000");
         let one: i64 = 1;
         if let e = err_of(c.exec_args(ins, &one, &tiny)) {
             if (e.kind != .invalid_argument) {

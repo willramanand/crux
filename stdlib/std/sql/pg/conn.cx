@@ -58,6 +58,7 @@ import std::sql::pg::proto::ProtoPhase;
 import std::sql::pg::proto::ProtoState;
 import std::sql::pg::proto::ServerParams;
 import std::sql::pg::proto::TxStatus;
+import std::sql::types;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
 import std::sql::types::Time;
@@ -751,7 +752,10 @@ fn open_transport(cfg: &PgConfig): (Transport, usize, bool, ArrayList<u8>?) fail
         if (mode != .disable && mode != .prefer) {
             return err(io_err("TLS is not supported on PostgreSQL Unix domain sockets", 0));
         }
-        var unix = match UnixStream.connect(&Context.timeout(cfg.connect_timeout), sock_path.view()) {
+        var unix = match UnixStream.connect(
+            &Context.timeout(cfg.connect_timeout),
+            sock_path.view()
+        ) {
             ok(s) => move s,
             err(e) => {
                 return err(io_err("failed to connect to PostgreSQL Unix socket", e.code));
@@ -1977,7 +1981,7 @@ fn PgParamSink.uuid(self: &mut Self, v: &Uuid): bool {
             },
         }
     } else {
-        let s = v.to_text();
+        let s = v.to_string();
         if (self.put_bytes_checked(s.view().bytes())) {
             self.finish_value(len_at, 0);
         }
@@ -5745,7 +5749,7 @@ fn PgCopyBinarySink.text(self: &mut Self, v: StringView) {
         return;
     }
     if (oid == codec::OID_UUID) {
-        match Uuid.parse(v) {
+        match types::parse_uuid(v) {
             ok(u) => {
                 match codec::encode_uuid_bin(self.buf, &u) {
                     ok() => {
@@ -5817,7 +5821,7 @@ fn PgCopyBinarySink.text(self: &mut Self, v: StringView) {
         return;
     }
     if (oid == codec::OID_NUMERIC) {
-        match Decimal.parse(v) {
+        match types::parse_decimal(v) {
             ok(dec) => {
                 match codec::encode_decimal_bin(self.buf, &dec) {
                     ok() => {
@@ -5995,7 +5999,7 @@ fn PgCopyBinarySink.uuid(self: &mut Self, v: &Uuid): bool {
             },
         }
     } else if (oid == codec::OID_TEXT || oid == codec::OID_VARCHAR || oid == codec::OID_BPCHAR) {
-        let s = v.to_text();
+        let s = v.to_string();
         if (self.put_bytes_checked(s.view().bytes())) {
             self.end_col(len_at);
         }

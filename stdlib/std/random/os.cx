@@ -3,44 +3,66 @@
 /// Layer: os.
 module std::random::os;
 
+import std::random::rng::Rng;
+
 // VG5 seam: the OS calls live in the runtime's lazy member runtime/os_random.c
 // (BCryptGenRandom / getrandom / arc4random_buf), which also names the bcrypt import library
 // on Windows, so only programs that reach this source link it (pay for what you use). `0` once
 // `len` bytes at `out` are filled, `-1` when the OS source failed.
 extern C fn crux_rt_os_random(out: u8*, len: usize): i32;
 
-/// Fills `out` with cryptographically strong random bytes from the host OS.
-/// Panics if the OS RNG fails.
-pub fn fill(out: SliceMut<u8>) {
+/// Fills `out` with cryptographically strong random bytes from the host OS, returning `false` if
+/// the OS random source failed or is unsupported on this target.
+pub fn try_fill(out: SliceMut<u8>): bool {
     let total = out.len();
     if (total == 0) {
-        return;
+        return true;
     }
     let ptr = out.as_mut_ptr();
     @target::os("windows") {
-        fill_from_runtime(ptr, total);
-        return;
+        return try_fill_from_runtime(ptr, total);
     }
     @target::os("linux") {
-        fill_from_runtime(ptr, total);
-        return;
+        return try_fill_from_runtime(ptr, total);
     }
     @target::os("macos") {
-        fill_from_runtime(ptr, total);
-        return;
+        return try_fill_from_runtime(ptr, total);
     }
-    // fallback for targets with no OS random source (os none / uefi): must never hand back
-    // `out` unfilled as if it were random.
-    assert(false, "std::random::os::fill: this target has no OS random source");
+    return false;
 }
 
-fn fill_from_runtime(ptr: u8*, total: usize) {
+/// Fills `out` with cryptographically strong random bytes from the host OS.
+/// Panics if the OS RNG fails.
+pub fn fill(out: SliceMut<u8>) {
+    let ok_fill = try_fill(out);
+    assert(ok_fill, "OS random source failed");
+}
+
+fn try_fill_from_runtime(ptr: u8*, total: usize): bool {
     var status: i32 = -1;
     // SAFETY: `ptr` is live and writable for `total` bytes (the caller's `out`).
     unsafe {
         status = crux_rt_os_random(ptr, total);
     }
-    assert(status == 0, "OS random source failed");
+    return status == 0;
+}
+
+/// Operating-system CSPRNG adapter implementing `std::random::rng::Rng`.
+pub struct OsRng impl Rng {}
+
+/// Returns an `OsRng` handle.
+pub fn OsRng.new(): Self {
+    return OsRng {};
+}
+
+/// Fills `out` from the OS CSPRNG, returning `false` on OS RNG failure.
+pub fn OsRng.try_fill_bytes(self: &mut Self, out: SliceMut<u8>): bool {
+    return try_fill(out);
+}
+
+/// Returns a random 64-bit word from the OS CSPRNG (panics if the OS source fails).
+pub fn OsRng.next_u64(self: &mut Self): u64 {
+    return seed_u64();
 }
 
 fn decode_le_u64(bytes: Slice<u8>): u64 {

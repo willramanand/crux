@@ -2216,7 +2216,7 @@ pub fn DecodedCell.to_sql_value(self: &Self, raw: Slice<u8>, scratch: Slice<u8>)
         return ok(SqlValue.text_val { v: ts.to_text() });
     }
     if (self.col_type == COL_UUID) {
-        return ok(SqlValue.text_val { v: self.uuid_val.to_text() });
+        return ok(SqlValue.text_val { v: self.uuid_val.to_string() });
     }
     let sv = match utf8::view(slice) {
         ok(v) => v,

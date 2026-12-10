@@ -59023,8 +59023,8 @@ fn user_row(r: &mut FakeResult, id: i64, name: StringView, active: bool, day: u8
     r.cell(FakeCell.text { v: String.from(name) });
     r.cell(FakeCell.boolean { v: active });
     r.cell(FakeCell.date { v: date(1990, 5, day) });
-    r.cell(FakeCell.decimal { v: try sql::Decimal.parse(bal) });
-    r.cell(FakeCell.uuid { v: try sql::Uuid.parse("0123abcd-0000-4000-8000-00000000000f") });
+    r.cell(FakeCell.decimal { v: try sql::parse_decimal(bal) });
+    r.cell(FakeCell.uuid { v: try sql::parse_uuid("0123abcd-0000-4000-8000-00000000000f") });
     r.cell(FakeCell.timestamp { v: sql::Timestamp { date: date(2024, 2, 29), time: tod(23, 59, 1) } });
     r.cell(FakeCell.time { v: tod(8, 30, 0) });
     if (note) {
@@ -59097,8 +59097,8 @@ fn run_main(): i32 fails sql::SqlError {
     let id: i64 = 7;
     let name: StringView = "ann";
     let d = date(2024, 1, 31);
-    let dec = try sql::Decimal.parse("-12.50");
-    let u = try sql::Uuid.parse("0123abcd-0000-4000-8000-00000000000f");
+    let dec = try sql::parse_decimal("-12.50");
+    let u = try sql::parse_uuid("0123abcd-0000-4000-8000-00000000000f");
     let ts = sql::Timestamp { date: date(2024, 1, 31), time: tod(10, 20, 30) };
     let at = tod(8, 30, 0);
     if ((try db.exec_args(ins, &id, &name, &d, &dec, &u, &ts, &at)) != 1) { return ok(3); }

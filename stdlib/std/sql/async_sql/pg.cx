@@ -1544,7 +1544,7 @@ fn AsyncPgParamSink.uuid(self: &mut Self, v: &Uuid): bool {
             },
         }
     } else {
-        let s = v.to_text();
+        let s = v.to_string();
         if (self.put_bytes_checked(s.view().bytes())) {
             self.finish_value(len_at, 0);
         }

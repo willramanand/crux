@@ -20,12 +20,14 @@ import std::string::view as sv;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
 pub import std::sql::dialect::Dialect;
+import std::math::decimal as std_decimal;
 import std::sql::types;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
 import std::sql::types::Time;
 import std::sql::types::Timestamp;
 import std::sql::types::Uuid;
+import std::uuid as std_uuid;
 import std::time::system as time_sys;
 import std::time::DateTime;
 
@@ -171,7 +173,7 @@ pub fn SqlParam.typed_text(self: &Self): String? {
             return String.from(v.view());
         },
         .uuid_val { v } => {
-            return v.to_text();
+            return v.to_string();
         },
         _ => {
             return null;
@@ -1090,7 +1092,7 @@ pub(std) fn typed_cell_value(r: &ColReader, idx: usize): SqlValue {
         return SqlValue.text_val { v: String.from(r.col_decimal(idx)) };
     }
     if (ty == COL_UUID) {
-        return SqlValue.text_val { v: r.col_uuid(idx).to_text() };
+        return SqlValue.text_val { v: r.col_uuid(idx).to_string() };
     }
     return SqlValue.null_val;
 }
@@ -2276,14 +2278,14 @@ pub fn time_sys::DateTime.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.timestamp_val { v: Timestamp { date: d, time: t } });
 }
 
-types::Decimal impl SqlDecode, SqlEncode;
+std_decimal::Decimal impl SqlDecode, SqlEncode;
 /// Decodes DECIMAL / NUMERIC text exactly; an INTEGER cell exactly; a REAL cell (SQLite stores
 /// NUMERIC-affinity values as REAL) through its shortest round-trip text.
 /// @fails SqlError `type_mismatch` for other cells, non-numeric text or a non-finite REAL.
-pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError {
+pub fn std_decimal::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError {
     match val {
         .text_val { v } => {
-            return Decimal.parse(v.view());
+            return types::parse_decimal(v.view());
         },
         .i64_val { v } => {
             return ok(Decimal.from_i64(*v));
@@ -2296,7 +2298,7 @@ pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError {
             var buf: u8[32] = [0; 32];
             let n = float::format_f64(*v, (&mut buf)[0..32]);
             let text = String.from_utf8_lossy((&buf)[0..n]);
-            return Decimal.parse(text.view());
+            return types::parse_decimal(text.view());
         },
         _ => {
             return err(cell_mismatch(val));
@@ -2306,10 +2308,10 @@ pub fn types::Decimal.from_sql(val: &SqlValue): Decimal fails SqlError {
 
 /// Decodes a DECIMAL cell from its text in place (no `SqlValue`); other cells as `from_sql`.
 /// @fails SqlError like `from_sql`.
-pub fn types::Decimal.from_col(col: &SqlCol): Decimal fails SqlError {
+pub fn std_decimal::Decimal.from_col(col: &SqlCol): Decimal fails SqlError {
     if let r = col.src {
         if (r.col_type(col.idx) == COL_DECIMAL) {
-            return Decimal.parse(r.col_decimal(col.idx));
+            return types::parse_decimal(r.col_decimal(col.idx));
         }
     }
     return from_col_value<Decimal>(col);
@@ -2317,7 +2319,7 @@ pub fn types::Decimal.from_col(col: &SqlCol): Decimal fails SqlError {
 
 /// Binds in place (`ParamSink.decimal`).
 /// @fails never.
-pub fn types::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+pub fn std_decimal::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
     if (!sink.decimal(self)) {
         let p = SqlParam.decimal_val { v: self.clone() };
         sink.param_copied(&p);
@@ -2327,17 +2329,17 @@ pub fn types::Decimal.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError 
 
 /// Encodes as `SqlParam.decimal_val`.
 /// @fails never.
-pub fn types::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError {
+pub fn std_decimal::Decimal.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.decimal_val { v: self.clone() });
 }
 
-types::Uuid impl SqlDecode, SqlEncode;
+std_uuid::Uuid impl SqlDecode, SqlEncode;
 /// Decodes UUID text (any case, hyphens / braces optional) or a 16-byte BLOB.
 /// @fails SqlError `type_mismatch` for other cells, other text or a BLOB of another length.
-pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError {
+pub fn std_uuid::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError {
     match val {
         .text_val { v } => {
-            return Uuid.parse(v.view());
+            return types::parse_uuid(v.view());
         },
         .bytes_val { v } => {
             if (v.len() != 16) {
@@ -2357,7 +2359,7 @@ pub fn types::Uuid.from_sql(val: &SqlValue): Uuid fails SqlError {
 
 /// Decodes a UUID cell in place; other cells as `from_sql`.
 /// @fails SqlError like `from_sql`.
-pub fn types::Uuid.from_col(col: &SqlCol): Uuid fails SqlError {
+pub fn std_uuid::Uuid.from_col(col: &SqlCol): Uuid fails SqlError {
     if let r = col.src {
         if (r.col_type(col.idx) == COL_UUID) {
             return ok(r.col_uuid(col.idx));
@@ -2368,7 +2370,7 @@ pub fn types::Uuid.from_col(col: &SqlCol): Uuid fails SqlError {
 
 /// Binds in place (`ParamSink.uuid`).
 /// @fails never.
-pub fn types::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
+pub fn std_uuid::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
     if (!sink.uuid(self)) {
         let p = SqlParam.uuid_val { v: Uuid { bytes: self.bytes } };
         sink.param_copied(&p);
@@ -2378,6 +2380,6 @@ pub fn types::Uuid.bind_to(self: &Self, sink: &mut ParamSink) fails SqlError {
 
 /// Encodes as `SqlParam.uuid_val`.
 /// @fails never.
-pub fn types::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError {
+pub fn std_uuid::Uuid.to_sql_param(self: &Self): SqlParam fails SqlError {
     return ok(SqlParam.uuid_val { v: Uuid { bytes: self.bytes } });
 }

@@ -447,7 +447,7 @@ fn check_live_pg17(t: &mut T, url: StringView) fails sql::SqlError {
     let got_f = try conn.scalar<PgArray<f64>>("SELECT ?::float8[]", &p_f);
     t.ok(got_f.len() == 2 && got_f.get(1) == null, "live float8[]");
 
-    let u1 = try Uuid.parse("550e8400-e29b-41d4-a716-446655440000");
+    let u1 = try sql::parse_uuid("550e8400-e29b-41d4-a716-446655440000");
     let u_in: (Uuid?)[2] = [u1, null];
     let p_u: sql::SqlParam[1] = [codec::pg_array_uuid(&u_in)];
     let got_u = try conn.scalar<PgArray<Uuid>>("SELECT ?::uuid[]", &p_u);
@@ -465,7 +465,7 @@ fn check_live_pg17(t: &mut T, url: StringView) fails sql::SqlError {
     let got_ts = try conn.scalar<PgArray<Timestamp>>("SELECT ?::timestamp[]", &p_ts);
     t.ok(got_ts.len() == 2 && got_ts.get(1) == null, "live timestamp[]");
 
-    let dec1 = try Decimal.parse("123.45");
+    let dec1 = try sql::parse_decimal("123.45");
     let dec_in: (Decimal?)[2] = [move dec1, null];
     let p_dec: sql::SqlParam[1] = [codec::pg_array_decimal(&dec_in)];
     let got_dec = try conn.scalar<PgArray<Decimal>>("SELECT ?::numeric[]", &p_dec);
@@ -521,8 +521,8 @@ fn check_live_pg17(t: &mut T, url: StringView) fails sql::SqlError {
     );
 
     let r_num_in = PgRange<Decimal>.open_closed(
-        try Decimal.parse("1.25"),
-        try Decimal.parse("9.75")
+        try sql::parse_decimal("1.25"),
+        try sql::parse_decimal("9.75")
     );
     let p_num_r: sql::SqlParam[1] = [try codec::pg_range(&r_num_in)];
     let got_num_r = try conn.scalar<PgRange<Decimal>>("SELECT ?::numrange", &p_num_r);

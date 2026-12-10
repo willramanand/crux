@@ -18,9 +18,9 @@ import std::ops::Eq;
 import std::sql::error::SqlError;
 import std::string::String;
 import std::string::StringView;
-
-/// Largest decimal exponent `Decimal.parse` expands (`1e131072` is PostgreSQL's NUMERIC range).
-const MAX_DECIMAL_EXPONENT: i64 = 131072;
+pub import std::math::decimal::Decimal;
+pub import std::math::decimal::RoundingMode;
+pub import std::uuid::Uuid;
 
 fn bad_text(what: StringView): SqlError {
     return SqlError.with_detail(.type_mismatch, 0, what);
@@ -431,321 +431,29 @@ pub fn Timestamp.to_text(self: &Self): String {
     return String.from_utf8_lossy(out.as_slice());
 }
 
-/// An exact decimal number kept as canonical text (SQL `DECIMAL` / `NUMERIC` / `MONEY`), so
-/// values beyond `f64` precision round-trip unchanged. Scale (trailing fractional zeros) is kept;
-/// equality is numeric (`1.50 == 1.5`).
-pub struct Decimal impl Eq {
-    /// Canonical text: optional `-`, integer digits without leading zeros (`0` alone allowed),
-    /// optional `.` and at least one fractional digit. Never `-0`.
-    text: String;
-}
-
-/// Parses decimal text: optional sign, digits with an optional `.` (`.5` and `5.` accepted), and
-/// an optional exponent (`1.5e3`, as SQLite's REAL text and JSON use; |exponent| <= 131072).
-/// @fails SqlError `type_mismatch` for anything else (empty, `NaN`, `Infinity`, separators).
-pub fn Decimal.parse(text: StringView): Decimal fails SqlError {
-    let b = text.bytes();
-    var i: usize = 0;
-    var negative = false;
-    var has_plus = false;
-    if (i < b.len() && (b[i] == b'-' || b[i] == b'+')) {
-        has_plus = b[i] == b'+';
-        negative = b[i] == b'-';
-        i += 1;
-    }
-    let int_start = i;
-    var any_nonzero = false;
-    while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
-        if (b[i] != b'0') {
-            any_nonzero = true;
-        }
-        i += 1;
-    }
-    let int_end = i;
-    var has_dot = false;
-    var frac_start = i;
-    var frac_end = i;
-    if (i < b.len() && b[i] == b'.') {
-        has_dot = true;
-        i += 1;
-        frac_start = i;
-        while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
-            if (b[i] != b'0') {
-                any_nonzero = true;
-            }
-            i += 1;
-        }
-        frac_end = i;
-    }
-    if (int_end == int_start && frac_end == frac_start) {
-        return err(bad_text("decimal text has no digits"));
-    }
-    let int_slice = b[int_start..int_end];
-    let frac_slice = b[frac_start..frac_end];
-    if (i == b.len()) {
-        let int_len = int_end - int_start;
-        let frac_len = frac_end - frac_start;
-        let canonical_int = int_len == 1 || (int_len > 1 && b[int_start] != b'0');
-        let canonical_frac = !has_dot || frac_len > 0;
-        let canonical_sign = !has_plus && (!negative || any_nonzero);
-        if (canonical_int && canonical_frac && canonical_sign) {
-            return ok(Decimal { text: String.from(text) });
-        }
-        return ok(Decimal.from_parts(negative, int_slice, frac_slice));
-    }
-    var exp: i64 = 0;
-    if (i < b.len() && (b[i] == b'e' || b[i] == b'E')) {
-        i += 1;
-        var exp_neg = false;
-        if (i < b.len() && (b[i] == b'-' || b[i] == b'+')) {
-            exp_neg = b[i] == b'-';
-            i += 1;
-        }
-        let start = i;
-        while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
-            exp = exp * 10 + ((b[i] - b'0') as i64);
-            if (exp > MAX_DECIMAL_EXPONENT) {
-                return err(bad_text("decimal exponent out of range"));
-            }
-            i += 1;
-        }
-        if (i == start) {
-            return err(bad_text("decimal exponent has no digits"));
-        }
-        if (exp_neg) {
-            exp = -exp;
-        }
-    }
-    if (i != b.len()) {
-        return err(bad_text("decimal text has trailing characters"));
-    }
-    if (exp == 0) {
-        return ok(Decimal.from_parts(negative, int_slice, frac_slice));
-    }
-    // Move the point `exp` places over all digits (linear in the result length).
-    var all = ArrayList<u8>.with_capacity(int_slice.len() + frac_slice.len());
-    all.extend_from_slice(int_slice);
-    all.extend_from_slice(frac_slice);
-    let point = (int_slice.len() as i64) + exp;
-    var ip = ArrayList<u8>.new();
-    var fp = ArrayList<u8>.new();
-    if (point <= 0) {
-        for (var z: i64 = 0; z < -point; z += 1) {
-            fp.push(b'0');
-        }
-        fp.extend_from_slice(all.as_slice());
-    } else if ((point as usize) >= all.len()) { // bounded: point > 0
-        ip.extend_from_slice(all.as_slice());
-        for (var z: usize = all.len(); z < (point as usize); z += 1) { // bounded: point > 0
-            ip.push(b'0');
-        }
-    } else {
-        let p = point as usize; // bounded: 0 < point < all.len()
-        ip.extend_from_slice(all.as_slice()[0..p]);
-        fp.extend_from_slice(all.as_slice()[p..all.len()]);
-    }
-    return ok(Decimal.from_parts(negative, ip.as_slice(), fp.as_slice()));
-}
-
-fn Decimal.from_parts(negative: bool, int_digits: Slice<u8>, frac_digits: Slice<u8>): Decimal {
-    var start: usize = 0;
-    while (start < int_digits.len() && int_digits[start] == b'0') {
-        start += 1;
-    }
-    var zero = start == int_digits.len();
-    for (var k: usize = 0; k < frac_digits.len(); k += 1) {
-        if (frac_digits[k] != b'0') {
-            zero = false;
-        }
-    }
-    var out = ArrayList<u8>.with_capacity(int_digits.len() + frac_digits.len() + 3);
-    if (negative && !zero) {
-        out.push(b'-');
-    }
-    if (start == int_digits.len()) {
-        out.push(b'0');
-    } else {
-        out.extend_from_slice(int_digits[start..int_digits.len()]);
-    }
-    if (!frac_digits.is_empty()) {
-        out.push(b'.');
-        out.extend_from_slice(frac_digits);
-    }
-    let text = match String.from_utf8(move out) {
-        ok(s) => move s,
-        err(_) => {
-            assert(false, "unreachable: Decimal ASCII digits are valid UTF-8");
-            return Decimal { text: String.new() };
+/// Parses decimal text via `std::math::decimal::Decimal.parse`, mapping `DecimalError` to
+/// `SqlError.type_mismatch`.
+/// @fails type_mismatch when `text` is invalid decimal syntax or has an out-of-range exponent.
+pub fn parse_decimal(text: StringView): Decimal fails SqlError {
+    match Decimal.parse(text) {
+        ok(d) => {
+            return ok(move d);
         },
-    };
-    return Decimal { text: move text };
+        err(e) => {
+            return err(bad_text(e.description()));
+        },
+    }
 }
 
-/// The exact value of `v`.
-pub fn Decimal.from_i64(v: i64): Decimal {
-    var out = ArrayList<u8>.with_capacity(20);
-    // -(v + 1) fits for every negative v (i64::MIN included); +1 after widening.
-    let mag: u64 = if (v < 0) { ((-(v + 1)) as u64) + 1 } else { v as u64 }; // bounded: operands non-negative
-    push_padded(&mut out, mag, 1);
-    let none: u8[0] = [];
-    return Decimal.from_parts(v < 0, out.as_slice(), (&none)[0..0]);
-}
-
-/// A copy.
-pub fn Decimal.clone(self: &Self): Decimal {
-    return Decimal { text: String.from(self.text.view()) };
-}
-
-/// Canonical text (`-12.340`, `0.5`, `7`).
-pub fn Decimal.view(self: &Self): StringView from self {
-    return self.text.view();
-}
-
-/// Digits after the point (`1.250` -> 3).
-pub fn Decimal.scale(self: &Self): usize {
-    let b = self.text.view().bytes();
-    for (var i: usize = 0; i < b.len(); i += 1) {
-        if (b[i] == b'.') {
-            return b.len() - i - 1;
-        }
+/// Parses UUID text via `std::uuid::Uuid.parse`, mapping `UuidError` to `SqlError.type_mismatch`.
+/// @fails type_mismatch when `text` is not valid RFC 9562 UUID text.
+pub fn parse_uuid(text: StringView): Uuid fails SqlError {
+    match Uuid.parse(text) {
+        ok(u) => {
+            return ok(u);
+        },
+        err(e) => {
+            return err(bad_text(e.description()));
+        },
     }
-    return 0;
-}
-
-/// Significant digits a SQL `NUMERIC(p, s)` needs for this value: integer digits (none for a
-/// leading `0`) plus the scale, at least 1.
-pub fn Decimal.precision(self: &Self): usize {
-    let b = self.text.view().bytes();
-    var int_digits: usize = 0;
-    var i: usize = 0;
-    if (i < b.len() && b[i] == b'-') {
-        i += 1;
-    }
-    let lone_zero = i < b.len() && b[i] == b'0';
-    while (i < b.len() && b[i] != b'.') {
-        int_digits += 1;
-        i += 1;
-    }
-    if (lone_zero) {
-        int_digits = 0;
-    }
-    let p = int_digits + self.scale();
-    return if (p == 0) { 1 } else { p };
-}
-
-/// Length of the canonical text without trailing fractional zeros (numeric identity).
-fn Decimal.trimmed_len(self: &Self): usize {
-    let b = self.text.view().bytes();
-    if (self.scale() == 0) {
-        return b.len();
-    }
-    var end = b.len();
-    while (b[end - 1] == b'0') {
-        end -= 1;
-    }
-    if (b[end - 1] == b'.') {
-        end -= 1;
-    }
-    return end;
-}
-
-/// Numeric equality (scale ignored: `1.50 == 1.5`).
-pub fn Decimal.eq(self: &Self, other: &Self): bool {
-    let n = self.trimmed_len();
-    if (n != other.trimmed_len()) {
-        return false;
-    }
-    let a = self.text.view().bytes();
-    let b = other.text.view().bytes();
-    for (var i: usize = 0; i < n; i += 1) {
-        if (a[i] != b[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// A 128-bit UUID (SQL Server `UNIQUEIDENTIFIER`, PostgreSQL `UUID`), bytes in RFC 9562 order.
-pub struct Uuid impl Eq {
-    /// The 16 bytes, most significant first (as the hyphenated text reads).
-    pub bytes: u8[16];
-}
-
-fn hex_val(c: u8): u8? {
-    if (c >= b'0' && c <= b'9') {
-        return c - b'0';
-    }
-    if (c >= b'a' && c <= b'f') {
-        return c - b'a' + 10;
-    }
-    if (c >= b'A' && c <= b'F') {
-        return c - b'A' + 10;
-    }
-    return null;
-}
-
-/// Parses 32 hex digits, hyphenated `8-4-4-4-12` or not, optionally in braces (either case).
-/// @fails SqlError `type_mismatch` for anything else.
-pub fn Uuid.parse(text: StringView): Uuid fails SqlError {
-    var b = text.bytes();
-    if (b.len() == 38 && b[0] == b'{' && b[37] == b'}') {
-        b = b[1..37];
-    }
-    let hyphenated = b.len() == 36;
-    if (!hyphenated && b.len() != 32) {
-        return err(bad_text("UUID text is not 32 hex digits"));
-    }
-    var out: u8[16] = [0; 16];
-    var n: usize = 0;
-    var i: usize = 0;
-    while (i < b.len()) {
-        if (hyphenated && (i == 8 || i == 13 || i == 18 || i == 23)) {
-            if (b[i] != b'-') {
-                return err(bad_text("UUID text is not 8-4-4-4-12"));
-            }
-            i += 1;
-            continue;
-        }
-        let hi = hex_val(b[i]);
-        let lo = hex_val(b[i + 1]);
-        if (hi == null || lo == null) {
-            return err(bad_text("UUID text has a non-hex digit"));
-        }
-        var h: u8 = 0;
-        var l: u8 = 0;
-        if let v = hi {
-            h = v;
-        }
-        if let v = lo {
-            l = v;
-        }
-        out[n] = h * 16 + l;
-        n += 1;
-        i += 2;
-    }
-    return ok(Uuid { bytes: out });
-}
-
-/// Byte-wise equality.
-pub fn Uuid.eq(self: &Self, other: &Self): bool {
-    for (var i: usize = 0; i < 16; i += 1) {
-        if (self.bytes[i] != other.bytes[i]) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// Lowercase hyphenated text (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
-pub fn Uuid.to_text(self: &Self): String {
-    let hex = "0123456789abcdef".bytes();
-    var out = ArrayList<u8>.with_capacity(36);
-    for (var i: usize = 0; i < 16; i += 1) {
-        if (i == 4 || i == 6 || i == 8 || i == 10) {
-            out.push(b'-');
-        }
-        out.push(hex[(self.bytes[i] >> 4) as usize]);
-        out.push(hex[(self.bytes[i] & 15) as usize]);
-    }
-    return String.from_utf8_lossy(out.as_slice());
 }

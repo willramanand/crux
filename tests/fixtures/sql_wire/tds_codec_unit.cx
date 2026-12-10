@@ -57,7 +57,7 @@ fn check_guid(t: &mut T) {
     );
     match codec::decode_tds_guid(&raw) {
         ok(u2) => {
-            let s = u2.to_text();
+            let s = u2.to_string();
             t.ok(s.view() == "6f9619ff-8b86-d011-b42d-00c04fc964ff", "GUID roundtrip");
         },
         err(_) => {

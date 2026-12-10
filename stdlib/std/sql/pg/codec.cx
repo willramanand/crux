@@ -18,6 +18,7 @@ import std::memory::core as memory;
 import std::reflect::type_id;
 import std::sql::error::SqlError;
 import std::sql::types::parse_zoned;
+import std::sql::types;
 import std::sql::types::Date;
 import std::sql::types::Decimal;
 import std::sql::types::Time;
@@ -1735,7 +1736,7 @@ fn decode_scalar_bin_to_text(elem_oid: u32, raw: Slice<u8>): String fails SqlErr
     }
     if (elem_oid == OID_UUID) {
         let u = try decode_uuid_bin(raw);
-        return ok(u.to_text());
+        return ok(u.to_string());
     }
     if (elem_oid == OID_BYTEA) {
         return ok(format_bytea_hex_string(raw));
@@ -1789,7 +1790,7 @@ fn encode_scalar_text_to_bin(buf: &mut WriteBuf, elem_oid: u32, sv: StringView) 
         if (eq_ascii_ci(sv, "-Infinity") || eq_ascii_ci(sv, "-inf")) {
             return write_numeric_hdr(buf, 0, 0, PG_NUMERIC_NINF, 0);
         }
-        let d = try Decimal.parse(sv);
+        let d = try types::parse_decimal(sv);
         return encode_decimal_bin(buf, &d);
     }
     if (elem_oid == OID_DATE) {
@@ -1861,7 +1862,7 @@ fn encode_scalar_text_to_bin(buf: &mut WriteBuf, elem_oid: u32, sv: StringView) 
         };
     }
     if (elem_oid == OID_UUID) {
-        let u = try Uuid.parse(sv);
+        let u = try types::parse_uuid(sv);
         return encode_uuid_bin(buf, &u);
     }
     if (elem_oid == OID_BYTEA) {
@@ -2610,7 +2611,7 @@ fn encode_param_for_pg_array(p: &SqlParam): String fails SqlError {
             return ok(String.from(v.view()));
         },
         .uuid_val { v } => {
-            return ok(v.to_text());
+            return ok(v.to_string());
         },
     }
 }
@@ -3060,7 +3061,7 @@ pub fn pg_array_uuid(items: Slice<Uuid?>): SqlParam {
     var i: usize = 0;
     while (i < items.len()) {
         if let v = items[i] {
-            strs.push(v.to_text());
+            strs.push(v.to_string());
         } else {
             strs.push(null);
         }

@@ -1037,7 +1037,7 @@ pub fn MySqlParamSink.decimal(self: &mut Self, v: &Decimal): bool {
 }
 
 pub fn MySqlParamSink.uuid(self: &mut Self, v: &Uuid): bool {
-    let txt = v.to_text();
+    let txt = v.to_string();
     self.text(txt.view());
     return true;
 }

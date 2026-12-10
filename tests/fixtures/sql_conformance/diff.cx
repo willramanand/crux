@@ -571,8 +571,8 @@ fn run_diff_inner(
         date: try Date.new(2024, 6, 15),
         time: try Time.new(10, 20, 30, 500000000)
     };
-    let dec1 = try Decimal.parse("12345678901234567890.1234567890");
-    let u1 = try Uuid.parse("6f9619ff-8b86-d011-b42d-00c04fc964ff");
+    let dec1 = try sql::parse_decimal("12345678901234567890.1234567890");
+    let u1 = try sql::parse_uuid("6f9619ff-8b86-d011-b42d-00c04fc964ff");
     let utf8_rich = "ASCII + caf\u{e9} + \u{65e5}\u{672c}\u{8a9e} + \u{1f389} + quote's + back\\slash";
     var blob1 = ArrayList<u8>.new();
     blob1.push(0);
@@ -593,9 +593,9 @@ fn run_diff_inner(
         date: try Date.new(2025, 1, 2),
         time: try Time.new(3, 4, 5, 0)
     };
-    let dec2 = try Decimal.parse("-9876543210.0000000001");
-    let dec_zero = try Decimal.parse("0.0000000000");
-    let u2 = try Uuid.parse("00000000-0000-0000-0000-000000000000");
+    let dec2 = try sql::parse_decimal("-9876543210.0000000001");
+    let dec_zero = try sql::parse_decimal("0.0000000000");
+    let u2 = try sql::parse_uuid("00000000-0000-0000-0000-000000000000");
     let empty_bytes = SqlBytes { data: ArrayList<u8>.new() };
     let neg_zero: f64 = -0.0;
 
@@ -727,7 +727,7 @@ fn run_diff_inner(
         let i16_1: i64 = -32768;
         let i32_1: i64 = -2147483648;
         let i64_1: i64 = -9223372036854775807 - 1;
-        let u64_1 = try Decimal.parse("18446744073709551615"); // BIGINT UNSIGNED > i64::MAX
+        let u64_1 = try sql::parse_decimal("18446744073709551615"); // BIGINT UNSIGNED > i64::MAX
         let f32_1: f64 = 1.5;
         let f64_1: f64 = 1.25e-10;
         let j1: StringView = "{\"k\": 1, \"emoji\": \"\u{1f389}\"}";
@@ -803,7 +803,7 @@ fn run_diff_inner(
         let i64_1: i64 = -9223372036854775807 - 1;
         let f32_1: f64 = 1.5;
         let f64_1: f64 = 1.25e-10;
-        let m1 = try Decimal.parse("92233720368547.7580");
+        let m1 = try sql::parse_decimal("92233720368547.7580");
         let tstz1_txt: StringView = "2024-06-15 10:20:30.500000+00:00";
         discard try native.exec_args(
             ins_ms,
@@ -834,7 +834,7 @@ fn run_diff_inner(
         let i64_2: i64 = 9223372036854775807;
         let f32_2: f64 = -0.0;
         let emp_str: StringView = "";
-        let m2 = try Decimal.parse("-1234.5678");
+        let m2 = try sql::parse_decimal("-1234.5678");
         let tstz2_txt: StringView = "2025-01-02 03:04:05.000000+02:00";
         discard try odbc.exec_args(
             ins_ms,
