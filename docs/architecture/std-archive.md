@@ -167,7 +167,7 @@ pub fn validate_archive_path<ref T: Text>(raw: T, max_bytes: usize): String fail
 2. Refuses any backslash `\` anywhere in the path (prevents Windows/cross-platform `..\evil`).
 3. Refuses leading `/` (`path_traversal`).
 4. Refuses Windows drive prefixes (`C:...`), UNC (`//server/share` / `\\...`), and colon in drive
-   position (`b[0]` ASCII alpha and `b[1] == ':'`) on **all** platforms.
+   position (`seg[0]` ASCII alpha and `seg[1] == ':'` in any `/` segment) on **all** platforms.
 5. Splits on `/`:
    - Refuses any `..` segment (`path_traversal`) — never collapses `a/../b`.
    - Collapses `.` and empty repeated `/` segments (trailing `/` stripped after recording directory
@@ -259,6 +259,8 @@ pub ref struct TarReader<ref R: io::Read> impl io::Read { ... }
 
 pub fn TarReader.new(inner: R): Self from inner
 pub fn TarReader.with_limits(inner: R, limits: ArchiveLimits): Self fails ArchiveError from inner
+pub fn from_bytes(bytes: Slice<u8>): TarReader<io::SliceReader> from bytes
+pub fn from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): TarReader<io::SliceReader> fails ArchiveError from bytes
 pub fn TarReader.from_bytes(bytes: Slice<u8>): TarReader<io::SliceReader> from bytes
 pub fn TarReader.from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): TarReader<io::SliceReader> fails ArchiveError from bytes
 
@@ -274,19 +276,27 @@ pub fn TarReader.total_bytes_read(self: &Self): u64
 pub ref struct TarWriter<ref W: io::Write> { ... }
 
 pub fn TarWriter.new(inner: W): Self from inner
-pub fn TarWriter.add_bytes<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>) fails ArchiveError
-pub fn TarWriter.add_file_entry<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>, mode: u32, mtime: i64) fails ArchiveError
-pub fn TarWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError
-pub fn TarWriter.add_dir_with<ref T: Text>(self: &mut Self, name: T, mode: u32, mtime: i64) fails ArchiveError
-pub fn TarWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError
-pub fn TarWriter.add_entry_from<ref T: Text, ref R: io::Read>(
-    self: &mut Self, name: T, size: u64, mode: u32, mtime: i64, r: &mut R
+pub fn writer_to(out: &mut io::Write): TarWriter<io::WriteRef> from out
+pub fn TarWriter.into_inner(self: Self): W from self.inner
+pub fn TarWriter.add_bytes(self: &mut Self, name: StringView, data: Slice<u8>) fails ArchiveError
+pub fn TarWriter.add_file_entry(self: &mut Self, name: StringView, data: Slice<u8>, mode: u32, mtime: i64) fails ArchiveError
+pub fn TarWriter.add_dir(self: &mut Self, name: StringView) fails ArchiveError
+pub fn TarWriter.add_dir_with(self: &mut Self, name: StringView, mode: u32, mtime: i64) fails ArchiveError
+pub fn TarWriter.add_symlink(self: &mut Self, name: StringView, target: StringView) fails ArchiveError
+pub fn TarWriter.add_entry_from(
+    self: &mut Self, name: StringView, size: u64, mode: u32, mtime: i64, r: &mut io::Read
 ) fails ArchiveError
 pub fn TarWriter.finish(self: &mut Self) fails ArchiveError
 ```
 
-Convenience `tar.gz` helpers in `std::archive`:
+Convenience `tar.gz` helpers and facade re-exports in `std::archive`:
 ```crux
+// Re-exported from std::archive::{error, path, tar, zip}:
+//   ArchiveError, ArchiveErrorKind, ArchiveLimits, DEFAULT_*, EntryKind, ExtractOptions,
+//   validate_archive_path, TarEntry, TarReader, TarWriter, tar_from_bytes, tar_from_bytes_with,
+//   tar_writer_to, CompressionMethod, ZipEntry, ZipReader, ZipWriter, zip_from_bytes,
+//   zip_from_bytes_with, zip_writer_to, zip_writer_to_with
+
 pub fn tar_gz_from_bytes(gz_bytes: Slice<u8>): ArrayList<u8> fails ArchiveError
 pub fn tar_gz_from_bytes_with(gz_bytes: Slice<u8>, limits: ArchiveLimits): ArrayList<u8> fails ArchiveError
 pub fn tar_gz_to_bytes(tar_bytes: Slice<u8>, level: i32): ArrayList<u8> fails ArchiveError
@@ -331,6 +341,8 @@ pub ref struct ZipReader<ref R: io::Read + io::Seek> { ... }
 
 pub fn ZipReader.new(inner: R): Self fails ArchiveError from inner
 pub fn ZipReader.with_limits(inner: R, limits: ArchiveLimits): Self fails ArchiveError from inner
+pub fn from_bytes(bytes: Slice<u8>): ZipReader<io::SliceReader> fails ArchiveError from bytes
+pub fn from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): ZipReader<io::SliceReader> fails ArchiveError from bytes
 pub fn ZipReader.from_bytes(bytes: Slice<u8>): ZipReader<io::SliceReader> fails ArchiveError from bytes
 pub fn ZipReader.from_bytes_with(bytes: Slice<u8>, limits: ArchiveLimits): ZipReader<io::SliceReader> fails ArchiveError from bytes
 
@@ -347,14 +359,17 @@ pub ref struct ZipWriter<ref W: io::Write> { ... }
 
 pub fn ZipWriter.new(inner: W): Self from inner
 pub fn ZipWriter.with_compression_level(inner: W, level: i32): Self fails ArchiveError from inner
-pub fn ZipWriter.add_bytes<ref T: Text>(
-    self: &mut Self, name: T, data: Slice<u8>, method: CompressionMethod
+pub fn writer_to(out: &mut io::Write): ZipWriter<io::WriteRef> from out
+pub fn writer_to_with(out: &mut io::Write, level: i32): ZipWriter<io::WriteRef> fails ArchiveError from out
+pub fn ZipWriter.into_inner(self: Self): W from self.inner
+pub fn ZipWriter.add_bytes(
+    self: &mut Self, name: StringView, data: Slice<u8>, method: CompressionMethod
 ) fails ArchiveError
-pub fn ZipWriter.add_file_entry<ref T: Text>(
-    self: &mut Self, name: T, data: Slice<u8>, method: CompressionMethod, mode: u32, mtime: i64
+pub fn ZipWriter.add_file_entry(
+    self: &mut Self, name: StringView, data: Slice<u8>, method: CompressionMethod, mode: u32, mtime: i64
 ) fails ArchiveError
-pub fn ZipWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError
-pub fn ZipWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError
+pub fn ZipWriter.add_dir(self: &mut Self, name: StringView) fails ArchiveError
+pub fn ZipWriter.add_symlink(self: &mut Self, name: StringView, target: StringView) fails ArchiveError
 pub fn ZipWriter.finish(self: &mut Self) fails ArchiveError
 ```
 
@@ -364,16 +379,19 @@ pub fn ZipWriter.finish(self: &mut Self) fails ArchiveError
 
 ```crux
 import std::archive;
+import std::archive::tar;
+import std::archive::zip;
 import std::archive::zip::CompressionMethod;
 import std::io::buffered::ByteWriter;
 
 // Write a tar archive in memory and wrap as .tar.gz
 var tar_bw = ByteWriter.new();
 {
-    var tw = archive::TarWriter.new(&mut tar_bw);
+    var tw = tar::writer_to(&mut tar_bw);
     try tw.add_bytes("hello.txt", "hello world\n".bytes());
     try tw.add_dir("sub/");
-    try tw.add_bytes("sub/data.bin", [1, 2, 3, 4][..]);
+    let data: u8[4] = [1, 2, 3, 4];
+    try tw.add_bytes("sub/data.bin", &data);
     try tw.finish();
 }
 let tgz = try archive::tar_gz_to_bytes(tar_bw.as_bytes(), 6);
@@ -382,11 +400,11 @@ try archive::extract_tar_gz(tgz.as_slice(), "out_dir");
 // Write and safely extract a ZIP archive
 var zip_bw = ByteWriter.new();
 {
-    var zw = archive::ZipWriter.new(&mut zip_bw);
+    var zw = zip::writer_to(&mut zip_bw);
     try zw.add_bytes("notes.txt", "safe zip".bytes(), .deflate);
     try zw.finish();
 }
-var zr = try archive::ZipReader.from_bytes(zip_bw.as_bytes());
+var zr = try archive::zip_from_bytes(zip_bw.as_bytes());
 try zr.extract_to("zip_out");
 ```
 
