@@ -5,6 +5,7 @@
 module t::sql_wire_t3_tds_ntlm_fedauth_browser;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::crypto::legacy::Md4;
 import std::crypto::legacy::md4;
 import std::fmt;
@@ -20,6 +21,7 @@ import std::net::tls::ServerContext;
 import std::net::tls::TlsStream;
 import std::net::udp::UdpOptions;
 import std::net::udp::UdpSocket;
+import std::os::wait::WaitOutcome;
 import std::sql;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlErrorKind;
@@ -716,9 +718,9 @@ fn check_mock_tds_sspi_and_fedauth(t: &mut T) {
     let th_browser = thread::start(
         fn [move udp_sock, move tds_port](): i32 {
             var rbuf: u8[512] = [0; 512];
-            match udp_sock.wait_readable(Duration.from_secs(5)) {
-                ok(ready) => {
-                    if (!ready) {
+            match udp_sock.wait_readable(&Context.timeout(Duration.from_secs(5))) {
+                ok(outcome) => {
+                    if (outcome != WaitOutcome.ready) {
                         return 1;
                     }
                 },
@@ -1862,9 +1864,9 @@ fn check_sql_browser_edges(t: &mut T) {
     let th_spoof = thread::start(
         fn [move target_sock, move spoof_sock](): i32 {
             var rbuf: u8[256] = [0; 256];
-            match target_sock.wait_readable(Duration.from_secs(5)) {
-                ok(r) => {
-                    if (!r) {
+            match target_sock.wait_readable(&Context.timeout(Duration.from_secs(5))) {
+                ok(outcome) => {
+                    if (outcome != WaitOutcome.ready) {
                         return 1;
                     }
                 },

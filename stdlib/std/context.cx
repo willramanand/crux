@@ -567,6 +567,12 @@ pub(std) fn Context.never_done(self: &Self): bool {
     return self.state == null && self.due == null;
 }
 
+/// Std-internal: true when this context belongs to a `CancelSource` (`none()` and
+/// deadline-only contexts return false).
+pub(std) fn Context.is_cancellable(self: &Self): bool {
+    return self.state != null;
+}
+
 /// An async wait for this context (`task::Operation`, output = the reason).
 pub fn Context.done(self: &Self): Done {
     return Done { ctx: self.clone(), timer: null, hook: null, waker: null, wake_watch: null };

@@ -6,12 +6,14 @@
 module std::net::udp;
 
 import std::atomic::Atomic;
+import std::context::Context;
 import std::io;
 import std::memory;
 import std::net::addr::IpAddr;
 import std::net::addr::Ipv4Addr;
 import std::net::addr::Ipv6Addr;
 import std::net::addr::SocketAddr;
+import std::net::wait as net_wait;
 import std::ops::Eq;
 import std::os::wait;
 import std::sync::Once;
@@ -1220,7 +1222,9 @@ fn win_send_batch_impl(self: &UdpSocket, batch: &Batch): usize fails io::Error {
         lvl = WIN_IPPROTO_IPV6;
         tp = WIN_IPV6_ECN;
     }
-    let want_uso = batch.segment_size > 0 && batch.payload.len() > (batch.segment_size as usize) && !self.seg_off.load_explicit(.relaxed);
+    let want_uso = batch.segment_size > 0 && batch.payload.len() > (batch.segment_size as usize) && !self.seg_off.load_explicit(
+        .relaxed
+    );
     if (want_uso) {
         if let sfn = self.send_msg_fn {
             var ctrl: u8[64] = [0; 64];
@@ -1577,42 +1581,12 @@ pub fn UdpSocket.readable(self: &Self): Readable from self {
     return Readable { socket: self, registration: WakeSlot.new() };
 }
 
-/// Blocks up to `timeout` until a datagram or socket error is ready to read.
+/// Blocks until a datagram or socket error is ready to read, `ctx`'s deadline passes
+/// (`timed_out`), or `ctx` is cancelled from any thread (`cancelled`).
 ///
-/// @fails Returns `io::Error` if polling the UDP socket fails.
-pub fn UdpSocket.wait_readable(self: &Self, timeout: Duration): bool fails io::Error {
-    var ms = timeout.as_millis();
-    if (timeout.subsec_nanos() % 1000000 != 0 && ms < 2147483647) {
-        ms = ms + 1;
-    }
-    if (ms > 2147483647) {
-        ms = 2147483647;
-    }
-    @target::os("windows") {
-        var pfd = WsaPollFd { fd: self.sock, events: WIN_POLLRDNORM, revents: 0 };
-        var rc: c_int = 0;
-        var err_code: i32 = 0;
-        unsafe {
-            rc = wsa_poll(&raw mut pfd, 1, ms as c_int); // ffi: range checked for C ABI / wire boundary
-            if (rc < 0) {
-                err_code = wsa_get_last_error();
-            }
-        }
-        if (rc < 0) {
-            return err(io::Error.from_os(err_code));
-        }
-        return ok(rc > 0 && (pfd.revents & (WIN_POLLRDNORM | 3)) != 0);
-    }
-    @target::family("posix") {
-        match posix::fd_wait(self.fd_handle.as_raw() as usize, ms) { // ffi: range checked for C ABI / wire boundary
-            ok(ready) => {
-                return ok(ready);
-            },
-            err(code) => {
-                return err(io::Error.from_os(code));
-            },
-        }
-    }
+/// @fails Returns `io::Error` if polling the UDP socket fails or the wake object cannot be created.
+pub fn UdpSocket.wait_readable(self: &Self, ctx: &Context): wait::WaitOutcome fails io::Error {
+    return net_wait::wait(self.raw_socket(), .readable, ctx);
 }
 
 fn socket_is_readable(sock: &UdpSocket): bool fails io::Error {

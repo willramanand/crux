@@ -16,6 +16,7 @@ module std::http::server;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::Context;
 import std::http::events::ServerEvent;
 import std::http::events::ServerEventFn;
 import std::http::events::ServerEventKind;
@@ -2635,7 +2636,7 @@ fn serve_h1_sharded<H: ExchangeHandler + Share + Transfer>(
                     _ => false,
                 };
                 if (again) {
-                    discard (*listener).wait_readable(Duration.from_millis(50));
+                    discard (*listener).wait_readable(&Context.timeout(Duration.from_millis(50)));
                 } else {
                     break;
                 }
@@ -2789,7 +2790,7 @@ fn serve_accept_loop<H: ExchangeHandler + Share + Transfer>(
                     _ => false,
                 };
                 if (again) {
-                    discard (*listener).wait_readable(Duration.from_millis(50));
+                    discard (*listener).wait_readable(&Context.timeout(Duration.from_millis(50)));
                 } else {
                     break;
                 }

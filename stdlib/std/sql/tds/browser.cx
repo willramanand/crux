@@ -8,6 +8,7 @@
 module std::sql::tds::browser;
 
 import std::collection::ArrayList;
+import std::context::Context;
 import std::net::addr::IpAddr;
 import std::net::addr::Ipv4Addr;
 import std::net::addr::Ipv6Addr;
@@ -15,6 +16,7 @@ import std::net::addr::SocketAddr;
 import std::net::tcp;
 import std::net::udp::UdpOptions;
 import std::net::udp::UdpSocket;
+import std::os::wait::WaitOutcome;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlError;
 import std::string::String;
@@ -403,9 +405,9 @@ pub fn resolve_instance_port(
             let rem = deadline.duration_since(now);
             var ready = false;
             var wait_failed = false;
-            match sock.wait_readable(rem) {
-                ok(b) => {
-                    ready = b;
+            match sock.wait_readable(&Context.timeout(rem)) {
+                ok(outcome) => {
+                    ready = (outcome == WaitOutcome.ready);
                 },
                 err(e) => {
                     last_err = SqlError.with_detail(

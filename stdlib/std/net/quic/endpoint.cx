@@ -7,6 +7,7 @@ module std::net::quic::endpoint;
 import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::collection::Map;
+import std::context::Context;
 import std::memory;
 import std::net::addr as net;
 import std::net::quic::engine::Engine;
@@ -317,7 +318,7 @@ pub fn Endpoint.demux(self: &mut Self, max_wait: Duration): bool fails Error {
     }
     var did = try demux_rx(self.sock.get(), &self.outs, &self.router, &mut self.first, &mut self.rx_buf);
     if (!did && max_wait > Duration.from_millis(0)) {
-        match self.sock.get().wait_readable(max_wait) {
+        match self.sock.get().wait_readable(&Context.timeout(max_wait)) {
             ok(_) => {},
             // non-fatal: transient poll failure falls through to the retry below
             err(_) => {},
@@ -409,7 +410,7 @@ fn Endpoint.wait_input(self: &Self, d: Duration) {
         thread::sleep(nap);
         return;
     }
-    match self.sock.get().wait_readable(d) {
+    match self.sock.get().wait_readable(&Context.timeout(d)) {
         ok(_) => {},
         // non-fatal: readiness poll wakes early on packet or times out to drive timers
         err(_) => {},

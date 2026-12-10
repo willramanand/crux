@@ -4,8 +4,10 @@
 /// Layer: os.
 module std::net::unix;
 
+import std::atomic::Atomic;
 import std::collection::ArrayList;
 import std::context::Context;
+import std::context::DoneHook;
 import std::fmt;
 import std::io;
 import std::memory;
@@ -15,6 +17,7 @@ import std::ops::Eq;
 import std::os::wait;
 import std::string::String;
 import std::string::StringView;
+import std::sync::AtomicShared;
 import std::sync::Once;
 import std::time::Duration;
 @target::family("posix")
@@ -50,6 +53,37 @@ fn clamp_timeout_ms(d: Duration): u64 {
         ms = 2147483647;
     }
     return ms;
+}
+
+fn duration_to_us(timeout: Duration?): u64 {
+    if let d = timeout {
+        var us = d.as_micros();
+        if (us == 0) {
+            us = 1;
+        }
+        return us;
+    }
+    return 0;
+}
+
+fn us_to_duration(us: u64): Duration? {
+    if (us == 0) {
+        return null;
+    }
+    return Duration.from_micros(us);
+}
+
+fn min_timeout_us(user_us: u64, rem: Duration?): u64 {
+    if let r = rem {
+        var rem_us = r.as_micros();
+        if (rem_us == 0) {
+            rem_us = 1;
+        }
+        if (user_us == 0 || rem_us < user_us) {
+            return rem_us;
+        }
+    }
+    return user_us;
 }
 
 fn payload_ptr_const(bytes: Slice<u8>): const u8* {
@@ -250,6 +284,9 @@ extern C fn wsa_send(sock: usize, buf: (const u8*)?, len: c_int, flags: c_int): 
 @target::os("windows")
 @link::name("shutdown")
 extern C fn wsa_shutdown(sock: usize, how: c_int): c_int;
+@target::os("windows")
+@link::name("CancelIoEx")
+extern C fn win_cancel_io_ex(file: usize, overlapped: void*?): c_int;
 @target::os("windows")
 @link::name("closesocket")
 extern C fn wsa_closesocket(sock: usize): c_int;
@@ -498,7 +535,7 @@ pub fn UnixListener.accept(self: &Self): (UnixStream, UnixAddr) fails io::Error 
             },
         }
         let peer = win_decode_sockaddr_un(&sa, addr_len);
-        return ok((UnixStream { sock: client }, move peer));
+        return ok((new_win_unix_stream(client), move peer));
     }
     @target::family("posix") {
         var peer_bytes = ArrayList<u8>.new();
@@ -515,7 +552,7 @@ pub fn UnixListener.accept(self: &Self): (UnixStream, UnixAddr) fails io::Error 
         var handle = posix_adopt(client);
         return ok(
             (
-                UnixStream { fd_handle: move handle },
+                new_posix_unix_stream(move handle),
                 addr_from_raw_bytes(peer_bytes.as_slice())
             )
         );
@@ -575,11 +612,57 @@ pub fn UnixListener.raw_socket(self: &Self): usize {
 
 // ---------- UnixStream ----------
 
+// Heap-allocated abort handle for `Context.hook_raw` so moving `UnixStream` never invalidates the
+// callback's pointer, and `drop fn UnixStream` can clear/join the hook before closing the socket.
+struct StreamAbort {
+    sock: usize;
+    active: Atomic<u32>;
+}
+
+fn stream_abort_hook(data: usize) {
+    if (data == 0) {
+        return;
+    }
+    unsafe {
+        let p = memory::transmute<StreamAbort*>(data);
+        if ((*p).active.load_explicit(.acquire) == 0) {
+            return;
+        }
+        let sock = (*p).sock;
+        @target::os("windows") {
+            if (sock != WIN_INVALID_SOCKET) {
+                discard win_cancel_io_ex(sock, null);
+                discard wsa_shutdown(sock, 2);
+            }
+        }
+        @target::os("linux") {
+            let fd = sock as c_int;
+            if (fd >= 0) {
+                discard posix::unix_shutdown(fd, 2);
+            }
+        }
+        @target::os("macos") {
+            let fd = sock as c_int;
+            if (fd >= 0) {
+                discard posix::unix_shutdown(fd, 2);
+            }
+        }
+    }
+}
+
 /// A connected Unix domain stream socket supporting blocking/non-blocking I/O,
 /// timeouts, and `std::io::{Read, Write, Flush}`.
 @target::os("windows")
 pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer {
     sock: usize;
+    nonblocking: Atomic<bool>;
+    read_timeout_us: Atomic<u64>;
+    applied_read_us: Atomic<u64>;
+    write_timeout_us: Atomic<u64>;
+    applied_write_us: Atomic<u64>;
+    ctx: Context;
+    abort_hook: DoneHook?;
+    abort_state: AtomicShared<StreamAbort>?;
 }
 
 /// A connected Unix domain stream socket supporting blocking/non-blocking I/O,
@@ -587,16 +670,72 @@ pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer {
 @target::family("posix")
 pub struct UnixStream impl io::Read, io::Write, io::Flush, unsafe Transfer {
     fd_handle: wait::WaitHandle;
+    nonblocking: Atomic<bool>;
+    read_timeout_us: Atomic<u64>;
+    applied_read_us: Atomic<u64>;
+    write_timeout_us: Atomic<u64>;
+    applied_write_us: Atomic<u64>;
+    ctx: Context;
+    abort_hook: DoneHook?;
+    abort_state: AtomicShared<StreamAbort>?;
+}
+
+@target::os("windows")
+fn new_win_unix_stream(sock: usize): UnixStream {
+    return UnixStream {
+        sock: sock,
+        nonblocking: Atomic<bool>.new(false),
+        read_timeout_us: Atomic<u64>.new(0),
+        applied_read_us: Atomic<u64>.new(0),
+        write_timeout_us: Atomic<u64>.new(0),
+        applied_write_us: Atomic<u64>.new(0),
+        ctx: Context.none(),
+        abort_hook: null,
+        abort_state: null,
+    };
+}
+
+@target::family("posix")
+fn new_posix_unix_stream(fd_handle: wait::WaitHandle): UnixStream {
+    return UnixStream {
+        fd_handle: move fd_handle,
+        nonblocking: Atomic<bool>.new(false),
+        read_timeout_us: Atomic<u64>.new(0),
+        applied_read_us: Atomic<u64>.new(0),
+        write_timeout_us: Atomic<u64>.new(0),
+        applied_write_us: Atomic<u64>.new(0),
+        ctx: Context.none(),
+        abort_hook: null,
+        abort_state: null,
+    };
+}
+
+fn UnixStream.clear_abort_hook(self: &mut Self) {
+    if let st = &self.abort_state {
+        st.get().active.store_explicit(0, .release);
+    }
+    // Dropping `DoneHook` deregisters or waits for any running callback on another thread.
+    self.abort_hook = null;
 }
 
 @target::os("windows")
 drop fn UnixStream(self: &mut UnixStream) {
+    // Must drop/join `DoneHook` BEFORE `closesocket` so an abort can never hit a reused handle.
+    self.clear_abort_hook();
     if (self.sock != WIN_INVALID_SOCKET) {
         unsafe {
             discard wsa_closesocket(self.sock);
         }
         self.sock = WIN_INVALID_SOCKET;
     }
+    self.abort_state = null;
+}
+
+@target::family("posix")
+drop fn UnixStream(self: &mut UnixStream) {
+    // Runs before field drops: drops/joins `DoneHook` BEFORE `fd_handle` closes the fd.
+    self.clear_abort_hook();
+    self.abort_state = null;
 }
 
 /// Connects to a Unix domain stream socket at `path`, bounded by `ctx` like `connect_addr`.
@@ -649,7 +788,7 @@ fn connect_blocking(addr: &UnixAddr): UnixStream fails io::Error {
                 return err(io::Error.from_os(code));
             }
         }
-        return ok(UnixStream { sock: sock });
+        return ok(new_win_unix_stream(sock));
     }
     @target::family("posix") {
         let verified = try UnixAddr.from_path(addr.path());
@@ -660,7 +799,7 @@ fn connect_blocking(addr: &UnixAddr): UnixStream fails io::Error {
             },
         };
         var handle = posix_adopt(fd);
-        return ok(UnixStream { fd_handle: move handle });
+        return ok(new_posix_unix_stream(move handle));
     }
 }
 
@@ -719,7 +858,7 @@ fn connect_ctx(ctx: &Context, addr: &UnixAddr): UnixStream fails io::Error {
             }
         }
         // Owns the socket from here: every error return closes it.
-        let s = UnixStream { sock: sock };
+        let s = new_win_unix_stream(sock);
         try win_set_nonblocking(sock, true);
         var connected = false;
         while (!connected) {
@@ -788,7 +927,9 @@ fn connect_ctx(ctx: &Context, addr: &UnixAddr): UnixStream fails io::Error {
                 .wait => {
                     var waiting = true;
                     while (waiting) {
-                        if let e = wait_error(try net_wait::wait(fd as usize, .writable, ctx)) { // ffi: range checked for C ABI / wire boundary
+                        if let e = wait_error(
+                            try net_wait::wait(fd as usize, .writable, ctx)
+                        ) { // ffi: range checked for C ABI / wire boundary
                             return err(e);
                         }
                         match posix::unix_connect_result(fd) {
@@ -812,7 +953,7 @@ fn connect_ctx(ctx: &Context, addr: &UnixAddr): UnixStream fails io::Error {
                 return err(io::Error.from_os(code));
             },
         }
-        return ok(UnixStream { fd_handle: move handle });
+        return ok(new_posix_unix_stream(move handle));
     }
 }
 
@@ -874,10 +1015,10 @@ pub fn UnixStream.peer_addr(self: &Self): UnixAddr fails io::Error {
     }
 }
 
-/// Sets the blocking read timeout (`SO_RCVTIMEO`), or clears it when `null`.
-pub fn UnixStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Error {
+fn UnixStream.apply_timeout_os(self: &Self, is_read: bool, timeout: Duration?) fails io::Error {
     @target::os("windows") {
-        return win_set_timeout(self.sock, WIN_SO_RCVTIMEO, timeout);
+        let opt = if (is_read) { WIN_SO_RCVTIMEO } else { WIN_SO_SNDTIMEO };
+        return win_set_timeout(self.sock, opt, timeout);
     }
     @target::family("posix") {
         var has = false;
@@ -888,7 +1029,7 @@ pub fn UnixStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Er
             secs = d.as_secs();
             nanos = d.subsec_nanos();
         }
-        match posix::unix_set_timeout(self.fd_handle.as_raw(), true, has, secs, nanos) {
+        match posix::unix_set_timeout(self.fd_handle.as_raw(), is_read, has, secs, nanos) {
             ok() => {
                 return ok();
             },
@@ -899,39 +1040,145 @@ pub fn UnixStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Er
     }
 }
 
+fn UnixStream.sync_op_timeout(self: &Self, is_read: bool) fails io::Error {
+    let rem = self.ctx.remaining();
+    if let r = rem {
+        if (r.is_zero()) {
+            try self.ctx.check();
+            return err(io::Error { kind: .timed_out, code: 0 });
+        }
+    }
+    let user_us = if (is_read) {
+        self.read_timeout_us.load_explicit(.acquire)
+    } else {
+        self.write_timeout_us.load_explicit(.acquire)
+    };
+    let eff_us = min_timeout_us(user_us, rem);
+    let cur_us = if (is_read) {
+        self.applied_read_us.load_explicit(.acquire)
+    } else {
+        self.applied_write_us.load_explicit(.acquire)
+    };
+    if (eff_us != cur_us) {
+        try self.apply_timeout_os(is_read, us_to_duration(eff_us));
+        if (is_read) {
+            self.applied_read_us.store_explicit(eff_us, .release);
+        } else {
+            self.applied_write_us.store_explicit(eff_us, .release);
+        }
+    }
+    return ok();
+}
+
+fn UnixStream.translate_io_err(self: &Self, code: i32, is_read: bool): io::Error {
+    if let r = self.ctx.reason() {
+        return r.to_io_error();
+    }
+    let e = io::Error.from_os(code);
+    @target::family("posix") {
+        let active_us = if (is_read) {
+            self.applied_read_us.load_explicit(.acquire)
+        } else {
+            self.applied_write_us.load_explicit(.acquire)
+        };
+        if (!self.nonblocking.load_explicit(.acquire) && active_us != 0) {
+            match e.kind {
+                .would_block => {
+                    return io::Error { kind: .timed_out, code: code };
+                },
+                _ => {},
+            }
+        }
+    }
+    return e;
+}
+
+/// Binds `ctx` to this stream for subsequent blocking I/O (`read`, `write`).
+///
+/// Any previously bound context is cleared first. Cancelling `ctx` aborts in-flight blocking
+/// I/O on this stream (`ErrorKind.cancelled`), and `ctx`'s deadline bounds each operation via
+/// `min(read_timeout, remaining)` (or `write_timeout`).
+///
+/// @fails Returns `io::Error` (`cancelled` / `timed_out`) if `ctx` is already done.
+pub fn UnixStream.set_context(self: &mut Self, ctx: &Context) fails io::Error {
+    self.clear_context();
+    try ctx.check();
+    self.ctx = ctx.clone();
+    if (ctx.is_cancellable()) {
+        if (self.abort_state == null) {
+            self.abort_state = AtomicShared.new(
+                StreamAbort { sock: self.raw_socket(), active: Atomic<u32>.new(1), }
+            );
+        }
+        var data: usize = 0;
+        if let st = &self.abort_state {
+            st.get().active.store_explicit(1, .release);
+            unsafe {
+                data = memory::transmute<usize>(&raw *st.get());
+            }
+        }
+        unsafe {
+            self.abort_hook = ctx.hook_raw(stream_abort_hook, data);
+        }
+    }
+    match ctx.check() {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            self.clear_context();
+            return err(e);
+        },
+    }
+}
+
+/// Detaches any bound `Context` from this stream and restores its configured socket timeouts.
+pub fn UnixStream.clear_context(self: &mut Self) {
+    self.clear_abort_hook();
+    self.ctx = Context.none();
+    let r_us = self.read_timeout_us.load_explicit(.acquire);
+    if (self.applied_read_us.load_explicit(.acquire) != r_us) {
+        discard self.apply_timeout_os(true, us_to_duration(r_us));
+        self.applied_read_us.store_explicit(r_us, .release);
+    }
+    let w_us = self.write_timeout_us.load_explicit(.acquire);
+    if (self.applied_write_us.load_explicit(.acquire) != w_us) {
+        discard self.apply_timeout_os(false, us_to_duration(w_us));
+        self.applied_write_us.store_explicit(w_us, .release);
+    }
+}
+
+/// Sets the blocking read timeout (`SO_RCVTIMEO`), or clears it when `null`.
+pub fn UnixStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Error {
+    let user_us = duration_to_us(timeout);
+    let eff_us = min_timeout_us(user_us, self.ctx.remaining());
+    try self.apply_timeout_os(true, us_to_duration(eff_us));
+    self.read_timeout_us.store_explicit(user_us, .release);
+    self.applied_read_us.store_explicit(eff_us, .release);
+    return ok();
+}
+
 /// Sets the blocking write timeout (`SO_SNDTIMEO`), or clears it when `null`.
 pub fn UnixStream.set_write_timeout(self: &Self, timeout: Duration?) fails io::Error {
-    @target::os("windows") {
-        return win_set_timeout(self.sock, WIN_SO_SNDTIMEO, timeout);
-    }
-    @target::family("posix") {
-        var has = false;
-        var secs: u64 = 0;
-        var nanos: u32 = 0;
-        if let d = timeout {
-            has = true;
-            secs = d.as_secs();
-            nanos = d.subsec_nanos();
-        }
-        match posix::unix_set_timeout(self.fd_handle.as_raw(), false, has, secs, nanos) {
-            ok() => {
-                return ok();
-            },
-            err(code) => {
-                return err(io::Error.from_os(code));
-            },
-        }
-    }
+    let user_us = duration_to_us(timeout);
+    let eff_us = min_timeout_us(user_us, self.ctx.remaining());
+    try self.apply_timeout_os(false, us_to_duration(eff_us));
+    self.write_timeout_us.store_explicit(user_us, .release);
+    self.applied_write_us.store_explicit(eff_us, .release);
+    return ok();
 }
 
 /// Toggles non-blocking mode on this stream.
 pub fn UnixStream.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error {
     @target::os("windows") {
-        return win_set_nonblocking(self.sock, nonblocking);
+        try win_set_nonblocking(self.sock, nonblocking);
+        self.nonblocking.store_explicit(nonblocking, .release);
+        return ok();
     }
     @target::family("posix") {
         match posix::unix_set_nonblocking(self.fd_handle.as_raw(), nonblocking) {
             ok() => {
+                self.nonblocking.store_explicit(nonblocking, .release);
                 return ok();
             },
             err(code) => {
@@ -995,9 +1242,11 @@ pub fn UnixStream.read_ready(self: &Self): bool fails io::Error {
 
 /// Reads incoming bytes into `buf`; returns `0` at peer end-of-stream or for an empty buffer.
 pub fn UnixStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
+    try self.ctx.check();
     if (buf.len() == 0) {
         return ok(0);
     }
+    try self.sync_op_timeout(true);
     var count = buf.len();
     if (count > MAX_IO_CHUNK) {
         count = MAX_IO_CHUNK;
@@ -1012,17 +1261,23 @@ pub fn UnixStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Erro
             }
         }
         if (n < 0) {
-            return err(io::Error.from_os(err_code));
+            return err(self.translate_io_err(err_code, true));
+        }
+        if (n == 0) {
+            try self.ctx.check();
         }
         return ok(n as usize); // ffi: range checked for C ABI / wire boundary
     }
     @target::family("posix") {
         match posix::unix_recv(self.fd_handle.as_raw(), buf[0..count]) {
             ok(n) => {
+                if (n == 0) {
+                    try self.ctx.check();
+                }
                 return ok(n);
             },
             err(code) => {
-                return err(io::Error.from_os(code));
+                return err(self.translate_io_err(code, true));
             },
         }
     }
@@ -1030,9 +1285,11 @@ pub fn UnixStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Erro
 
 /// Writes a prefix of `bytes` to the socket and returns how many bytes were accepted.
 pub fn UnixStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
+    try self.ctx.check();
     if (bytes.len() == 0) {
         return ok(0);
     }
+    try self.sync_op_timeout(false);
     var count = bytes.len();
     if (count > MAX_IO_CHUNK) {
         count = MAX_IO_CHUNK;
@@ -1047,17 +1304,23 @@ pub fn UnixStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Erro
             }
         }
         if (n < 0) {
-            return err(io::Error.from_os(err_code));
+            return err(self.translate_io_err(err_code, false));
+        }
+        if (n == 0) {
+            try self.ctx.check();
         }
         return ok(n as usize); // ffi: range checked for C ABI / wire boundary
     }
     @target::family("posix") {
         match posix::unix_send(self.fd_handle.as_raw(), bytes[0..count]) {
             ok(n) => {
+                if (n == 0) {
+                    try self.ctx.check();
+                }
                 return ok(n);
             },
             err(code) => {
-                return err(io::Error.from_os(code));
+                return err(self.translate_io_err(code, false));
             },
         }
     }

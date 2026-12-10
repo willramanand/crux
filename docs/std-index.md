@@ -118,10 +118,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::engine` (33 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
-- `std::net::tcp` (38 items, `stdlib/std/net/tcp.cx`)
+- `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (80 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
-- `std::net::unix` (34 items, `stdlib/std/net/unix.cx`)
+- `std::net::unix` (36 items, `stdlib/std/net/unix.cx`)
 - `std::net::url` (25 items, `stdlib/std/net/url.cx`)
 - `std::net::wait` (14 items, `stdlib/std/net/wait.cx`)
 - `std::ops` (37 items, `stdlib/std/ops.cx`)
@@ -4403,7 +4403,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpListener.accept` | fn | `pub fn TcpListener.accept(self: &Self): (TcpStream, SocketAddr) fails io::Error` | Accepts an incoming TCP connection and returns `(stream, peer_addr)`. |
 | `TcpListenerReadable` | ref struct | `pub ref struct TcpListenerReadable impl task::Operation` | Async operation leaf waiting for `TcpListener` to become ready to accept a connection. |
 | `TcpListener.readable` | fn | `pub fn TcpListener.readable(self: &Self): TcpListenerReadable from self` | Returns a `TcpListenerReadable` operation borrowing `self` for use with `OsReactor`. |
-| `TcpListener.wait_readable` | fn | `pub fn TcpListener.wait_readable(self: &Self, timeout: Duration): bool fails io::Error` | Blocks up to `timeout` until an incoming connection or socket error is ready to accept. |
+| `TcpListener.wait_readable` | fn | `pub fn TcpListener.wait_readable(self: &Self, ctx: &Context): wait::WaitOutcome fails io::Error` | Blocks until an incoming connection or socket error is ready to accept, `ctx`'s deadline passes (`timed_out`), or `ctx` is cancelled from any thread (`cancelled`). |
 | `TcpListenerReadable.poll` | fn | `pub fn TcpListenerReadable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls listener readiness; registers the underlying wait handle with `cx`'s reactor if pending. |
 | `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
 | `TcpStream` | struct | `pub struct TcpStream impl io::Read, io::Write, io::Flush, unsafe Transfer` | A connected TCP stream supporting blocking/non-blocking I/O, `std::io::{Read, Write, Flush}`, timeouts, and `OsReactor` readiness polling. |
@@ -4414,6 +4414,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TcpStream.local_addr` | fn | `pub fn TcpStream.local_addr(self: &Self): SocketAddr fails io::Error` | Returns the local socket address bound to this connection. |
 | `TcpStream.peer_addr` | fn | `pub fn TcpStream.peer_addr(self: &Self): SocketAddr fails io::Error` | Returns the remote peer's `SocketAddr`. |
 | `TcpStream.set_nodelay` | fn | `pub fn TcpStream.set_nodelay(self: &Self, nodelay: bool) fails io::Error` | Enables or disables `TCP_NODELAY` (disabling Nagle coalescing). |
+| `TcpStream.set_context` | fn | `pub fn TcpStream.set_context(self: &mut Self, ctx: &Context) fails io::Error` | Binds `ctx` to this stream for subsequent blocking I/O (`read`, `write`, `peek`). |
+| `TcpStream.clear_context` | fn | `pub fn TcpStream.clear_context(self: &mut Self)` | Detaches any bound `Context` from this stream and restores its configured socket timeouts. |
 | `TcpStream.set_read_timeout` | fn | `pub fn TcpStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking read timeout (`SO_RCVTIMEO`), or clears it when `null`. |
 | `TcpStream.set_write_timeout` | fn | `pub fn TcpStream.set_write_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking write timeout (`SO_SNDTIMEO`), or clears it when `null`. |
 | `TcpStream.set_nonblocking` | fn | `pub fn TcpStream.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this stream. |
@@ -4539,7 +4541,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UdpSocket.recv_from` | fn | `pub fn UdpSocket.recv_from(self: &Self, buf: SliceMut<u8>): RecvPacket fails io::Error` | Receives a datagram (or coalesced GRO/URO super-packet) into `buf`, returning byte length, peer `SocketAddr`, received ECN bits, and coalesced segment size (`0` if unsegmented). |
 | `Readable` | ref struct | `pub ref struct Readable impl task::Operation` | Async operation leaf waiting for `socket` to become readable on `task::Context.reactor`. |
 | `UdpSocket.readable` | fn | `pub fn UdpSocket.readable(self: &Self): Readable from self` | Returns a `Readable` operation borrowing `self` for use with `OsReactor.block_on` / `async`. |
-| `UdpSocket.wait_readable` | fn | `pub fn UdpSocket.wait_readable(self: &Self, timeout: Duration): bool fails io::Error` | Blocks up to `timeout` until a datagram or socket error is ready to read. |
+| `UdpSocket.wait_readable` | fn | `pub fn UdpSocket.wait_readable(self: &Self, ctx: &Context): wait::WaitOutcome fails io::Error` | Blocks until a datagram or socket error is ready to read, `ctx`'s deadline passes (`timed_out`), or `ctx` is cancelled from any thread (`cancelled`). |
 | `Readable.poll` | fn | `pub fn Readable.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Polls socket readability; registers the underlying wait handle with `cx`'s reactor if pending. |
 
 ## `std::net::unix`
@@ -4572,6 +4574,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `UnixStream.raw_socket` | fn | `pub fn UnixStream.raw_socket(self: &Self): usize` | Returns the underlying OS socket handle / fd (valid while `self` lives). |
 | `UnixStream.local_addr` | fn | `pub fn UnixStream.local_addr(self: &Self): UnixAddr fails io::Error` | Returns the local bound `UnixAddr` of this stream. |
 | `UnixStream.peer_addr` | fn | `pub fn UnixStream.peer_addr(self: &Self): UnixAddr fails io::Error` | Returns the remote peer's `UnixAddr`. |
+| `UnixStream.set_context` | fn | `pub fn UnixStream.set_context(self: &mut Self, ctx: &Context) fails io::Error` | Binds `ctx` to this stream for subsequent blocking I/O (`read`, `write`). |
+| `UnixStream.clear_context` | fn | `pub fn UnixStream.clear_context(self: &mut Self)` | Detaches any bound `Context` from this stream and restores its configured socket timeouts. |
 | `UnixStream.set_read_timeout` | fn | `pub fn UnixStream.set_read_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking read timeout (`SO_RCVTIMEO`), or clears it when `null`. |
 | `UnixStream.set_write_timeout` | fn | `pub fn UnixStream.set_write_timeout(self: &Self, timeout: Duration?) fails io::Error` | Sets the blocking write timeout (`SO_SNDTIMEO`), or clears it when `null`. |
 | `UnixStream.set_nonblocking` | fn | `pub fn UnixStream.set_nonblocking(self: &Self, nonblocking: bool) fails io::Error` | Toggles non-blocking mode on this stream. |
