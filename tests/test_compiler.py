@@ -77313,6 +77313,614 @@ fn main(): i32 {
                     self.assertFalse((Path.cwd() / escaped_name).exists(), f"escaped file in cwd: {escaped_name}")
                 self.assertFalse(Path("C:/dir_esc").exists(), "must never create C:/dir_esc")
 
+    def test_std_term_ansi_and_styles(self):
+        """std::term::ansi & std::term::style: Color, Style builder, StyledText, zero-alloc io::Write (incl. short writes), to_string."""
+        code = (
+            "module test_term_style;\n"
+            "import std::io::error::Error as IoError;\n"
+            "import std::io::buffered::ByteWriter;\n"
+            "import std::io::stream::Write;\n"
+            "import std::slice;\n"
+            "import std::string::String;\n"
+            "import std::string::StringView;\n"
+            "import std::term::ansi;\n"
+            "import std::term::Color;\n"
+            "import std::term::Style;\n"
+            "import std::term::StyledText;\n"
+            "\n"
+            "// Custom io::Write sink accepting at most 3 bytes per write() call (tests short-write loops + zero-alloc streaming).\n"
+            "struct ShortSink impl Write {\n"
+            "    buf: u8[1024];\n"
+            "    used: usize;\n"
+            "    calls: usize;\n"
+            "}\n"
+            "fn ShortSink.new(): Self {\n"
+            "    return ShortSink { buf: [0; 1024], used: 0, calls: 0 };\n"
+            "}\n"
+            "fn ShortSink.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {\n"
+            "    self.calls += 1;\n"
+            "    if (bytes.len() == 0) { return ok(0); }\n"
+            "    var n = bytes.len();\n"
+            "    if (n > 3) { n = 3; }\n"
+            "    let dst: SliceMut<u8> = &mut self.buf;\n"
+            "    slice::copy_from(dst[self.used..self.used + n], bytes[0..n]);\n"
+            "    self.used += n;\n"
+            "    return ok(n);\n"
+            "}\n"
+            "fn ShortSink.view(self: &Self): StringView {\n"
+            "    unsafe { return StringView.from_utf8_unchecked(self.buf[0..self.used]); }\n"
+            "}\n"
+            "\n"
+            "fn bw_view(bw: &ByteWriter): StringView {\n"
+            "    unsafe { return StringView.from_utf8_unchecked(bw.as_bytes()); }\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    // 1. Color equality and constructors\n"
+            "    if (Color.red != Color.red || Color.red == Color.bright_red) { return 1; }\n"
+            "    if (Color.from_index(196) != Color.indexed { index: 196 }) { return 2; }\n"
+            "    if (Color.from_index(1) == Color.from_index(2)) { return 3; }\n"
+            "    if (Color.from_rgb(10, 20, 30) != Color.rgb { r: 10, g: 20, b: 30 }) { return 4; }\n"
+            "    if (Color.from_rgb(10, 20, 30) == Color.from_rgb(10, 20, 31)) { return 5; }\n"
+            "\n"
+            "    // 2. Style builder, equality, reset, is_empty\n"
+            "    let empty = Style.new();\n"
+            "    if (!empty.is_empty()) { return 6; }\n"
+            "    let s1 = Style.new().fg(.red).bg(.bright_blue).bold().dim().italic().underline().blink().reverse().strikethrough();\n"
+            "    if (s1.is_empty()) { return 7; }\n"
+            "    let s2 = Style.new().fg(.red).bg(.bright_blue).bold().dim().italic().underline().blink().reverse().strikethrough();\n"
+            "    if (s1 != s2) { return 8; }\n"
+            "    if (s1.reset() != empty || !s1.reset().is_empty()) { return 9; }\n"
+            "\n"
+            "    // 3. prefix_to buffer sizing & exact SGR encoding\n"
+            "    var small_buf: u8[4] = [0; 4];\n"
+            "    if let _bad = s1.prefix_to(&mut small_buf) { return 10; }\n"
+            "    var empty_buf: u8[0] = [];\n"
+            "    if let z = empty.prefix_to(&mut empty_buf) { if (z != 0) { return 11; } } else { return 12; }\n"
+            "    var ok_buf: u8[64] = [0; 64];\n"
+            "    let plen = match s1.prefix_to(&mut ok_buf) { Some => 0, null => 0 };\n"
+            "    discard plen;\n"
+            "    if let n = s1.prefix_to(&mut ok_buf) {\n"
+            "        var got_p: StringView = \"\";\n"
+            "        unsafe { got_p = StringView.from_utf8_unchecked(ok_buf[0..n]); }\n"
+            "        if (got_p != \"\\u{1B}[1;2;3;4;5;7;9;31;104m\") { return 13; }\n"
+            "    } else { return 14; }\n"
+            "\n"
+            "    // 4. All 16 standard colors + indexed + RGB\n"
+            "    let fgs: Color[16] = [\n"
+            "        .black, .red, .green, .yellow, .blue, .magenta, .cyan, .white,\n"
+            "        .bright_black, .bright_red, .bright_green, .bright_yellow,\n"
+            "        .bright_blue, .bright_magenta, .bright_cyan, .bright_white\n"
+            "    ];\n"
+            "    let want_fg: StringView[16] = [\n"
+            "        \"\\u{1B}[30mx\\u{1B}[0m\", \"\\u{1B}[31mx\\u{1B}[0m\", \"\\u{1B}[32mx\\u{1B}[0m\", \"\\u{1B}[33mx\\u{1B}[0m\",\n"
+            "        \"\\u{1B}[34mx\\u{1B}[0m\", \"\\u{1B}[35mx\\u{1B}[0m\", \"\\u{1B}[36mx\\u{1B}[0m\", \"\\u{1B}[37mx\\u{1B}[0m\",\n"
+            "        \"\\u{1B}[90mx\\u{1B}[0m\", \"\\u{1B}[91mx\\u{1B}[0m\", \"\\u{1B}[92mx\\u{1B}[0m\", \"\\u{1B}[93mx\\u{1B}[0m\",\n"
+            "        \"\\u{1B}[94mx\\u{1B}[0m\", \"\\u{1B}[95mx\\u{1B}[0m\", \"\\u{1B}[96mx\\u{1B}[0m\", \"\\u{1B}[97mx\\u{1B}[0m\"\n"
+            "    ];\n"
+            "    let want_bg: StringView[16] = [\n"
+            "        \"\\u{1B}[40mx\\u{1B}[0m\", \"\\u{1B}[41mx\\u{1B}[0m\", \"\\u{1B}[42mx\\u{1B}[0m\", \"\\u{1B}[43mx\\u{1B}[0m\",\n"
+            "        \"\\u{1B}[44mx\\u{1B}[0m\", \"\\u{1B}[45mx\\u{1B}[0m\", \"\\u{1B}[46mx\\u{1B}[0m\", \"\\u{1B}[47mx\\u{1B}[0m\",\n"
+            "        \"\\u{1B}[100mx\\u{1B}[0m\", \"\\u{1B}[101mx\\u{1B}[0m\", \"\\u{1B}[102mx\\u{1B}[0m\", \"\\u{1B}[103mx\\u{1B}[0m\",\n"
+            "        \"\\u{1B}[104mx\\u{1B}[0m\", \"\\u{1B}[105mx\\u{1B}[0m\", \"\\u{1B}[106mx\\u{1B}[0m\", \"\\u{1B}[107mx\\u{1B}[0m\"\n"
+            "    ];\n"
+            "    var ci: usize = 0;\n"
+            "    while (ci < 16) {\n"
+            "        if (Style.new().fg(fgs[ci]).to_string(\"x\") != want_fg[ci]) { return 20; }\n"
+            "        if (Style.new().bg(fgs[ci]).to_string(\"x\") != want_bg[ci]) { return 21; }\n"
+            "        ci += 1;\n"
+            "    }\n"
+            "    let idx_st = Style.new().fg(Color.from_index(42)).bg(.indexed { index: 235 });\n"
+            "    if (idx_st.to_string(\"hi\") != \"\\u{1B}[38;5;42;48;5;235mhi\\u{1B}[0m\") { return 22; }\n"
+            "    let rgb_st = Style.new().fg(Color.from_rgb(1, 200, 255)).bg(.rgb { r: 12, g: 34, b: 56 }).bold();\n"
+            "    if (rgb_st.to_string(\"ok\") != \"\\u{1B}[1;38;2;1;200;255;48;2;12;34;56mok\\u{1B}[0m\") { return 23; }\n"
+            "\n"
+            "    // 5. Empty style emits plain text; write_styled + write_styled_text + StyledText + short-write sink\n"
+            "    var bw = ByteWriter.new();\n"
+            "    match empty.write_styled(&mut bw, \"plain\") { ok() => {}, err(_) => { return 30; } }\n"
+            "    if (bw_view(&bw) != \"plain\") { return 31; }\n"
+            "    bw.clear();\n"
+            "    let owned = String.from(\"world\");\n"
+            "    let green_b = Style.new().fg(.green).bold();\n"
+            "    match green_b.write_styled_text(&mut bw, &owned) { ok() => {}, err(_) => { return 32; } }\n"
+            "    if (bw_view(&bw) != \"\\u{1B}[1;32mworld\\u{1B}[0m\") { return 33; }\n"
+            "\n"
+            "    let painted = green_b.paint(\"v\");\n"
+            "    if (painted.to_string() != \"\\u{1B}[1;32mv\\u{1B}[0m\") { return 34; }\n"
+            "    var ss = ShortSink.new();\n"
+            "    match painted.write_to(&mut ss) { ok() => {}, err(_) => { return 35; } }\n"
+            "    if (ss.view() != \"\\u{1B}[1;32mv\\u{1B}[0m\" || ss.calls < 3) { return 36; }\n"
+            "    var bw_if = ByteWriter.new();\n"
+            "    match painted.write_to_if_colored(&mut bw_if, false) { ok() => {}, err(_) => { return 37; } }\n"
+            "    if (bw_view(&bw_if) != \"v\") { return 38; }\n"
+            "\n"
+            "    // 6. Long payload (> 256 bytes) exercises non-batched zero-alloc streaming path\n"
+            "    var long_s = String.new();\n"
+            "    var li: usize = 0;\n"
+            "    while (li < 300) { long_s.push('A'); li += 1; }\n"
+            "    bw.clear();\n"
+            "    match Style.new().fg(.cyan).write_styled_text(&mut bw, &long_s) { ok() => {}, err(_) => { return 40; } }\n"
+            "    let lv = bw_view(&bw);\n"
+            "    if (lv.byte_len() != 5 + 300 + 4) { return 41; }\n"
+            "    if (lv[0..5] != \"\\u{1B}[36m\" || lv[305..309] != \"\\u{1B}[0m\") { return 42; }\n"
+            "\n"
+            "    // 7. write_prefix / write_suffix + ansi CSI helpers\n"
+            "    bw.clear();\n"
+            "    match Style.new().underline().write_prefix(&mut bw) { ok() => {}, err(_) => { return 50; } }\n"
+            "    match bw.write(\"u\".bytes()) { ok(_) => {}, err(_) => { return 51; } }\n"
+            "    match Style.new().underline().write_suffix(&mut bw) { ok() => {}, err(_) => { return 52; } }\n"
+            "    if (bw_view(&bw) != \"\\u{1B}[4mu\\u{1B}[0m\") { return 53; }\n"
+            "\n"
+            "    bw.clear();\n"
+            "    match ansi::write_cursor_to(&mut bw, 12, 34) { ok() => {}, err(_) => { return 60; } }\n"
+            "    match ansi::write_cursor_up(&mut bw, 0) { ok() => {}, err(_) => { return 61; } }\n"
+            "    match ansi::write_cursor_up(&mut bw, 3) { ok() => {}, err(_) => { return 62; } }\n"
+            "    match ansi::write_cursor_down(&mut bw, 2) { ok() => {}, err(_) => { return 63; } }\n"
+            "    match ansi::write_cursor_right(&mut bw, 4) { ok() => {}, err(_) => { return 64; } }\n"
+            "    match ansi::write_cursor_left(&mut bw, 5) { ok() => {}, err(_) => { return 65; } }\n"
+            "    match ansi::write_clear_screen(&mut bw) { ok() => {}, err(_) => { return 66; } }\n"
+            "    match ansi::write_clear_line(&mut bw) { ok() => {}, err(_) => { return 67; } }\n"
+            "    match ansi::write_hide_cursor(&mut bw) { ok() => {}, err(_) => { return 68; } }\n"
+            "    match ansi::write_show_cursor(&mut bw) { ok() => {}, err(_) => { return 69; } }\n"
+            "    match ansi::write_alt_screen(&mut bw, true) { ok() => {}, err(_) => { return 70; } }\n"
+            "    match ansi::write_alt_screen(&mut bw, false) { ok() => {}, err(_) => { return 71; } }\n"
+            "    match ansi::write_reset(&mut bw) { ok() => {}, err(_) => { return 72; } }\n"
+            "    let expected_ansi = \"\\u{1B}[34;12H\\u{1B}[3A\\u{1B}[2B\\u{1B}[4C\\u{1B}[5D\\u{1B}[2J\\u{1B}[2K\\u{1B}[?25l\\u{1B}[?25h\\u{1B}[?1049h\\u{1B}[?1049l\\u{1B}[0m\";\n"
+            "    if (bw_view(&bw) != expected_ansi) { return 73; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        # Note: fix `plen` line without `Some` (Crux optionals use `if let`)
+        code = code.replace(
+            "    let plen = match s1.prefix_to(&mut ok_buf) { Some => 0, null => 0 };\n    discard plen;\n",
+            "",
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode)
+
+    def test_std_term_tty_and_should_color(self):
+        """std::term::tty: non-TTY piped stdio, RawModeGuard errors, invalid handles/fds, and should_color env precedence."""
+        EXE = ".exe" if os.name == "nt" else ""
+        os_extra = (
+            "extern C fn CreateFileW(name: const u16*, access: u32, share: u32, sec: c_size, disp: u32, flags: u32, tmpl: c_size): c_size;\n"
+            "extern C fn CloseHandle(h: c_size): c_int;\n"
+            "fn is_invalid_input(k: ErrorKind): bool {\n"
+            "    return match k { .invalid_input => true, _ => false, };\n"
+            "}\n"
+            "fn check_os_invalid(): i32 {\n"
+            "    if (term::is_terminal_handle(0)) { return 100; }\n"
+            "    if (term::is_terminal_handle(~(0 as usize))) { return 101; }\n"
+            "    match RawModeGuard.enter_handle(0) { ok(_) => { return 102; }, err(e) => { if (!is_invalid_input(e.kind)) { return 103; } } }\n"
+            "    // NUL is FILE_TYPE_CHAR (2) but GetConsoleMode fails -> must NOT be reported as a terminal.\n"
+            "    var nul_h: c_size = 0;\n"
+            "    unsafe { nul_h = CreateFileW(w\"NUL\".ptr(), 0xC0000000, 3, 0, 3, 0, 0); }\n"
+            "    if (nul_h != 0 && nul_h != ~(0 as c_size)) {\n"
+            "        let is_t = term::is_terminal_handle(nul_h as usize);\n"
+            "        match RawModeGuard.enter_handle(nul_h as usize) {\n"
+            "            ok(_) => { unsafe { discard CloseHandle(nul_h); } return 104; },\n"
+            "            err(e) => { if (!is_invalid_input(e.kind)) { unsafe { discard CloseHandle(nul_h); } return 105; } },\n"
+            "        }\n"
+            "        unsafe { discard CloseHandle(nul_h); }\n"
+            "        if (is_t) { return 106; }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+            if os.name == "nt"
+            else
+            "fn is_invalid_input(k: ErrorKind): bool {\n"
+            "    return match k { .invalid_input => true, _ => false, };\n"
+            "}\n"
+            "fn check_os_invalid(): i32 {\n"
+            "    if (term::is_terminal_fd(-1)) { return 100; }\n"
+            "    if let _sz = term::size_of_fd(-1) { return 101; }\n"
+            "    match RawModeGuard.enter_fd(-1) { ok(_) => { return 102; }, err(e) => { if (!is_invalid_input(e.kind)) { return 103; } } }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        code = (
+            "module test_term_tty;\n"
+            "import std::fmt;\n"
+            "import std::io::ErrorKind;\n"
+            "import std::string::StringView;\n"
+            "import std::term;\n"
+            "import std::term::RawModeGuard;\n"
+            "import std::term::Stream;\n"
+            "import std::term::TermSize;\n"
+            + os_extra +
+            "fn main(): i32 {\n"
+            "    // 1. Stream Eq & Describe, TermSize Eq\n"
+            "    if (Stream.stdin == Stream.stdout || Stream.stderr != Stream.stderr) { return 1; }\n"
+            "    var fstorage: u8[64] = [0; 64];\n"
+            "    var fbuf = fmt::Buffer.over(&mut fstorage);\n"
+            "    match fbuf.try_write($\"{Stream.stdin},{Stream.stdout},{Stream.stderr}\") { ok() => {}, err(_) => { return 2; } }\n"
+            "    var fview: StringView = \"\";\n"
+            "    unsafe { fview = StringView.from_utf8_unchecked(fbuf.as_bytes()); }\n"
+            "    if (fview != \"stdin,stdout,stderr\") { return 2; }\n"
+            "    let a = TermSize { cols: 80, rows: 24 };\n"
+            "    let b = TermSize { cols: 80, rows: 24 };\n"
+            "    let c = TermSize { cols: 120, rows: 24 };\n"
+            "    if (a != b || a == c) { return 3; }\n"
+            "\n"
+            "    // 2. Piped stdio: is_terminal=false, size/size_of=null, VT enable=ok(false), raw mode fails invalid_input\n"
+            "    if (term::is_terminal(.stdin) || term::is_terminal(.stdout) || term::is_terminal(.stderr)) { return 10; }\n"
+            "    if let _s = term::size() { return 11; }\n"
+            "    if let _s0 = term::size_of(.stdin) { return 12; }\n"
+            "    if let _s1 = term::size_of(.stdout) { return 13; }\n"
+            "    if let _s2 = term::size_of(.stderr) { return 14; }\n"
+            "    match term::enable_virtual_terminal() { ok() => {}, err(_) => { return 15; } }\n"
+            "    match term::enable_virtual_terminal_for(.stdout) { ok(v) => { if (v) { return 16; } }, err(_) => { return 17; } }\n"
+            "    match term::enable_raw_mode() { ok(_) => { return 18; }, err(e) => { if (!is_invalid_input(e.kind)) { return 19; } } }\n"
+            "\n"
+            "    // 3. should_color_with truth table\n"
+            "    if (term::should_color_with(\"1\", \"1\", \"xterm-256color\", true)) { return 20; }\n"
+            "    if (!term::should_color_with(\"\", \"1\", \"dumb\", false)) { return 21; }\n"
+            "    if (!term::should_color_with(null, \"1\", \"dumb\", false)) { return 22; }\n"
+            "    if (term::should_color_with(null, \"0\", \"xterm\", false)) { return 23; }\n"
+            "    if (!term::should_color_with(null, \"0\", \"xterm\", true)) { return 24; }\n"
+            "    if (term::should_color_with(null, null, \"dumb\", true)) { return 25; }\n"
+            "    if (!term::should_color_with(null, null, \"xterm-256color\", true)) { return 26; }\n"
+            "    if (term::should_color_with(null, null, \"xterm-256color\", false)) { return 27; }\n"
+            "\n"
+            "    let os_rc = check_os_invalid();\n"
+            "    if (os_rc != 0) { return os_rc; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        # Subprocess probe binary for live env var precedence (NO_COLOR, FORCE_COLOR, TERM=dumb)
+        probe_code = (
+            "module probe_color;\n"
+            "import std::term;\n"
+            "fn main(): i32 {\n"
+            "    return if (term::should_color(.stdout)) { 10 } else { 20 };\n"
+            "}\n"
+        )
+        probe_src = self.fixture(probe_code, name="probe_color.cx")
+        probe_exe = probe_src.with_name(f"probe_color{EXE}")
+        res_p = self.invoke("build", probe_src, "-o", probe_exe, "--format", "json")
+        self.assertEqual(res_p.returncode, 0, self.envelope(res_p))
+
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                main_src = self.fixture(code, name=f"term_tty_{mode}.cx")
+                main_exe = main_src.with_name(f"term_tty_{mode}{EXE}")
+                args = ["build", main_src, "-o", main_exe, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                res = self.invoke(*args)
+                self.assertEqual(res.returncode, 0, self.envelope(res))
+                run_res = subprocess.run(
+                    [str(main_exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30
+                )
+                self.assertEqual(run_res.returncode, 0, (run_res.returncode, run_res.stdout, run_res.stderr))
+
+        base_env = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "FORCE_COLOR", "TERM")}
+        env_cases = [
+            ({}, 20),  # piped stdout, no env -> false
+            ({"FORCE_COLOR": "1"}, 10),  # forced -> true
+            ({"FORCE_COLOR": "0"}, 20),  # 0 does not force -> false on pipe
+            ({"FORCE_COLOR": "1", "NO_COLOR": "1"}, 20),  # NO_COLOR overrides FORCE_COLOR
+            ({"FORCE_COLOR": "1", "NO_COLOR": ""}, 10),  # empty NO_COLOR ignored
+            ({"FORCE_COLOR": "1", "TERM": "dumb"}, 10),  # FORCE_COLOR wins over TERM=dumb
+            ({"TERM": "dumb"}, 20),
+        ]
+        for extra_env, want in env_cases:
+            with self.subTest(env=extra_env):
+                env = dict(base_env, **extra_env)
+                p = subprocess.run(
+                    [str(probe_exe)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    env=env, timeout=30
+                )
+                self.assertEqual(p.returncode, want, (extra_env, p.returncode))
+
+    def test_std_term_pty_linux(self):
+        """On Linux: live POSIX PTY tests for isatty, TIOCGWINSZ size_of_fd, RawModeGuard flags, RAII drop (early return + try error), and explicit restore."""
+        if not sys.platform.startswith("linux"):
+            self.skipTest("Linux PTY test")
+        code = (
+            "module test_term_pty;\n"
+            "import std::io::error::Error as IoError;\n"
+            "import std::io::error::ErrorKind as IoErrorKind;\n"
+            "import std::term;\n"
+            "import std::term::RawModeGuard;\n"
+            "import std::term::TermSize;\n"
+            "\n"
+            "extern C fn posix_openpt(flags: c_int): c_int;\n"
+            "extern C fn grantpt(fd: c_int): c_int;\n"
+            "extern C fn unlockpt(fd: c_int): c_int;\n"
+            "extern C fn ptsname(fd: c_int): (const u8*)?;\n"
+            "extern C fn open(path: const u8*, flags: c_int, ...): c_int;\n"
+            "extern C fn close(fd: c_int): c_int;\n"
+            "extern C fn ioctl(fd: c_int, req: c_ulong, ...): c_int;\n"
+            "extern C fn tcgetattr(fd: c_int, termios_p: u8*): c_int;\n"
+            "extern C fn tcsetattr(fd: c_int, optional_actions: c_int, termios_p: const u8*): c_int;\n"
+            "\n"
+            "c struct Winsize {\n"
+            "    ws_row: u16;\n"
+            "    ws_col: u16;\n"
+            "    ws_xpixel: u16;\n"
+            "    ws_ypixel: u16;\n"
+            "}\n"
+            "\n"
+            "const O_RDWR: c_int = 2;\n"
+            "const O_NOCTTY: c_int = 256;\n"
+            "const TIOCSWINSZ: c_ulong = 0x5414;\n"
+            "const TCSAFLUSH: c_int = 2;\n"
+            "\n"
+            "fn read_u32_le(b: Slice<u8>, off: usize): u32 {\n"
+            "    return (b[off] as u32)\n"
+            "        | ((b[off + 1] as u32) << 8)\n"
+            "        | ((b[off + 2] as u32) << 16)\n"
+            "        | ((b[off + 3] as u32) << 24);\n"
+            "}\n"
+            "\n"
+            "fn bytes_eq(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) {\n"
+            "        if (a[i] != b[i]) { return false; }\n"
+            "        i += 1;\n"
+            "    }\n"
+            "    return true;\n"
+            "}\n"
+            "\n"
+            "fn check_raw_bits(fd: i32): bool {\n"
+            "    var words: u64[10] = [0; 10];\n"
+            "    var rc: c_int = 0;\n"
+            "    unsafe { rc = tcgetattr(fd, (&raw mut words[0]).cast<u8>()); }\n"
+            "    if (rc != 0) { return false; }\n"
+            "    var view: u8[60] = [0; 60];\n"
+            "    unsafe {\n"
+            "        let p = (&raw words[0]).cast<u8>();\n"
+            "        var i: usize = 0;\n"
+            "        while (i < 60) { view[i] = p.add(i).read(); i += 1; }\n"
+            "    }\n"
+            "    let iflag = read_u32_le(&view, 0);\n"
+            "    let oflag = read_u32_le(&view, 4);\n"
+            "    let lflag = read_u32_le(&view, 12);\n"
+            "    // ICRNL(0x100)|IXON(0x400), OPOST(0x1), ISIG(0x1)|ICANON(0x2)|ECHO(0x8)|IEXTEN(0x8000)\n"
+            "    if ((iflag & 0x0500) != 0) { return false; }\n"
+            "    if ((oflag & 0x0001) != 0) { return false; }\n"
+            "    if ((lflag & 0x800B) != 0) { return false; }\n"
+            "    // Linux VMIN=6, VTIME=5 starting at c_cc offset 17\n"
+            "    if (view[17 + 6] != 1 || view[17 + 5] != 0) { return false; }\n"
+            "    return true;\n"
+            "}\n"
+            "\n"
+            "fn capture_termios(fd: i32, out: SliceMut<u8>): bool {\n"
+            "    var words: u64[10] = [0; 10];\n"
+            "    var rc: c_int = 0;\n"
+            "    unsafe { rc = tcgetattr(fd, (&raw mut words[0]).cast<u8>()); }\n"
+            "    if (rc != 0) { return false; }\n"
+            "    unsafe {\n"
+            "        let p = (&raw words[0]).cast<u8>();\n"
+            "        var i: usize = 0;\n"
+            "        while (i < 60) { out[i] = p.add(i).read(); i += 1; }\n"
+            "    }\n"
+            "    return true;\n"
+            "}\n"
+            "\n"
+            "fn enter_and_early_return(fd: i32): i32 fails IoError {\n"
+            "    let guard = try RawModeGuard.enter_fd(fd);\n"
+            "    if (!guard.is_active()) { return ok(1); }\n"
+            "    if (!check_raw_bits(fd)) { return ok(2); }\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn fail_step(): i32 fails IoError {\n"
+            "    return err(IoError { kind: IoErrorKind.other, code: 0 });\n"
+            "}\n"
+            "\n"
+            "fn enter_and_try_fail(fd: i32): i32 fails IoError {\n"
+            "    let guard = try RawModeGuard.enter_fd(fd);\n"
+            "    if (!guard.is_active() || !check_raw_bits(fd)) { return ok(99); }\n"
+            "    let _x = try fail_step();\n"
+            "    return ok(0);\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    var master: c_int = -1;\n"
+            "    unsafe { master = posix_openpt(O_RDWR | O_NOCTTY); }\n"
+            "    if (master < 0) { return 1; }\n"
+            "    var rc: c_int = 0;\n"
+            "    unsafe { rc = grantpt(master); }\n"
+            "    if (rc != 0) { unsafe { discard close(master); } return 2; }\n"
+            "    unsafe { rc = unlockpt(master); }\n"
+            "    if (rc != 0) { unsafe { discard close(master); } return 3; }\n"
+            "    var sname: (const u8*)? = null;\n"
+            "    unsafe { sname = ptsname(master); }\n"
+            "    var slave: c_int = -1;\n"
+            "    if let sp = sname {\n"
+            "        unsafe { slave = open(sp, O_RDWR | O_NOCTTY); }\n"
+            "    }\n"
+            "    if (slave < 0) { unsafe { discard close(master); } return 4; }\n"
+            "\n"
+            "    // 1. is_terminal_fd & TIOCGWINSZ size_of_fd\n"
+            "    if (!term::is_terminal_fd(slave)) { unsafe { discard close(slave); discard close(master); } return 5; }\n"
+            "    var ws = Winsize { ws_row: 37, ws_col: 103, ws_xpixel: 0, ws_ypixel: 0 };\n"
+            "    unsafe { rc = ioctl(slave, TIOCSWINSZ, &raw mut ws); }\n"
+            "    if (rc != 0) { unsafe { discard close(slave); discard close(master); } return 6; }\n"
+            "    if let sz = term::size_of_fd(slave) {\n"
+            "        if (sz != TermSize { cols: 103, rows: 37 }) { unsafe { discard close(slave); discard close(master); } return 7; }\n"
+            "    } else {\n"
+            "        unsafe { discard close(slave); discard close(master); }\n"
+            "        return 8;\n"
+            "    }\n"
+            "\n"
+            "    // 2. Capture baseline termios & verify RAII restore on early return\n"
+            "    var orig: u8[60] = [0; 60];\n"
+            "    var after: u8[60] = [0; 60];\n"
+            "    if (!capture_termios(slave, &mut orig)) { unsafe { discard close(slave); discard close(master); } return 9; }\n"
+            "    match enter_and_early_return(slave) {\n"
+            "        ok(v) => { if (v != 0) { unsafe { discard close(slave); discard close(master); } return 10; } },\n"
+            "        err(_) => { unsafe { discard close(slave); discard close(master); } return 11; },\n"
+            "    }\n"
+            "    if (!capture_termios(slave, &mut after) || !bytes_eq(&orig, &after)) {\n"
+            "        unsafe { discard close(slave); discard close(master); }\n"
+            "        return 12;\n"
+            "    }\n"
+            "\n"
+            "    // 3. Verify RAII restore on try error exit\n"
+            "    match enter_and_try_fail(slave) {\n"
+            "        ok(_) => { unsafe { discard close(slave); discard close(master); } return 13; },\n"
+            "        err(_) => {},\n"
+            "    }\n"
+            "    if (!capture_termios(slave, &mut after) || !bytes_eq(&orig, &after)) {\n"
+            "        unsafe { discard close(slave); discard close(master); }\n"
+            "        return 14;\n"
+            "    }\n"
+            "\n"
+            "    // 4. Verify explicit guard.restore() consumes and restores\n"
+            "    match RawModeGuard.enter_fd(slave) {\n"
+            "        ok(g) => {\n"
+            "            if (!check_raw_bits(slave)) { unsafe { discard close(slave); discard close(master); } return 15; }\n"
+            "            match (move g).restore() {\n"
+            "                ok() => {},\n"
+            "                err(_) => { unsafe { discard close(slave); discard close(master); } return 16; },\n"
+            "            }\n"
+            "        },\n"
+            "        err(_) => { unsafe { discard close(slave); discard close(master); } return 17; },\n"
+            "    }\n"
+            "    if (!capture_termios(slave, &mut after) || !bytes_eq(&orig, &after)) {\n"
+            "        unsafe { discard close(slave); discard close(master); }\n"
+            "        return 18;\n"
+            "    }\n"
+            "    unsafe {\n"
+            "        discard close(slave);\n"
+            "        discard close(master);\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode)
+
+    def test_std_term_pay_for_what_you_use_and_doc_check(self):
+        """Pure style/ansi avoids OS terminal/env FFI in LLVM IR; cross-target obj emit, --doc-check, cruxc doc, and design example pass."""
+        EXE = ".exe" if os.name == "nt" else ""
+        # 1. Pay-for-what-you-use: importing std::term::style + std::term::ansi pulls zero TTY/env FFI symbols.
+        pure_style = self.fixture(
+            "module pure_term_style;\n"
+            "import std::io::buffered::ByteWriter;\n"
+            "import std::term::ansi;\n"
+            "import std::term::style::Color;\n"
+            "import std::term::style::Style;\n"
+            "fn main(): i32 {\n"
+            "    var bw = ByteWriter.new();\n"
+            "    let st = Style.new().fg(Color.from_rgb(12, 34, 56)).bold();\n"
+            "    match st.write_styled(&mut bw, \"hi\") { ok() => {}, err(_) => { return 1; } }\n"
+            "    match ansi::write_reset(&mut bw) { ok() => {}, err(_) => { return 2; } }\n"
+            "    if (bw.len() == 0) { return 3; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="pure_term_style.cx",
+        )
+        pure_exe = pure_style.with_name(f"pure_term_style{EXE}")
+        res_ir = self.invoke("build", pure_style, "-o", pure_exe, "--emit-llvm", "--format", "json")
+        self.assertEqual(res_ir.returncode, 0, self.envelope(res_ir))
+        records = [
+            path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+            if json.loads(path.read_text())["output"] == str(pure_exe)
+        ]
+        self.assertTrue(records, "expected emitted LLVM IR slot for pure_term_style")
+        ir_text = "".join(slot_ir(p.parent) for p in records)
+        for forbidden in (
+            "GetConsoleMode", "SetConsoleMode", "GetConsoleScreenBufferInfo",
+            "GetEnvironmentVariableW", "tcgetattr", "tcsetattr", "cfmakeraw", "isatty", "ioctl",
+        ):
+            self.assertNotIn(forbidden, ir_text, f"pure style/ansi must not pull OS FFI {forbidden}")
+
+        # 2. Cross-target object emission for full std::term program (linux-x64 and macos-arm64).
+        full_prog = self.fixture(
+            "module term_cross_target;\n"
+            "import std::io;\n"
+            "import std::term;\n"
+            "import std::term::Color;\n"
+            "import std::term::Style;\n"
+            "fn run() fails io::Error {\n"
+            "    try term::enable_virtual_terminal();\n"
+            "    var out = io::stdout();\n"
+            "    let st = Style.new().fg(.green).bold();\n"
+            "    if (term::should_color(.stdout)) {\n"
+            "        try st.write_styled(&mut out, \"ok\");\n"
+            "    }\n"
+            "    if (term::is_terminal(.stdin)) {\n"
+            "        let _g = try term::enable_raw_mode();\n"
+            "        if let sz = term::size() {\n"
+            "            discard sz.cols;\n"
+            "        }\n"
+            "    }\n"
+            "    return ok();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return match run() { ok() => 0, err(_) => 1, };\n"
+            "}\n",
+            name="term_cross_target.cx",
+        )
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                out_dir = full_prog.with_name(f"obj_{target}")
+                res_obj = self.invoke("build", full_prog, "--target", target, "--emit-obj", "-o", out_dir, "--format", "json")
+                self.assertEqual(res_obj.returncode, 0, self.envelope(res_obj))
+                objects = sorted(out_dir.glob("cgu-*.o"))
+                self.assertTrue(objects and all(o.stat().st_size > 0 for o in objects), objects)
+
+        # 3. Downstream --doc-check and cruxc doc across std::term modules.
+        doc_chk = self.invoke("check", full_prog, "--format", "json", "--doc-check")
+        data = self.envelope(doc_chk)
+        self.assertEqual(doc_chk.returncode, 0, data)
+        term_diags = [
+            d for d in data.get("diagnostics", [])
+            if "std/term" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+        ]
+        self.assertEqual(term_diags, [], term_diags)
+
+        for mod_path in (
+            ROOT / "stdlib" / "std" / "term.cx",
+            ROOT / "stdlib" / "std" / "term" / "ansi.cx",
+            ROOT / "stdlib" / "std" / "term" / "style.cx",
+            ROOT / "stdlib" / "std" / "term" / "tty.cx",
+        ):
+            with self.subTest(mod=mod_path.name):
+                out_json = full_prog.with_name(f"{mod_path.name}.doc.json")
+                doc_res = self.invoke("doc", mod_path, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
+
+        # 4. Easy Default Path example from docs/architecture/std-term.md typechecks cleanly.
+        doc_ex = self.fixture(
+            "module term_doc_example;\n"
+            "import std::io;\n"
+            "import std::term;\n"
+            "import std::term::Color;\n"
+            "import std::term::Stream;\n"
+            "import std::term::Style;\n"
+            "fn run() fails io::Error {\n"
+            "    try term::enable_virtual_terminal();\n"
+            "    var out = io::stdout();\n"
+            "    let ok_style = Style.new().fg(.green).bold();\n"
+            "    if (term::should_color(.stdout)) {\n"
+            "        try ok_style.write_styled(&mut out, \"ready\");\n"
+            "    } else {\n"
+            "        try out.write_str(\"ready\");\n"
+            "    }\n"
+            "    try out.write_str(\"\\n\");\n"
+            "    if (term::is_terminal(.stdin)) {\n"
+            "        let _raw = try term::enable_raw_mode();\n"
+            "        if let sz = term::size() {\n"
+            "            try io::println($\"terminal {sz.cols}x{sz.rows}\");\n"
+            "        }\n"
+            "    }\n"
+            "    return ok();\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return match run() { ok() => 0, err(_) => 1, };\n"
+            "}\n",
+            name="term_doc_example.cx",
+        )
+        ex_chk = self.invoke("check", doc_ex, "--format", "json")
+        self.assertEqual(ex_chk.returncode, 0, self.envelope(ex_chk))
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

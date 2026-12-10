@@ -290,5 +290,6 @@ fn run() fails io::Error {
 
 | Workload | Target (Release `-O2`) | Measured (Release `-O2`) |
 | --- | --- | --- |
-| `Style.write_styled` (RGB + bold + bg, 24-byte label x 1,000,000 into counting `io::Write` sink) | >= 200 MiB/s | *(recorded in commit 3)* |
-| `Style.write_styled` (RGB + bold + bg, 4 KiB payload x 65,536 = 256 MiB into counting `io::Write` sink) | >= 1,500 MiB/s | *(recorded in commit 3)* |
+| `Style.write_styled` (RGB + bold + bg, 24-byte label x 1,000,000 into copying `io::Write` sink; 62.0 MB) | >= 200 MiB/s | **1,611.5 MiB/s** (36.7 ms) |
+| `Style.write_styled` (RGB + bold + bg, 24-byte label x 1,000,000 into `io::buffered::ByteWriter`; 62.0 MB) | >= 200 MiB/s | **1,533.7 MiB/s** (38.6 ms) |
+| `Style.write_styled` (RGB + bold + bg, 4 KiB payload x 65,536 into copying `io::Write` sink; 270.9 MB) | >= 1,500 MiB/s | **39,153.6 MiB/s** (6.6 ms) |

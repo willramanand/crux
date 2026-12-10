@@ -60,19 +60,33 @@ pub(std) struct RawState {
 /// Linux (`x86_64` / `aarch64` glibc) uses 32-bit `tcflag_t` (60 B total, `VMIN=6`, `VTIME=5`);
 /// 64-bit macOS (`aarch64` / `x86_64`) uses 64-bit `tcflag_t` (72 B total, `VMIN=16`, `VTIME=17`).
 pub(std) struct TermiosLayout {
+    /// Total byte size of `struct termios`.
     pub struct_bytes: usize;
+    /// Width in bytes of `tcflag_t` (4 on Linux, 8 on 64-bit macOS).
     pub flag_bytes: usize;
+    /// Byte offset of `c_iflag`.
     pub iflag_off: usize;
+    /// Byte offset of `c_oflag`.
     pub oflag_off: usize;
+    /// Byte offset of `c_cflag`.
     pub cflag_off: usize;
+    /// Byte offset of `c_lflag`.
     pub lflag_off: usize;
+    /// Byte offset of `c_cc`.
     pub cc_off: usize;
+    /// Index of `VMIN` inside `c_cc`.
     pub vmin_idx: usize;
+    /// Index of `VTIME` inside `c_cc`.
     pub vtime_idx: usize;
+    /// Bitmask cleared from `c_iflag` for raw mode.
     pub iflag_clear: u64;
+    /// Bitmask cleared from `c_oflag` for raw mode.
     pub oflag_clear: u64;
+    /// Bitmask cleared from `c_cflag` for raw mode.
     pub cflag_clear: u64;
+    /// Bitmask set in `c_cflag` (`CS8`) for raw mode.
     pub cflag_set: u64;
+    /// Bitmask cleared from `c_lflag` for raw mode.
     pub lflag_clear: u64;
 }
 
