@@ -21460,6 +21460,7 @@ fn main(): i32 {
             "import std::context::Reason;\n"
             "import std::env;\n"
             "import std::http::ShutdownToken;\n"
+            "import std::os::signal::SignalListener;\n"
             "import std::os::windows::service as svc;\n"
             "import std::string::String;\n"
             "import std::thread;\n"
@@ -21541,6 +21542,20 @@ fn main(): i32 {
             "            if (rc != 42) { return rc; }\n"
             "        },\n"
             "        err(_) => { return 12; },\n"
+            "    }\n"
+            "    // With a SignalListener holding the process signal slot, console mode fails .os_error.\n"
+            "    {\n"
+            "        let sig = match SignalListener.listen() {\n"
+            "            ok(s) => move s,\n"
+            "            err(_) => { return 17; },\n"
+            "        };\n"
+            '        match svc::run_service_or_console("CruxTestService", true, console_main) {\n'
+            "            ok(_) => { return 18; },\n"
+            "            err(e) => {\n"
+            "                if (e.kind != .os_error) { return 19; }\n"
+            "            },\n"
+            "        }\n"
+            "        discard move sig;\n"
             "    }\n"
             "    return 0;\n"
             "}\n"
@@ -65301,6 +65316,10 @@ fn main(): i32 {
     def test_net_connect_cancel(self):
         """TcpStream / UnixStream connect over &Context: a cancel from another thread ends a connect stuck on a full-backlog loopback black hole < 50 ms x 20, ctx deadline -> timed_out, a done ctx fails before any connect reaches the listener, connect_host checks ctx before DNS, connect_addrs stops on cancel (no fall-through), live connects via Context.none() and a cancellable scope (std-context 2.1)."""
         self.run_std_os_program("net", "connect_cancel.cx", "net_connect_cancel")
+
+    def test_net_async_tcp_connect_cancel(self):
+        """AsyncTcpStream connect / connect_addrs / connect_host & TcpConnectOp over &Context: cross-thread cancel ends a connect stuck on a full-backlog loopback black hole < 50 ms x 20 (block_on and LocalExecutor.run_local), ctx deadline -> timed_out, done ctx fails before socket/DNS, connect_addrs stops on cancel + falls through on share timeout, pending op drop leaves reactor empty (std-context 2.3)."""
+        self.run_std_os_program("net", "async_connect_cancel.cx", "net_async_connect_cancel")
 
     def test_net_stream_abort(self):
         """TcpStream / UnixStream set_context & clear_context, TcpListener / UdpSocket wait_readable(&ctx): cross-thread cancel aborts blocked read < 50 ms x 100, dropped bound stream leaves 1000 new sockets usable on later cancel, replace/clear_context/deadline min(timeout, remaining), wait_readable ready/timed_out/cancelled (std-context 2.2)."""

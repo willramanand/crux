@@ -1,0 +1,497 @@
+// std-context step 2.3: AsyncTcpStream.connect / connect_addrs / connect_host and TcpConnectOp
+// bounded by `context::Context` under `OsReactor` (`block_on` and `LocalExecutor.run_local`).
+//
+// Uses the same loopback full-backlog black hole as `connect_cancel.cx`.
+// Exit = bitmask of failed cases; stdout notes latencies.
+module test_async_connect_cancel;
+
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::env;
+import std::io;
+import std::net::addr as addr;
+import std::net::async_tcp;
+import std::net::async_tcp::AsyncIoResult;
+import std::net::async_tcp::AsyncTcpStream;
+import std::net::async_tcp::TcpConnectOp;
+import std::net::tcp;
+import std::net::wait;
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+import std::task::reactor::OsReactor;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+// Host load scale x 100 (tests/host_timing.py SCALE, passed in by test_compiler.py), 100 when
+// unset or unreadable.
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn scaled_ms(n: u64): u64 {
+    return n * scale_pct() / 100;
+}
+
+// Outcome: 0 ok, 1 cancelled, 2 timed_out, 3 invalid_input, 4 other error.
+fn kind_id(e: &io::Error): u8 {
+    return match e.kind {
+        .cancelled => 1,
+        .timed_out => 2,
+        .invalid_input => 3,
+        _ => 4,
+    };
+}
+
+fn res_kind(r: Result<AsyncTcpStream, io::Error>): u8 {
+    match move r {
+        ok(_) => {
+            return 0;
+        },
+        err(e) => {
+            return kind_id(&e);
+        },
+    }
+}
+
+fn op_kind(r: AsyncIoResult<AsyncTcpStream>): u8 {
+    match move r {
+        .ok { value: _ } => {
+            return 0;
+        },
+        .err { error } => {
+            return kind_id(&error);
+        },
+    }
+}
+
+fn nothing_queued(sock: usize): bool {
+    match wait::wait(sock, .readable, &Context.timeout(ms(100))) {
+        ok(o) => {
+            return o == wait::WaitOutcome.timed_out;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+struct Blackhole {
+    listener: tcp::TcpListener;
+    held: ArrayList<tcp::TcpStream>;
+    at: addr::SocketAddr;
+}
+
+fn make_blackhole(): Blackhole? {
+    var opts = tcp::TcpOptions.default();
+    opts.backlog = 1;
+    let l = match tcp::TcpListener.bind_with(addr::SocketAddr.v4(127, 0, 0, 1, 0), opts) {
+        ok(x) => move x,
+        err(_) => {
+            return null;
+        },
+    };
+    let at = match l.local_addr() {
+        ok(a) => a,
+        err(_) => {
+            return null;
+        },
+    };
+    var held = ArrayList<tcp::TcpStream>.new();
+    for (var i: u32 = 0; i < 16; i += 1) {
+        let t0 = Instant.now();
+        match tcp::TcpStream.connect(&Context.timeout(ms(300)), at) {
+            ok(s) => {
+                held.push(move s);
+            },
+            err(e) => {
+                if (t0.elapsed().as_millis() < 250) {
+                    discard io::println($"async blackhole probe {i}: error code {e.code}");
+                    return null;
+                }
+                discard io::println($"async blackhole after {held.len()} queued connects");
+                return Blackhole { listener: move l, held: move held, at: at };
+            },
+        }
+    }
+    return null;
+}
+
+fn live_listener(): (tcp::TcpListener, addr::SocketAddr) fails io::Error {
+    let l = try tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0));
+    let a = try l.local_addr();
+    return ok((move l, a));
+}
+
+fn cancel_later(src: &CancelSource, delay_ms: u64): thread::JoinHandle<Instant> {
+    let c = src.canceller();
+    return thread::start(
+        fn [move c, move delay_ms](): Instant {
+            thread::sleep(ms(delay_ms));
+            let fired = Instant.now();
+            c.cancel();
+            return fired;
+        }
+    );
+}
+
+// Bit 1: cross-thread cancel ends a pending AsyncTcpStream.connect / TcpConnectOp to the black
+// hole with `cancelled` within 50 ms (scaled), 20 runs (`block_on` + `LocalExecutor.run_local`).
+fn check_async_cancel_during_connect(bh: &Blackhole, reactor: &mut OsReactor): bool {
+    let bound_us = scaled_ms(50) * 1000;
+    var worst: u64 = 0;
+    var total: u64 = 0;
+    var bad: u32 = 0;
+    var runs: u64 = 0;
+    for (var run: u32 = 0; run < 20; run += 1) {
+        let src = CancelSource.new();
+        let ctx = src.context().with_timeout(ms(5000));
+        let h = cancel_later(&src, 30);
+        var got: u8 = 99;
+        if ((run % 2) == 0) {
+            match reactor.block_on(AsyncTcpStream.connect(&ctx, bh.at)) {
+                ok(res) => {
+                    got = res_kind(move res);
+                },
+                err(_) => {
+                    got = 98;
+                },
+            }
+        } else {
+            var ex = LocalExecutor.new(2);
+            var t = Task.new(TcpConnectOp.new(&ctx, bh.at));
+            unsafe {
+                if (!ex.spawn_in(&mut t)) {
+                    discard (move h).join();
+                    return false;
+                }
+            }
+            match reactor.run_local(&mut ex) {
+                ok() => {
+                    if let res = t.take() {
+                        got = op_kind(move res);
+                    } else {
+                        got = 97;
+                    }
+                },
+                err(_) => {
+                    got = 96;
+                },
+            }
+        }
+        let back = Instant.now();
+        let fired = (move h).join();
+        let us = back.duration_since(fired).as_micros();
+        runs += 1;
+        total += us;
+        if (us > worst) {
+            worst = us;
+        }
+        if (got != 1 || us >= bound_us || reactor.len() != 0) {
+            discard io::println(
+                $"FAIL async cancel run {run}: outcome {got}, {us} us, rlen {reactor.len()}"
+            );
+            bad += 1;
+            if (bad >= 3) {
+                break;
+            }
+        }
+    }
+    discard io::println(
+        $"async connect cancel -> return: mean {total / runs} us, worst {worst} us, {bad} bad of {runs} (bound {bound_us} us)"
+    );
+    return bad == 0;
+}
+
+// Bit 2: ctx deadline ends a stuck AsyncTcpStream.connect with `timed_out`, not early.
+fn check_async_deadline(bh: &Blackhole, reactor: &mut OsReactor): bool {
+    let t0 = Instant.now();
+    let got = match reactor.block_on(AsyncTcpStream.connect(&Context.timeout(ms(200)), bh.at)) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let took = t0.elapsed().as_millis();
+    discard io::println($"async deadline 200 ms -> outcome {got} after {took} ms");
+    return got == 2 && took >= 199 && took < 200 + scaled_ms(500) && reactor.len() == 0;
+}
+
+// Bit 4: pre-cancelled / expired ctx fails immediately before any socket or DNS work.
+fn check_async_done_before(reactor: &mut OsReactor): bool {
+    let pair = match live_listener() {
+        ok(p) => move p,
+        err(_) => {
+            return false;
+        },
+    };
+    let src = CancelSource.new();
+    src.cancel();
+    let t0 = Instant.now();
+    let a = match reactor.block_on(AsyncTcpStream.connect(&src.context(), pair.1)) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let b = match reactor.block_on(AsyncTcpStream.connect(&Context.timeout(ms(0)), pair.1)) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let list: addr::SocketAddr[1] = [pair.1];
+    let c = match reactor.block_on(AsyncTcpStream.connect_addrs(&src.context(), list[..])) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let d = match reactor.block_on(
+        AsyncTcpStream.connect_host(&src.context(), "no-such-host.invalid", 80)
+    ) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let e = match reactor.block_on(
+        AsyncTcpStream.connect_host(&Context.timeout(ms(0)), "no-such-host.invalid", 80)
+    ) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let f = match reactor.block_on(TcpConnectOp.new(&src.context(), pair.1)) {
+        ok(res) => op_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let took = t0.elapsed().as_millis();
+    let quiet = nothing_queued(pair.0.raw_socket());
+    if (a != 1 || b != 2 || c != 1 || d != 1 || e != 2 || f != 1 || !quiet
+        || took >= scaled_ms(50) || reactor.len() != 0) {
+        discard io::println(
+            $"FAIL async done before: {a} {b} {c} {d} {e} {f}, queued {!quiet}, {took} ms, rlen {reactor.len()}"
+        );
+        return false;
+    }
+    return true;
+}
+
+fn echo_async_ok(l: &tcp::TcpListener, var client: AsyncTcpStream, reactor: &mut OsReactor): bool {
+    var server = match l.accept() {
+        ok(p) => move p.0,
+        err(_) => {
+            return false;
+        },
+    };
+    let one: u8[1] = [42];
+    var w_op = client.write_all((&one)[0..1]);
+    match reactor.block_on(move w_op) {
+        ok(r) => {
+            match r {
+                ok() => {},
+                err(_) => {
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    var buf: u8[1] = [0];
+    match server.read(buf[..]) {
+        ok(n) => {
+            return n == 1 && buf[0] == 42;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+// Bit 8: connect_addrs empty slice -> invalid_input; cancel during black hole stops immediately
+// without touching second address; deadline share falls through to second live address.
+fn check_async_addrs(bh: &Blackhole, reactor: &mut OsReactor): bool {
+    let empty: addr::SocketAddr[1] = [bh.at];
+    let e_empty = match reactor.block_on(AsyncTcpStream.connect_addrs(&Context.none(), empty[0..0])) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    if (e_empty != 3) {
+        discard io::println($"FAIL empty addrs kind: {e_empty}");
+        return false;
+    }
+
+    let pair = match live_listener() {
+        ok(p) => move p,
+        err(_) => {
+            return false;
+        },
+    };
+    let list: addr::SocketAddr[2] = [bh.at, pair.1];
+    let src = CancelSource.new();
+    let h = cancel_later(&src, 100);
+    let got = match reactor.block_on(
+        AsyncTcpStream.connect_addrs(&src.context().with_timeout(ms(10000)), list[..])
+    ) {
+        ok(res) => res_kind(move res),
+        err(_) => 99 as u8,
+    };
+    let back = Instant.now();
+    let fired = (move h).join();
+    let us = back.duration_since(fired).as_micros();
+    let quiet = nothing_queued(pair.0.raw_socket());
+    discard io::println($"async connect_addrs cancel -> return: {us} us");
+    if (got != 1 || !quiet || us >= scaled_ms(50) * 1000 || reactor.len() != 0) {
+        return false;
+    }
+
+    // Deadline share: 4000 ms over 2 addrs gives the first addr 2000 ms, then falls through.
+    var s_opt: AsyncTcpStream? = null;
+    match reactor.block_on(
+        AsyncTcpStream.connect_addrs(&Context.timeout(ms(4000 + scaled_ms(1000))), list[..])
+    ) {
+        ok(res) => {
+            match move res {
+                ok(stream) => {
+                    s_opt = move stream;
+                },
+                err(e) => {
+                    discard io::println($"FAIL async addrs fallthrough: kind {kind_id(&e)} code {e.code}");
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    if let s = move s_opt {
+        return echo_async_ok(&pair.0, move s, reactor) && reactor.len() == 0;
+    }
+    return false;
+}
+
+// Bit 16: Context.none() + connect_host live echo, plus dropping a pending TcpConnectOp leaves
+// reactor.len() == 0 (no leaked socket reg, DoneHook, wake_watch, or timer).
+fn check_async_live_and_drop(bh: &Blackhole, reactor: &mut OsReactor): bool {
+    let pair = match live_listener() {
+        ok(p) => move p,
+        err(_) => {
+            return false;
+        },
+    };
+    var s1_opt: AsyncTcpStream? = null;
+    match reactor.block_on(AsyncTcpStream.connect(&Context.none(), pair.1)) {
+        ok(res) => {
+            match move res {
+                ok(s) => {
+                    s1_opt = move s;
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    if let s1 = move s1_opt {
+        if (!echo_async_ok(&pair.0, move s1, reactor)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    var s2_opt: AsyncTcpStream? = null;
+    match reactor.block_on(
+        AsyncTcpStream.connect_host(&Context.timeout(ms(5000)), "127.0.0.1", pair.1.port)
+    ) {
+        ok(res) => {
+            match move res {
+                ok(s) => {
+                    s2_opt = move s;
+                },
+                err(_) => {
+                    return false;
+                },
+            }
+        },
+        err(_) => {
+            return false;
+        },
+    }
+    if let s2 = move s2_opt {
+        if (!echo_async_ok(&pair.0, move s2, reactor)) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    let src = CancelSource.new();
+    let ctx = src.context().with_timeout(Duration.from_secs(30));
+    {
+        var op = TcpConnectOp.new(&ctx, bh.at);
+        let rw = reactor.waker();
+        var cx = task::Context.with_reactor(&rw, &mut *reactor);
+        match op.poll(&mut cx) {
+            .pending => {},
+            .ready { value: _ } => {
+                return false;
+            },
+        }
+        if (reactor.len() != 3) {
+            discard io::println($"pending TcpConnectOp reactor.len()={reactor.len()}, want 3");
+            return false;
+        }
+    }
+    src.cancel();
+    return reactor.len() == 0;
+}
+
+fn main(): i32 {
+    var reactor = match OsReactor.new() {
+        ok(r) => move r,
+        err(_) => {
+            return 512;
+        },
+    };
+    var bad: i32 = 0;
+    if let bh = make_blackhole() {
+        if (!check_async_cancel_during_connect(&bh, &mut reactor)) {
+            bad = bad | 1;
+        }
+        if (!check_async_deadline(&bh, &mut reactor)) {
+            bad = bad | 2;
+        }
+        if (!check_async_addrs(&bh, &mut reactor)) {
+            bad = bad | 8;
+        }
+        if (!check_async_live_and_drop(&bh, &mut reactor)) {
+            bad = bad | 16;
+        }
+    } else {
+        discard io::println("FAIL no async black hole: every probe connect completed or failed");
+        bad = bad | 1 | 2 | 8 | 16;
+    }
+    if (!check_async_done_before(&mut reactor)) {
+        bad = bad | 4;
+    }
+    discard io::println($"async_connect_cancel exit {bad}");
+    return bad;
+}
