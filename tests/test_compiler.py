@@ -67181,6 +67181,566 @@ fn main(): i32 {
                 self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
                 self.assertTrue(out_json.exists())
 
+    def test_std_encoding_csv_reader_writer(self):
+        code = r"""module test_std_encoding_csv_reader_writer;
+import std::collection::ArrayList;
+import std::encoding;
+import std::encoding::csv;
+import std::fmt;
+import std::io::buffered::ByteWriter;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Read;
+import std::io::stream::Write;
+import std::string::String;
+import std::string::StringView;
+
+fn view_utf8(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+fn csv_err_id(k: csv::CsvErrorKind): i32 {
+    return match k {
+        .io_error => 1,
+        .invalid_config => 2,
+        .unterminated_quote => 3,
+        .unexpected_quote => 4,
+        .bare_carriage_return => 5,
+        .field_count_mismatch => 6,
+        .field_too_large => 7,
+        .record_too_large => 8,
+        .too_many_fields => 9,
+        .invalid_utf8 => 10,
+        .out_of_memory => 11,
+        .missing_header => 12,
+        .missing_field => 13,
+        .unknown_field => 14,
+        .duplicate_header => 15,
+        .type_mismatch => 16,
+        .number_out_of_range => 17,
+    };
+}
+
+// Simulates adversarial streaming: returns 1 byte at a time and injects transient .interrupted errors.
+ref struct OneByteReader impl Read {
+    data: Slice<u8>;
+    pos: usize;
+    calls: usize;
+}
+
+fn OneByteReader.new(data: Slice<u8>): Self from data {
+    return OneByteReader { data: data, pos: 0, calls: 0 };
+}
+
+fn OneByteReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (buf.len() == 0 || self.pos >= self.data.len()) {
+        return ok(0);
+    }
+    self.calls += 1;
+    if ((self.calls % 5) == 0) {
+        return err(IoError { kind: IoErrorKind.interrupted, code: 0 });
+    }
+    buf[0] = self.data[self.pos];
+    self.pos += 1;
+    return ok(1);
+}
+
+struct FailingWriter impl Write {
+    limit: usize;
+    written: usize;
+}
+
+fn FailingWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    if (self.written + bytes.len() > self.limit) {
+        return err(IoError { kind: IoErrorKind.broken_pipe, code: 32 });
+    }
+    self.written += bytes.len();
+    return ok(bytes.len());
+}
+
+fn main(): i32 {
+    // 1. Empty input.
+    let empty_rows = match csv::parse_all("") { ok(r) => move r, err(_) => { return 10; } };
+    if (empty_rows.len() != 0) { return 11; }
+    var empty_r = csv::from_str("");
+    let empty_hdr = match empty_r.headers() { ok(h) => h, err(_) => { return 12; } };
+    if (empty_hdr != null) { return 13; }
+    let empty_next = match empty_r.next() { ok(n) => move n, err(_) => { return 14; } };
+    if (empty_next != null) { return 15; }
+
+    // 2. RFC 4180 vectors: CRLF + LF, quoted fields, embedded commas/newlines, escaped "", spaces preserved, empty fields.
+    let sample = "name,note,score\r\n\"Doe, John\",\"line1\r\nline2\",100\r\n\"say \"\"hi\"\"\", a ,\"\"\n,trailing,\n";
+    var r = csv::from_str(sample);
+    if let h_opt = match r.headers() { ok(h) => h, err(_) => { return 20; } } {
+        if (h_opt.len() != 3 || (h_opt.get(0) ?? "") != "name" || (h_opt.get(2) ?? "") != "score") { return 21; }
+    } else {
+        return 22;
+    }
+    var rec = encoding::CsvRecord.new();
+    let ok1 = match r.read_record(&mut rec) { ok(b) => b, err(_) => { return 23; } };
+    if (!ok1 || rec.len() != 3) { return 24; }
+    if ((rec.get(0) ?? "") != "Doe, John") { return 25; }
+    if ((rec.get(1) ?? "") != "line1\r\nline2") { return 26; }
+    if ((rec.get(2) ?? "") != "100") { return 27; }
+
+    let ok2 = match r.read_record(&mut rec) { ok(b) => b, err(_) => { return 28; } };
+    if (!ok2 || rec.len() != 3) { return 29; }
+    if ((rec.get(0) ?? "") != "say \"hi\"") { return 30; }
+    if ((rec.get(1) ?? "") != " a ") { return 31; }
+    if ((rec.get(2) ?? "") != "") { return 32; }
+
+    let ok3 = match r.read_record(&mut rec) { ok(b) => b, err(_) => { return 33; } };
+    if (!ok3 || rec.len() != 3) { return 34; }
+    if ((rec.get(0) ?? "x") != "" || (rec.get(1) ?? "") != "trailing" || (rec.get(2) ?? "x") != "") { return 35; }
+    if (rec.get(3) != null) { return 36; }
+
+    // RecordFields iterator check.
+    var iter_count: usize = 0;
+    var fit = rec.fields();
+    while let _fv = fit.next() {
+        iter_count += 1;
+    }
+    if (iter_count != 3) { return 37; }
+
+    let ok4 = match r.read_record(&mut rec) { ok(b) => b, err(_) => { return 38; } };
+    if (ok4) { return 39; }
+
+    // 3. Trailing comma at EOF without trailing newline + single-column blank line.
+    let trail_eof = match csv::parse_all("a,") { ok(v) => move v, err(_) => { return 40; } };
+    if (trail_eof.len() != 1 || trail_eof[0].len() != 2 || (trail_eof[0].get(0) ?? "") != "a" || (trail_eof[0].get(1) ?? "x") != "") {
+        return 41;
+    }
+    let single_blank = match csv::parse_all("x\n\ny\n") { ok(v) => move v, err(_) => { return 42; } };
+    if (single_blank.len() != 3 || (single_blank[1].get(0) ?? "z") != "") { return 43; }
+
+    // 4. Streaming across 1-byte io::Read chunks + .interrupted retries (CRLF & "" split across reads).
+    var obr = OneByteReader.new(sample.bytes());
+    var r_chunked = csv::Reader.new(move obr);
+    var chunk_rows = ArrayList<csv::Record>.new();
+    while let cr = match r_chunked.next() { ok(o) => move o, err(_) => { return 50; } } {
+        chunk_rows.push(move cr);
+    }
+    if (chunk_rows.len() != 3) { return 51; }
+    if ((chunk_rows[0].get(0) ?? "") != "Doe, John" || (chunk_rows[0].get(1) ?? "") != "line1\r\nline2") { return 52; }
+    if ((chunk_rows[1].get(0) ?? "") != "say \"hi\"" || (chunk_rows[2].get(1) ?? "") != "trailing") { return 53; }
+    if (r_chunked.record_count() != 4 || r_chunked.line() < 5) { return 54; }
+
+    // 5. TSV and custom delimiter/quote + flexible_fields.
+    let tsv_cfg = csv::CsvConfig.tsv();
+    var r_tsv = match csv::from_str_with("col1\tcol2\nv1\tv2", tsv_cfg) { ok(v) => move v, err(_) => { return 60; } };
+    let tsv_row = match r_tsv.next() { ok(o) => move o, err(_) => { return 61; } };
+    if let tr = move tsv_row {
+        if ((tr.get(0) ?? "") != "v1" || (tr.get(1) ?? "") != "v2") { return 62; }
+    } else {
+        return 63;
+    }
+    var flex_cfg = csv::CsvConfig.no_headers();
+    flex_cfg.flexible_fields = true;
+    let flex_rows = match csv::parse_all_with("a,b\n1\n2,3,4\n", &flex_cfg) { ok(v) => move v, err(_) => { return 64; } };
+    if (flex_rows.len() != 3 || flex_rows[0].len() != 2 || flex_rows[1].len() != 1 || flex_rows[2].len() != 3) { return 65; }
+
+    // 6. Malformed inputs & exact error kinds + line/record context.
+    // 6a. Mismatched column count under strict RFC 4180.
+    match csv::parse_all("a,b\n1\n") {
+        ok(_) => { return 70; },
+        err(e) => {
+            if (csv_err_id(e.kind) != 6 || e.line != 2 || e.record != 2) { return 71; }
+        },
+    }
+    // 6b. Unterminated quoted field.
+    match csv::parse_all("a,b\n\"open\nnext") {
+        ok(_) => { return 72; },
+        err(e) => {
+            if (csv_err_id(e.kind) != 3 || e.record != 2) { return 73; }
+        },
+    }
+    // 6c. Unquoted quote rejection.
+    match csv::parse_all("a,b\nfoo\"bar,2") {
+        ok(_) => { return 74; },
+        err(e) => {
+            if (csv_err_id(e.kind) != 4 || e.line != 2) { return 75; }
+        },
+    }
+    // 6d. Trailing data after closing quote.
+    match csv::parse_all("\"abc\"def,2") {
+        ok(_) => { return 76; },
+        err(e) => {
+            if (csv_err_id(e.kind) != 4 || e.line != 1) { return 77; }
+        },
+    }
+    // 6e. Bare carriage return outside quotes.
+    match csv::parse_all("a,b\r1,2") {
+        ok(_) => { return 78; },
+        err(e) => {
+            if (csv_err_id(e.kind) != 5) { return 79; }
+        },
+    }
+    // 6f. Invalid UTF-8 bytes in field.
+    let bad_utf8: u8[5] = [b'a', b',', 0xFF, 0xFE, b'\n'];
+    var r_utf8 = csv::from_bytes(&bad_utf8);
+    match r_utf8.headers() {
+        ok(_) => { return 80; },
+        err(e) => {
+            if (csv_err_id(e.kind) != 10) { return 81; }
+        },
+    }
+    // 6g. Invalid config rejection.
+    var bad_cfg = csv::CsvConfig.defaults();
+    bad_cfg.delimiter = bad_cfg.quote;
+    match csv::from_str_with("a,b", bad_cfg) {
+        ok(_) => { return 82; },
+        err(e) => {
+            if (csv_err_id(e.kind) != 2) { return 83; }
+        },
+    }
+
+    // 7. DoS security bounds: max_field_bytes, max_record_bytes, max_fields.
+    var lim_f = csv::CsvConfig.no_headers();
+    lim_f.max_field_bytes = 3;
+    if (match csv::parse_all_with("abc,def", &lim_f) { ok(_) => 0, err(_) => 1, } != 0) { return 90; }
+    if (match csv::parse_all_with("\"abc\",def", &lim_f) { ok(_) => 0, err(_) => 1, } != 0) { return 91; }
+    match csv::parse_all_with("abcd,e", &lim_f) {
+        ok(_) => { return 92; },
+        err(e) => { if (csv_err_id(e.kind) != 7) { return 93; } },
+    }
+    match csv::parse_all_with("\"ab\"\"c\",e", &lim_f) {
+        ok(_) => { return 94; },
+        err(e) => { if (csv_err_id(e.kind) != 7) { return 95; } },
+    }
+
+    var lim_r = csv::CsvConfig.no_headers();
+    lim_r.max_record_bytes = 5;
+    match csv::parse_all_with("12,345", &lim_r) {
+        ok(_) => { return 96; },
+        err(e) => { if (csv_err_id(e.kind) != 8) { return 97; } },
+    }
+
+    var lim_c = csv::CsvConfig.no_headers();
+    lim_c.max_fields = 2;
+    match csv::parse_all_with("a,b,c", &lim_c) {
+        ok(_) => { return 98; },
+        err(e) => { if (csv_err_id(e.kind) != 9) { return 99; } },
+    }
+
+    // 8. Writer round-trip (CRLFs, minimal quoting, field-by-field + to_string + error handling).
+    var bw = ByteWriter.new();
+    {
+        var w = csv::writer_to(&mut bw);
+        match w.write_field("plain") { ok() => {}, err(_) => { return 110; } };
+        match w.write_field("a,b") { ok() => {}, err(_) => { return 111; } };
+        match w.write_field("q\"u\no") { ok() => {}, err(_) => { return 112; } };
+        match w.end_record() { ok() => {}, err(_) => { return 113; } };
+        let row2: StringView[3] = ["x", "y\r\nz", ""];
+        match w.write_record(&row2) { ok() => {}, err(_) => { return 114; } };
+        match w.finish() { ok() => {}, err(_) => { return 115; } };
+    }
+    let written = view_utf8(bw.as_bytes());
+    let expected_csv = "plain,\"a,b\",\"q\"\"u\no\"\r\nx,\"y\r\nz\",\r\n";
+    if (written != expected_csv) { return 116; }
+
+    let parsed_back = match csv::parse_all(written) { ok(v) => move v, err(_) => { return 117; } };
+    let re_str = match csv::to_string(parsed_back.as_slice()) { ok(s) => move s, err(_) => { return 118; } };
+    if (re_str != expected_csv) { return 119; }
+
+    // Writer LF mode + partial finish error + underlying I/O error propagation.
+    var lf_cfg = csv::CsvConfig.defaults();
+    lf_cfg.crlf = false;
+    let lf_str = match csv::to_string_with(parsed_back.as_slice(), &lf_cfg) { ok(s) => move s, err(_) => { return 120; } };
+    if (lf_str != "plain,\"a,b\",\"q\"\"u\no\"\nx,\"y\r\nz\",\n") { return 121; }
+
+    var bw_part = ByteWriter.new();
+    {
+        var w_part = csv::writer_to(&mut bw_part);
+        match w_part.write_field("half") { ok() => {}, err(_) => { return 122; } };
+        match w_part.finish() {
+            ok() => { return 123; },
+            err(e) => { if (csv_err_id(e.kind) != 6) { return 124; } },
+        }
+    }
+
+    var fw = FailingWriter { limit: 2, written: 0 };
+    {
+        var w_fail = encoding::CsvWriter.new(move fw);
+        let row_f: StringView[1] = ["toolong"];
+        match w_fail.write_record(&row_f) {
+            ok() => { return 125; },
+            err(e) => {
+                if (csv_err_id(e.kind) != 1 || e.io == null) { return 126; }
+            },
+        }
+    }
+
+    // 9. Error equality & Describe.
+    let e1 = csv::CsvError.from_kind(.unterminated_quote);
+    let e2 = csv::CsvError.from_kind(.unterminated_quote);
+    let e3 = csv::CsvError.from_kind(.unexpected_quote);
+    if (e1 != e2 || e1 == e3) { return 130; }
+    if (e1.description().is_empty()) { return 131; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        pfwyu_src = self.fixture(
+            "module csv_pfwyu;\n"
+            "import std::encoding::csv;\n"
+            "fn main(): i32 {\n"
+            "    let rows = match csv::parse_all(\"a,b\\n1,2\\n\") { ok(r) => move r, err(_) => { return 1; } };\n"
+            "    if (rows.len() != 2) { return 2; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="csv_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("csv_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"csv_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("OPENSSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+
+    def test_std_encoding_csv_typed_meta(self):
+        code = r"""module test_std_encoding_csv_typed_meta;
+import std::collection::ArrayList;
+import std::encoding::csv;
+import std::io::buffered::ByteWriter;
+import std::string::String;
+import std::string::StringView;
+
+fn view_utf8(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+fn csv_err_id(k: csv::CsvErrorKind): i32 {
+    return match k {
+        .io_error => 1,
+        .invalid_config => 2,
+        .unterminated_quote => 3,
+        .unexpected_quote => 4,
+        .bare_carriage_return => 5,
+        .field_count_mismatch => 6,
+        .field_too_large => 7,
+        .record_too_large => 8,
+        .too_many_fields => 9,
+        .invalid_utf8 => 10,
+        .out_of_memory => 11,
+        .missing_header => 12,
+        .missing_field => 13,
+        .unknown_field => 14,
+        .duplicate_header => 15,
+        .type_mismatch => 16,
+        .number_out_of_range => 17,
+    };
+}
+
+struct UserRow impl csv::Decode, csv::Encode {
+    pub name: String;
+    @csv::Column { name: "user_age" }
+    pub age: i32;
+    pub active: bool;
+    pub score: f64;
+    pub note: String?;
+    @csv::Default
+    pub retries: u8;
+    @csv::Skip
+    pub cached_id: i32;
+}
+
+@csv::DenyUnknown
+struct StrictRow impl csv::Decode, csv::Encode {
+    pub id: u32;
+    pub label: String;
+}
+
+struct AllNums impl csv::Decode, csv::Encode {
+    pub b: bool;
+    pub i8v: i8;
+    pub i16v: i16;
+    pub i32v: i32;
+    pub i64v: i64;
+    pub isv: isize;
+    pub u8v: u8;
+    pub u16v: u16;
+    pub u32v: u32;
+    pub u64v: u64;
+    pub usv: usize;
+    pub f32v: f32;
+    pub f64v: f64;
+    pub opt_n: i32?;
+}
+
+fn main(): i32 {
+    // 1. Header-mapped decode with reordered columns, @Column, @Default, @Skip, Option<String>, quoted cells.
+    let input = "extra,score,user_age,name,active,note\r\nignored1,9.5,30,\"Alice, A.\",true,hello\r\nignored2,-2.25,25,Bob,false,\r\n";
+    var rows = match csv::decode<UserRow>(input) { ok(v) => move v, err(_) => { return 10; } };
+    if (rows.len() != 2) { return 11; }
+    if (rows[0].name != "Alice, A." || rows[0].age != 30 || !rows[0].active || rows[0].score != 9.5 || rows[0].retries != 0 || rows[0].cached_id != 0) {
+        return 12;
+    }
+    if let n0 = &rows[0].note {
+        if (*n0 != "hello") { return 13; }
+    } else {
+        return 14;
+    }
+    if (rows[1].name != "Bob" || rows[1].age != 25 || rows[1].active || rows[1].score != -2.25 || rows[1].note != null) {
+        return 15;
+    }
+
+    // Encode round-trip (omits @Skip, writes @Column header "user_age", encodes null as "").
+    rows[0].cached_id = 999;
+    let encoded = match csv::encode(rows.as_slice()) { ok(s) => move s, err(_) => { return 20; } };
+    if (encoded != "name,user_age,active,score,note,retries\r\n\"Alice, A.\",30,true,9.5,hello,0\r\nBob,25,false,-2.25,,0\r\n") {
+        return 21;
+    }
+    let rt = match csv::decode<UserRow>(encoded.view()) { ok(v) => move v, err(_) => { return 22; } };
+    if (rt.len() != 2 || rt[0].name != "Alice, A." || rt[0].cached_id != 0 || rt[1].note != null) {
+        return 23;
+    }
+
+    // 2. Empty input & header-only input & encoding empty slice.
+    let dec_empty = match csv::decode<StrictRow>("") { ok(v) => move v, err(_) => { return 30; } };
+    if (dec_empty.len() != 0) { return 31; }
+    let dec_hdr_only = match csv::decode<StrictRow>("id,label\r\n") { ok(v) => move v, err(_) => { return 32; } };
+    if (dec_hdr_only.len() != 0) { return 33; }
+    var empty_slice: StrictRow[0] = [];
+    let enc_empty = match csv::encode(&empty_slice) { ok(s) => move s, err(_) => { return 34; } };
+    if (enc_empty != "id,label\r\n") { return 35; }
+
+    // 3. All numeric scalar widths + Option<i32> round-trip.
+    var nums: AllNums[2] = [
+        AllNums { b: true, i8v: -128, i16v: -32768, i32v: -100000, i64v: -9000000000, isv: -7, u8v: 255, u16v: 65535, u32v: 4000000000, u64v: 18446744073709551615, usv: 99, f32v: 1.25, f64v: -3.5, opt_n: 42 },
+        AllNums { b: false, i8v: 127, i16v: 32767, i32v: 100000, i64v: 9000000000, isv: 7, u8v: 0, u16v: 0, u32v: 0, u64v: 0, usv: 0, f32v: 0.0, f64v: 0.0, opt_n: null }
+    ];
+    let nums_csv = match csv::encode(&nums) { ok(s) => move s, err(_) => { return 40; } };
+    let nums_rt = match csv::decode<AllNums>(nums_csv.view()) { ok(v) => move v, err(_) => { return 41; } };
+    if (nums_rt.len() != 2) { return 42; }
+    if (!nums_rt[0].b || nums_rt[0].i8v != -128 || nums_rt[0].u64v != 18446744073709551615 || (nums_rt[0].opt_n ?? 0) != 42) { return 43; }
+    if (nums_rt[1].b || nums_rt[1].i8v != 127 || nums_rt[1].opt_n != null) { return 44; }
+
+    // 4. Positional mode (has_headers = false).
+    let pos_cfg = csv::CsvConfig.no_headers();
+    let pos_src = "10,alpha\n20,beta\n";
+    let pos_rows = match csv::decode_with<StrictRow>(pos_src, &pos_cfg) { ok(v) => move v, err(_) => { return 50; } };
+    if (pos_rows.len() != 2 || pos_rows[0].id != 10 || pos_rows[0].label != "alpha" || pos_rows[1].id != 20 || pos_rows[1].label != "beta") {
+        return 51;
+    }
+    let pos_enc = match csv::encode_with(pos_rows.as_slice(), &pos_cfg) { ok(s) => move s, err(_) => { return 52; } };
+    if (pos_enc != "10,alpha\r\n20,beta\r\n") { return 53; }
+    // @DenyUnknown rejects extra positional columns.
+    match csv::decode_with<StrictRow>("10,alpha,extra\n", &pos_cfg) {
+        ok(_) => { return 54; },
+        err(e) => { if (csv_err_id(e.kind) != 14) { return 55; } },
+    }
+
+    // 5. Missing column, unknown column, duplicate header, type mismatch, overflow, partial cleanup, non-finite float.
+    match csv::decode<StrictRow>("id\n1\n") {
+        ok(_) => { return 60; },
+        err(e) => { if (csv_err_id(e.kind) != 13 || e.record != 1) { return 61; } },
+    }
+    match csv::decode<StrictRow>("id,label,extra\n1,a,x\n") {
+        ok(_) => { return 62; },
+        err(e) => { if (csv_err_id(e.kind) != 14 || e.field != 2) { return 63; } },
+    }
+    match csv::decode<StrictRow>("id,id\n1,2\n") {
+        ok(_) => { return 64; },
+        err(e) => { if (csv_err_id(e.kind) != 15) { return 65; } },
+    }
+    match csv::decode<StrictRow>("id,label\nnot_int,a\n") {
+        ok(_) => { return 66; },
+        err(e) => { if (csv_err_id(e.kind) != 16 || e.line != 2 || e.record != 2) { return 67; } },
+    }
+    match csv::decode<UserRow>("name,user_age,active,score\nAlice,30,maybe,1.0\n") {
+        ok(_) => { return 68; },
+        err(e) => { if (csv_err_id(e.kind) != 16) { return 69; } },
+    }
+    // Partial struct cleanup check (String `name` already initialized before `user_age` overflows/fails).
+    match csv::decode<UserRow>("name,user_age,active,score\nHeapStringThatShouldDropCleanly,bad_age,true,1.0\n") {
+        ok(_) => { return 70; },
+        err(e) => { if (csv_err_id(e.kind) != 16 || e.record != 2) { return 71; } },
+    }
+    match csv::decode<AllNums>("b,i8v,i16v,i32v,i64v,isv,u8v,u16v,u32v,u64v,usv,f32v,f64v\ntrue,128,0,0,0,0,0,0,0,0,0,0.0,0.0\n") {
+        ok(_) => { return 72; },
+        err(e) => { if (csv_err_id(e.kind) != 17) { return 73; } },
+    }
+
+    let nan_val = 0.0 / 0.0;
+    var bad_flt: AllNums[1] = [
+        AllNums { b: true, i8v: 0, i16v: 0, i32v: 0, i64v: 0, isv: 0, u8v: 0, u16v: 0, u32v: 0, u64v: 0, usv: 0, f32v: 0.0, f64v: nan_val, opt_n: null }
+    ];
+    match csv::encode(&bad_flt) {
+        ok(_) => { return 74; },
+        err(e) => { if (csv_err_id(e.kind) != 16) { return 75; } },
+    }
+
+    // 6. Streaming Reader.decode_row + Writer.encode_headers/encode_row + encode_to.
+    var sr = csv::from_str("label,id\nfirst,1\nsecond,2\n");
+    let r1 = match sr.decode_row<StrictRow>() { ok(o) => move o, err(_) => { return 80; } };
+    if let s1 = move r1 {
+        if (s1.id != 1 || s1.label != "first") { return 81; }
+    } else {
+        return 82;
+    }
+    let r2 = match sr.decode_row<StrictRow>() { ok(o) => move o, err(_) => { return 83; } };
+    if let s2 = move r2 {
+        if (s2.id != 2 || s2.label != "second") { return 84; }
+    } else {
+        return 85;
+    }
+    let r3 = match sr.decode_row<StrictRow>() { ok(o) => move o, err(_) => { return 86; } };
+    if (r3 != null) { return 87; }
+
+    var bw = ByteWriter.new();
+    {
+        var sw = csv::writer_to(&mut bw);
+        let items: StrictRow[1] = [StrictRow { id: 7, label: String.from("seven") }];
+        match csv::encode_to(&mut sw, &items) { ok() => {}, err(_) => { return 88; } };
+    }
+    let out_s = view_utf8(bw.as_bytes());
+    if (out_s != "id,label\r\n7,seven\r\n") { return 89; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_encoding_csv_doc_check(self):
+        """Downstream doc-check and `cruxc doc` on std::encoding::csv emit zero errors."""
+        src = self.fixture(
+            "module csv_doc_user;\n"
+            "import std::encoding::csv;\n"
+            "/// Entry point.\n"
+            "pub fn run(): i32 {\n"
+            "    let cfg = csv::CsvConfig.defaults();\n"
+            "    if (cfg.delimiter != b',') { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="csv_doc_user.cx",
+        )
+        res = self.invoke("check", src, "--format", "json", "--doc-check")
+        data = self.envelope(res)
+        self.assertEqual(res.returncode, 0, data)
+        errors = [d for d in data.get("diagnostics", []) if d.get("severity") == "error"]
+        self.assertEqual(errors, [], errors)
+
+        csv_mod = ROOT / "stdlib" / "std" / "encoding" / "csv.cx"
+        out_json = src.with_name("csv.cx.doc.json")
+        doc_res = self.invoke("doc", csv_mod, "--format", "json", "--out", out_json)
+        self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+        self.assertTrue(out_json.exists())
+
     def test_std_http_percent_and_form_encode(self):
         code = """module test_std_http_percent_and_form_encode;
 import std::collection::ArrayList;

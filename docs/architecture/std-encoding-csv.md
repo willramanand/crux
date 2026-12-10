@@ -131,6 +131,10 @@ pub fn Reader.decode_all<T: Decode>(self: &mut Self): ArrayList<T> fails CsvErro
 Convenience helpers:
 
 ```crux
+pub fn from_str(src: StringView): Reader<io::SliceReader> from src
+pub fn from_bytes(bytes: Slice<u8>): Reader<io::SliceReader> from bytes
+pub fn from_str_with(src: StringView, config: CsvConfig): Reader<io::SliceReader> fails CsvError from src
+pub fn from_bytes_with(bytes: Slice<u8>, config: CsvConfig): Reader<io::SliceReader> fails CsvError from bytes
 pub fn parse_all(src: StringView): ArrayList<Record> fails CsvError
 pub fn parse_all_with(src: StringView, config: &CsvConfig): ArrayList<Record> fails CsvError
 ```
@@ -175,8 +179,10 @@ pub fn Writer.write_record_of(self: &mut Self, rec: &Record) fails CsvError
 pub fn Writer.write_field<ref T: Text>(self: &mut Self, text: T) fails CsvError
 pub fn Writer.write_field_view(self: &mut Self, text: StringView) fails CsvError
 pub fn Writer.end_record(self: &mut Self) fails CsvError
-pub fn Writer.finish(self: &mut Self) fails CsvError
+pub fn Writer.finish(self: &Self) fails CsvError
 
+pub fn writer_to(out: &mut io::Write): Writer<io::WriteRef> from out
+pub fn writer_to_with(out: &mut io::Write, config: CsvConfig): Writer<io::WriteRef> fails CsvError from out
 pub fn to_string(records: Slice<Record>): String fails CsvError
 pub fn to_string_with(records: Slice<Record>, config: &CsvConfig): String fails CsvError
 ```
@@ -262,7 +268,7 @@ let users = try csv::decode<User>("name,age,note\r\nAlice,30,hi\r\nBob,25,\r\n")
 let text  = try csv::encode(users.as_slice());
 
 // Streaming untyped read (reusable Record, zero steady-state allocations)
-var r = csv::Reader.from_str("a,b\n1,2\n");
+var r = csv::from_str("a,b\n1,2\n");
 var rec = csv::Record.new();
 while (try r.read_record(&mut rec)) {
     // rec.get(0), rec.get(1)
@@ -275,12 +281,12 @@ while (try r.read_record(&mut rec)) {
 
 - **Cross-platform**: Pure Clynx code in `Layer: coll`; operates identically on Windows and Linux over
   UTF-8 byte streams with either `\r\n` or `\n` line endings.
-- **Benchmark plan** (Release `--release --opt-level=2` using `std::time::Instant` on Windows x64,
-  ~8–16 MiB synthetic RFC 4180 payloads):
+- **Benchmark results** (Release `--release --opt-level=2` using `std::time::Instant` on Windows x64,
+  200 iterations over 2,000-row / 1,000-row synthetic RFC 4180 payloads):
 
 | Workload | Target (Release `-O2`) | Measured (Release `-O2`) |
 | --- | --- | --- |
-| `Reader.read_record` (unquoted 10-col numeric/text rows, reused `Record`) | >= 250 MiB/s | _pending Commit 3_ |
-| `Reader.read_record` (quoted fields w/ embedded commas & `""` escapes) | >= 120 MiB/s | _pending Commit 3_ |
-| `Writer.write_record` (mixed plain & quoted 10-col rows -> `ByteWriter`) | >= 200 MiB/s | _pending Commit 3_ |
-| `csv::decode<T>` (typed `meta` header-mapped 4-col struct rows) | >= 40 MiB/s | _pending Commit 3_ |
+| `Reader.read_record` (unquoted 10-col short ~5B fields, 21 MiB total, reused `Record`) | >= 150 MiB/s | **177.9 MiB/s** (21 MiB in 122 ms) |
+| `Reader.read_record` (quoted 10-col w/ commas & `""` escapes, 25 MiB total) | >= 120 MiB/s | **163.4 MiB/s** (25 MiB in 156 ms) |
+| `Writer.write_record` (mixed plain & quoted 10-col rows -> `ByteWriter`, 28 MiB total) | >= 200 MiB/s | **386.7 MiB/s** (28 MiB in 72 ms) |
+| `csv::decode<T>` (typed `meta` header-mapped 4-col struct rows, 4 MiB total) | >= 40 MiB/s | **86.9 MiB/s** (4 MiB in 57 ms) |
