@@ -1,0 +1,2243 @@
+/// Arbitrary-precision unsigned integers (`BigUint`, base $2^{64}$ little-endian limbs).
+///
+/// Layer: coll.
+module std::math::big::uint;
+
+import std::collection::ArrayList;
+import std::hash;
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
+import std::io::stream::WriteRef;
+import std::io::stream::write_all;
+import std::math::big::error::BigIntError;
+import std::math::big::error::BigLimits;
+import std::math::big::error::DEFAULT_MAX_BITS;
+import std::ops;
+import std::slice;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+/// Limb count at and above which multiplication switches from schoolbook to Karatsuba (32 limbs = 2048 bits).
+pub const KARATSUBA_THRESHOLD: usize = 32;
+
+const USIZE_MAX: usize = 18446744073709551615;
+const U64_MAX_U128: u128 = 18446744073709551615;
+const LIMB_BASE_U128: u128 = 18446744073709551616;
+
+/// Arbitrary-precision non-negative integer stored as little-endian base-$2^{64}$ limbs.
+///
+/// Invariant: no trailing zero limbs are retained (`limbs.len() == 0 || limbs[limbs.len() - 1] != 0`).
+/// Zero is represented as an empty `ArrayList<u64>` with zero heap allocation.
+pub struct BigUint impl ops::Add, ops::Sub, ops::Mul, ops::Div, ops::Rem, ops::BitAnd, ops::BitOr, ops::BitXor, ops::Shl<usize>, ops::Shr<usize>, ops::Eq, ops::Order, hash::Hash, string::Parse {
+    words: ArrayList<u64>;
+}
+
+type BigUint.ops::Add.Output = BigUint;
+type BigUint.ops::Sub.Output = BigUint;
+type BigUint.ops::Mul.Output = BigUint;
+type BigUint.ops::Div.Output = BigUint;
+type BigUint.ops::Rem.Output = BigUint;
+type BigUint.ops::BitAnd.Output = BigUint;
+type BigUint.ops::BitOr.Output = BigUint;
+type BigUint.ops::BitXor.Output = BigUint;
+type BigUint.ops::Shl<usize>.Output = BigUint;
+type BigUint.ops::Shr<usize>.Output = BigUint;
+type BigUint.Error = BigIntError;
+
+// ---- Internal limb helpers (shared with std::math::big::int) ----
+
+pub(std) fn alloc_limbs(n: usize): ArrayList<u64> fails BigIntError {
+    var out = ArrayList<u64>.new();
+    if (n == 0) {
+        return ok(move out);
+    }
+    match out.try_resize_zeroed(n) {
+        ok() => {
+            return ok(move out);
+        }
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        }
+    }
+}
+
+pub(std) fn push_limb(list: &mut ArrayList<u64>, v: u64) fails BigIntError {
+    match list.try_push(v) {
+        ok() => {
+            return ok();
+        }
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        }
+    }
+}
+
+pub(std) fn clone_limbs(src: Slice<u64>): ArrayList<u64> fails BigIntError {
+    var out = ArrayList<u64>.new();
+    if (src.len() == 0) {
+        return ok(move out);
+    }
+    match out.try_extend_from_slice(src) {
+        ok() => {
+            return ok(move out);
+        }
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        }
+    }
+}
+
+pub(std) fn trim_limbs(limbs: &mut ArrayList<u64>) {
+    var n = limbs.len();
+    while (n > 0 && limbs[n - 1] == 0) {
+        n -= 1;
+    }
+    limbs.truncate(n);
+}
+
+pub(std) fn trimmed_len(limbs: Slice<u64>): usize {
+    var n = limbs.len();
+    while (n > 0 && limbs[n - 1] == 0) {
+        n -= 1;
+    }
+    return n;
+}
+
+pub(std) fn bit_len_limbs(limbs: Slice<u64>): usize {
+    let n = trimmed_len(limbs);
+    if (n == 0) {
+        return 0;
+    }
+    let top = limbs[n - 1];
+    let top_bits = (64 - top.leading_zeros()) as usize;
+    return (n - 1) * 64 + top_bits;
+}
+
+fn check_bit_limit(bits: usize, limits: BigLimits) fails BigIntError {
+    try limits.validate();
+    if (bits > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    return ok();
+}
+
+pub(std) fn cmp_limbs(a: Slice<u64>, b: Slice<u64>): ops::Ordering {
+    let na = trimmed_len(a);
+    let nb = trimmed_len(b);
+    if (na < nb) {
+        return .less;
+    }
+    if (na > nb) {
+        return .greater;
+    }
+    var i = na;
+    while (i > 0) {
+        i -= 1;
+        if (a[i] < b[i]) {
+            return .less;
+        }
+        if (a[i] > b[i]) {
+            return .greater;
+        }
+    }
+    return .equal;
+}
+
+pub(std) fn add_limbs(a: Slice<u64>, b: Slice<u64>): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    let nb = trimmed_len(b);
+    let n = if (na >= nb) { na } else { nb };
+    if (n == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    var out = match ArrayList<u64>.try_with_capacity(n + 1) {
+        ok(v) => move v,
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    };
+    var carry: u128 = 0;
+    var i: usize = 0;
+    while (i < n) {
+        let av: u128 = if (i < na) { a[i] as u128 } else { 0 };
+        let bv: u128 = if (i < nb) { b[i] as u128 } else { 0 };
+        let sum = av + bv + carry;
+        try push_limb(&mut out, (sum & U64_MAX_U128) as u64);
+        carry = sum >> 64;
+        i += 1;
+    }
+    if (carry != 0) {
+        try push_limb(&mut out, carry as u64);
+    }
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+/// Computes `a - b` assuming `cmp_limbs(a, b) != .less`.
+pub(std) fn sub_limbs(a: Slice<u64>, b: Slice<u64>): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    let nb = trimmed_len(b);
+    if (na == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    var out = match ArrayList<u64>.try_with_capacity(na) {
+        ok(v) => move v,
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    };
+    var borrow: u128 = 0;
+    var i: usize = 0;
+    while (i < na) {
+        let av = a[i] as u128;
+        let bv: u128 = if (i < nb) { b[i] as u128 } else { 0 };
+        let rhs = bv + borrow;
+        if (av >= rhs) {
+            try push_limb(&mut out, (av - rhs) as u64);
+            borrow = 0;
+        } else {
+            try push_limb(&mut out, ((LIMB_BASE_U128 + av) - rhs) as u64);
+            borrow = 1;
+        }
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+/// Subtracts `b` from `a` in place (`a >= b`, `a.len() >= b.len()`).
+fn sub_limbs_in_place(a: SliceMut<u64>, b: Slice<u64>) {
+    var borrow: u128 = 0;
+    var i: usize = 0;
+    while (i < a.len()) {
+        let av = a[i] as u128;
+        let bv: u128 = if (i < b.len()) { b[i] as u128 } else { 0 };
+        let rhs = bv + borrow;
+        if (av >= rhs) {
+            a[i] = (av - rhs) as u64;
+            borrow = 0;
+        } else {
+            a[i] = ((LIMB_BASE_U128 + av) - rhs) as u64;
+            borrow = 1;
+        }
+        i += 1;
+    }
+}
+
+/// Adds `b` into `a` starting at `offset` (`a` must have sufficient length).
+fn add_at_in_place(a: SliceMut<u64>, offset: usize, b: Slice<u64>) {
+    var carry: u128 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        let sum = (a[offset + i] as u128) + (b[i] as u128) + carry;
+        a[offset + i] = (sum & U64_MAX_U128) as u64;
+        carry = sum >> 64;
+        i += 1;
+    }
+    var idx = offset + i;
+    while (carry != 0 && idx < a.len()) {
+        let sum = (a[idx] as u128) + carry;
+        a[idx] = (sum & U64_MAX_U128) as u64;
+        carry = sum >> 64;
+        idx += 1;
+    }
+}
+
+/// Multiplies `a` by single limb `k` and adds `add_val` (`a` non-empty, `k != 0`).
+fn mul_add_u64_limbs(a: Slice<u64>, k: u64, add_val: u64): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    if (na == 0 || k == 0) {
+        if (add_val == 0) {
+            return ok(ArrayList<u64>.new());
+        }
+        var res = try alloc_limbs(1);
+        res[0] = add_val;
+        return ok(move res);
+    }
+    var out = match ArrayList<u64>.try_with_capacity(na + 1) {
+        ok(v) => move v,
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    };
+    var carry: u128 = add_val as u128;
+    let kw = k as u128;
+    var i: usize = 0;
+    while (i < na) {
+        let prod = (a[i] as u128) * kw + carry;
+        try push_limb(&mut out, (prod & U64_MAX_U128) as u64);
+        carry = prod >> 64;
+        i += 1;
+    }
+    if (carry != 0) {
+        try push_limb(&mut out, carry as u64);
+    }
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+fn mul_schoolbook_limbs(a: Slice<u64>, b: Slice<u64>): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    let nb = trimmed_len(b);
+    if (na == 0 || nb == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    if (na == 1) {
+        return mul_add_u64_limbs(b[0..nb], a[0], 0);
+    }
+    if (nb == 1) {
+        return mul_add_u64_limbs(a[0..na], b[0], 0);
+    }
+    var out = try alloc_limbs(na + nb);
+    let out_m = out.as_mut_slice();
+    var i: usize = 0;
+    while (i < na) {
+        let ai = a[i] as u128;
+        if (ai != 0) {
+            var carry: u128 = 0;
+            var j: usize = 0;
+            while (j < nb) {
+                let prod = ai * (b[j] as u128) + (out_m[i + j] as u128) + carry;
+                out_m[i + j] = (prod & U64_MAX_U128) as u64;
+                carry = prod >> 64;
+                j += 1;
+            }
+            out_m[i + nb] = carry as u64;
+        }
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+fn sqr_schoolbook_limbs(a: Slice<u64>): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    if (na == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    if (na == 1) {
+        let sq = (a[0] as u128) * (a[0] as u128);
+        var out = ArrayList<u64>.new();
+        try push_limb(&mut out, (sq & U64_MAX_U128) as u64);
+        let hi = (sq >> 64) as u64;
+        if (hi != 0) {
+            try push_limb(&mut out, hi);
+        }
+        return ok(move out);
+    }
+    var out = try alloc_limbs(na * 2);
+    let out_m = out.as_mut_slice();
+    // Off-diagonal products 2 * sum_{i < j} a[i] * a[j] * B^(i+j)
+    var i: usize = 0;
+    while (i < na) {
+        let ai = a[i] as u128;
+        if (ai != 0) {
+            var carry: u128 = 0;
+            var j = i + 1;
+            while (j < na) {
+                let prod = ai * (a[j] as u128) + (out_m[i + j] as u128) + carry;
+                out_m[i + j] = (prod & U64_MAX_U128) as u64;
+                carry = prod >> 64;
+                j += 1;
+            }
+            out_m[i + na] = carry as u64;
+        }
+        i += 1;
+    }
+    // Double off-diagonal terms in place
+    var shift_carry: u64 = 0;
+    var k: usize = 0;
+    while (k < out_m.len()) {
+        let v = out_m[k];
+        out_m[k] = (v << 1) | shift_carry;
+        shift_carry = v >> 63;
+        k += 1;
+    }
+    // Add diagonal terms a[i]^2 * B^(2i)
+    var diag_carry: u128 = 0;
+    i = 0;
+    while (i < na) {
+        let ai = a[i] as u128;
+        let sq = ai * ai;
+        let s0 = (out_m[2 * i] as u128) + (sq & U64_MAX_U128) + diag_carry;
+        out_m[2 * i] = (s0 & U64_MAX_U128) as u64;
+        let s1 = (out_m[2 * i + 1] as u128) + (sq >> 64) + (s0 >> 64);
+        out_m[2 * i + 1] = (s1 & U64_MAX_U128) as u64;
+        diag_carry = s1 >> 64;
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+fn mul_karatsuba_limbs(a: Slice<u64>, b: Slice<u64>): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    let nb = trimmed_len(b);
+    if (na == 0 || nb == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    if (na < KARATSUBA_THRESHOLD || nb < KARATSUBA_THRESHOLD) {
+        return mul_schoolbook_limbs(a[0..na], b[0..nb]);
+    }
+    // Handle strongly unbalanced operands by slicing the larger one into `small`-limb blocks.
+    if (na >= nb * 2) {
+        var acc = try alloc_limbs(na + nb);
+        var offset: usize = 0;
+        while (offset < na) {
+            let end = if (offset + nb < na) { offset + nb } else { na };
+            let block = try mul_karatsuba_limbs(a[offset..end], b[0..nb]);
+            add_at_in_place(acc.as_mut_slice(), offset, block.as_slice());
+            offset += nb;
+        }
+        trim_limbs(&mut acc);
+        return ok(move acc);
+    }
+    if (nb >= na * 2) {
+        return mul_karatsuba_limbs(b[0..nb], a[0..na]);
+    }
+    let max_n = if (na >= nb) { na } else { nb };
+    let m = (max_n + 1) / 2;
+    let a_lo = if (m < na) { a[0..m] } else { a[0..na] };
+    let a_hi = if (m < na) { a[m..na] } else { a[0..0] };
+    let b_lo = if (m < nb) { b[0..m] } else { b[0..nb] };
+    let b_hi = if (m < nb) { b[m..nb] } else { b[0..0] };
+
+    let z0 = try mul_karatsuba_limbs(a_lo, b_lo);
+    let z2 = try mul_karatsuba_limbs(a_hi, b_hi);
+    let a_sum = try add_limbs(a_lo, a_hi);
+    let b_sum = try add_limbs(b_lo, b_hi);
+    var z1 = try mul_karatsuba_limbs(a_sum.as_slice(), b_sum.as_slice());
+    z1 = try sub_limbs(z1.as_slice(), z0.as_slice());
+    z1 = try sub_limbs(z1.as_slice(), z2.as_slice());
+
+    var out = try alloc_limbs(na + nb);
+    let out_m = out.as_mut_slice();
+    add_at_in_place(out_m, 0, z0.as_slice());
+    add_at_in_place(out_m, m, z1.as_slice());
+    add_at_in_place(out_m, m * 2, z2.as_slice());
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+fn sqr_karatsuba_limbs(a: Slice<u64>): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    if (na == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    if (na < KARATSUBA_THRESHOLD) {
+        return sqr_schoolbook_limbs(a[0..na]);
+    }
+    let m = (na + 1) / 2;
+    let a_lo = a[0..m];
+    let a_hi = a[m..na];
+    let z0 = try sqr_karatsuba_limbs(a_lo);
+    let z2 = try sqr_karatsuba_limbs(a_hi);
+    let a_sum = try add_limbs(a_lo, a_hi);
+    var z1 = try sqr_karatsuba_limbs(a_sum.as_slice());
+    z1 = try sub_limbs(z1.as_slice(), z0.as_slice());
+    z1 = try sub_limbs(z1.as_slice(), z2.as_slice());
+
+    var out = try alloc_limbs(na * 2);
+    let out_m = out.as_mut_slice();
+    add_at_in_place(out_m, 0, z0.as_slice());
+    add_at_in_place(out_m, m, z1.as_slice());
+    add_at_in_place(out_m, m * 2, z2.as_slice());
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+pub(std) fn mul_limbs(a: Slice<u64>, b: Slice<u64>): ArrayList<u64> fails BigIntError {
+    return mul_karatsuba_limbs(a, b);
+}
+
+fn div_rem_u64_limbs(a: Slice<u64>, d: u64): (ArrayList<u64>, u64) fails BigIntError {
+    let na = trimmed_len(a);
+    if (na == 0) {
+        return ok((ArrayList<u64>.new(), 0));
+    }
+    var q = try alloc_limbs(na);
+    let dw = d as u128;
+    var rem: u128 = 0;
+    var i = na;
+    while (i > 0) {
+        i -= 1;
+        let cur = (rem << 64) | (a[i] as u128);
+        q[i] = (cur / dw) as u64;
+        rem = cur % dw;
+    }
+    trim_limbs(&mut q);
+    return ok((move q, rem as u64));
+}
+
+/// Knuth TAOCP Vol. 2 §4.3.1 Algorithm D for `na >= nb >= 2` and `cmp_limbs(a, b) != .less`.
+fn div_rem_knuth_limbs(a: Slice<u64>, b: Slice<u64>): (ArrayList<u64>, ArrayList<u64>) fails BigIntError {
+    let na = trimmed_len(a);
+    let nb = trimmed_len(b);
+    let m = na - nb;
+    let shift = b[nb - 1].leading_zeros();
+
+    var vn = try alloc_limbs(nb);
+    if (shift == 0) {
+        var i: usize = 0;
+        while (i < nb) {
+            vn[i] = b[i];
+            i += 1;
+        }
+    } else {
+        let rshift = 64 - shift;
+        vn[0] = b[0] << shift;
+        var i: usize = 1;
+        while (i < nb) {
+            vn[i] = (b[i] << shift) | (b[i - 1] >> rshift);
+            i += 1;
+        }
+    }
+
+    var un = try alloc_limbs(na + 1);
+    if (shift == 0) {
+        var i: usize = 0;
+        while (i < na) {
+            un[i] = a[i];
+            i += 1;
+        }
+        un[na] = 0;
+    } else {
+        let rshift = 64 - shift;
+        un[na] = a[na - 1] >> rshift;
+        var i = na - 1;
+        while (i > 0) {
+            un[i] = (a[i] << shift) | (a[i - 1] >> rshift);
+            i -= 1;
+        }
+        un[0] = a[0] << shift;
+    }
+
+    var q = try alloc_limbs(m + 1);
+    let v1 = vn[nb - 1];
+    let v0 = vn[nb - 2];
+    let v1_w = v1 as u128;
+    let v0_w = v0 as u128;
+
+    var j_rem = m + 1;
+    while (j_rem > 0) {
+        j_rem -= 1;
+        let j = j_rem;
+        let u2 = un[j + nb];
+        let u1 = un[j + nb - 1];
+        let u0 = un[j + nb - 2];
+        let num = ((u2 as u128) << 64) | (u1 as u128);
+
+        var qhat: u128 = 0;
+        var rhat: u128 = 0;
+        if (u2 >= v1) {
+            qhat = U64_MAX_U128;
+            rhat = num - qhat * v1_w;
+        } else {
+            qhat = num / v1_w;
+            rhat = num % v1_w;
+        }
+
+        while (rhat < LIMB_BASE_U128) {
+            if (qhat * v0_w > ((rhat << 64) | (u0 as u128))) {
+                qhat -= 1;
+                rhat += v1_w;
+            } else {
+                break;
+            }
+        }
+
+        // D4: multiply and subtract `qhat * vn` from `un[j..j + nb + 1]`.
+        var borrow: u128 = 0;
+        var i: usize = 0;
+        while (i < nb) {
+            let p = qhat * (vn[i] as u128) + borrow;
+            let p_lo = (p & U64_MAX_U128) as u64;
+            var next_borrow = p >> 64;
+            let cur = un[j + i];
+            un[j + i] = cur -% p_lo;
+            if (cur < p_lo) {
+                next_borrow += 1;
+            }
+            borrow = next_borrow;
+            i += 1;
+        }
+        let top = un[j + nb];
+        let b64 = borrow as u64;
+        un[j + nb] = top -% b64;
+        let negative = top < b64;
+
+        // D5/D6: add back once if intermediate was negative.
+        if (negative) {
+            qhat -= 1;
+            var carry: u128 = 0;
+            i = 0;
+            while (i < nb) {
+                let sum = (un[j + i] as u128) + (vn[i] as u128) + carry;
+                un[j + i] = (sum & U64_MAX_U128) as u64;
+                carry = sum >> 64;
+                i += 1;
+            }
+            un[j + nb] = un[j + nb] +% (carry as u64);
+        }
+
+        q[j] = qhat as u64;
+    }
+
+    // D8: unnormalize remainder from un[0..nb].
+    var r = try alloc_limbs(nb);
+    if (shift == 0) {
+        var i: usize = 0;
+        while (i < nb) {
+            r[i] = un[i];
+            i += 1;
+        }
+    } else {
+        let rshift = 64 - shift;
+        var i: usize = 0;
+        while (i + 1 < nb) {
+            r[i] = (un[i] >> shift) | (un[i + 1] << rshift);
+            i += 1;
+        }
+        r[nb - 1] = un[nb - 1] >> shift;
+    }
+
+    trim_limbs(&mut q);
+    trim_limbs(&mut r);
+    return ok((move q, move r));
+}
+
+pub(std) fn div_rem_limbs(a: Slice<u64>, b: Slice<u64>): (ArrayList<u64>, ArrayList<u64>) fails BigIntError {
+    let na = trimmed_len(a);
+    let nb = trimmed_len(b);
+    if (nb == 0) {
+        return err(BigIntError.division_by_zero);
+    }
+    if (cmp_limbs(a[0..na], b[0..nb]) == .less) {
+        let r = try clone_limbs(a[0..na]);
+        return ok((ArrayList<u64>.new(), move r));
+    }
+    if (nb == 1) {
+        let (q, rem) = try div_rem_u64_limbs(a[0..na], b[0]);
+        var r = ArrayList<u64>.new();
+        if (rem != 0) {
+            try push_limb(&mut r, rem);
+        }
+        return ok((move q, move r));
+    }
+    return div_rem_knuth_limbs(a[0..na], b[0..nb]);
+}
+
+pub(std) fn shl_limbs(a: Slice<u64>, bits: usize): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    if (na == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    if (bits == 0) {
+        return clone_limbs(a[0..na]);
+    }
+    let word_shift = bits / 64;
+    let bit_shift = (bits % 64) as u32;
+    if (bit_shift == 0) {
+        var out = try alloc_limbs(na + word_shift);
+        var i: usize = 0;
+        while (i < na) {
+            out[word_shift + i] = a[i];
+            i += 1;
+        }
+        trim_limbs(&mut out);
+        return ok(move out);
+    }
+    let rshift = 64 - bit_shift;
+    var out = try alloc_limbs(na + word_shift + 1);
+    var carry: u64 = 0;
+    var i: usize = 0;
+    while (i < na) {
+        let w = a[i];
+        out[word_shift + i] = (w << bit_shift) | carry;
+        carry = w >> rshift;
+        i += 1;
+    }
+    out[word_shift + na] = carry;
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+pub(std) fn shr_limbs(a: Slice<u64>, bits: usize): ArrayList<u64> fails BigIntError {
+    let na = trimmed_len(a);
+    if (na == 0) {
+        return ok(ArrayList<u64>.new());
+    }
+    if (bits == 0) {
+        return clone_limbs(a[0..na]);
+    }
+    let word_shift = bits / 64;
+    if (word_shift >= na) {
+        return ok(ArrayList<u64>.new());
+    }
+    let bit_shift = (bits % 64) as u32;
+    let new_len = na - word_shift;
+    if (bit_shift == 0) {
+        return clone_limbs(a[word_shift..na]);
+    }
+    let lshift = 64 - bit_shift;
+    var out = try alloc_limbs(new_len);
+    var i: usize = 0;
+    while (i + 1 < new_len) {
+        out[i] = (a[word_shift + i] >> bit_shift) | (a[word_shift + i + 1] << lshift);
+        i += 1;
+    }
+    out[new_len - 1] = a[na - 1] >> bit_shift;
+    trim_limbs(&mut out);
+    return ok(move out);
+}
+
+fn trailing_zeros_limbs(a: Slice<u64>): usize? {
+    let na = trimmed_len(a);
+    if (na == 0) {
+        return null;
+    }
+    var i: usize = 0;
+    while (i < na) {
+        if (a[i] != 0) {
+            return i * 64 + (a[i].trailing_zeros() as usize);
+        }
+        i += 1;
+    }
+    return null;
+}
+
+// ---- Constructors & Conversions ----
+
+pub(std) fn BigUint.from_raw_limbs(var limbs: ArrayList<u64>): BigUint {
+    trim_limbs(&mut limbs);
+    return BigUint { words: move limbs };
+}
+
+pub(std) fn BigUint.into_limbs(self: Self): ArrayList<u64> {
+    return move self.words;
+}
+
+/// Returns the additive identity `0` (allocates nothing).
+pub fn BigUint.zero(): BigUint {
+    return BigUint { words: ArrayList<u64>.new() };
+}
+
+/// Returns the multiplicative identity `1`.
+pub fn BigUint.one(): BigUint {
+    return BigUint.from_u64(1);
+}
+
+/// Constructs a `BigUint` from a `u64`.
+pub fn BigUint.from_u64(v: u64): BigUint {
+    if (v == 0) {
+        return BigUint.zero();
+    }
+    var limbs = ArrayList<u64>.with_capacity(1);
+    limbs.push(v);
+    return BigUint { words: move limbs };
+}
+
+/// Constructs a `BigUint` from a `u128`.
+pub fn BigUint.from_u128(v: u128): BigUint {
+    if (v == 0) {
+        return BigUint.zero();
+    }
+    let lo = (v & U64_MAX_U128) as u64;
+    let hi = (v >> 64) as u64;
+    if (hi == 0) {
+        return BigUint.from_u64(lo);
+    }
+    var limbs = ArrayList<u64>.with_capacity(2);
+    limbs.push(lo);
+    limbs.push(hi);
+    return BigUint { words: move limbs };
+}
+
+/// Constructs a `BigUint` from little-endian base-$2^{64}$ limbs under `limits`.
+/// Fails with `BigIntError`: `invalid_config` or `limit_exceeded` or `out_of_memory`.
+pub fn BigUint.from_limbs_with_limits(limbs: Slice<u64>, limits: BigLimits): BigUint fails BigIntError {
+    let n = trimmed_len(limbs);
+    let bits = bit_len_limbs(limbs[0..n]);
+    try check_bit_limit(bits, limits);
+    let copy = try clone_limbs(limbs[0..n]);
+    return ok(BigUint { words: move copy });
+}
+
+/// Constructs a `BigUint` from little-endian base-$2^{64}$ limbs under default `BigLimits`.
+/// Fails with `BigIntError`: `limit_exceeded` or `out_of_memory`.
+pub fn BigUint.from_limbs(limbs: Slice<u64>): BigUint fails BigIntError {
+    return BigUint.from_limbs_with_limits(limbs, BigLimits.defaults());
+}
+
+/// Returns an independent copy of `self`, failing with `out_of_memory` if allocation fails.
+pub fn BigUint.try_clone(self: &Self): BigUint fails BigIntError {
+    let copy = try clone_limbs(self.words.as_slice());
+    return ok(BigUint { words: move copy });
+}
+
+/// Returns an independent copy of `self` (panics on OOM).
+pub fn BigUint.clone(self: &Self): BigUint {
+    match self.try_clone() {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.clone: out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// True when `self == 0`.
+pub fn BigUint.is_zero(self: &Self): bool {
+    return self.words.len() == 0;
+}
+
+/// True when `self == 1`.
+pub fn BigUint.is_one(self: &Self): bool {
+    return self.words.len() == 1 && self.words[0] == 1;
+}
+
+/// True when `self` is even (`0` is even).
+pub fn BigUint.is_even(self: &Self): bool {
+    if (self.words.len() == 0) {
+        return true;
+    }
+    return (self.words[0] & 1) == 0;
+}
+
+/// True when `self` is odd.
+pub fn BigUint.is_odd(self: &Self): bool {
+    return !self.is_even();
+}
+
+/// Number of canonical base-$2^{64}$ limbs (`0` for zero).
+pub fn BigUint.limb_len(self: &Self): usize {
+    return self.words.len();
+}
+
+/// Read-only view of the canonical little-endian base-$2^{64}$ limbs.
+pub fn BigUint.limbs(self: &Self): Slice<u64> from self {
+    return self.words.as_slice();
+}
+
+/// Converts `self` to `u64`, failing with `overflow` if `self > u64::MAX`.
+pub fn BigUint.to_u64(self: &Self): u64 fails BigIntError {
+    let n = self.words.len();
+    if (n == 0) {
+        return ok(0);
+    }
+    if (n > 1) {
+        return err(BigIntError.overflow);
+    }
+    return ok(self.words[0]);
+}
+
+/// Converts `self` to `u128`, failing with `overflow` if `self > u128::MAX`.
+pub fn BigUint.to_u128(self: &Self): u128 fails BigIntError {
+    let n = self.words.len();
+    if (n == 0) {
+        return ok(0);
+    }
+    if (n == 1) {
+        return ok(self.words[0] as u128);
+    }
+    if (n == 2) {
+        return ok(((self.words[1] as u128) << 64) | (self.words[0] as u128));
+    }
+    return err(BigIntError.overflow);
+}
+
+/// Converts `self` to `i64`, failing with `overflow` if `self > i64::MAX`.
+pub fn BigUint.to_i64(self: &Self): i64 fails BigIntError {
+    let v = try self.to_u64();
+    if (v > 9223372036854775807) {
+        return err(BigIntError.overflow);
+    }
+    return ok(v as i64); // bounded: v <= i64::MAX
+}
+
+/// Converts `self` to `i128`, failing with `overflow` if `self > i128::MAX`.
+pub fn BigUint.to_i128(self: &Self): i128 fails BigIntError {
+    let v = try self.to_u128();
+    let max_i128: u128 = ((0 as u128) -% 1) >> 1;
+    if (v > max_i128) {
+        return err(BigIntError.overflow);
+    }
+    return ok(v as i128); // bounded: v <= i128::MAX
+}
+
+// ---- Byte Conversions ----
+
+/// Decodes an unsigned big-endian byte slice under `limits` (empty slice -> `0`).
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.from_be_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    var start: usize = 0;
+    while (start < bytes.len() && bytes[start] == 0) {
+        start += 1;
+    }
+    if (start == bytes.len()) {
+        return ok(BigUint.zero());
+    }
+    let sig_bytes = bytes.len() - start;
+    let msb_bits = (64 - (bytes[start] as u64).leading_zeros()) as usize;
+    let total_bits = (sig_bytes - 1) * 8 + msb_bits;
+    if (total_bits > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    let n_limbs = (sig_bytes + 7) / 8;
+    var out = try alloc_limbs(n_limbs);
+    var idx: usize = 0;
+    var pos = bytes.len();
+    while (pos > start) {
+        var word: u64 = 0;
+        var shift: u32 = 0;
+        while (shift < 64 && pos > start) {
+            pos -= 1;
+            word = word | ((bytes[pos] as u64) << shift);
+            shift += 8;
+        }
+        out[idx] = word;
+        idx += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(BigUint { words: move out });
+}
+
+/// Decodes an unsigned big-endian byte slice under default `BigLimits` (empty slice -> `0`).
+pub fn BigUint.from_be_bytes(bytes: Slice<u8>): BigUint fails BigIntError {
+    return BigUint.from_be_bytes_with_limits(bytes, BigLimits.defaults());
+}
+
+/// Decodes an unsigned little-endian byte slice under `limits` (empty slice -> `0`).
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.from_le_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    var end = bytes.len();
+    while (end > 0 && bytes[end - 1] == 0) {
+        end -= 1;
+    }
+    if (end == 0) {
+        return ok(BigUint.zero());
+    }
+    let msb_bits = (64 - (bytes[end - 1] as u64).leading_zeros()) as usize;
+    let total_bits = (end - 1) * 8 + msb_bits;
+    if (total_bits > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    let n_limbs = (end + 7) / 8;
+    var out = try alloc_limbs(n_limbs);
+    var idx: usize = 0;
+    var pos: usize = 0;
+    while (pos < end) {
+        var word: u64 = 0;
+        var shift: u32 = 0;
+        while (shift < 64 && pos < end) {
+            word = word | ((bytes[pos] as u64) << shift);
+            pos += 1;
+            shift += 8;
+        }
+        out[idx] = word;
+        idx += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(BigUint { words: move out });
+}
+
+/// Decodes an unsigned little-endian byte slice under default `BigLimits` (empty slice -> `0`).
+pub fn BigUint.from_le_bytes(bytes: Slice<u8>): BigUint fails BigIntError {
+    return BigUint.from_le_bytes_with_limits(bytes, BigLimits.defaults());
+}
+
+/// Encodes `self` as minimal unsigned big-endian bytes (`0` -> `[0]`).
+pub fn BigUint.to_be_bytes(self: &Self): ArrayList<u8> {
+    if (self.is_zero()) {
+        var out = ArrayList<u8>.with_capacity(1);
+        out.push(0);
+        return move out;
+    }
+    let n_bytes = (self.bit_len() + 7) / 8;
+    var out = ArrayList<u8>.with_capacity(n_bytes);
+    var b_rem = n_bytes;
+    while (b_rem > 0) {
+        b_rem -= 1;
+        let limb_idx = b_rem / 8;
+        let byte_shift = ((b_rem % 8) * 8) as u32;
+        out.push(((self.words[limb_idx] >> byte_shift) & 0xFF) as u8);
+    }
+    return move out;
+}
+
+/// Encodes `self` as fixed-width big-endian bytes of length `len`, left-padded with `0x00`.
+/// Fails with `BigIntError`: `overflow` if `self` requires more than `len` bytes, or `out_of_memory`.
+pub fn BigUint.to_be_bytes_padded(self: &Self, len: usize): ArrayList<u8> fails BigIntError {
+    let min_bytes = (self.bit_len() + 7) / 8;
+    if (min_bytes > len) {
+        return err(BigIntError.overflow);
+    }
+    var out = ArrayList<u8>.new();
+    match out.try_resize_zeroed(len) {
+        ok() => {},
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    }
+    let out_m = out.as_mut_slice();
+    var i: usize = 0;
+    while (i < min_bytes) {
+        let limb_idx = i / 8;
+        let byte_shift = ((i % 8) * 8) as u32;
+        out_m[len - 1 - i] = ((self.words[limb_idx] >> byte_shift) & 0xFF) as u8;
+        i += 1;
+    }
+    return ok(move out);
+}
+
+/// Encodes `self` as minimal unsigned little-endian bytes (`0` -> `[0]`).
+pub fn BigUint.to_le_bytes(self: &Self): ArrayList<u8> {
+    if (self.is_zero()) {
+        var out = ArrayList<u8>.with_capacity(1);
+        out.push(0);
+        return move out;
+    }
+    let n_bytes = (self.bit_len() + 7) / 8;
+    var out = ArrayList<u8>.with_capacity(n_bytes);
+    var i: usize = 0;
+    while (i < n_bytes) {
+        let limb_idx = i / 8;
+        let byte_shift = ((i % 8) * 8) as u32;
+        out.push(((self.words[limb_idx] >> byte_shift) & 0xFF) as u8);
+        i += 1;
+    }
+    return move out;
+}
+
+// ---- Comparison & Hashing ----
+
+/// Exact numerical equality.
+pub fn BigUint.eq(self: &Self, other: &Self): bool {
+    return cmp_limbs(self.words.as_slice(), other.words.as_slice()) == .equal;
+}
+
+/// Total numerical ordering.
+pub fn BigUint.compare(self: &Self, other: &Self): ops::Ordering {
+    return cmp_limbs(self.words.as_slice(), other.words.as_slice());
+}
+
+/// Feeds canonical limb count and little-endian limbs into `state` (consistent with `Eq`).
+pub fn BigUint.hash(self: &Self, state: &mut hash::SipHash13) {
+    let n = self.words.len();
+    state.write_usize(n);
+    var i: usize = 0;
+    while (i < n) {
+        state.write_u64(self.words[i]);
+        i += 1;
+    }
+}
+
+// ---- Bitwise Operations ----
+
+/// Minimum number of bits needed to represent `self` (`0` for zero).
+pub fn BigUint.bit_len(self: &Self): usize {
+    return bit_len_limbs(self.words.as_slice());
+}
+
+/// Number of trailing zero bits, or `null` when `self == 0`.
+pub fn BigUint.trailing_zeros(self: &Self): usize? {
+    return trailing_zeros_limbs(self.words.as_slice());
+}
+
+/// Returns bit `index` (0 = least significant bit); bits above `bit_len()` are `false`.
+pub fn BigUint.bit(self: &Self, index: usize): bool {
+    let limb_idx = index / 64;
+    if (limb_idx >= self.words.len()) {
+        return false;
+    }
+    let bit_idx = (index % 64) as u32;
+    return ((self.words[limb_idx] >> bit_idx) & 1) != 0;
+}
+
+/// Sets or clears bit `index` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_set_bit_with_limits(
+    self: &mut Self,
+    index: usize,
+    value: bool,
+    limits: BigLimits
+) fails BigIntError {
+    try limits.validate();
+    let limb_idx = index / 64;
+    let bit_idx = (index % 64) as u32;
+    let mask: u64 = (1 as u64) << bit_idx;
+    if (!value) {
+        if (limb_idx < self.words.len()) {
+            self.words[limb_idx] = self.words[limb_idx] & (~mask);
+            trim_limbs(&mut self.words);
+        }
+        return ok();
+    }
+    if (index >= limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (limb_idx >= self.words.len()) {
+        match self.words.try_resize_zeroed(limb_idx + 1) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            },
+        }
+    }
+    self.words[limb_idx] = self.words[limb_idx] | mask;
+    return ok();
+}
+
+/// Sets or clears bit `index` under default `BigLimits`.
+pub fn BigUint.try_set_bit(self: &mut Self, index: usize, value: bool) fails BigIntError {
+    return self.try_set_bit_with_limits(index, value, BigLimits.defaults());
+}
+
+/// Sets or clears bit `index` under default `BigLimits` (panics on limit/OOM).
+pub fn BigUint.set_bit(self: &mut Self, index: usize, value: bool) {
+    match self.try_set_bit(index, value) {
+        ok() => {},
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.set_bit: limit exceeded or out of memory");
+        },
+    }
+}
+
+/// Left shift `self << bits` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_shl_with_limits(self: &Self, bits: usize, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    if (self.is_zero()) {
+        return ok(BigUint.zero());
+    }
+    let cur_bits = self.bit_len();
+    if (cur_bits > limits.max_bits || bits > limits.max_bits - cur_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    let out = try shl_limbs(self.words.as_slice(), bits);
+    return ok(BigUint { words: move out });
+}
+
+/// Left shift `self << bits` under default `BigLimits`.
+pub fn BigUint.try_shl(self: &Self, bits: usize): BigUint fails BigIntError {
+    return self.try_shl_with_limits(bits, BigLimits.defaults());
+}
+
+/// Right shift `self >> bits`.
+/// Fails with `BigIntError`: `out_of_memory`.
+pub fn BigUint.try_shr(self: &Self, bits: usize): BigUint fails BigIntError {
+    let out = try shr_limbs(self.words.as_slice(), bits);
+    return ok(BigUint { words: move out });
+}
+
+/// Bitwise AND `self & rhs`.
+pub fn BigUint.try_bitand(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    let na = self.words.len();
+    let nb = rhs.words.len();
+    let n = if (na <= nb) { na } else { nb };
+    if (n == 0) {
+        return ok(BigUint.zero());
+    }
+    var out = try alloc_limbs(n);
+    var i: usize = 0;
+    while (i < n) {
+        out[i] = self.words[i] & rhs.words[i];
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(BigUint { words: move out });
+}
+
+/// Bitwise OR `self | rhs`.
+pub fn BigUint.try_bitor(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    let na = self.words.len();
+    let nb = rhs.words.len();
+    let n = if (na >= nb) { na } else { nb };
+    if (n == 0) {
+        return ok(BigUint.zero());
+    }
+    var out = try alloc_limbs(n);
+    var i: usize = 0;
+    while (i < n) {
+        let av: u64 = if (i < na) { self.words[i] } else { 0 };
+        let bv: u64 = if (i < nb) { rhs.words[i] } else { 0 };
+        out[i] = av | bv;
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(BigUint { words: move out });
+}
+
+/// Bitwise XOR `self ^ rhs`.
+pub fn BigUint.try_bitxor(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    let na = self.words.len();
+    let nb = rhs.words.len();
+    let n = if (na >= nb) { na } else { nb };
+    if (n == 0) {
+        return ok(BigUint.zero());
+    }
+    var out = try alloc_limbs(n);
+    var i: usize = 0;
+    while (i < n) {
+        let av: u64 = if (i < na) { self.words[i] } else { 0 };
+        let bv: u64 = if (i < nb) { rhs.words[i] } else { 0 };
+        out[i] = av ^ bv;
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    return ok(BigUint { words: move out });
+}
+
+/// Bitwise AND operator `a & b` (panics on OOM).
+pub fn BigUint.bitand(self: Self, rhs: BigUint): BigUint {
+    match self.try_bitand(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.bitand: out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Bitwise OR operator `a | b` (panics on OOM).
+pub fn BigUint.bitor(self: Self, rhs: BigUint): BigUint {
+    match self.try_bitor(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.bitor: out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Bitwise XOR operator `a ^ b` (panics on OOM).
+pub fn BigUint.bitxor(self: Self, rhs: BigUint): BigUint {
+    match self.try_bitxor(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.bitxor: out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Left-shift operator `a << bits` (panics on limit exceeded or OOM).
+pub fn BigUint.shl(self: Self, rhs: usize): BigUint {
+    match self.try_shl(rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.shl: limit exceeded or out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Right-shift operator `a >> bits` (panics on OOM).
+pub fn BigUint.shr(self: Self, rhs: usize): BigUint {
+    match self.try_shr(rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.shr: out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+// ---- Arithmetic ----
+
+/// Borrowing addition `self + rhs` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_add_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    let max_in = if (self.bit_len() >= rhs.bit_len()) {
+        self.bit_len()
+    } else {
+        rhs.bit_len()
+    };
+    if (max_in > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    let out = try add_limbs(self.words.as_slice(), rhs.words.as_slice());
+    if (bit_len_limbs(out.as_slice()) > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    return ok(BigUint { words: move out });
+}
+
+/// Borrowing addition `self + rhs` under default `BigLimits`.
+pub fn BigUint.try_add(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    return self.try_add_with_limits(rhs, BigLimits.defaults());
+}
+
+/// Borrowing subtraction `self - rhs`, failing with `negative_value` when `self < rhs`.
+pub fn BigUint.try_sub(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    if (self.compare(rhs) == .less) {
+        return err(BigIntError.negative_value);
+    }
+    let out = try sub_limbs(self.words.as_slice(), rhs.words.as_slice());
+    return ok(BigUint { words: move out });
+}
+
+/// Borrowing subtraction `self - rhs`, returning `null` when `self < rhs`.
+pub fn BigUint.checked_sub(self: &Self, rhs: &Self): BigUint? {
+    return match self.try_sub(rhs) {
+        ok(v) => move v,
+        err(_e) => null,
+    };
+}
+
+/// Borrowing multiplication `self * rhs` under `limits` (schoolbook + Karatsuba).
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_mul_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    if (self.is_zero() || rhs.is_zero()) {
+        return ok(BigUint.zero());
+    }
+    let ab = self.bit_len();
+    let bb = rhs.bit_len();
+    // Exact lower bound: bit_len(a * b) >= (ab - 1) + (bb - 1) + 1 = ab + bb - 1.
+    if (ab > limits.max_bits || bb > limits.max_bits || (ab - 1) > limits.max_bits - bb) {
+        return err(BigIntError.limit_exceeded);
+    }
+    let out = try mul_limbs(self.words.as_slice(), rhs.words.as_slice());
+    if (bit_len_limbs(out.as_slice()) > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    return ok(BigUint { words: move out });
+}
+
+/// Borrowing multiplication `self * rhs` under default `BigLimits`.
+pub fn BigUint.try_mul(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    return self.try_mul_with_limits(rhs, BigLimits.defaults());
+}
+
+/// Schoolbook multiplication `self * rhs` (exposed for testing/comparison against Karatsuba).
+pub fn BigUint.mul_schoolbook(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    let out = try mul_schoolbook_limbs(self.words.as_slice(), rhs.words.as_slice());
+    return ok(BigUint { words: move out });
+}
+
+/// Karatsuba multiplication `self * rhs` (exposed for testing/comparison against schoolbook).
+pub fn BigUint.mul_karatsuba(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    let out = try mul_karatsuba_limbs(self.words.as_slice(), rhs.words.as_slice());
+    return ok(BigUint { words: move out });
+}
+
+/// Borrowing Euclidean division `(quotient, remainder)` (`self == q * rhs + r`, `0 <= r < rhs`).
+/// Fails with `BigIntError`: `division_by_zero` or `out_of_memory`.
+pub fn BigUint.div_rem(self: &Self, rhs: &Self): (BigUint, BigUint) fails BigIntError {
+    let (q, r) = try div_rem_limbs(self.words.as_slice(), rhs.words.as_slice());
+    return ok((BigUint { words: move q }, BigUint { words: move r }));
+}
+
+/// Borrowing quotient `self / rhs`.
+pub fn BigUint.try_div(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    let (q, _r) = try self.div_rem(rhs);
+    return ok(move q);
+}
+
+/// Borrowing remainder `self % rhs`.
+pub fn BigUint.try_rem(self: &Self, rhs: &Self): BigUint fails BigIntError {
+    let (_q, r) = try self.div_rem(rhs);
+    return ok(move r);
+}
+
+/// Addition operator `a + b` (panics on limit exceeded or OOM).
+pub fn BigUint.add(self: Self, rhs: BigUint): BigUint {
+    match self.try_add(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.add: limit exceeded or out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Subtraction operator `a - b` (panics on underflow `a < b` or OOM).
+pub fn BigUint.sub(self: Self, rhs: BigUint): BigUint {
+    match self.try_sub(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.sub: underflow or out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Multiplication operator `a * b` (panics on limit exceeded or OOM).
+pub fn BigUint.mul(self: Self, rhs: BigUint): BigUint {
+    match self.try_mul(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.mul: limit exceeded or out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Division operator `a / b` (panics on division by zero or OOM).
+pub fn BigUint.div(self: Self, rhs: BigUint): BigUint {
+    match self.try_div(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.div: division by zero or out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Remainder operator `a % b` (panics on division by zero or OOM).
+pub fn BigUint.rem(self: Self, rhs: BigUint): BigUint {
+    match self.try_rem(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.rem: division by zero or out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+// ---- Exponentiation, Modular Exponentiation, and GCD ----
+
+/// Computes `self ^ exp` under `limits` using binary square-and-multiply.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_pow_with_limits(self: &Self, exp: u64, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    if (exp == 0) {
+        return ok(BigUint.one());
+    }
+    if (self.is_zero()) {
+        return ok(BigUint.zero());
+    }
+    if (self.is_one()) {
+        return ok(BigUint.one());
+    }
+    let b_bits = self.bit_len();
+    if (b_bits > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    // Since self >= 2, bit_len(self^exp) >= (b_bits - 1) * exp + 1.
+    let exp_u = exp as u128;
+    if (((b_bits - 1) as u128) * exp_u + 1 > (limits.max_bits as u128)) {
+        return err(BigIntError.limit_exceeded);
+    }
+    var base = try clone_limbs(self.words.as_slice());
+    var acc = ArrayList<u64>.new();
+    try push_limb(&mut acc, 1);
+    var e = exp;
+    while (e > 0) {
+        if ((e & 1) != 0) {
+            acc = try mul_limbs(acc.as_slice(), base.as_slice());
+            if (bit_len_limbs(acc.as_slice()) > limits.max_bits) {
+                return err(BigIntError.limit_exceeded);
+            }
+        }
+        e = e >> 1;
+        if (e > 0) {
+            base = try sqr_karatsuba_limbs(base.as_slice());
+            if (bit_len_limbs(base.as_slice()) > limits.max_bits) {
+                return err(BigIntError.limit_exceeded);
+            }
+        }
+    }
+    return ok(BigUint { words: move acc });
+}
+
+/// Computes `self ^ exp` under default `BigLimits`.
+pub fn BigUint.try_pow(self: &Self, exp: u64): BigUint fails BigIntError {
+    return self.try_pow_with_limits(exp, BigLimits.defaults());
+}
+
+/// Computes `self ^ exp` under default `BigLimits` (panics on limit exceeded or OOM).
+pub fn BigUint.pow(self: &Self, exp: u64): BigUint {
+    match self.try_pow(exp) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.pow: limit exceeded or out of memory");
+            return BigUint.zero();
+        }
+    }
+}
+
+/// Computes `-m0^{-1} mod 2^64` for odd `m0` via 6 Newton-Hensel steps.
+fn montgomery_n0_prime(m0: u64): u64 {
+    var inv: u64 = 1;
+    var i: usize = 0;
+    while (i < 6) {
+        inv = inv *% (2 -% (m0 *% inv));
+        i += 1;
+    }
+    return 0 -% inv;
+}
+
+/// CIOS Montgomery multiplication: computes `a * b * R^{-1} mod m` into `out` (`k = m.len()`).
+/// Preconditions: `a.len() == k`, `b.len() == k`, `a < m`, `b < m`, `t.len() == k + 2`.
+fn mon_mul_cios(
+    a: Slice<u64>,
+    b: Slice<u64>,
+    m: Slice<u64>,
+    m0_prime: u64,
+    t: SliceMut<u64>,
+    out: SliceMut<u64>
+) {
+    let k = m.len();
+    var z: usize = 0;
+    while (z < k + 2) {
+        t[z] = 0;
+        z += 1;
+    }
+    var i: usize = 0;
+    while (i < k) {
+        let ai = a[i] as u128;
+        var carry: u128 = 0;
+        var j: usize = 0;
+        while (j < k) {
+            let prod = (t[j] as u128) + ai * (b[j] as u128) + carry;
+            t[j] = (prod & U64_MAX_U128) as u64;
+            carry = prod >> 64;
+            j += 1;
+        }
+        let s0 = (t[k] as u128) + carry;
+        t[k] = (s0 & U64_MAX_U128) as u64;
+        t[k + 1] = (s0 >> 64) as u64;
+
+        let u = t[0] *% m0_prime;
+        let uw = u as u128;
+        let p0 = (t[0] as u128) + uw * (m[0] as u128);
+        carry = p0 >> 64;
+        j = 1;
+        while (j < k) {
+            let prod = (t[j] as u128) + uw * (m[j] as u128) + carry;
+            t[j - 1] = (prod & U64_MAX_U128) as u64;
+            carry = prod >> 64;
+            j += 1;
+        }
+        let s1 = (t[k] as u128) + carry;
+        t[k - 1] = (s1 & U64_MAX_U128) as u64;
+        t[k] = t[k + 1] +% ((s1 >> 64) as u64);
+        t[k + 1] = 0;
+        i += 1;
+    }
+
+    // Conditional subtraction if t[0..k+1] >= m.
+    var ge = t[k] != 0;
+    if (!ge) {
+        var idx = k;
+        ge = true;
+        while (idx > 0) {
+            idx -= 1;
+            if (t[idx] != m[idx]) {
+                ge = t[idx] > m[idx];
+                break;
+            }
+        }
+    }
+    if (ge) {
+        var borrow: u128 = 0;
+        var j: usize = 0;
+        while (j < k) {
+            let av = t[j] as u128;
+            let rhs = (m[j] as u128) + borrow;
+            if (av >= rhs) {
+                out[j] = (av - rhs) as u64;
+                borrow = 0;
+            } else {
+                out[j] = ((LIMB_BASE_U128 + av) - rhs) as u64;
+                borrow = 1;
+            }
+            j += 1;
+        }
+    } else {
+        var j: usize = 0;
+        while (j < k) {
+            out[j] = t[j];
+            j += 1;
+        }
+    }
+}
+
+fn copy_padded(src: Slice<u64>, dst: SliceMut<u64>) {
+    var i: usize = 0;
+    while (i < dst.len()) {
+        dst[i] = if (i < src.len()) { src[i] } else { 0 };
+        i += 1;
+    }
+}
+
+fn mod_pow_odd_montgomery(base_mod: Slice<u64>, exp: Slice<u64>, m: Slice<u64>): BigUint fails BigIntError {
+    let k = m.len();
+    let m0_prime = montgomery_n0_prime(m[0]);
+
+    // R mod m = (2^(64*k)) mod m
+    var r_pow = try alloc_limbs(k + 1);
+    r_pow[k] = 1;
+    let (_qr, r_mod) = try div_rem_limbs(r_pow.as_slice(), m);
+    let r2_sq = try sqr_karatsuba_limbs(r_mod.as_slice());
+    let (_q2, r2_mod) = try div_rem_limbs(r2_sq.as_slice(), m);
+
+    var r2_pad = try alloc_limbs(k);
+    copy_padded(r2_mod.as_slice(), r2_pad.as_mut_slice());
+
+    var one_pad = try alloc_limbs(k);
+    one_pad[0] = 1;
+
+    var base_pad = try alloc_limbs(k);
+    copy_padded(base_mod, base_pad.as_mut_slice());
+
+    var scratch = try alloc_limbs(k + 2);
+    var mont_one = try alloc_limbs(k);
+    copy_padded(r_mod.as_slice(), mont_one.as_mut_slice());
+
+    var mont_base = try alloc_limbs(k);
+    mon_mul_cios(
+        base_pad.as_slice(),
+        r2_pad.as_slice(),
+        m,
+        m0_prime,
+        scratch.as_mut_slice(),
+        mont_base.as_mut_slice()
+    );
+
+    let exp_bits = bit_len_limbs(exp);
+    var acc = try clone_limbs(mont_one.as_slice());
+    var tmp = try alloc_limbs(k);
+
+    if (exp_bits <= 32) {
+        // Binary MSB-to-LSB scan avoids 16-entry table setup for small public exponents (e.g. e = 65537).
+        var b_rem = exp_bits;
+        while (b_rem > 0) {
+            b_rem -= 1;
+            mon_mul_cios(
+                acc.as_slice(),
+                acc.as_slice(),
+                m,
+                m0_prime,
+                scratch.as_mut_slice(),
+                tmp.as_mut_slice()
+            );
+            let limb_idx = b_rem / 64;
+            let bit_idx = (b_rem % 64) as u32;
+            if (((exp[limb_idx] >> bit_idx) & 1) != 0) {
+                mon_mul_cios(
+                    tmp.as_slice(),
+                    mont_base.as_slice(),
+                    m,
+                    m0_prime,
+                    scratch.as_mut_slice(),
+                    acc.as_mut_slice()
+                );
+            } else {
+                copy_padded(tmp.as_slice(), acc.as_mut_slice());
+            }
+        }
+    } else {
+        // 4-bit fixed window table: tbl[w] = base^w * R mod m stored flat in k*16 limbs.
+        var tbl = try alloc_limbs(16 * k);
+        copy_padded(mont_one.as_slice(), tbl.as_mut_slice()[0..k]);
+        copy_padded(mont_base.as_slice(), tbl.as_mut_slice()[k..2 * k]);
+        var w: usize = 2;
+        while (w < 16) {
+            let prev_start = (w - 1) * k;
+            let cur_start = w * k;
+            mon_mul_cios(
+                tbl.as_slice()[prev_start..prev_start + k],
+                mont_base.as_slice(),
+                m,
+                m0_prime,
+                scratch.as_mut_slice(),
+                tmp.as_mut_slice()
+            );
+            copy_padded(tmp.as_slice(), tbl.as_mut_slice()[cur_start..cur_start + k]);
+            w += 1;
+        }
+
+        var started = false;
+        var limb_rem = exp.len();
+        while (limb_rem > 0) {
+            limb_rem -= 1;
+            let word = exp[limb_rem];
+            var nib_rem: usize = 16;
+            while (nib_rem > 0) {
+                nib_rem -= 1;
+                let nib = ((word >> ((nib_rem * 4) as u32)) & 0xF) as usize;
+                if (!started) {
+                    if (nib == 0) {
+                        continue;
+                    }
+                    let src_start = nib * k;
+                    copy_padded(
+                        tbl.as_slice()[src_start..src_start + k],
+                        acc.as_mut_slice()
+                    );
+                    started = true;
+                    continue;
+                }
+                var sq: usize = 0;
+                while (sq < 4) {
+                    mon_mul_cios(
+                        acc.as_slice(),
+                        acc.as_slice(),
+                        m,
+                        m0_prime,
+                        scratch.as_mut_slice(),
+                        tmp.as_mut_slice()
+                    );
+                    copy_padded(tmp.as_slice(), acc.as_mut_slice());
+                    sq += 1;
+                }
+                if (nib != 0) {
+                    let src_start = nib * k;
+                    mon_mul_cios(
+                        acc.as_slice(),
+                        tbl.as_slice()[src_start..src_start + k],
+                        m,
+                        m0_prime,
+                        scratch.as_mut_slice(),
+                        tmp.as_mut_slice()
+                    );
+                    copy_padded(tmp.as_slice(), acc.as_mut_slice());
+                }
+            }
+        }
+    }
+
+    mon_mul_cios(
+        acc.as_slice(),
+        one_pad.as_slice(),
+        m,
+        m0_prime,
+        scratch.as_mut_slice(),
+        tmp.as_mut_slice()
+    );
+    trim_limbs(&mut tmp);
+    return ok(BigUint { words: move tmp });
+}
+
+fn mod_pow_even(base_mod: Slice<u64>, exp: Slice<u64>, m: Slice<u64>): BigUint fails BigIntError {
+    var acc = ArrayList<u64>.new();
+    try push_limb(&mut acc, 1);
+
+    let exp_bits = bit_len_limbs(exp);
+    if (exp_bits <= 32) {
+        var b_rem = exp_bits;
+        while (b_rem > 0) {
+            b_rem -= 1;
+            let sq = try sqr_karatsuba_limbs(acc.as_slice());
+            let (_q1, r1) = try div_rem_limbs(sq.as_slice(), m);
+            acc = move r1;
+            let limb_idx = b_rem / 64;
+            let bit_idx = (b_rem % 64) as u32;
+            if (((exp[limb_idx] >> bit_idx) & 1) != 0) {
+                let prod = try mul_limbs(acc.as_slice(), base_mod);
+                let (_q2, r2) = try div_rem_limbs(prod.as_slice(), m);
+                acc = move r2;
+            }
+        }
+        return ok(BigUint { words: move acc });
+    }
+
+    // 4-bit windowed reduction for larger exponents with even moduli.
+    var tbl = ArrayList<ArrayList<u64>>.new();
+    var z_entry = ArrayList<u64>.new();
+    try push_limb(&mut z_entry, 1);
+    match tbl.try_push(move z_entry) {
+        ok() => {},
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    }
+    let b1 = try clone_limbs(base_mod);
+    match tbl.try_push(move b1) {
+        ok() => {},
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    }
+    var w: usize = 2;
+    while (w < 16) {
+        let p = try mul_limbs(tbl[w - 1].as_slice(), base_mod);
+        let (_q, r) = try div_rem_limbs(p.as_slice(), m);
+        match tbl.try_push(move r) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            },
+        }
+        w += 1;
+    }
+
+    var started = false;
+    var limb_rem = exp.len();
+    while (limb_rem > 0) {
+        limb_rem -= 1;
+        let word = exp[limb_rem];
+        var nib_rem: usize = 16;
+        while (nib_rem > 0) {
+            nib_rem -= 1;
+            let nib = ((word >> ((nib_rem * 4) as u32)) & 0xF) as usize;
+            if (!started) {
+                if (nib == 0) {
+                    continue;
+                }
+                acc = try clone_limbs(tbl[nib].as_slice());
+                started = true;
+                continue;
+            }
+            var sq_step: usize = 0;
+            while (sq_step < 4) {
+                let sq = try sqr_karatsuba_limbs(acc.as_slice());
+                let (_q, r) = try div_rem_limbs(sq.as_slice(), m);
+                acc = move r;
+                sq_step += 1;
+            }
+            if (nib != 0) {
+                let prod = try mul_limbs(acc.as_slice(), tbl[nib].as_slice());
+                let (_q, r) = try div_rem_limbs(prod.as_slice(), m);
+                acc = move r;
+            }
+        }
+    }
+    return ok(BigUint { words: move acc });
+}
+
+/// Computes `(self ^ exp) mod modulus`.
+///
+/// Uses 4-bit windowed Montgomery multiplication when `modulus` is odd and 4-bit windowed Knuth
+/// reduction when `modulus` is even. General-purpose (not constant-time).
+/// Fails with `BigIntError`: `division_by_zero` when `modulus == 0`, or `out_of_memory`.
+pub fn BigUint.mod_pow(self: &Self, exp: &Self, modulus: &Self): BigUint fails BigIntError {
+    if (modulus.is_zero()) {
+        return err(BigIntError.division_by_zero);
+    }
+    if (modulus.is_one()) {
+        return ok(BigUint.zero());
+    }
+    if (exp.is_zero()) {
+        return ok(BigUint.one());
+    }
+    let (_q, base_mod) = try div_rem_limbs(
+        self.words.as_slice(),
+        modulus.words.as_slice()
+    );
+    if (bit_len_limbs(base_mod.as_slice()) == 0) {
+        return ok(BigUint.zero());
+    }
+    if (modulus.is_odd()) {
+        return mod_pow_odd_montgomery(
+            base_mod.as_slice(),
+            exp.words.as_slice(),
+            modulus.words.as_slice()
+        );
+    }
+    return mod_pow_even(
+        base_mod.as_slice(),
+        exp.words.as_slice(),
+        modulus.words.as_slice()
+    );
+}
+
+/// Greatest common divisor `gcd(self, other)` using Stein's binary GCD algorithm.
+/// Fails with `BigIntError`: `out_of_memory`.
+pub fn BigUint.gcd(self: &Self, other: &Self): BigUint fails BigIntError {
+    if (self.is_zero()) {
+        return other.try_clone();
+    }
+    if (other.is_zero()) {
+        return self.try_clone();
+    }
+    let az = trailing_zeros_limbs(self.words.as_slice()) ?? 0;
+    let bz = trailing_zeros_limbs(other.words.as_slice()) ?? 0;
+    let shift = if (az <= bz) { az } else { bz };
+
+    var u = try shr_limbs(self.words.as_slice(), az);
+    var v = try shr_limbs(other.words.as_slice(), bz);
+
+    while (true) {
+        let ord = cmp_limbs(u.as_slice(), v.as_slice());
+        if (ord == .equal) {
+            break;
+        }
+        if (ord == .greater) {
+            let tmp = move u;
+            u = move v;
+            v = move tmp;
+        }
+        v = try sub_limbs(v.as_slice(), u.as_slice());
+        let tz = trailing_zeros_limbs(v.as_slice()) ?? 0;
+        if (tz > 0) {
+            v = try shr_limbs(v.as_slice(), tz);
+        }
+    }
+
+    let res = try shl_limbs(u.as_slice(), shift);
+    return ok(BigUint { words: move res });
+}
+
+/// Least common multiple `lcm(self, other)` (`0` when either operand is `0`).
+/// Fails with `BigIntError`: `limit_exceeded` or `out_of_memory`.
+pub fn BigUint.lcm(self: &Self, other: &Self): BigUint fails BigIntError {
+    if (self.is_zero() || other.is_zero()) {
+        return ok(BigUint.zero());
+    }
+    let g = try self.gcd(other);
+    let q = try self.try_div(&g);
+    return q.try_mul(other);
+}
+
+// ---- Radix Parsing & Formatting ----
+
+fn digit_value(b: u8, radix: u32): u32? {
+    var d: u32 = 255;
+    if (b >= b'0' && b <= b'9') {
+        d = (b - b'0') as u32;
+    } else if (b >= b'a' && b <= b'z') {
+        d = (b - b'a' + 10) as u32;
+    } else if (b >= b'A' && b <= b'Z') {
+        d = (b - b'A' + 10) as u32;
+    } else {
+        return null;
+    }
+    if (d < radix) {
+        return d;
+    }
+    return null;
+}
+
+fn radix_chunk_info(radix: u32): (u64, usize) {
+    let r = radix as u128;
+    var base: u128 = r;
+    var digits: usize = 1;
+    while (base <= U64_MAX_U128 / r) {
+        base = base * r;
+        digits += 1;
+    }
+    return (base as u64, digits);
+}
+
+pub(std) fn parse_unsigned_digits(bytes: Slice<u8>, radix: u32, limits: BigLimits): BigUint fails BigIntError {
+    if (radix < 2 || radix > 36) {
+        return err(BigIntError.invalid_radix);
+    }
+    if (bytes.len() == 0) {
+        return err(BigIntError.invalid_digit);
+    }
+    // Validate all characters first and skip leading zeros.
+    var first_nz = bytes.len();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let dv = digit_value(bytes[i], radix);
+        if (dv == null) {
+            return err(BigIntError.invalid_digit);
+        }
+        if (first_nz == bytes.len() && (dv ?? 0) != 0) {
+            first_nz = i;
+        }
+        i += 1;
+    }
+    if (first_nz == bytes.len()) {
+        return ok(BigUint.zero());
+    }
+    let sig = bytes[first_nz..bytes.len()];
+    // Lower bound: r^(sig.len() - 1) >= 2^(sig.len() - 1), which needs >= sig.len() bits.
+    if (sig.len() > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+
+    let (chunk_base, chunk_digits) = radix_chunk_info(radix);
+    let r64 = radix as u64;
+    var acc = ArrayList<u64>.new();
+    var pos: usize = 0;
+    while (pos < sig.len()) {
+        let end = if (pos + chunk_digits <= sig.len()) { pos + chunk_digits } else { sig.len() };
+        var chunk_val: u64 = 0;
+        var mul_factor: u64 = 1;
+        var k = pos;
+        while (k < end) {
+            let d = digit_value(sig[k], radix) ?? 0;
+            chunk_val = chunk_val * r64 + (d as u64);
+            mul_factor = mul_factor * r64;
+            k += 1;
+        }
+        acc = try mul_add_u64_limbs(acc.as_slice(), mul_factor, chunk_val);
+        if (bit_len_limbs(acc.as_slice()) > limits.max_bits) {
+            return err(BigIntError.limit_exceeded);
+        }
+        pos = end;
+    }
+    let _unused = chunk_base;
+    trim_limbs(&mut acc);
+    return ok(BigUint { words: move acc });
+}
+
+/// Parses an unsigned integer in `radix` (`2..=36`) under `limits` (allows optional `+`; rejects `-`).
+/// Fails with `BigIntError`: `empty`, `invalid_radix`, `invalid_digit`, `negative_value`, `invalid_config`, `limit_exceeded`, `out_of_memory`.
+pub fn BigUint.parse_radix_with_limits<ref T: Text>(text: T, radix: u32, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    if (radix < 2 || radix > 36) {
+        return err(BigIntError.invalid_radix);
+    }
+    let bytes = text.view().bytes();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (bytes.len() == 0) {
+        return err(BigIntError.empty);
+    }
+    if (bytes[0] == b'-') {
+        return err(BigIntError.negative_value);
+    }
+    let start: usize = if (bytes[0] == b'+') { 1 } else { 0 };
+    return parse_unsigned_digits(bytes[start..bytes.len()], radix, limits);
+}
+
+/// Parses an unsigned integer in `radix` (`2..=36`) under default `BigLimits`.
+pub fn BigUint.parse_radix<ref T: Text>(text: T, radix: u32): BigUint fails BigIntError {
+    return BigUint.parse_radix_with_limits(move text, radix, BigLimits.defaults());
+}
+
+/// Parses an unsigned integer under `limits`, supporting optional `+` and `0x`/`0b`/`0o` prefixes.
+/// Fails with `BigIntError`: `empty`, `invalid_digit`, `negative_value`, `invalid_config`, `limit_exceeded`, `out_of_memory`.
+pub fn BigUint.parse_with_limits<ref T: Text>(text: T, limits: BigLimits): BigUint fails BigIntError {
+    try limits.validate();
+    let bytes = text.view().bytes();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (bytes.len() == 0) {
+        return err(BigIntError.empty);
+    }
+    if (bytes[0] == b'-') {
+        return err(BigIntError.negative_value);
+    }
+    var pos: usize = if (bytes[0] == b'+') { 1 } else { 0 };
+    var radix: u32 = 10;
+    if (pos + 2 <= bytes.len() && bytes[pos] == b'0') {
+        let p = bytes[pos + 1];
+        if (p == b'x' || p == b'X') {
+            radix = 16;
+            pos += 2;
+        } else if (p == b'b' || p == b'B') {
+            radix = 2;
+            pos += 2;
+        } else if (p == b'o' || p == b'O') {
+            radix = 8;
+            pos += 2;
+        }
+    }
+    return parse_unsigned_digits(bytes[pos..bytes.len()], radix, limits);
+}
+
+/// Parses an unsigned integer under default `BigLimits` (optional `+` and `0x`/`0b`/`0o` prefixes).
+pub fn BigUint.parse<ref T: Text>(text: T): BigUint fails BigIntError {
+    return BigUint.parse_with_limits(move text, BigLimits.defaults());
+}
+
+/// `string::Parse` implementation (`"12345".parse<BigUint>()`).
+pub fn BigUint.parse_str(text: StringView): BigUint fails BigIntError {
+    return BigUint.parse(text);
+}
+
+fn digit_char(d: u8): u8 {
+    if (d < 10) {
+        return b'0' + d;
+    }
+    return b'a' + (d - 10);
+}
+
+fn format_pow2_limbs(limbs: Slice<u64>, bits_per_digit: u32): ArrayList<u8> fails BigIntError {
+    let total_bits = bit_len_limbs(limbs);
+    let bpd = bits_per_digit as usize;
+    let n_digits = (total_bits + bpd - 1) / bpd;
+    let mask = ((1 as u64) << bits_per_digit) - 1;
+    var out = match ArrayList<u8>.try_with_capacity(n_digits) {
+        ok(v) => move v,
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    };
+    var d_rem = n_digits;
+    while (d_rem > 0) {
+        d_rem -= 1;
+        let bit_pos = d_rem * bpd;
+        let limb_idx = bit_pos / 64;
+        let bit_off = (bit_pos % 64) as u32;
+        var raw = limbs[limb_idx] >> bit_off;
+        if (bit_off + bits_per_digit > 64 && limb_idx + 1 < limbs.len()) {
+            raw = raw | (limbs[limb_idx + 1] << (64 - bit_off));
+        }
+        let digit = (raw & mask) as u8;
+        match out.try_push(digit_char(digit)) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            },
+        }
+    }
+    return ok(move out);
+}
+
+pub(std) fn format_radix_digits(limbs: Slice<u64>, radix: u32): ArrayList<u8> fails BigIntError {
+    if (radix < 2 || radix > 36) {
+        return err(BigIntError.invalid_radix);
+    }
+    let na = trimmed_len(limbs);
+    if (na == 0) {
+        var z = ArrayList<u8>.new();
+        match z.try_push(b'0') {
+            ok() => {
+                return ok(move z);
+            }
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            }
+        }
+    }
+    if (radix == 2) {
+        return format_pow2_limbs(limbs[0..na], 1);
+    }
+    if (radix == 4) {
+        return format_pow2_limbs(limbs[0..na], 2);
+    }
+    if (radix == 8) {
+        return format_pow2_limbs(limbs[0..na], 3);
+    }
+    if (radix == 16) {
+        return format_pow2_limbs(limbs[0..na], 4);
+    }
+    if (radix == 32) {
+        return format_pow2_limbs(limbs[0..na], 5);
+    }
+
+    let (chunk_base, chunk_digits) = radix_chunk_info(radix);
+    let r64 = radix as u64;
+    var cur = try clone_limbs(limbs[0..na]);
+    var rev = ArrayList<u8>.new();
+
+    while (cur.len() > 0) {
+        let (next_q, mut_rem) = try div_rem_u64_limbs(cur.as_slice(), chunk_base);
+        var rem = mut_rem;
+        cur = move next_q;
+        if (cur.len() > 0) {
+            var k: usize = 0;
+            while (k < chunk_digits) {
+                let d = (rem % r64) as u8;
+                rem = rem / r64;
+                match rev.try_push(digit_char(d)) {
+                    ok() => {},
+                    err(_e) => {
+                        return err(BigIntError.out_of_memory);
+                    },
+                }
+                k += 1;
+            }
+        } else {
+            while (rem > 0) {
+                let d = (rem % r64) as u8;
+                rem = rem / r64;
+                match rev.try_push(digit_char(d)) {
+                    ok() => {},
+                    err(_e) => {
+                        return err(BigIntError.out_of_memory);
+                    },
+                }
+            }
+        }
+    }
+
+    let len = rev.len();
+    var out = match ArrayList<u8>.try_with_capacity(len) {
+        ok(v) => move v,
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    };
+    var i = len;
+    while (i > 0) {
+        i -= 1;
+        match out.try_push(rev[i]) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            },
+        }
+    }
+    return ok(move out);
+}
+
+/// Formats `self` in `radix` (`2..=36`, lowercase `a`–`z` for digits >= 10).
+/// Fails with `BigIntError`: `invalid_radix` or `out_of_memory`.
+pub fn BigUint.to_radix_string(self: &Self, radix: u32): String fails BigIntError {
+    let bytes = try format_radix_digits(self.words.as_slice(), radix);
+    return match String.from_utf8(move bytes) {
+        ok(s) => ok(move s),
+        err(_e) => err(BigIntError.out_of_memory),
+    };
+}
+
+/// Formats `self` as a decimal `String` (panics on OOM).
+pub fn BigUint.to_string(self: &Self): String {
+    match self.to_radix_string(10) {
+        ok(s) => {
+            return move s;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigUint.to_string: out of memory");
+            return String.new();
+        }
+    }
+}
+
+/// Streams `self` in `radix` (`2..=36`) to `w`.
+/// Fails with `BigIntError`: `invalid_radix`, `out_of_memory`, or `io_error`.
+pub fn BigUint.write_radix_to(self: &Self, w: &mut Write, radix: u32) fails BigIntError {
+    let bytes = try format_radix_digits(self.words.as_slice(), radix);
+    var wr = WriteRef.new(move w);
+    match write_all(&mut wr, bytes.as_slice()) {
+        ok() => {
+            return ok();
+        }
+        err(_e) => {
+            return err(BigIntError.io_error);
+        }
+    }
+}
+
+/// Streams `self` in decimal to `w`.
+/// Fails with `BigIntError`: `out_of_memory` or `io_error`.
+pub fn BigUint.write_to(self: &Self, w: &mut Write) fails BigIntError {
+    return self.write_radix_to(move w, 10);
+}

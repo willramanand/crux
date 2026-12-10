@@ -1,0 +1,1101 @@
+/// Arbitrary-precision signed integers (`BigInt`, normalized sign-magnitude over `BigUint`).
+///
+/// Layer: coll.
+module std::math::big::int;
+
+import std::collection::ArrayList;
+import std::hash;
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
+import std::io::stream::WriteRef;
+import std::io::stream::write_all;
+import std::math::big::error::BigIntError;
+import std::math::big::error::BigLimits;
+import std::math::big::error::Sign;
+import std::math::big::uint::BigUint;
+import std::math::big::uint::add_limbs;
+import std::math::big::uint::alloc_limbs;
+import std::math::big::uint::bit_len_limbs;
+import std::math::big::uint::cmp_limbs;
+import std::math::big::uint::div_rem_limbs;
+import std::math::big::uint::format_radix_digits;
+import std::math::big::uint::mul_limbs;
+import std::math::big::uint::parse_unsigned_digits;
+import std::math::big::uint::push_limb;
+import std::math::big::uint::shr_limbs;
+import std::math::big::uint::sub_limbs;
+import std::math::big::uint::trim_limbs;
+import std::memory::core as memory;
+import std::ops;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+const U64_MAX: u64 = 18446744073709551615;
+
+/// Arbitrary-precision signed integer (`sign` + `BigUint` magnitude).
+///
+/// Invariant: zero is canonically normalized to `sign == Sign.zero` and `mag.is_zero() == true`
+/// (there is no `-0`).
+pub struct BigInt impl ops::Add, ops::Sub, ops::Mul, ops::Div, ops::Rem, ops::Neg, ops::BitAnd, ops::BitOr, ops::BitXor, ops::BitNot, ops::Shl<usize>, ops::Shr<usize>, ops::Eq, ops::Order, hash::Hash, string::Parse {
+    sign_val: Sign;
+    mag: BigUint;
+}
+
+type BigInt.ops::Add.Output = BigInt;
+type BigInt.ops::Sub.Output = BigInt;
+type BigInt.ops::Mul.Output = BigInt;
+type BigInt.ops::Div.Output = BigInt;
+type BigInt.ops::Rem.Output = BigInt;
+type BigInt.ops::Neg.Output = BigInt;
+type BigInt.ops::BitAnd.Output = BigInt;
+type BigInt.ops::BitOr.Output = BigInt;
+type BigInt.ops::BitXor.Output = BigInt;
+type BigInt.ops::BitNot.Output = BigInt;
+type BigInt.ops::Shl<usize>.Output = BigInt;
+type BigInt.ops::Shr<usize>.Output = BigInt;
+type BigInt.Error = BigIntError;
+
+fn normalize(sign: Sign, mag: BigUint): BigInt {
+    if (mag.is_zero() || sign == .zero) {
+        return BigInt { sign_val: Sign.zero, mag: BigUint.zero() };
+    }
+    return BigInt { sign_val: sign, mag: move mag };
+}
+
+// ---- Constructors & Conversions ----
+
+/// Returns `0` (allocates nothing).
+pub fn BigInt.zero(): BigInt {
+    return BigInt { sign_val: Sign.zero, mag: BigUint.zero() };
+}
+
+/// Returns `1`.
+pub fn BigInt.one(): BigInt {
+    return BigInt { sign_val: Sign.positive, mag: BigUint.one() };
+}
+
+/// Constructs a `BigInt` from a `Sign` and `BigUint` magnitude (`0` normalizes to `Sign.zero`).
+pub fn BigInt.from_parts(sign: Sign, mag: BigUint): BigInt {
+    return normalize(sign, move mag);
+}
+
+/// Constructs a non-negative `BigInt` from a `BigUint`.
+pub fn BigInt.from_biguint(mag: BigUint): BigInt {
+    return normalize(Sign.positive, move mag);
+}
+
+/// Constructs a `BigInt` from an `i64` (handles `i64::MIN` without overflow).
+pub fn BigInt.from_i64(v: i64): BigInt {
+    if (v == 0) {
+        return BigInt.zero();
+    }
+    if (v > 0) {
+        return BigInt { sign_val: Sign.positive, mag: BigUint.from_u64(v as u64) };
+    }
+    let mag = ((0 - (v + 1)) as u64) + 1;
+    return BigInt { sign_val: Sign.negative, mag: BigUint.from_u64(mag) };
+}
+
+/// Constructs a `BigInt` from a `u64`.
+pub fn BigInt.from_u64(v: u64): BigInt {
+    if (v == 0) {
+        return BigInt.zero();
+    }
+    return BigInt { sign_val: Sign.positive, mag: BigUint.from_u64(v) };
+}
+
+/// Constructs a `BigInt` from an `i128` (handles `i128::MIN` without overflow).
+pub fn BigInt.from_i128(v: i128): BigInt {
+    if (v == 0) {
+        return BigInt.zero();
+    }
+    if (v > 0) {
+        return BigInt { sign_val: Sign.positive, mag: BigUint.from_u128(v as u128) };
+    }
+    let mag = ((0 - (v + 1)) as u128) + 1;
+    return BigInt { sign_val: Sign.negative, mag: BigUint.from_u128(mag) };
+}
+
+/// Constructs a `BigInt` from a `u128`.
+pub fn BigInt.from_u128(v: u128): BigInt {
+    if (v == 0) {
+        return BigInt.zero();
+    }
+    return BigInt { sign_val: Sign.positive, mag: BigUint.from_u128(v) };
+}
+
+/// Returns an independent copy of `self`, failing with `out_of_memory` on OOM.
+pub fn BigInt.try_clone(self: &Self): BigInt fails BigIntError {
+    let m = try self.mag.try_clone();
+    return ok(normalize(self.sign_val, move m));
+}
+
+/// Returns an independent copy of `self` (panics on OOM).
+pub fn BigInt.clone(self: &Self): BigInt {
+    return normalize(self.sign_val, self.mag.clone());
+}
+
+/// Returns the `Sign` of `self` (`negative`, `zero`, or `positive`).
+pub fn BigInt.sign(self: &Self): Sign {
+    return self.sign_val;
+}
+
+/// True when `self == 0`.
+pub fn BigInt.is_zero(self: &Self): bool {
+    return self.sign_val == .zero;
+}
+
+/// True when `self > 0`.
+pub fn BigInt.is_positive(self: &Self): bool {
+    return self.sign_val == .positive;
+}
+
+/// True when `self < 0`.
+pub fn BigInt.is_negative(self: &Self): bool {
+    return self.sign_val == .negative;
+}
+
+/// True when `self` is even (`0` is even).
+pub fn BigInt.is_even(self: &Self): bool {
+    return self.mag.is_even();
+}
+
+/// True when `self` is odd.
+pub fn BigInt.is_odd(self: &Self): bool {
+    return self.mag.is_odd();
+}
+
+/// Borrows the unsigned magnitude `|self|`.
+pub fn BigInt.magnitude(self: &Self): &BigUint from self {
+    return &self.mag;
+}
+
+/// Consumes `self` and returns its unsigned magnitude `|self|`.
+pub fn BigInt.into_magnitude(self: Self): BigUint {
+    return move self.mag;
+}
+
+/// Converts `self` to `BigUint`, failing with `negative_value` if `self < 0`.
+pub fn BigInt.to_biguint(self: &Self): BigUint fails BigIntError {
+    if (self.sign_val == .negative) {
+        return err(BigIntError.negative_value);
+    }
+    return self.mag.try_clone();
+}
+
+/// Converts `self` to `u64`, failing with `negative_value` if `< 0` or `overflow` if `> u64::MAX`.
+pub fn BigInt.to_u64(self: &Self): u64 fails BigIntError {
+    if (self.sign_val == .negative) {
+        return err(BigIntError.negative_value);
+    }
+    return self.mag.to_u64();
+}
+
+/// Converts `self` to `u128`, failing with `negative_value` if `< 0` or `overflow` if `> u128::MAX`.
+pub fn BigInt.to_u128(self: &Self): u128 fails BigIntError {
+    if (self.sign_val == .negative) {
+        return err(BigIntError.negative_value);
+    }
+    return self.mag.to_u128();
+}
+
+/// Converts `self` to `i64`, failing with `overflow` if outside `[i64::MIN, i64::MAX]`.
+pub fn BigInt.to_i64(self: &Self): i64 fails BigIntError {
+    if (self.sign_val == .zero) {
+        return ok(0);
+    }
+    if (self.sign_val == .positive) {
+        return self.mag.to_i64();
+    }
+    let u = match self.mag.to_u64() {
+        ok(v) => v,
+        err(_e) => {
+            return err(BigIntError.overflow);
+        },
+    };
+    let min_mag: u64 = 9223372036854775808;
+    if (u > min_mag) {
+        return err(BigIntError.overflow);
+    }
+    if (u == min_mag) {
+        return ok(-9223372036854775807 - 1);
+    }
+    return ok(-(u as i64)); // bounded: u < 2^63
+}
+
+/// Converts `self` to `i128`, failing with `overflow` if outside `[i128::MIN, i128::MAX]`.
+pub fn BigInt.to_i128(self: &Self): i128 fails BigIntError {
+    if (self.sign_val == .zero) {
+        return ok(0);
+    }
+    if (self.sign_val == .positive) {
+        return self.mag.to_i128();
+    }
+    let u = match self.mag.to_u128() {
+        ok(v) => v,
+        err(_e) => {
+            return err(BigIntError.overflow);
+        },
+    };
+    let max_i128_u: u128 = ((0 as u128) -% 1) >> 1;
+    let min_mag: u128 = max_i128_u + 1;
+    if (u > min_mag) {
+        return err(BigIntError.overflow);
+    }
+    if (u == min_mag) {
+        return ok(memory::bitcast<i128>(min_mag));
+    }
+    return ok(-(u as i128)); // bounded: u < 2^127
+}
+
+// ---- Signed Two's-Complement Byte Conversions ----
+
+/// Decodes a signed big-endian two's-complement byte slice under `limits` (empty slice -> `0`).
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.from_be_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigInt fails BigIntError {
+    try limits.validate();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (bytes.len() == 0) {
+        return ok(BigInt.zero());
+    }
+    if ((bytes[0] & 0x80) == 0) {
+        let mag = try BigUint.from_be_bytes_with_limits(bytes, limits);
+        return ok(normalize(Sign.positive, move mag));
+    }
+    // Negative two's-complement: strip leading 0xFF bytes, then compute (~tail + 1).
+    var start: usize = 0;
+    while (start < bytes.len() && bytes[start] == 0xFF) {
+        start += 1;
+    }
+    if (start == bytes.len()) {
+        return ok(BigInt.from_i64(-1));
+    }
+    var mag_be = ArrayList<u8>.new();
+    let tail_len = bytes.len() - start;
+    // Check if tail is all zeros (e.g. [0xFF, 0x00, 0x00] -> -65536).
+    var all_zero = true;
+    var i: usize = start;
+    while (i < bytes.len()) {
+        if (bytes[i] != 0) {
+            all_zero = false;
+            break;
+        }
+        i += 1;
+    }
+    if (all_zero) {
+        match mag_be.try_resize_zeroed(tail_len + 1) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            },
+        }
+        mag_be[0] = 1;
+    } else {
+        match mag_be.try_resize_zeroed(tail_len) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            },
+        }
+        var carry: u16 = 1;
+        var pos = bytes.len();
+        while (pos > start) {
+            pos -= 1;
+            let inv = (bytes[pos] ^ 0xFF) as u16;
+            let sum = inv + carry;
+            mag_be[pos - start] = (sum & 0xFF) as u8;
+            carry = sum >> 8;
+        }
+    }
+    let mag = try BigUint.from_be_bytes_with_limits(mag_be.as_slice(), limits);
+    return ok(normalize(Sign.negative, move mag));
+}
+
+/// Decodes a signed big-endian two's-complement byte slice under default `BigLimits`.
+pub fn BigInt.from_be_bytes(bytes: Slice<u8>): BigInt fails BigIntError {
+    return BigInt.from_be_bytes_with_limits(bytes, BigLimits.defaults());
+}
+
+/// Decodes a signed little-endian two's-complement byte slice under `limits` (empty slice -> `0`).
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.from_le_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigInt fails BigIntError {
+    try limits.validate();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (bytes.len() == 0) {
+        return ok(BigInt.zero());
+    }
+    var rev = match ArrayList<u8>.try_with_capacity(bytes.len()) {
+        ok(v) => move v,
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    };
+    var i = bytes.len();
+    while (i > 0) {
+        i -= 1;
+        match rev.try_push(bytes[i]) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.out_of_memory);
+            },
+        }
+    }
+    return BigInt.from_be_bytes_with_limits(rev.as_slice(), limits);
+}
+
+/// Decodes a signed little-endian two's-complement byte slice under default `BigLimits`.
+pub fn BigInt.from_le_bytes(bytes: Slice<u8>): BigInt fails BigIntError {
+    return BigInt.from_le_bytes_with_limits(bytes, BigLimits.defaults());
+}
+
+/// Encodes `self` as minimal signed two's-complement big-endian bytes (`0` -> `[0x00]`, `-1` -> `[0xFF]`).
+pub fn BigInt.to_be_bytes(self: &Self): ArrayList<u8> {
+    if (self.sign_val == .zero) {
+        var z = ArrayList<u8>.with_capacity(1);
+        z.push(0);
+        return move z;
+    }
+    if (self.sign_val == .positive) {
+        let raw = self.mag.to_be_bytes();
+        if ((raw[0] & 0x80) == 0) {
+            return move raw;
+        }
+        var out = ArrayList<u8>.with_capacity(raw.len() + 1);
+        out.push(0x00);
+        out.extend_from_slice(raw.as_slice());
+        return move out;
+    }
+    // Negative: invert (|self| - 1) in big-endian; prepend 0xFF if MSB is clear.
+    let one = BigUint.one();
+    let m1 = self.mag.clone() - move one;
+    let raw = m1.to_be_bytes();
+    let need_prefix = ((raw[0] ^ 0xFF) & 0x80) == 0;
+    var out = ArrayList<u8>.with_capacity(raw.len() + (if (need_prefix) { 1 } else { 0 }));
+    if (need_prefix) {
+        out.push(0xFF);
+    }
+    var i: usize = 0;
+    while (i < raw.len()) {
+        out.push(raw[i] ^ 0xFF);
+        i += 1;
+    }
+    return move out;
+}
+
+/// Encodes `self` as minimal signed two's-complement little-endian bytes.
+pub fn BigInt.to_le_bytes(self: &Self): ArrayList<u8> {
+    let be = self.to_be_bytes();
+    var le = ArrayList<u8>.with_capacity(be.len());
+    var i = be.len();
+    while (i > 0) {
+        i -= 1;
+        le.push(be[i]);
+    }
+    return move le;
+}
+
+// ---- Comparison & Hashing ----
+
+/// Exact numerical equality (`-0 == 0`).
+pub fn BigInt.eq(self: &Self, other: &Self): bool {
+    if (self.sign_val != other.sign_val) {
+        return false;
+    }
+    return self.mag.eq(&other.mag);
+}
+
+/// Total numerical ordering.
+pub fn BigInt.compare(self: &Self, other: &Self): ops::Ordering {
+    let s_ord = self.sign_val.compare(&other.sign_val);
+    if (s_ord != .equal) {
+        return s_ord;
+    }
+    return match self.sign_val {
+        .zero => ops::Ordering.equal,
+        .positive => self.mag.compare(&other.mag),
+        .negative => other.mag.compare(&self.mag),
+    };
+}
+
+/// Feeds normalized sign and canonical magnitude into `state` (consistent with `Eq`).
+pub fn BigInt.hash(self: &Self, state: &mut hash::SipHash13) {
+    self.sign_val.hash(state);
+    self.mag.hash(state);
+}
+
+// ---- Bitwise Operations (Infinite Two's-Complement Semantics) ----
+
+/// Number of bits needed for `|self|` (`0` for zero).
+pub fn BigInt.bit_len(self: &Self): usize {
+    return self.mag.bit_len();
+}
+
+/// Number of trailing zero bits, or `null` when `self == 0`.
+pub fn BigInt.trailing_zeros(self: &Self): usize? {
+    return self.mag.trailing_zeros();
+}
+
+/// Returns bit `index` in infinite two's-complement representation.
+pub fn BigInt.bit(self: &Self, index: usize): bool {
+    if (self.sign_val != .negative) {
+        return self.mag.bit(index);
+    }
+    let one_limbs: u64[1] = [1];
+    let m1 = match sub_limbs(self.mag.limbs(), &one_limbs) {
+        ok(v) => move v,
+        err(_e) => {
+            return false;
+        },
+    };
+    let limb_idx = index / 64;
+    if (limb_idx >= m1.len()) {
+        return true;
+    }
+    let bit_idx = (index % 64) as u32;
+    return ((m1[limb_idx] >> bit_idx) & 1) == 0;
+}
+
+/// Two's-complement bitwise NOT `~self == -(self + 1)`.
+pub fn BigInt.try_bitnot(self: &Self): BigInt fails BigIntError {
+    let one = BigInt.one();
+    let plus_one = try self.try_add(&one);
+    return plus_one.try_neg();
+}
+
+/// Bitwise NOT operator `~a` (panics on limit/OOM).
+pub fn BigInt.bitnot(self: Self): BigInt {
+    match self.try_bitnot() {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.bitnot: limit exceeded or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Returns `(twos_complement_limbs, sign_extension_word)` (`0` or `U64_MAX`).
+fn twos_limbs(v: &BigInt): (ArrayList<u64>, u64) fails BigIntError {
+    if (v.sign_val != .negative) {
+        let limbs = try v.mag.try_clone();
+        return ok(((move limbs).into_limbs(), 0));
+    }
+    let one_limbs: u64[1] = [1];
+    var m1 = try sub_limbs(v.mag.limbs(), &one_limbs);
+    var i: usize = 0;
+    while (i < m1.len()) {
+        m1[i] = ~m1[i];
+        i += 1;
+    }
+    return ok((move m1, U64_MAX));
+}
+
+fn bitwise_op_bigint(a: &BigInt, b: &BigInt, op_kind: u8): BigInt fails BigIntError {
+    let (al, a_ext) = try twos_limbs(a);
+    let (bl, b_ext) = try twos_limbs(b);
+    let n = if (al.len() >= bl.len()) { al.len() } else { bl.len() };
+    let res_ext: u64 = if (op_kind == 0) {
+        a_ext & b_ext
+    } else if (op_kind == 1) {
+        a_ext | b_ext
+    } else {
+        a_ext ^ b_ext
+    };
+    var out = try alloc_limbs(n);
+    var i: usize = 0;
+    while (i < n) {
+        let av = if (i < al.len()) { al[i] } else { a_ext };
+        let bv = if (i < bl.len()) { bl[i] } else { b_ext };
+        out[i] = if (op_kind == 0) { av & bv } else if (op_kind == 1) { av | bv } else { av ^ bv };
+        i += 1;
+    }
+    if (res_ext == 0) {
+        return ok(normalize(Sign.positive, BigUint.from_raw_limbs(move out)));
+    }
+    // Negative result in two's complement: invert limbs then add 1.
+    i = 0;
+    while (i < n) {
+        out[i] = ~out[i];
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    let one_limbs: u64[1] = [1];
+    let mag_limbs = try add_limbs(out.as_slice(), &one_limbs);
+    return ok(normalize(Sign.negative, BigUint.from_raw_limbs(move mag_limbs)));
+}
+
+/// Bitwise AND `self & rhs` in infinite two's complement.
+pub fn BigInt.try_bitand(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    return bitwise_op_bigint(self, rhs, 0);
+}
+
+/// Bitwise OR `self | rhs` in infinite two's complement.
+pub fn BigInt.try_bitor(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    return bitwise_op_bigint(self, rhs, 1);
+}
+
+/// Bitwise XOR `self ^ rhs` in infinite two's complement.
+pub fn BigInt.try_bitxor(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    return bitwise_op_bigint(self, rhs, 2);
+}
+
+/// Left shift `self << bits` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.try_shl_with_limits(self: &Self, bits: usize, limits: BigLimits): BigInt fails BigIntError {
+    let shifted = try self.mag.try_shl_with_limits(bits, limits);
+    return ok(normalize(self.sign_val, move shifted));
+}
+
+/// Left shift `self << bits` under default `BigLimits`.
+pub fn BigInt.try_shl(self: &Self, bits: usize): BigInt fails BigIntError {
+    return self.try_shl_with_limits(bits, BigLimits.defaults());
+}
+
+/// Arithmetic right shift `self >> bits` (`floor(self / 2^bits)`).
+/// Fails with `BigIntError`: `out_of_memory`.
+pub fn BigInt.try_shr(self: &Self, bits: usize): BigInt fails BigIntError {
+    if (self.sign_val != .negative) {
+        let shifted = try self.mag.try_shr(bits);
+        return ok(normalize(self.sign_val, move shifted));
+    }
+    // For negative x: x >> bits = -(((|x| - 1) >> bits) + 1)
+    let one_limbs: u64[1] = [1];
+    let m1 = try sub_limbs(self.mag.limbs(), &one_limbs);
+    let m1_shifted = try shr_limbs(m1.as_slice(), bits);
+    let mag_limbs = try add_limbs(m1_shifted.as_slice(), &one_limbs);
+    return ok(normalize(Sign.negative, BigUint.from_raw_limbs(move mag_limbs)));
+}
+
+/// Bitwise AND operator `a & b` (panics on OOM).
+pub fn BigInt.bitand(self: Self, rhs: BigInt): BigInt {
+    match self.try_bitand(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.bitand: out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Bitwise OR operator `a | b` (panics on OOM).
+pub fn BigInt.bitor(self: Self, rhs: BigInt): BigInt {
+    match self.try_bitor(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.bitor: out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Bitwise XOR operator `a ^ b` (panics on OOM).
+pub fn BigInt.bitxor(self: Self, rhs: BigInt): BigInt {
+    match self.try_bitxor(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.bitxor: out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Left-shift operator `a << bits` (panics on limit exceeded or OOM).
+pub fn BigInt.shl(self: Self, rhs: usize): BigInt {
+    match self.try_shl(rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.shl: limit exceeded or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Arithmetic right-shift operator `a >> bits` (panics on OOM).
+pub fn BigInt.shr(self: Self, rhs: usize): BigInt {
+    match self.try_shr(rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.shr: out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+// ---- Arithmetic ----
+
+/// Returns `|self|` as a non-negative `BigInt`.
+pub fn BigInt.abs(self: &Self): BigInt {
+    if (self.sign_val == .zero) {
+        return BigInt.zero();
+    }
+    return BigInt { sign_val: Sign.positive, mag: self.mag.clone() };
+}
+
+/// Borrowing negation `-self` (zero stays zero).
+/// Fails with `BigIntError`: `out_of_memory`.
+pub fn BigInt.try_neg(self: &Self): BigInt fails BigIntError {
+    let m = try self.mag.try_clone();
+    return ok(normalize(self.sign_val.neg(), move m));
+}
+
+/// Unary negation operator `-a` (zero stays zero).
+pub fn BigInt.neg(self: Self): BigInt {
+    return normalize(self.sign_val.neg(), move self.mag);
+}
+
+/// Borrowing addition `self + rhs` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.try_add_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError {
+    try limits.validate();
+    if (self.sign_val == .zero) {
+        if (rhs.mag.bit_len() > limits.max_bits) {
+            return err(BigIntError.limit_exceeded);
+        }
+        return rhs.try_clone();
+    }
+    if (rhs.sign_val == .zero) {
+        if (self.mag.bit_len() > limits.max_bits) {
+            return err(BigIntError.limit_exceeded);
+        }
+        return self.try_clone();
+    }
+    if (self.sign_val == rhs.sign_val) {
+        let sum = try self.mag.try_add_with_limits(&rhs.mag, limits);
+        return ok(normalize(self.sign_val, move sum));
+    }
+    let ord = self.mag.compare(&rhs.mag);
+    if (ord == .equal) {
+        return ok(BigInt.zero());
+    }
+    if (ord == .greater) {
+        let diff = try self.mag.try_sub(&rhs.mag);
+        if (diff.bit_len() > limits.max_bits) {
+            return err(BigIntError.limit_exceeded);
+        }
+        return ok(normalize(self.sign_val, move diff));
+    }
+    let diff = try rhs.mag.try_sub(&self.mag);
+    if (diff.bit_len() > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    return ok(normalize(rhs.sign_val, move diff));
+}
+
+/// Borrowing addition `self + rhs` under default `BigLimits`.
+pub fn BigInt.try_add(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    return self.try_add_with_limits(rhs, BigLimits.defaults());
+}
+
+/// Borrowing subtraction `self - rhs` under `limits`.
+pub fn BigInt.try_sub_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError {
+    if (rhs.sign_val == .zero) {
+        try limits.validate();
+        if (self.mag.bit_len() > limits.max_bits) {
+            return err(BigIntError.limit_exceeded);
+        }
+        return self.try_clone();
+    }
+    // Same as add with flipped rhs sign without cloning rhs twice:
+    try limits.validate();
+    let rhs_neg_sign = rhs.sign_val.neg();
+    if (self.sign_val == .zero) {
+        if (rhs.mag.bit_len() > limits.max_bits) {
+            return err(BigIntError.limit_exceeded);
+        }
+        let m = try rhs.mag.try_clone();
+        return ok(normalize(rhs_neg_sign, move m));
+    }
+    if (self.sign_val == rhs_neg_sign) {
+        let sum = try self.mag.try_add_with_limits(&rhs.mag, limits);
+        return ok(normalize(self.sign_val, move sum));
+    }
+    let ord = self.mag.compare(&rhs.mag);
+    if (ord == .equal) {
+        return ok(BigInt.zero());
+    }
+    if (ord == .greater) {
+        let diff = try self.mag.try_sub(&rhs.mag);
+        if (diff.bit_len() > limits.max_bits) {
+            return err(BigIntError.limit_exceeded);
+        }
+        return ok(normalize(self.sign_val, move diff));
+    }
+    let diff = try rhs.mag.try_sub(&self.mag);
+    if (diff.bit_len() > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    return ok(normalize(rhs_neg_sign, move diff));
+}
+
+/// Borrowing subtraction `self - rhs` under default `BigLimits`.
+pub fn BigInt.try_sub(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    return self.try_sub_with_limits(rhs, BigLimits.defaults());
+}
+
+/// Borrowing multiplication `self * rhs` under `limits`.
+pub fn BigInt.try_mul_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError {
+    let prod = try self.mag.try_mul_with_limits(&rhs.mag, limits);
+    let s = if (self.sign_val == rhs.sign_val) { Sign.positive } else { Sign.negative };
+    return ok(normalize(s, move prod));
+}
+
+/// Borrowing multiplication `self * rhs` under default `BigLimits`.
+pub fn BigInt.try_mul(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    return self.try_mul_with_limits(rhs, BigLimits.defaults());
+}
+
+/// Truncated division toward zero `(quotient, remainder)`:
+/// `self == q * rhs + r`, `sign(q) = sign(self) * sign(rhs)`, `sign(r) = sign(self)`, `0 <= |r| < |rhs|`.
+/// Matches Crux `i64`/`i128` `/` and `%`.
+/// Fails with `BigIntError`: `division_by_zero` or `out_of_memory`.
+pub fn BigInt.div_rem(self: &Self, rhs: &Self): (BigInt, BigInt) fails BigIntError {
+    if (rhs.is_zero()) {
+        return err(BigIntError.division_by_zero);
+    }
+    let (q_mag, r_mag) = try self.mag.div_rem(&rhs.mag);
+    let q_sign = if (self.sign_val == rhs.sign_val) { Sign.positive } else { Sign.negative };
+    return ok((normalize(q_sign, move q_mag), normalize(self.sign_val, move r_mag)));
+}
+
+/// Borrowing truncated quotient `self / rhs`.
+pub fn BigInt.try_div(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    let (q, _r) = try self.div_rem(rhs);
+    return ok(move q);
+}
+
+/// Borrowing truncated remainder `self % rhs`.
+pub fn BigInt.try_rem(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    let (_q, r) = try self.div_rem(rhs);
+    return ok(move r);
+}
+
+/// Euclidean division `(quotient, remainder)` with non-negative remainder:
+/// `self == q * rhs + r` and `0 <= r < |rhs|`.
+/// Fails with `BigIntError`: `division_by_zero`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.div_rem_euclid(self: &Self, rhs: &Self): (BigInt, BigInt) fails BigIntError {
+    let (q, r) = try self.div_rem(rhs);
+    if (!r.is_negative()) {
+        return ok((move q, move r));
+    }
+    let one = BigInt.one();
+    if (rhs.is_positive()) {
+        let q_adj = try q.try_sub(&one);
+        let r_adj = try r.try_add(rhs);
+        return ok((move q_adj, move r_adj));
+    }
+    let q_adj = try q.try_add(&one);
+    let r_adj = try r.try_sub(rhs);
+    return ok((move q_adj, move r_adj));
+}
+
+/// Euclidean quotient `self.div_euclid(rhs)`.
+pub fn BigInt.div_euclid(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    let (q, _r) = try self.div_rem_euclid(rhs);
+    return ok(move q);
+}
+
+/// Euclidean non-negative remainder `0 <= r < |rhs|`.
+pub fn BigInt.rem_euclid(self: &Self, rhs: &Self): BigInt fails BigIntError {
+    let (_q, r) = try self.div_rem_euclid(rhs);
+    return ok(move r);
+}
+
+/// Addition operator `a + b` (panics on limit exceeded or OOM).
+pub fn BigInt.add(self: Self, rhs: BigInt): BigInt {
+    match self.try_add(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.add: limit exceeded or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Subtraction operator `a - b` (panics on limit exceeded or OOM).
+pub fn BigInt.sub(self: Self, rhs: BigInt): BigInt {
+    match self.try_sub(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.sub: limit exceeded or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Multiplication operator `a * b` (panics on limit exceeded or OOM).
+pub fn BigInt.mul(self: Self, rhs: BigInt): BigInt {
+    match self.try_mul(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.mul: limit exceeded or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Truncated division operator `a / b` (panics on division by zero or OOM).
+pub fn BigInt.div(self: Self, rhs: BigInt): BigInt {
+    match self.try_div(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.div: division by zero or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Truncated remainder operator `a % b` (panics on division by zero or OOM).
+pub fn BigInt.rem(self: Self, rhs: BigInt): BigInt {
+    match self.try_rem(&rhs) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.rem: division by zero or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+// ---- Exponentiation, Modular Exponentiation, and GCD ----
+
+/// Computes `self ^ exp` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.try_pow_with_limits(self: &Self, exp: u64, limits: BigLimits): BigInt fails BigIntError {
+    let mag = try self.mag.try_pow_with_limits(exp, limits);
+    let s = if (self.sign_val == .negative && (exp & 1) != 0) {
+        Sign.negative
+    } else {
+        Sign.positive
+    };
+    return ok(normalize(s, move mag));
+}
+
+/// Computes `self ^ exp` under default `BigLimits`.
+pub fn BigInt.try_pow(self: &Self, exp: u64): BigInt fails BigIntError {
+    return self.try_pow_with_limits(exp, BigLimits.defaults());
+}
+
+/// Computes `self ^ exp` under default `BigLimits` (panics on limit exceeded or OOM).
+pub fn BigInt.pow(self: &Self, exp: u64): BigInt {
+    match self.try_pow(exp) {
+        ok(v) => {
+            return move v;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.pow: limit exceeded or out of memory");
+            return BigInt.zero();
+        }
+    }
+}
+
+/// Computes `(self ^ exp) mod modulus` returning the canonical non-negative residue in `0..modulus`.
+/// Fails with `BigIntError`: `negative_exponent` if `exp < 0`, `division_by_zero` if `modulus == 0`,
+/// `negative_value` if `modulus < 0`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.mod_pow(self: &Self, exp: &Self, modulus: &Self): BigInt fails BigIntError {
+    if (exp.is_negative()) {
+        return err(BigIntError.negative_exponent);
+    }
+    if (modulus.is_zero()) {
+        return err(BigIntError.division_by_zero);
+    }
+    if (modulus.is_negative()) {
+        return err(BigIntError.negative_value);
+    }
+    let rem = try self.rem_euclid(modulus);
+    let res = try rem.mag.mod_pow(&exp.mag, &modulus.mag);
+    return ok(BigInt.from_biguint(move res));
+}
+
+/// Greatest common divisor `gcd(|self|, |other|)` (always non-negative; `gcd(0, 0) == 0`).
+pub fn BigInt.gcd(self: &Self, other: &Self): BigInt fails BigIntError {
+    let g = try self.mag.gcd(&other.mag);
+    return ok(BigInt.from_biguint(move g));
+}
+
+/// Least common multiple `lcm(|self|, |other|)` (always non-negative; `0` if either operand is `0`).
+pub fn BigInt.lcm(self: &Self, other: &Self): BigInt fails BigIntError {
+    let l = try self.mag.lcm(&other.mag);
+    return ok(BigInt.from_biguint(move l));
+}
+
+// ---- Radix Parsing & Formatting ----
+
+/// Parses a signed integer in `radix` (`2..=36`) under `limits` (supports optional `+`/`-`).
+/// Fails with `BigIntError`: `empty`, `invalid_radix`, `invalid_digit`, `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.parse_radix_with_limits<ref T: Text>(text: T, radix: u32, limits: BigLimits): BigInt fails BigIntError {
+    try limits.validate();
+    if (radix < 2 || radix > 36) {
+        return err(BigIntError.invalid_radix);
+    }
+    let bytes = text.view().bytes();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (bytes.len() == 0) {
+        return err(BigIntError.empty);
+    }
+    var sign = Sign.positive;
+    var start: usize = 0;
+    if (bytes[0] == b'-') {
+        sign = Sign.negative;
+        start = 1;
+    } else if (bytes[0] == b'+') {
+        start = 1;
+    }
+    let mag = try parse_unsigned_digits(bytes[start..bytes.len()], radix, limits);
+    return ok(normalize(sign, move mag));
+}
+
+/// Parses a signed integer in `radix` (`2..=36`) under default `BigLimits`.
+pub fn BigInt.parse_radix<ref T: Text>(text: T, radix: u32): BigInt fails BigIntError {
+    return BigInt.parse_radix_with_limits(move text, radix, BigLimits.defaults());
+}
+
+/// Parses a signed integer under `limits`, supporting optional `+`/`-` and `0x`/`0b`/`0o` prefixes.
+/// Fails with `BigIntError`: `empty`, `invalid_digit`, `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigInt.parse_with_limits<ref T: Text>(text: T, limits: BigLimits): BigInt fails BigIntError {
+    try limits.validate();
+    let bytes = text.view().bytes();
+    if (bytes.len() > limits.max_input_bytes) {
+        return err(BigIntError.limit_exceeded);
+    }
+    if (bytes.len() == 0) {
+        return err(BigIntError.empty);
+    }
+    var sign = Sign.positive;
+    var pos: usize = 0;
+    if (bytes[0] == b'-') {
+        sign = Sign.negative;
+        pos = 1;
+    } else if (bytes[0] == b'+') {
+        pos = 1;
+    }
+    var radix: u32 = 10;
+    if (pos + 2 <= bytes.len() && bytes[pos] == b'0') {
+        let p = bytes[pos + 1];
+        if (p == b'x' || p == b'X') {
+            radix = 16;
+            pos += 2;
+        } else if (p == b'b' || p == b'B') {
+            radix = 2;
+            pos += 2;
+        } else if (p == b'o' || p == b'O') {
+            radix = 8;
+            pos += 2;
+        }
+    }
+    let mag = try parse_unsigned_digits(bytes[pos..bytes.len()], radix, limits);
+    return ok(normalize(sign, move mag));
+}
+
+/// Parses a signed integer under default `BigLimits` (optional `+`/`-` and `0x`/`0b`/`0o` prefixes).
+pub fn BigInt.parse<ref T: Text>(text: T): BigInt fails BigIntError {
+    return BigInt.parse_with_limits(move text, BigLimits.defaults());
+}
+
+/// `string::Parse` implementation (`"-12345".parse<BigInt>()`).
+pub fn BigInt.parse_str(text: StringView): BigInt fails BigIntError {
+    return BigInt.parse(text);
+}
+
+/// Formats `self` in `radix` (`2..=36`, leading `-` when negative).
+/// Fails with `BigIntError`: `invalid_radix` or `out_of_memory`.
+pub fn BigInt.to_radix_string(self: &Self, radix: u32): String fails BigIntError {
+    let digits = try format_radix_digits(self.mag.limbs(), radix);
+    if (self.sign_val != .negative) {
+        return match String.from_utf8(move digits) {
+            ok(s) => ok(move s),
+            err(_e) => err(BigIntError.out_of_memory),
+        };
+    }
+    var out = match ArrayList<u8>.try_with_capacity(digits.len() + 1) {
+        ok(v) => move v,
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    };
+    match out.try_push(b'-') {
+        ok() => {},
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    }
+    match out.try_extend_from_slice(digits.as_slice()) {
+        ok() => {},
+        err(_e) => {
+            return err(BigIntError.out_of_memory);
+        },
+    }
+    return match String.from_utf8(move out) {
+        ok(s) => ok(move s),
+        err(_e) => err(BigIntError.out_of_memory),
+    };
+}
+
+/// Formats `self` as a decimal `String` (panics on OOM).
+pub fn BigInt.to_string(self: &Self): String {
+    match self.to_radix_string(10) {
+        ok(s) => {
+            return move s;
+        }
+        err(_e) => { // fallback: error translated to domain panic
+            assert(false, "BigInt.to_string: out of memory");
+            return String.new();
+        }
+    }
+}
+
+/// Streams `self` in `radix` (`2..=36`, leading `-` when negative) to `w`.
+/// Fails with `BigIntError`: `invalid_radix`, `out_of_memory`, or `io_error`.
+pub fn BigInt.write_radix_to(self: &Self, w: &mut Write, radix: u32) fails BigIntError {
+    let digits = try format_radix_digits(self.mag.limbs(), radix);
+    var wr = WriteRef.new(move w);
+    if (self.sign_val == .negative) {
+        match write_all(&mut wr, "-".bytes()) {
+            ok() => {},
+            err(_e) => {
+                return err(BigIntError.io_error);
+            },
+        }
+    }
+    match write_all(&mut wr, digits.as_slice()) {
+        ok() => {
+            return ok();
+        }
+        err(_e) => {
+            return err(BigIntError.io_error);
+        }
+    }
+}
+
+/// Streams `self` in decimal to `w`.
+/// Fails with `BigIntError`: `out_of_memory` or `io_error`.
+pub fn BigInt.write_to(self: &Self, w: &mut Write) fails BigIntError {
+    return self.write_radix_to(move w, 10);
+}

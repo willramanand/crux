@@ -1,0 +1,18 @@
+/// Arbitrary-precision integers (`BigUint`, `BigInt`, `Sign`, `BigIntError`, `BigLimits`).
+///
+/// Pure Clynx arbitrary-precision arithmetic over little-endian base-$2^{64}$ limbs with
+/// Karatsuba multiplication, Knuth Algorithm D division, 4-bit windowed Montgomery modular
+/// exponentiation, Stein binary GCD, radix 2..36 parsing/formatting, and trust-boundary limits.
+/// Zero OS, network, or crypto dependencies.
+///
+/// Layer: coll.
+module std::math::big;
+
+pub import std::math::big::error::BigIntError;
+pub import std::math::big::error::BigLimits;
+pub import std::math::big::error::DEFAULT_MAX_BITS;
+pub import std::math::big::error::DEFAULT_MAX_INPUT_BYTES;
+pub import std::math::big::error::Sign;
+pub import std::math::big::int::BigInt;
+pub import std::math::big::uint::BigUint;
+pub import std::math::big::uint::KARATSUBA_THRESHOLD;

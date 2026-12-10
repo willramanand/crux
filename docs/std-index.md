@@ -122,6 +122,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::log` (3 items, `stdlib/std/log.cx`)
 - `std::log::json_logger` (16 items, `stdlib/std/log/json_logger.cx`)
 - `std::math` (421 items, `stdlib/std/math.cx`)
+- `std::math::big` (8 items, `stdlib/std/math/big.cx`)
+- `std::math::big::error` (15 items, `stdlib/std/math/big/error.cx`)
+- `std::math::big::int` (84 items, `stdlib/std/math/big/int.cx`)
+- `std::math::big::uint` (78 items, `stdlib/std/math/big/uint.cx`)
 - `std::math::decimal` (49 items, `stdlib/std/math/decimal.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (31 items, `stdlib/std/memory.cx`)
@@ -4265,6 +4269,211 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `isize.try_to_i32` | fn | `pub fn isize.try_to_i32(self: Self): i32?` | Fallible conversion from `isize` to `i32`, returning `null` if `self` is outside `[i32::MIN, i32::MAX]`. |
 | `isize.saturating_to_i64` | fn | `pub fn isize.saturating_to_i64(self: Self): i64` | Saturating conversion from `isize` to `i64`, clamping outside `[i64::MIN, i64::MAX]`. |
 | `isize.try_to_i64` | fn | `pub fn isize.try_to_i64(self: Self): i64?` | Fallible conversion from `isize` to `i64`, returning `null` if `self` is outside `[i64::MIN, i64::MAX]`. |
+
+## `std::math::big`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `BigIntError` | re-export | `pub import std::math::big::error::BigIntError` |  |
+| `BigLimits` | re-export | `pub import std::math::big::error::BigLimits` |  |
+| `DEFAULT_MAX_BITS` | re-export | `pub import std::math::big::error::DEFAULT_MAX_BITS` |  |
+| `DEFAULT_MAX_INPUT_BYTES` | re-export | `pub import std::math::big::error::DEFAULT_MAX_INPUT_BYTES` |  |
+| `Sign` | re-export | `pub import std::math::big::error::Sign` |  |
+| `BigInt` | re-export | `pub import std::math::big::int::BigInt` |  |
+| `BigUint` | re-export | `pub import std::math::big::uint::BigUint` |  |
+| `KARATSUBA_THRESHOLD` | re-export | `pub import std::math::big::uint::KARATSUBA_THRESHOLD` |  |
+
+## `std::math::big::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_BITS:` | const | `pub const DEFAULT_MAX_BITS: usize = 1048576` | Default maximum bit length accepted or produced by `std::math::big` operations (1 MiBit = 16,384 `u64` limbs, ~315,652 decimal digits). |
+| `DEFAULT_MAX_INPUT_BYTES:` | const | `pub const DEFAULT_MAX_INPUT_BYTES: usize = 1048576` | Default maximum input byte length accepted by text and byte-slice parsers (1 MiB). |
+| `BigLimits` | struct | `pub struct BigLimits impl ops::Eq` | Trust-boundary size limits for `BigUint` and `BigInt` operations. |
+| `BigLimits.defaults` | fn | `pub fn BigLimits.defaults(): BigLimits` | Returns the default `BigLimits` (`DEFAULT_MAX_BITS` and `DEFAULT_MAX_INPUT_BYTES`). |
+| `BigLimits.new` | fn | `pub fn BigLimits.new(): BigLimits` | Alias for `BigLimits.defaults()`. |
+| `BigLimits.eq` | fn | `pub fn BigLimits.eq(self: &Self, other: &Self): bool` | Field-wise equality for `BigLimits`. |
+| `Sign` | enum | `pub enum Sign impl ops::Eq, ops::Order, hash::Hash, fmt::Describe` | Sign of a `BigInt` (`negative`, `zero`, or `positive`). |
+| `Sign.neg` | fn | `pub fn Sign.neg(self: Self): Sign` | Returns the negated sign (`positive` <-> `negative`, `zero` -> `zero`). |
+| `Sign.eq` | fn | `pub fn Sign.eq(self: &Self, other: &Self): bool` | Equality check for `Sign`. |
+| `Sign.compare` | fn | `pub fn Sign.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison (`negative < zero < positive`). |
+| `Sign.hash` | fn | `pub fn Sign.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds the canonical rank byte into `state`. |
+| `Sign.description` | fn | `pub fn Sign.description(self: &Self): StringView` | Human-readable description of `self`. |
+| `BigIntError` | enum | `pub enum BigIntError impl ops::Eq, fmt::Describe` | Error returned by fallible `std::math::big` operations. |
+| `BigIntError.eq` | fn | `pub fn BigIntError.eq(self: &Self, other: &Self): bool` | Equality check for `BigIntError`. |
+| `BigIntError.description` | fn | `pub fn BigIntError.description(self: &Self): StringView` | Human-readable description of `self`. |
+
+## `std::math::big::int`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `BigInt` | struct | `pub struct BigInt impl ops::Add, ops::Sub, ops::Mul, ops::Div, ops::Rem, ops::Neg, ops::BitAnd, ops::BitOr, ops::BitXor, ops::BitNot, ops::Shl<usize>, ops::Shr<usize>, ops::Eq, ops::Order, hash::Hash, string::Parse` | Arbitrary-precision signed integer (`sign` + `BigUint` magnitude). |
+| `BigInt.zero` | fn | `pub fn BigInt.zero(): BigInt` | Returns `0` (allocates nothing). |
+| `BigInt.one` | fn | `pub fn BigInt.one(): BigInt` | Returns `1`. |
+| `BigInt.from_parts` | fn | `pub fn BigInt.from_parts(sign: Sign, mag: BigUint): BigInt` | Constructs a `BigInt` from a `Sign` and `BigUint` magnitude (`0` normalizes to `Sign.zero`). |
+| `BigInt.from_biguint` | fn | `pub fn BigInt.from_biguint(mag: BigUint): BigInt` | Constructs a non-negative `BigInt` from a `BigUint`. |
+| `BigInt.from_i64` | fn | `pub fn BigInt.from_i64(v: i64): BigInt` | Constructs a `BigInt` from an `i64` (handles `i64::MIN` without overflow). |
+| `BigInt.from_u64` | fn | `pub fn BigInt.from_u64(v: u64): BigInt` | Constructs a `BigInt` from a `u64`. |
+| `BigInt.from_i128` | fn | `pub fn BigInt.from_i128(v: i128): BigInt` | Constructs a `BigInt` from an `i128` (handles `i128::MIN` without overflow). |
+| `BigInt.from_u128` | fn | `pub fn BigInt.from_u128(v: u128): BigInt` | Constructs a `BigInt` from a `u128`. |
+| `BigInt.try_clone` | fn | `pub fn BigInt.try_clone(self: &Self): BigInt fails BigIntError` | Returns an independent copy of `self`, failing with `out_of_memory` on OOM. |
+| `BigInt.clone` | fn | `pub fn BigInt.clone(self: &Self): BigInt` | Returns an independent copy of `self` (panics on OOM). |
+| `BigInt.sign` | fn | `pub fn BigInt.sign(self: &Self): Sign` | Returns the `Sign` of `self` (`negative`, `zero`, or `positive`). |
+| `BigInt.is_zero` | fn | `pub fn BigInt.is_zero(self: &Self): bool` | True when `self == 0`. |
+| `BigInt.is_positive` | fn | `pub fn BigInt.is_positive(self: &Self): bool` | True when `self > 0`. |
+| `BigInt.is_negative` | fn | `pub fn BigInt.is_negative(self: &Self): bool` | True when `self < 0`. |
+| `BigInt.is_even` | fn | `pub fn BigInt.is_even(self: &Self): bool` | True when `self` is even (`0` is even). |
+| `BigInt.is_odd` | fn | `pub fn BigInt.is_odd(self: &Self): bool` | True when `self` is odd. |
+| `BigInt.magnitude` | fn | `pub fn BigInt.magnitude(self: &Self): &BigUint from self` | Borrows the unsigned magnitude `\|self\|`. |
+| `BigInt.into_magnitude` | fn | `pub fn BigInt.into_magnitude(self: Self): BigUint` | Consumes `self` and returns its unsigned magnitude `\|self\|`. |
+| `BigInt.to_biguint` | fn | `pub fn BigInt.to_biguint(self: &Self): BigUint fails BigIntError` | Converts `self` to `BigUint`, failing with `negative_value` if `self < 0`. |
+| `BigInt.to_u64` | fn | `pub fn BigInt.to_u64(self: &Self): u64 fails BigIntError` | Converts `self` to `u64`, failing with `negative_value` if `< 0` or `overflow` if `> u64::MAX`. |
+| `BigInt.to_u128` | fn | `pub fn BigInt.to_u128(self: &Self): u128 fails BigIntError` | Converts `self` to `u128`, failing with `negative_value` if `< 0` or `overflow` if `> u128::MAX`. |
+| `BigInt.to_i64` | fn | `pub fn BigInt.to_i64(self: &Self): i64 fails BigIntError` | Converts `self` to `i64`, failing with `overflow` if outside `[i64::MIN, i64::MAX]`. |
+| `BigInt.to_i128` | fn | `pub fn BigInt.to_i128(self: &Self): i128 fails BigIntError` | Converts `self` to `i128`, failing with `overflow` if outside `[i128::MIN, i128::MAX]`. |
+| `BigInt.from_be_bytes_with_limits` | fn | `pub fn BigInt.from_be_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigInt fails BigIntError` | Decodes a signed big-endian two's-complement byte slice under `limits` (empty slice -> `0`). |
+| `BigInt.from_be_bytes` | fn | `pub fn BigInt.from_be_bytes(bytes: Slice<u8>): BigInt fails BigIntError` | Decodes a signed big-endian two's-complement byte slice under default `BigLimits`. |
+| `BigInt.from_le_bytes_with_limits` | fn | `pub fn BigInt.from_le_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigInt fails BigIntError` | Decodes a signed little-endian two's-complement byte slice under `limits` (empty slice -> `0`). |
+| `BigInt.from_le_bytes` | fn | `pub fn BigInt.from_le_bytes(bytes: Slice<u8>): BigInt fails BigIntError` | Decodes a signed little-endian two's-complement byte slice under default `BigLimits`. |
+| `BigInt.to_be_bytes` | fn | `pub fn BigInt.to_be_bytes(self: &Self): ArrayList<u8>` | Encodes `self` as minimal signed two's-complement big-endian bytes (`0` -> `[0x00]`, `-1` -> `[0xFF]`). |
+| `BigInt.to_le_bytes` | fn | `pub fn BigInt.to_le_bytes(self: &Self): ArrayList<u8>` | Encodes `self` as minimal signed two's-complement little-endian bytes. |
+| `BigInt.eq` | fn | `pub fn BigInt.eq(self: &Self, other: &Self): bool` | Exact numerical equality (`-0 == 0`). |
+| `BigInt.compare` | fn | `pub fn BigInt.compare(self: &Self, other: &Self): ops::Ordering` | Total numerical ordering. |
+| `BigInt.hash` | fn | `pub fn BigInt.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds normalized sign and canonical magnitude into `state` (consistent with `Eq`). |
+| `BigInt.bit_len` | fn | `pub fn BigInt.bit_len(self: &Self): usize` | Number of bits needed for `\|self\|` (`0` for zero). |
+| `BigInt.trailing_zeros` | fn | `pub fn BigInt.trailing_zeros(self: &Self): usize?` | Number of trailing zero bits, or `null` when `self == 0`. |
+| `BigInt.bit` | fn | `pub fn BigInt.bit(self: &Self, index: usize): bool` | Returns bit `index` in infinite two's-complement representation. |
+| `BigInt.try_bitnot` | fn | `pub fn BigInt.try_bitnot(self: &Self): BigInt fails BigIntError` | Two's-complement bitwise NOT `~self == -(self + 1)`. |
+| `BigInt.bitnot` | fn | `pub fn BigInt.bitnot(self: Self): BigInt` | Bitwise NOT operator `~a` (panics on limit/OOM). |
+| `BigInt.try_bitand` | fn | `pub fn BigInt.try_bitand(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise AND `self & rhs` in infinite two's complement. |
+| `BigInt.try_bitor` | fn | `pub fn BigInt.try_bitor(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise OR `self \| rhs` in infinite two's complement. |
+| `BigInt.try_bitxor` | fn | `pub fn BigInt.try_bitxor(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise XOR `self ^ rhs` in infinite two's complement. |
+| `BigInt.try_shl_with_limits` | fn | `pub fn BigInt.try_shl_with_limits(self: &Self, bits: usize, limits: BigLimits): BigInt fails BigIntError` | Left shift `self << bits` under `limits`. |
+| `BigInt.try_shl` | fn | `pub fn BigInt.try_shl(self: &Self, bits: usize): BigInt fails BigIntError` | Left shift `self << bits` under default `BigLimits`. |
+| `BigInt.try_shr` | fn | `pub fn BigInt.try_shr(self: &Self, bits: usize): BigInt fails BigIntError` | Arithmetic right shift `self >> bits` (`floor(self / 2^bits)`). |
+| `BigInt.bitand` | fn | `pub fn BigInt.bitand(self: Self, rhs: BigInt): BigInt` | Bitwise AND operator `a & b` (panics on OOM). |
+| `BigInt.bitor` | fn | `pub fn BigInt.bitor(self: Self, rhs: BigInt): BigInt` | Bitwise OR operator `a \| b` (panics on OOM). |
+| `BigInt.bitxor` | fn | `pub fn BigInt.bitxor(self: Self, rhs: BigInt): BigInt` | Bitwise XOR operator `a ^ b` (panics on OOM). |
+| `BigInt.shl` | fn | `pub fn BigInt.shl(self: Self, rhs: usize): BigInt` | Left-shift operator `a << bits` (panics on limit exceeded or OOM). |
+| `BigInt.shr` | fn | `pub fn BigInt.shr(self: Self, rhs: usize): BigInt` | Arithmetic right-shift operator `a >> bits` (panics on OOM). |
+| `BigInt.abs` | fn | `pub fn BigInt.abs(self: &Self): BigInt` | Returns `\|self\|` as a non-negative `BigInt`. |
+| `BigInt.try_neg` | fn | `pub fn BigInt.try_neg(self: &Self): BigInt fails BigIntError` | Borrowing negation `-self` (zero stays zero). |
+| `BigInt.neg` | fn | `pub fn BigInt.neg(self: Self): BigInt` | Unary negation operator `-a` (zero stays zero). |
+| `BigInt.try_add_with_limits` | fn | `pub fn BigInt.try_add_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError` | Borrowing addition `self + rhs` under `limits`. |
+| `BigInt.try_add` | fn | `pub fn BigInt.try_add(self: &Self, rhs: &Self): BigInt fails BigIntError` | Borrowing addition `self + rhs` under default `BigLimits`. |
+| `BigInt.try_sub_with_limits` | fn | `pub fn BigInt.try_sub_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError` | Borrowing subtraction `self - rhs` under `limits`. |
+| `BigInt.try_sub` | fn | `pub fn BigInt.try_sub(self: &Self, rhs: &Self): BigInt fails BigIntError` | Borrowing subtraction `self - rhs` under default `BigLimits`. |
+| `BigInt.try_mul_with_limits` | fn | `pub fn BigInt.try_mul_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError` | Borrowing multiplication `self * rhs` under `limits`. |
+| `BigInt.try_mul` | fn | `pub fn BigInt.try_mul(self: &Self, rhs: &Self): BigInt fails BigIntError` | Borrowing multiplication `self * rhs` under default `BigLimits`. |
+| `BigInt.div_rem` | fn | `pub fn BigInt.div_rem(self: &Self, rhs: &Self): (BigInt, BigInt) fails BigIntError` | Truncated division toward zero `(quotient, remainder)`: `self == q * rhs + r`, `sign(q) = sign(self) * sign(rhs)`, `sign(r) = sign(self)`, `0 <= \|r\| < \|rhs\|`. |
+| `BigInt.try_div` | fn | `pub fn BigInt.try_div(self: &Self, rhs: &Self): BigInt fails BigIntError` | Borrowing truncated quotient `self / rhs`. |
+| `BigInt.try_rem` | fn | `pub fn BigInt.try_rem(self: &Self, rhs: &Self): BigInt fails BigIntError` | Borrowing truncated remainder `self % rhs`. |
+| `BigInt.div_rem_euclid` | fn | `pub fn BigInt.div_rem_euclid(self: &Self, rhs: &Self): (BigInt, BigInt) fails BigIntError` | Euclidean division `(quotient, remainder)` with non-negative remainder: `self == q * rhs + r` and `0 <= r < \|rhs\|`. |
+| `BigInt.div_euclid` | fn | `pub fn BigInt.div_euclid(self: &Self, rhs: &Self): BigInt fails BigIntError` | Euclidean quotient `self.div_euclid(rhs)`. |
+| `BigInt.rem_euclid` | fn | `pub fn BigInt.rem_euclid(self: &Self, rhs: &Self): BigInt fails BigIntError` | Euclidean non-negative remainder `0 <= r < \|rhs\|`. |
+| `BigInt.add` | fn | `pub fn BigInt.add(self: Self, rhs: BigInt): BigInt` | Addition operator `a + b` (panics on limit exceeded or OOM). |
+| `BigInt.sub` | fn | `pub fn BigInt.sub(self: Self, rhs: BigInt): BigInt` | Subtraction operator `a - b` (panics on limit exceeded or OOM). |
+| `BigInt.mul` | fn | `pub fn BigInt.mul(self: Self, rhs: BigInt): BigInt` | Multiplication operator `a * b` (panics on limit exceeded or OOM). |
+| `BigInt.div` | fn | `pub fn BigInt.div(self: Self, rhs: BigInt): BigInt` | Truncated division operator `a / b` (panics on division by zero or OOM). |
+| `BigInt.rem` | fn | `pub fn BigInt.rem(self: Self, rhs: BigInt): BigInt` | Truncated remainder operator `a % b` (panics on division by zero or OOM). |
+| `BigInt.try_pow_with_limits` | fn | `pub fn BigInt.try_pow_with_limits(self: &Self, exp: u64, limits: BigLimits): BigInt fails BigIntError` | Computes `self ^ exp` under `limits`. |
+| `BigInt.try_pow` | fn | `pub fn BigInt.try_pow(self: &Self, exp: u64): BigInt fails BigIntError` | Computes `self ^ exp` under default `BigLimits`. |
+| `BigInt.pow` | fn | `pub fn BigInt.pow(self: &Self, exp: u64): BigInt` | Computes `self ^ exp` under default `BigLimits` (panics on limit exceeded or OOM). |
+| `BigInt.mod_pow` | fn | `pub fn BigInt.mod_pow(self: &Self, exp: &Self, modulus: &Self): BigInt fails BigIntError` | Computes `(self ^ exp) mod modulus` returning the canonical non-negative residue in `0..modulus`. |
+| `BigInt.gcd` | fn | `pub fn BigInt.gcd(self: &Self, other: &Self): BigInt fails BigIntError` | Greatest common divisor `gcd(\|self\|, \|other\|)` (always non-negative; `gcd(0, 0) == 0`). |
+| `BigInt.lcm` | fn | `pub fn BigInt.lcm(self: &Self, other: &Self): BigInt fails BigIntError` | Least common multiple `lcm(\|self\|, \|other\|)` (always non-negative; `0` if either operand is `0`). |
+| `BigInt.parse_radix_with_limits` | fn | `pub fn BigInt.parse_radix_with_limits<ref T: Text>(text: T, radix: u32, limits: BigLimits): BigInt fails BigIntError` | Parses a signed integer in `radix` (`2..=36`) under `limits` (supports optional `+`/`-`). |
+| `BigInt.parse_radix` | fn | `pub fn BigInt.parse_radix<ref T: Text>(text: T, radix: u32): BigInt fails BigIntError` | Parses a signed integer in `radix` (`2..=36`) under default `BigLimits`. |
+| `BigInt.parse_with_limits` | fn | `pub fn BigInt.parse_with_limits<ref T: Text>(text: T, limits: BigLimits): BigInt fails BigIntError` | Parses a signed integer under `limits`, supporting optional `+`/`-` and `0x`/`0b`/`0o` prefixes. |
+| `BigInt.parse` | fn | `pub fn BigInt.parse<ref T: Text>(text: T): BigInt fails BigIntError` | Parses a signed integer under default `BigLimits` (optional `+`/`-` and `0x`/`0b`/`0o` prefixes). |
+| `BigInt.parse_str` | fn | `pub fn BigInt.parse_str(text: StringView): BigInt fails BigIntError` | `string::Parse` implementation (`"-12345".parse<BigInt>()`). |
+| `BigInt.to_radix_string` | fn | `pub fn BigInt.to_radix_string(self: &Self, radix: u32): String fails BigIntError` | Formats `self` in `radix` (`2..=36`, leading `-` when negative). |
+| `BigInt.to_string` | fn | `pub fn BigInt.to_string(self: &Self): String` | Formats `self` as a decimal `String` (panics on OOM). |
+| `BigInt.write_radix_to` | fn | `pub fn BigInt.write_radix_to(self: &Self, w: &mut Write, radix: u32) fails BigIntError` | Streams `self` in `radix` (`2..=36`, leading `-` when negative) to `w`. |
+| `BigInt.write_to` | fn | `pub fn BigInt.write_to(self: &Self, w: &mut Write) fails BigIntError` | Streams `self` in decimal to `w`. |
+
+## `std::math::big::uint`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `KARATSUBA_THRESHOLD:` | const | `pub const KARATSUBA_THRESHOLD: usize = 32` | Limb count at and above which multiplication switches from schoolbook to Karatsuba (32 limbs = 2048 bits). |
+| `BigUint` | struct | `pub struct BigUint impl ops::Add, ops::Sub, ops::Mul, ops::Div, ops::Rem, ops::BitAnd, ops::BitOr, ops::BitXor, ops::Shl<usize>, ops::Shr<usize>, ops::Eq, ops::Order, hash::Hash, string::Parse` | Arbitrary-precision non-negative integer stored as little-endian base-$2^{64}$ limbs. |
+| `BigUint.zero` | fn | `pub fn BigUint.zero(): BigUint` | Returns the additive identity `0` (allocates nothing). |
+| `BigUint.one` | fn | `pub fn BigUint.one(): BigUint` | Returns the multiplicative identity `1`. |
+| `BigUint.from_u64` | fn | `pub fn BigUint.from_u64(v: u64): BigUint` | Constructs a `BigUint` from a `u64`. |
+| `BigUint.from_u128` | fn | `pub fn BigUint.from_u128(v: u128): BigUint` | Constructs a `BigUint` from a `u128`. |
+| `BigUint.from_limbs_with_limits` | fn | `pub fn BigUint.from_limbs_with_limits(limbs: Slice<u64>, limits: BigLimits): BigUint fails BigIntError` | Constructs a `BigUint` from little-endian base-$2^{64}$ limbs under `limits`. |
+| `BigUint.from_limbs` | fn | `pub fn BigUint.from_limbs(limbs: Slice<u64>): BigUint fails BigIntError` | Constructs a `BigUint` from little-endian base-$2^{64}$ limbs under default `BigLimits`. |
+| `BigUint.try_clone` | fn | `pub fn BigUint.try_clone(self: &Self): BigUint fails BigIntError` | Returns an independent copy of `self`, failing with `out_of_memory` if allocation fails. |
+| `BigUint.clone` | fn | `pub fn BigUint.clone(self: &Self): BigUint` | Returns an independent copy of `self` (panics on OOM). |
+| `BigUint.is_zero` | fn | `pub fn BigUint.is_zero(self: &Self): bool` | True when `self == 0`. |
+| `BigUint.is_one` | fn | `pub fn BigUint.is_one(self: &Self): bool` | True when `self == 1`. |
+| `BigUint.is_even` | fn | `pub fn BigUint.is_even(self: &Self): bool` | True when `self` is even (`0` is even). |
+| `BigUint.is_odd` | fn | `pub fn BigUint.is_odd(self: &Self): bool` | True when `self` is odd. |
+| `BigUint.limb_len` | fn | `pub fn BigUint.limb_len(self: &Self): usize` | Number of canonical base-$2^{64}$ limbs (`0` for zero). |
+| `BigUint.limbs` | fn | `pub fn BigUint.limbs(self: &Self): Slice<u64> from self` | Read-only view of the canonical little-endian base-$2^{64}$ limbs. |
+| `BigUint.to_u64` | fn | `pub fn BigUint.to_u64(self: &Self): u64 fails BigIntError` | Converts `self` to `u64`, failing with `overflow` if `self > u64::MAX`. |
+| `BigUint.to_u128` | fn | `pub fn BigUint.to_u128(self: &Self): u128 fails BigIntError` | Converts `self` to `u128`, failing with `overflow` if `self > u128::MAX`. |
+| `BigUint.to_i64` | fn | `pub fn BigUint.to_i64(self: &Self): i64 fails BigIntError` | Converts `self` to `i64`, failing with `overflow` if `self > i64::MAX`. |
+| `BigUint.to_i128` | fn | `pub fn BigUint.to_i128(self: &Self): i128 fails BigIntError` | Converts `self` to `i128`, failing with `overflow` if `self > i128::MAX`. |
+| `BigUint.from_be_bytes_with_limits` | fn | `pub fn BigUint.from_be_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigUint fails BigIntError` | Decodes an unsigned big-endian byte slice under `limits` (empty slice -> `0`). |
+| `BigUint.from_be_bytes` | fn | `pub fn BigUint.from_be_bytes(bytes: Slice<u8>): BigUint fails BigIntError` | Decodes an unsigned big-endian byte slice under default `BigLimits` (empty slice -> `0`). |
+| `BigUint.from_le_bytes_with_limits` | fn | `pub fn BigUint.from_le_bytes_with_limits(bytes: Slice<u8>, limits: BigLimits): BigUint fails BigIntError` | Decodes an unsigned little-endian byte slice under `limits` (empty slice -> `0`). |
+| `BigUint.from_le_bytes` | fn | `pub fn BigUint.from_le_bytes(bytes: Slice<u8>): BigUint fails BigIntError` | Decodes an unsigned little-endian byte slice under default `BigLimits` (empty slice -> `0`). |
+| `BigUint.to_be_bytes` | fn | `pub fn BigUint.to_be_bytes(self: &Self): ArrayList<u8>` | Encodes `self` as minimal unsigned big-endian bytes (`0` -> `[0]`). |
+| `BigUint.to_be_bytes_padded` | fn | `pub fn BigUint.to_be_bytes_padded(self: &Self, len: usize): ArrayList<u8> fails BigIntError` | Encodes `self` as fixed-width big-endian bytes of length `len`, left-padded with `0x00`. |
+| `BigUint.to_le_bytes` | fn | `pub fn BigUint.to_le_bytes(self: &Self): ArrayList<u8>` | Encodes `self` as minimal unsigned little-endian bytes (`0` -> `[0]`). |
+| `BigUint.eq` | fn | `pub fn BigUint.eq(self: &Self, other: &Self): bool` | Exact numerical equality. |
+| `BigUint.compare` | fn | `pub fn BigUint.compare(self: &Self, other: &Self): ops::Ordering` | Total numerical ordering. |
+| `BigUint.hash` | fn | `pub fn BigUint.hash(self: &Self, state: &mut hash::SipHash13)` | Feeds canonical limb count and little-endian limbs into `state` (consistent with `Eq`). |
+| `BigUint.bit_len` | fn | `pub fn BigUint.bit_len(self: &Self): usize` | Minimum number of bits needed to represent `self` (`0` for zero). |
+| `BigUint.trailing_zeros` | fn | `pub fn BigUint.trailing_zeros(self: &Self): usize?` | Number of trailing zero bits, or `null` when `self == 0`. |
+| `BigUint.bit` | fn | `pub fn BigUint.bit(self: &Self, index: usize): bool` | Returns bit `index` (0 = least significant bit); bits above `bit_len()` are `false`. |
+| `BigUint.try_set_bit_with_limits` | fn | `pub fn BigUint.try_set_bit_with_limits(self: &mut Self, index: usize, value: bool, limits: BigLimits ) fails BigIntError` | Sets or clears bit `index` under `limits`. |
+| `BigUint.try_set_bit` | fn | `pub fn BigUint.try_set_bit(self: &mut Self, index: usize, value: bool) fails BigIntError` | Sets or clears bit `index` under default `BigLimits`. |
+| `BigUint.set_bit` | fn | `pub fn BigUint.set_bit(self: &mut Self, index: usize, value: bool)` | Sets or clears bit `index` under default `BigLimits` (panics on limit/OOM). |
+| `BigUint.try_shl_with_limits` | fn | `pub fn BigUint.try_shl_with_limits(self: &Self, bits: usize, limits: BigLimits): BigUint fails BigIntError` | Left shift `self << bits` under `limits`. |
+| `BigUint.try_shl` | fn | `pub fn BigUint.try_shl(self: &Self, bits: usize): BigUint fails BigIntError` | Left shift `self << bits` under default `BigLimits`. |
+| `BigUint.try_shr` | fn | `pub fn BigUint.try_shr(self: &Self, bits: usize): BigUint fails BigIntError` | Right shift `self >> bits`. |
+| `BigUint.try_bitand` | fn | `pub fn BigUint.try_bitand(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise AND `self & rhs`. |
+| `BigUint.try_bitor` | fn | `pub fn BigUint.try_bitor(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise OR `self \| rhs`. |
+| `BigUint.try_bitxor` | fn | `pub fn BigUint.try_bitxor(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise XOR `self ^ rhs`. |
+| `BigUint.bitand` | fn | `pub fn BigUint.bitand(self: Self, rhs: BigUint): BigUint` | Bitwise AND operator `a & b` (panics on OOM). |
+| `BigUint.bitor` | fn | `pub fn BigUint.bitor(self: Self, rhs: BigUint): BigUint` | Bitwise OR operator `a \| b` (panics on OOM). |
+| `BigUint.bitxor` | fn | `pub fn BigUint.bitxor(self: Self, rhs: BigUint): BigUint` | Bitwise XOR operator `a ^ b` (panics on OOM). |
+| `BigUint.shl` | fn | `pub fn BigUint.shl(self: Self, rhs: usize): BigUint` | Left-shift operator `a << bits` (panics on limit exceeded or OOM). |
+| `BigUint.shr` | fn | `pub fn BigUint.shr(self: Self, rhs: usize): BigUint` | Right-shift operator `a >> bits` (panics on OOM). |
+| `BigUint.try_add_with_limits` | fn | `pub fn BigUint.try_add_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError` | Borrowing addition `self + rhs` under `limits`. |
+| `BigUint.try_add` | fn | `pub fn BigUint.try_add(self: &Self, rhs: &Self): BigUint fails BigIntError` | Borrowing addition `self + rhs` under default `BigLimits`. |
+| `BigUint.try_sub` | fn | `pub fn BigUint.try_sub(self: &Self, rhs: &Self): BigUint fails BigIntError` | Borrowing subtraction `self - rhs`, failing with `negative_value` when `self < rhs`. |
+| `BigUint.checked_sub` | fn | `pub fn BigUint.checked_sub(self: &Self, rhs: &Self): BigUint?` | Borrowing subtraction `self - rhs`, returning `null` when `self < rhs`. |
+| `BigUint.try_mul_with_limits` | fn | `pub fn BigUint.try_mul_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError` | Borrowing multiplication `self * rhs` under `limits` (schoolbook + Karatsuba). |
+| `BigUint.try_mul` | fn | `pub fn BigUint.try_mul(self: &Self, rhs: &Self): BigUint fails BigIntError` | Borrowing multiplication `self * rhs` under default `BigLimits`. |
+| `BigUint.mul_schoolbook` | fn | `pub fn BigUint.mul_schoolbook(self: &Self, rhs: &Self): BigUint fails BigIntError` | Schoolbook multiplication `self * rhs` (exposed for testing/comparison against Karatsuba). |
+| `BigUint.mul_karatsuba` | fn | `pub fn BigUint.mul_karatsuba(self: &Self, rhs: &Self): BigUint fails BigIntError` | Karatsuba multiplication `self * rhs` (exposed for testing/comparison against schoolbook). |
+| `BigUint.div_rem` | fn | `pub fn BigUint.div_rem(self: &Self, rhs: &Self): (BigUint, BigUint) fails BigIntError` | Borrowing Euclidean division `(quotient, remainder)` (`self == q * rhs + r`, `0 <= r < rhs`). |
+| `BigUint.try_div` | fn | `pub fn BigUint.try_div(self: &Self, rhs: &Self): BigUint fails BigIntError` | Borrowing quotient `self / rhs`. |
+| `BigUint.try_rem` | fn | `pub fn BigUint.try_rem(self: &Self, rhs: &Self): BigUint fails BigIntError` | Borrowing remainder `self % rhs`. |
+| `BigUint.add` | fn | `pub fn BigUint.add(self: Self, rhs: BigUint): BigUint` | Addition operator `a + b` (panics on limit exceeded or OOM). |
+| `BigUint.sub` | fn | `pub fn BigUint.sub(self: Self, rhs: BigUint): BigUint` | Subtraction operator `a - b` (panics on underflow `a < b` or OOM). |
+| `BigUint.mul` | fn | `pub fn BigUint.mul(self: Self, rhs: BigUint): BigUint` | Multiplication operator `a * b` (panics on limit exceeded or OOM). |
+| `BigUint.div` | fn | `pub fn BigUint.div(self: Self, rhs: BigUint): BigUint` | Division operator `a / b` (panics on division by zero or OOM). |
+| `BigUint.rem` | fn | `pub fn BigUint.rem(self: Self, rhs: BigUint): BigUint` | Remainder operator `a % b` (panics on division by zero or OOM). |
+| `BigUint.try_pow_with_limits` | fn | `pub fn BigUint.try_pow_with_limits(self: &Self, exp: u64, limits: BigLimits): BigUint fails BigIntError` | Computes `self ^ exp` under `limits` using binary square-and-multiply. |
+| `BigUint.try_pow` | fn | `pub fn BigUint.try_pow(self: &Self, exp: u64): BigUint fails BigIntError` | Computes `self ^ exp` under default `BigLimits`. |
+| `BigUint.pow` | fn | `pub fn BigUint.pow(self: &Self, exp: u64): BigUint` | Computes `self ^ exp` under default `BigLimits` (panics on limit exceeded or OOM). |
+| `BigUint.mod_pow` | fn | `pub fn BigUint.mod_pow(self: &Self, exp: &Self, modulus: &Self): BigUint fails BigIntError` | Computes `(self ^ exp) mod modulus`. |
+| `BigUint.gcd` | fn | `pub fn BigUint.gcd(self: &Self, other: &Self): BigUint fails BigIntError` | Greatest common divisor `gcd(self, other)` using Stein's binary GCD algorithm. |
+| `BigUint.lcm` | fn | `pub fn BigUint.lcm(self: &Self, other: &Self): BigUint fails BigIntError` | Least common multiple `lcm(self, other)` (`0` when either operand is `0`). |
+| `BigUint.parse_radix_with_limits` | fn | `pub fn BigUint.parse_radix_with_limits<ref T: Text>(text: T, radix: u32, limits: BigLimits): BigUint fails BigIntError` | Parses an unsigned integer in `radix` (`2..=36`) under `limits` (allows optional `+`; rejects `-`). |
+| `BigUint.parse_radix` | fn | `pub fn BigUint.parse_radix<ref T: Text>(text: T, radix: u32): BigUint fails BigIntError` | Parses an unsigned integer in `radix` (`2..=36`) under default `BigLimits`. |
+| `BigUint.parse_with_limits` | fn | `pub fn BigUint.parse_with_limits<ref T: Text>(text: T, limits: BigLimits): BigUint fails BigIntError` | Parses an unsigned integer under `limits`, supporting optional `+` and `0x`/`0b`/`0o` prefixes. |
+| `BigUint.parse` | fn | `pub fn BigUint.parse<ref T: Text>(text: T): BigUint fails BigIntError` | Parses an unsigned integer under default `BigLimits` (optional `+` and `0x`/`0b`/`0o` prefixes). |
+| `BigUint.parse_str` | fn | `pub fn BigUint.parse_str(text: StringView): BigUint fails BigIntError` | `string::Parse` implementation (`"12345".parse<BigUint>()`). |
+| `BigUint.to_radix_string` | fn | `pub fn BigUint.to_radix_string(self: &Self, radix: u32): String fails BigIntError` | Formats `self` in `radix` (`2..=36`, lowercase `a`–`z` for digits >= 10). |
+| `BigUint.to_string` | fn | `pub fn BigUint.to_string(self: &Self): String` | Formats `self` as a decimal `String` (panics on OOM). |
+| `BigUint.write_radix_to` | fn | `pub fn BigUint.write_radix_to(self: &Self, w: &mut Write, radix: u32) fails BigIntError` | Streams `self` in `radix` (`2..=36`) to `w`. |
+| `BigUint.write_to` | fn | `pub fn BigUint.write_to(self: &Self, w: &mut Write) fails BigIntError` | Streams `self` in decimal to `w`. |
 
 ## `std::math::decimal`
 

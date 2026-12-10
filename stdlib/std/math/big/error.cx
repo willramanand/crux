@@ -1,0 +1,175 @@
+/// Shared error, sign, and trust-boundary limit types for `std::math::big`.
+///
+/// Layer: core.
+module std::math::big::error;
+
+import std::fmt;
+import std::hash;
+import std::ops;
+import std::string::StringView;
+
+/// Default maximum bit length accepted or produced by `std::math::big` operations (1 MiBit = 16,384
+/// `u64` limbs, ~315,652 decimal digits).
+pub const DEFAULT_MAX_BITS: usize = 1048576;
+
+/// Default maximum input byte length accepted by text and byte-slice parsers (1 MiB).
+pub const DEFAULT_MAX_INPUT_BYTES: usize = 1048576;
+
+/// Trust-boundary size limits for `BigUint` and `BigInt` operations.
+pub struct BigLimits impl ops::Eq {
+    /// Maximum number of significant bits allowed in inputs, intermediates, and outputs.
+    pub max_bits: usize;
+    /// Maximum byte length accepted by string and byte-slice parsers.
+    pub max_input_bytes: usize;
+}
+
+/// Returns the default `BigLimits` (`DEFAULT_MAX_BITS` and `DEFAULT_MAX_INPUT_BYTES`).
+pub fn BigLimits.defaults(): BigLimits {
+    return BigLimits { max_bits: DEFAULT_MAX_BITS, max_input_bytes: DEFAULT_MAX_INPUT_BYTES, };
+}
+
+/// Alias for `BigLimits.defaults()`.
+pub fn BigLimits.new(): BigLimits {
+    return BigLimits.defaults();
+}
+
+/// Field-wise equality for `BigLimits`.
+pub fn BigLimits.eq(self: &Self, other: &Self): bool {
+    return self.max_bits == other.max_bits && self.max_input_bytes == other.max_input_bytes;
+}
+
+/// Validates that no limit field is zero.
+pub(std) fn BigLimits.validate(self: &Self) fails BigIntError {
+    if (self.max_bits == 0 || self.max_input_bytes == 0) {
+        return err(BigIntError.invalid_config);
+    }
+    return ok();
+}
+
+/// Sign of a `BigInt` (`negative`, `zero`, or `positive`).
+pub enum Sign impl ops::Eq, ops::Order, hash::Hash, fmt::Describe {
+    /// Strictly less than zero.
+    negative,
+    /// Equal to zero.
+    zero,
+    /// Strictly greater than zero.
+    positive,
+}
+
+fn sign_rank(s: Sign): i8 {
+    return match s {
+        .negative => -1,
+        .zero => 0,
+        .positive => 1,
+    };
+}
+
+/// Returns the negated sign (`positive` <-> `negative`, `zero` -> `zero`).
+pub fn Sign.neg(self: Self): Sign {
+    return match self {
+        .negative => Sign.positive,
+        .zero => Sign.zero,
+        .positive => Sign.negative,
+    };
+}
+
+/// Equality check for `Sign`.
+pub fn Sign.eq(self: &Self, other: &Self): bool {
+    return sign_rank(*self) == sign_rank(*other);
+}
+
+/// Ordering comparison (`negative < zero < positive`).
+pub fn Sign.compare(self: &Self, other: &Self): ops::Ordering {
+    let a = sign_rank(*self);
+    let b = sign_rank(*other);
+    if (a < b) {
+        return .less;
+    }
+    if (a > b) {
+        return .greater;
+    }
+    return .equal;
+}
+
+/// Feeds the canonical rank byte into `state`.
+pub fn Sign.hash(self: &Self, state: &mut hash::SipHash13) {
+    let tag: u8 = match *self {
+        .negative => 0,
+        .zero => 1,
+        .positive => 2,
+    };
+    state.write_u8(tag);
+}
+
+/// Human-readable description of `self`.
+pub fn Sign.description(self: &Self): StringView {
+    return match *self {
+        .negative => "negative",
+        .zero => "zero",
+        .positive => "positive",
+    };
+}
+
+/// Error returned by fallible `std::math::big` operations.
+pub enum BigIntError impl ops::Eq, fmt::Describe {
+    /// Input text was empty.
+    empty,
+    /// Input contained an invalid digit or malformed sign/prefix.
+    invalid_digit,
+    /// Radix was outside `2..=36`.
+    invalid_radix,
+    /// Divisor or modulus was zero.
+    division_by_zero,
+    /// Exponent was negative where a non-negative exponent is required.
+    negative_exponent,
+    /// Value was negative where a non-negative value is required.
+    negative_value,
+    /// Value exceeded the target fixed-width integer range.
+    overflow,
+    /// Input or result exceeded `BigLimits` (`max_bits` or `max_input_bytes`).
+    limit_exceeded,
+    /// Heap allocation failed.
+    out_of_memory,
+    /// `BigLimits` contained a zero bound.
+    invalid_config,
+    /// Underlying `std::io::Write` failure during streaming formatting.
+    io_error,
+}
+
+fn error_rank(e: BigIntError): u8 {
+    return match e {
+        .empty => 0,
+        .invalid_digit => 1,
+        .invalid_radix => 2,
+        .division_by_zero => 3,
+        .negative_exponent => 4,
+        .negative_value => 5,
+        .overflow => 6,
+        .limit_exceeded => 7,
+        .out_of_memory => 8,
+        .invalid_config => 9,
+        .io_error => 10,
+    };
+}
+
+/// Equality check for `BigIntError`.
+pub fn BigIntError.eq(self: &Self, other: &Self): bool {
+    return error_rank(*self) == error_rank(*other);
+}
+
+/// Human-readable description of `self`.
+pub fn BigIntError.description(self: &Self): StringView {
+    return match *self {
+        .empty => "empty big integer input",
+        .invalid_digit => "invalid digit in big integer input",
+        .invalid_radix => "big integer radix must be between 2 and 36",
+        .division_by_zero => "big integer division by zero",
+        .negative_exponent => "negative exponent in modular exponentiation",
+        .negative_value => "negative value cannot be represented as unsigned",
+        .overflow => "big integer value overflows target integer type",
+        .limit_exceeded => "big integer exceeds configured bit or byte limit",
+        .out_of_memory => "big integer allocation failed",
+        .invalid_config => "invalid BigLimits configuration",
+        .io_error => "I/O error while formatting big integer",
+    };
+}
