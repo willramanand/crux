@@ -124,8 +124,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::math` (421 items, `stdlib/std/math.cx`)
 - `std::math::big` (8 items, `stdlib/std/math/big.cx`)
 - `std::math::big::error` (15 items, `stdlib/std/math/big/error.cx`)
-- `std::math::big::int` (84 items, `stdlib/std/math/big/int.cx`)
-- `std::math::big::uint` (78 items, `stdlib/std/math/big/uint.cx`)
+- `std::math::big::int` (87 items, `stdlib/std/math/big/int.cx`)
+- `std::math::big::uint` (81 items, `stdlib/std/math/big/uint.cx`)
 - `std::math::decimal` (49 items, `stdlib/std/math/decimal.cx`)
 - `std::math::linalg` (405 items, `stdlib/std/math/linalg.cx`)
 - `std::memory` (31 items, `stdlib/std/memory.cx`)
@@ -4345,15 +4345,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `BigInt.bit` | fn | `pub fn BigInt.bit(self: &Self, index: usize): bool` | Returns bit `index` in infinite two's-complement representation. |
 | `BigInt.try_bitnot` | fn | `pub fn BigInt.try_bitnot(self: &Self): BigInt fails BigIntError` | Two's-complement bitwise NOT `~self == -(self + 1)`. |
 | `BigInt.bitnot` | fn | `pub fn BigInt.bitnot(self: Self): BigInt` | Bitwise NOT operator `~a` (panics on limit/OOM). |
-| `BigInt.try_bitand` | fn | `pub fn BigInt.try_bitand(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise AND `self & rhs` in infinite two's complement. |
-| `BigInt.try_bitor` | fn | `pub fn BigInt.try_bitor(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise OR `self \| rhs` in infinite two's complement. |
-| `BigInt.try_bitxor` | fn | `pub fn BigInt.try_bitxor(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise XOR `self ^ rhs` in infinite two's complement. |
+| `BigInt.try_bitand_with_limits` | fn | `pub fn BigInt.try_bitand_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError` | Bitwise AND `self & rhs` in infinite two's complement under `limits`. |
+| `BigInt.try_bitand` | fn | `pub fn BigInt.try_bitand(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise AND `self & rhs` in infinite two's complement under default `BigLimits`. |
+| `BigInt.try_bitor_with_limits` | fn | `pub fn BigInt.try_bitor_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError` | Bitwise OR `self \| rhs` in infinite two's complement under `limits`. |
+| `BigInt.try_bitor` | fn | `pub fn BigInt.try_bitor(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise OR `self \| rhs` in infinite two's complement under default `BigLimits`. |
+| `BigInt.try_bitxor_with_limits` | fn | `pub fn BigInt.try_bitxor_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigInt fails BigIntError` | Bitwise XOR `self ^ rhs` in infinite two's complement under `limits`. |
+| `BigInt.try_bitxor` | fn | `pub fn BigInt.try_bitxor(self: &Self, rhs: &Self): BigInt fails BigIntError` | Bitwise XOR `self ^ rhs` in infinite two's complement under default `BigLimits`. |
 | `BigInt.try_shl_with_limits` | fn | `pub fn BigInt.try_shl_with_limits(self: &Self, bits: usize, limits: BigLimits): BigInt fails BigIntError` | Left shift `self << bits` under `limits`. |
 | `BigInt.try_shl` | fn | `pub fn BigInt.try_shl(self: &Self, bits: usize): BigInt fails BigIntError` | Left shift `self << bits` under default `BigLimits`. |
 | `BigInt.try_shr` | fn | `pub fn BigInt.try_shr(self: &Self, bits: usize): BigInt fails BigIntError` | Arithmetic right shift `self >> bits` (`floor(self / 2^bits)`). |
-| `BigInt.bitand` | fn | `pub fn BigInt.bitand(self: Self, rhs: BigInt): BigInt` | Bitwise AND operator `a & b` (panics on OOM). |
-| `BigInt.bitor` | fn | `pub fn BigInt.bitor(self: Self, rhs: BigInt): BigInt` | Bitwise OR operator `a \| b` (panics on OOM). |
-| `BigInt.bitxor` | fn | `pub fn BigInt.bitxor(self: Self, rhs: BigInt): BigInt` | Bitwise XOR operator `a ^ b` (panics on OOM). |
+| `BigInt.bitand` | fn | `pub fn BigInt.bitand(self: Self, rhs: BigInt): BigInt` | Bitwise AND operator `a & b` (panics on limit exceeded or OOM). |
+| `BigInt.bitor` | fn | `pub fn BigInt.bitor(self: Self, rhs: BigInt): BigInt` | Bitwise OR operator `a \| b` (panics on limit exceeded or OOM). |
+| `BigInt.bitxor` | fn | `pub fn BigInt.bitxor(self: Self, rhs: BigInt): BigInt` | Bitwise XOR operator `a ^ b` (panics on limit exceeded or OOM). |
 | `BigInt.shl` | fn | `pub fn BigInt.shl(self: Self, rhs: usize): BigInt` | Left-shift operator `a << bits` (panics on limit exceeded or OOM). |
 | `BigInt.shr` | fn | `pub fn BigInt.shr(self: Self, rhs: usize): BigInt` | Arithmetic right-shift operator `a >> bits` (panics on OOM). |
 | `BigInt.abs` | fn | `pub fn BigInt.abs(self: &Self): BigInt` | Returns `\|self\|` as a non-negative `BigInt`. |
@@ -4435,12 +4438,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `BigUint.try_shl_with_limits` | fn | `pub fn BigUint.try_shl_with_limits(self: &Self, bits: usize, limits: BigLimits): BigUint fails BigIntError` | Left shift `self << bits` under `limits`. |
 | `BigUint.try_shl` | fn | `pub fn BigUint.try_shl(self: &Self, bits: usize): BigUint fails BigIntError` | Left shift `self << bits` under default `BigLimits`. |
 | `BigUint.try_shr` | fn | `pub fn BigUint.try_shr(self: &Self, bits: usize): BigUint fails BigIntError` | Right shift `self >> bits`. |
-| `BigUint.try_bitand` | fn | `pub fn BigUint.try_bitand(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise AND `self & rhs`. |
-| `BigUint.try_bitor` | fn | `pub fn BigUint.try_bitor(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise OR `self \| rhs`. |
-| `BigUint.try_bitxor` | fn | `pub fn BigUint.try_bitxor(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise XOR `self ^ rhs`. |
-| `BigUint.bitand` | fn | `pub fn BigUint.bitand(self: Self, rhs: BigUint): BigUint` | Bitwise AND operator `a & b` (panics on OOM). |
-| `BigUint.bitor` | fn | `pub fn BigUint.bitor(self: Self, rhs: BigUint): BigUint` | Bitwise OR operator `a \| b` (panics on OOM). |
-| `BigUint.bitxor` | fn | `pub fn BigUint.bitxor(self: Self, rhs: BigUint): BigUint` | Bitwise XOR operator `a ^ b` (panics on OOM). |
+| `BigUint.try_bitand_with_limits` | fn | `pub fn BigUint.try_bitand_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError` | Bitwise AND `self & rhs` under `limits`. |
+| `BigUint.try_bitand` | fn | `pub fn BigUint.try_bitand(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise AND `self & rhs` under default `BigLimits`. |
+| `BigUint.try_bitor_with_limits` | fn | `pub fn BigUint.try_bitor_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError` | Bitwise OR `self \| rhs` under `limits`. |
+| `BigUint.try_bitor` | fn | `pub fn BigUint.try_bitor(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise OR `self \| rhs` under default `BigLimits`. |
+| `BigUint.try_bitxor_with_limits` | fn | `pub fn BigUint.try_bitxor_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError` | Bitwise XOR `self ^ rhs` under `limits`. |
+| `BigUint.try_bitxor` | fn | `pub fn BigUint.try_bitxor(self: &Self, rhs: &Self): BigUint fails BigIntError` | Bitwise XOR `self ^ rhs` under default `BigLimits`. |
+| `BigUint.bitand` | fn | `pub fn BigUint.bitand(self: Self, rhs: BigUint): BigUint` | Bitwise AND operator `a & b` (panics on limit exceeded or OOM). |
+| `BigUint.bitor` | fn | `pub fn BigUint.bitor(self: Self, rhs: BigUint): BigUint` | Bitwise OR operator `a \| b` (panics on limit exceeded or OOM). |
+| `BigUint.bitxor` | fn | `pub fn BigUint.bitxor(self: Self, rhs: BigUint): BigUint` | Bitwise XOR operator `a ^ b` (panics on limit exceeded or OOM). |
 | `BigUint.shl` | fn | `pub fn BigUint.shl(self: Self, rhs: usize): BigUint` | Left-shift operator `a << bits` (panics on limit exceeded or OOM). |
 | `BigUint.shr` | fn | `pub fn BigUint.shr(self: Self, rhs: usize): BigUint` | Right-shift operator `a >> bits` (panics on OOM). |
 | `BigUint.try_add_with_limits` | fn | `pub fn BigUint.try_add_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError` | Borrowing addition `self + rhs` under `limits`. |

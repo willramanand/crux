@@ -5,15 +5,12 @@ module std::math::big::uint;
 
 import std::collection::ArrayList;
 import std::hash;
-import std::io::error::Error as IoError;
 import std::io::stream::Write;
 import std::io::stream::WriteRef;
 import std::io::stream::write_all;
 import std::math::big::error::BigIntError;
 import std::math::big::error::BigLimits;
-import std::math::big::error::DEFAULT_MAX_BITS;
 import std::ops;
-import std::slice;
 import std::string;
 import std::string::String;
 import std::string::StringView;
@@ -22,7 +19,6 @@ import std::string::view::Text;
 /// Limb count at and above which multiplication switches from schoolbook to Karatsuba (32 limbs = 2048 bits).
 pub const KARATSUBA_THRESHOLD: usize = 32;
 
-const USIZE_MAX: usize = 18446744073709551615;
 const U64_MAX_U128: u128 = 18446744073709551615;
 const LIMB_BASE_U128: u128 = 18446744073709551616;
 
@@ -48,6 +44,7 @@ type BigUint.Error = BigIntError;
 
 // ---- Internal limb helpers (shared with std::math::big::int) ----
 
+/// Allocates `n` zero-initialized `u64` limbs.
 pub(std) fn alloc_limbs(n: usize): ArrayList<u64> fails BigIntError {
     var out = ArrayList<u64>.new();
     if (n == 0) {
@@ -63,6 +60,7 @@ pub(std) fn alloc_limbs(n: usize): ArrayList<u64> fails BigIntError {
     }
 }
 
+/// Appends a single limb to `list`, mapping allocation failure to `BigIntError.out_of_memory`.
 pub(std) fn push_limb(list: &mut ArrayList<u64>, v: u64) fails BigIntError {
     match list.try_push(v) {
         ok() => {
@@ -74,6 +72,7 @@ pub(std) fn push_limb(list: &mut ArrayList<u64>, v: u64) fails BigIntError {
     }
 }
 
+/// Clones a limb slice into a newly allocated `ArrayList<u64>`.
 pub(std) fn clone_limbs(src: Slice<u64>): ArrayList<u64> fails BigIntError {
     var out = ArrayList<u64>.new();
     if (src.len() == 0) {
@@ -89,6 +88,7 @@ pub(std) fn clone_limbs(src: Slice<u64>): ArrayList<u64> fails BigIntError {
     }
 }
 
+/// Strips trailing zero limbs from `limbs` in place to maintain canonical normalization.
 pub(std) fn trim_limbs(limbs: &mut ArrayList<u64>) {
     var n = limbs.len();
     while (n > 0 && limbs[n - 1] == 0) {
@@ -97,6 +97,7 @@ pub(std) fn trim_limbs(limbs: &mut ArrayList<u64>) {
     limbs.truncate(n);
 }
 
+/// Returns the number of limbs excluding trailing zero words.
 pub(std) fn trimmed_len(limbs: Slice<u64>): usize {
     var n = limbs.len();
     while (n > 0 && limbs[n - 1] == 0) {
@@ -105,6 +106,7 @@ pub(std) fn trimmed_len(limbs: Slice<u64>): usize {
     return n;
 }
 
+/// Returns the minimum bit width of `limbs` (`0` when empty or all zeros).
 pub(std) fn bit_len_limbs(limbs: Slice<u64>): usize {
     let n = trimmed_len(limbs);
     if (n == 0) {
@@ -123,6 +125,7 @@ fn check_bit_limit(bits: usize, limits: BigLimits) fails BigIntError {
     return ok();
 }
 
+/// Compares two little-endian limb slices numerically.
 pub(std) fn cmp_limbs(a: Slice<u64>, b: Slice<u64>): ops::Ordering {
     let na = trimmed_len(a);
     let nb = trimmed_len(b);
@@ -145,6 +148,7 @@ pub(std) fn cmp_limbs(a: Slice<u64>, b: Slice<u64>): ops::Ordering {
     return .equal;
 }
 
+/// Computes `a + b` over little-endian limb slices.
 pub(std) fn add_limbs(a: Slice<u64>, b: Slice<u64>): ArrayList<u64> fails BigIntError {
     let na = trimmed_len(a);
     let nb = trimmed_len(b);
@@ -448,6 +452,7 @@ fn sqr_karatsuba_limbs(a: Slice<u64>): ArrayList<u64> fails BigIntError {
     return ok(move out);
 }
 
+/// Multiplies two little-endian limb slices using schoolbook or Karatsuba multiplication.
 pub(std) fn mul_limbs(a: Slice<u64>, b: Slice<u64>): ArrayList<u64> fails BigIntError {
     return mul_karatsuba_limbs(a, b);
 }
@@ -608,6 +613,7 @@ fn div_rem_knuth_limbs(a: Slice<u64>, b: Slice<u64>): (ArrayList<u64>, ArrayList
     return ok((move q, move r));
 }
 
+/// Divides `a` by `b`, returning `(quotient, remainder)` limbs.
 pub(std) fn div_rem_limbs(a: Slice<u64>, b: Slice<u64>): (ArrayList<u64>, ArrayList<u64>) fails BigIntError {
     let na = trimmed_len(a);
     let nb = trimmed_len(b);
@@ -629,6 +635,7 @@ pub(std) fn div_rem_limbs(a: Slice<u64>, b: Slice<u64>): (ArrayList<u64>, ArrayL
     return div_rem_knuth_limbs(a[0..na], b[0..nb]);
 }
 
+/// Left-shifts a limb slice by `bits`.
 pub(std) fn shl_limbs(a: Slice<u64>, bits: usize): ArrayList<u64> fails BigIntError {
     let na = trimmed_len(a);
     if (na == 0) {
@@ -664,6 +671,7 @@ pub(std) fn shl_limbs(a: Slice<u64>, bits: usize): ArrayList<u64> fails BigIntEr
     return ok(move out);
 }
 
+/// Right-shifts a limb slice by `bits`.
 pub(std) fn shr_limbs(a: Slice<u64>, bits: usize): ArrayList<u64> fails BigIntError {
     let na = trimmed_len(a);
     if (na == 0) {
@@ -710,11 +718,13 @@ fn trailing_zeros_limbs(a: Slice<u64>): usize? {
 
 // ---- Constructors & Conversions ----
 
+/// Wraps and normalizes an owned little-endian limb list as a `BigUint`.
 pub(std) fn BigUint.from_raw_limbs(var limbs: ArrayList<u64>): BigUint {
     trim_limbs(&mut limbs);
     return BigUint { words: move limbs };
 }
 
+/// Consumes `self` and returns its underlying little-endian limb list.
 pub(std) fn BigUint.into_limbs(self: Self): ArrayList<u64> {
     return move self.words;
 }
@@ -1075,6 +1085,9 @@ pub fn BigUint.try_set_bit_with_limits(
     limits: BigLimits
 ) fails BigIntError {
     try limits.validate();
+    if (self.bit_len() > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
     let limb_idx = index / 64;
     let bit_idx = (index % 64) as u32;
     let mask: u64 = (1 as u64) << bit_idx;
@@ -1142,98 +1155,115 @@ pub fn BigUint.try_shr(self: &Self, bits: usize): BigUint fails BigIntError {
     return ok(BigUint { words: move out });
 }
 
-/// Bitwise AND `self & rhs`.
+fn bitwise_op_uint_with_limits(
+    a: &BigUint,
+    b: &BigUint,
+    op_kind: u8,
+    limits: BigLimits
+): BigUint fails BigIntError {
+    try limits.validate();
+    if (a.bit_len() > limits.max_bits || b.bit_len() > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    let na = a.words.len();
+    let nb = b.words.len();
+    var n: usize = 0;
+    if (op_kind == 0) {
+        n = if (na <= nb) { na } else { nb };
+    } else {
+        n = if (na >= nb) { na } else { nb };
+    }
+    if (n == 0) {
+        return ok(BigUint.zero());
+    }
+    var out = try alloc_limbs(n);
+    var i: usize = 0;
+    while (i < n) {
+        let av: u64 = if (i < na) { a.words[i] } else { 0 };
+        let bv: u64 = if (i < nb) { b.words[i] } else { 0 };
+        out[i] = if (op_kind == 0) {
+            av & bv
+        } else if (op_kind == 1) {
+            av | bv
+        } else {
+            av ^ bv
+        };
+        i += 1;
+    }
+    trim_limbs(&mut out);
+    if (bit_len_limbs(out.as_slice()) > limits.max_bits) {
+        return err(BigIntError.limit_exceeded);
+    }
+    return ok(BigUint { words: move out });
+}
+
+/// Bitwise AND `self & rhs` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_bitand_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError {
+    return bitwise_op_uint_with_limits(self, rhs, 0, limits);
+}
+
+/// Bitwise AND `self & rhs` under default `BigLimits`.
 pub fn BigUint.try_bitand(self: &Self, rhs: &Self): BigUint fails BigIntError {
-    let na = self.words.len();
-    let nb = rhs.words.len();
-    let n = if (na <= nb) { na } else { nb };
-    if (n == 0) {
-        return ok(BigUint.zero());
-    }
-    var out = try alloc_limbs(n);
-    var i: usize = 0;
-    while (i < n) {
-        out[i] = self.words[i] & rhs.words[i];
-        i += 1;
-    }
-    trim_limbs(&mut out);
-    return ok(BigUint { words: move out });
+    return self.try_bitand_with_limits(rhs, BigLimits.defaults());
 }
 
-/// Bitwise OR `self | rhs`.
+/// Bitwise OR `self | rhs` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_bitor_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError {
+    return bitwise_op_uint_with_limits(self, rhs, 1, limits);
+}
+
+/// Bitwise OR `self | rhs` under default `BigLimits`.
 pub fn BigUint.try_bitor(self: &Self, rhs: &Self): BigUint fails BigIntError {
-    let na = self.words.len();
-    let nb = rhs.words.len();
-    let n = if (na >= nb) { na } else { nb };
-    if (n == 0) {
-        return ok(BigUint.zero());
-    }
-    var out = try alloc_limbs(n);
-    var i: usize = 0;
-    while (i < n) {
-        let av: u64 = if (i < na) { self.words[i] } else { 0 };
-        let bv: u64 = if (i < nb) { rhs.words[i] } else { 0 };
-        out[i] = av | bv;
-        i += 1;
-    }
-    trim_limbs(&mut out);
-    return ok(BigUint { words: move out });
+    return self.try_bitor_with_limits(rhs, BigLimits.defaults());
 }
 
-/// Bitwise XOR `self ^ rhs`.
+/// Bitwise XOR `self ^ rhs` under `limits`.
+/// Fails with `BigIntError`: `invalid_config`, `limit_exceeded`, or `out_of_memory`.
+pub fn BigUint.try_bitxor_with_limits(self: &Self, rhs: &Self, limits: BigLimits): BigUint fails BigIntError {
+    return bitwise_op_uint_with_limits(self, rhs, 2, limits);
+}
+
+/// Bitwise XOR `self ^ rhs` under default `BigLimits`.
 pub fn BigUint.try_bitxor(self: &Self, rhs: &Self): BigUint fails BigIntError {
-    let na = self.words.len();
-    let nb = rhs.words.len();
-    let n = if (na >= nb) { na } else { nb };
-    if (n == 0) {
-        return ok(BigUint.zero());
-    }
-    var out = try alloc_limbs(n);
-    var i: usize = 0;
-    while (i < n) {
-        let av: u64 = if (i < na) { self.words[i] } else { 0 };
-        let bv: u64 = if (i < nb) { rhs.words[i] } else { 0 };
-        out[i] = av ^ bv;
-        i += 1;
-    }
-    trim_limbs(&mut out);
-    return ok(BigUint { words: move out });
+    return self.try_bitxor_with_limits(rhs, BigLimits.defaults());
 }
 
-/// Bitwise AND operator `a & b` (panics on OOM).
+/// Bitwise AND operator `a & b` (panics on limit exceeded or OOM).
 pub fn BigUint.bitand(self: Self, rhs: BigUint): BigUint {
     match self.try_bitand(&rhs) {
         ok(v) => {
             return move v;
         }
         err(_e) => { // fallback: error translated to domain panic
-            assert(false, "BigUint.bitand: out of memory");
+            assert(false, "BigUint.bitand: limit exceeded or out of memory");
             return BigUint.zero();
         }
     }
 }
 
-/// Bitwise OR operator `a | b` (panics on OOM).
+/// Bitwise OR operator `a | b` (panics on limit exceeded or OOM).
 pub fn BigUint.bitor(self: Self, rhs: BigUint): BigUint {
     match self.try_bitor(&rhs) {
         ok(v) => {
             return move v;
         }
         err(_e) => { // fallback: error translated to domain panic
-            assert(false, "BigUint.bitor: out of memory");
+            assert(false, "BigUint.bitor: limit exceeded or out of memory");
             return BigUint.zero();
         }
     }
 }
 
-/// Bitwise XOR operator `a ^ b` (panics on OOM).
+/// Bitwise XOR operator `a ^ b` (panics on limit exceeded or OOM).
 pub fn BigUint.bitxor(self: Self, rhs: BigUint): BigUint {
     match self.try_bitxor(&rhs) {
         ok(v) => {
             return move v;
         }
         err(_e) => { // fallback: error translated to domain panic
-            assert(false, "BigUint.bitxor: out of memory");
+            assert(false, "BigUint.bitxor: limit exceeded or out of memory");
             return BigUint.zero();
         }
     }
@@ -1948,6 +1978,7 @@ fn radix_chunk_info(radix: u32): (u64, usize) {
     return (base as u64, digits);
 }
 
+/// Parses unsigned `radix` (`2..=36`) digit bytes into a `BigUint` under `limits`.
 pub(std) fn parse_unsigned_digits(bytes: Slice<u8>, radix: u32, limits: BigLimits): BigUint fails BigIntError {
     if (radix < 2 || radix > 36) {
         return err(BigIntError.invalid_radix);
@@ -1977,7 +2008,7 @@ pub(std) fn parse_unsigned_digits(bytes: Slice<u8>, radix: u32, limits: BigLimit
         return err(BigIntError.limit_exceeded);
     }
 
-    let (chunk_base, chunk_digits) = radix_chunk_info(radix);
+    let (_chunk_base, chunk_digits) = radix_chunk_info(radix);
     let r64 = radix as u64;
     var acc = ArrayList<u64>.new();
     var pos: usize = 0;
@@ -1998,7 +2029,6 @@ pub(std) fn parse_unsigned_digits(bytes: Slice<u8>, radix: u32, limits: BigLimit
         }
         pos = end;
     }
-    let _unused = chunk_base;
     trim_limbs(&mut acc);
     return ok(BigUint { words: move acc });
 }
@@ -2110,6 +2140,7 @@ fn format_pow2_limbs(limbs: Slice<u64>, bits_per_digit: u32): ArrayList<u8> fail
     return ok(move out);
 }
 
+/// Formats little-endian `limbs` as uppercase/lowercase base-`radix` ASCII digits (`2..=36`).
 pub(std) fn format_radix_digits(limbs: Slice<u64>, radix: u32): ArrayList<u8> fails BigIntError {
     if (radix < 2 || radix > 36) {
         return err(BigIntError.invalid_radix);

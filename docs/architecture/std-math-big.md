@@ -110,7 +110,7 @@ Mandatory DoS & integer-overflow invariants:
    - `try_pow(exp)` on `base >= 2` checks `(base.bit_len() - 1) > (limits.max_bits - 1) / exp` in O(1)
      before performing any multiplication, and enforces `result.bit_len() <= limits.max_bits` on products.
    - `try_set_bit(idx, true)` checks `idx >= limits.max_bits` before growing `limbs`.
-   - `try_add`, `try_mul`, `try_bitor`, `try_bitxor` enforce `limits.max_bits` on results without
+   - `try_add`, `try_mul`, `try_bitand`, `try_bitor`, `try_bitxor` enforce `limits.max_bits` on results without
      `usize` overflow.
 3. **Fallible vs trapping twins**:
    - Borrowing `try_*` / `div_rem` / `mod_pow` / `parse*` / `to_*` methods return `fails BigIntError`

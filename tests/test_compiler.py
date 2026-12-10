@@ -78481,6 +78481,9 @@ fn main(): i32 {
     if (!u0.is_zero() || u0.limb_len() != 0 || u0.bit_len() != 0) { return 1; }
     if (!u1.is_one() || u1.limb_len() != 1 || u1.bit_len() != 1) { return 2; }
     if (!u0.is_even() || !u1.is_odd()) { return 3; }
+    if (!(&u0 < &u1) || !(&u1 <= &u1) || !(&u1 > &u0) || u1.compare(&BigUint.from_u64(1)) != .equal) { return 41; }
+    if (hash::hash_one(11, 22, &u1) != hash::hash_one(11, 22, &BigUint.from_u64(1))) { return 42; }
+    if (hash::hash_one(11, 22, &u0) == hash::hash_one(11, 22, &u1)) { return 43; }
 
     let i0 = BigInt.zero();
     let neg_z = -BigInt.zero();
@@ -78761,6 +78764,32 @@ fn main(): i32 {{
     let em_direct = BigUint.from_u64(7).pow(50) % even_mod.clone();
     if (!em_res.eq(&em_direct)) {{ return 19; }}
 
+    // Even modulus with exp_bits > 32 exercises the 4-bit windowed path in mod_pow_even.
+    let big_exp1 = (BigUint.one() << 40) + BigUint.from_u64(0x123456789);
+    let big_exp2 = (BigUint.one() << 35) + BigUint.from_u64(987654321);
+    let big_exp_sum = big_exp1.clone() + big_exp2.clone();
+    let em_p1 = match BigUint.from_u64(7).mod_pow(&big_exp1, &even_mod) {{ ok(v) => move v, err(_) => {{ return 44; }} }};
+    let em_p2 = match BigUint.from_u64(7).mod_pow(&big_exp2, &even_mod) {{ ok(v) => move v, err(_) => {{ return 45; }} }};
+    let em_sum = match BigUint.from_u64(7).mod_pow(&big_exp_sum, &even_mod) {{ ok(v) => move v, err(_) => {{ return 46; }} }};
+    if (!em_sum.eq(&(((move em_p1) * (move em_p2)) % even_mod.clone()))) {{ return 47; }}
+    // Verify exact value against binary square-and-multiply for a 34-bit exponent on an even modulus.
+    let small_even = BigUint.from_u64(1000000008);
+    let exp34 = (BigUint.one() << 33) + BigUint.from_u64(0x55aa55aa);
+    let got_e34 = match BigUint.from_u64(13).mod_pow(&exp34, &small_even) {{ ok(v) => move v, err(_) => {{ return 48; }} }};
+    var ref_acc = BigUint.one();
+    var ref_base = BigUint.from_u64(13);
+    var bit_i: usize = 0;
+    while (bit_i < exp34.bit_len()) {{
+        if (exp34.bit(bit_i)) {{
+            let next_acc = ref_acc.clone() * ref_base.clone();
+            ref_acc = (move next_acc) % small_even.clone();
+        }}
+        let next_base = ref_base.clone() * ref_base.clone();
+        ref_base = (move next_base) % small_even.clone();
+        bit_i += 1;
+    }}
+    if (!got_e34.eq(&ref_acc)) {{ return 49; }}
+
     let bi_mp = match BigInt.from_i64(-2).mod_pow(&BigInt.from_i64(3), &BigInt.from_i64(5)) {{
         ok(v) => move v,
         err(_) => {{ return 20; }},
@@ -78832,6 +78861,7 @@ import std::math::big::BigInt;
 import std::math::big::BigIntError;
 import std::math::big::BigLimits;
 import std::math::big::BigUint;
+import std::math::big::DEFAULT_MAX_BITS;
 import std::string;
 import std::string::String;
 import std::string::StringView;
@@ -78961,6 +78991,118 @@ fn main(): i32 {
         ok(_) => { return 61; },
         err(e) => { if (e != .limit_exceeded) { return 62; } },
     }
+
+    // 5. Bitwise BigLimits, try_set_bit_with_limits on oversized receiver, opposite-sign BigInt limits, and O(1) negative byte bounds.
+    let u129 = BigUint.one() << 128;
+    match u129.try_bitand_with_limits(&BigUint.zero(), lim) {
+        ok(_) => { return 63; },
+        err(e) => { if (e != .limit_exceeded) { return 64; } },
+    }
+    match BigUint.one().try_bitor_with_limits(&u129, lim) {
+        ok(_) => { return 65; },
+        err(e) => { if (e != .limit_exceeded) { return 66; } },
+    }
+    match u129.try_bitxor_with_limits(&BigUint.one(), lim) {
+        ok(_) => { return 67; },
+        err(e) => { if (e != .limit_exceeded) { return 68; } },
+    }
+    match BigUint.one().try_bitand_with_limits(&BigUint.one(), bad_lim) {
+        ok(_) => { return 69; },
+        err(e) => { if (e != .invalid_config) { return 70; } },
+    }
+
+    var oversized_u = u129.clone();
+    match oversized_u.try_set_bit_with_limits(0, true, lim) {
+        ok() => { return 71; },
+        err(e) => { if (e != .limit_exceeded) { return 72; } },
+    }
+    match oversized_u.try_set_bit_with_limits(0, false, lim) {
+        ok() => { return 73; },
+        err(e) => { if (e != .limit_exceeded) { return 74; } },
+    }
+
+    let bi_lim_pos = (BigInt.one() << 128) - BigInt.one();
+    let bi_lim_neg = -bi_lim_pos.clone();
+    let neg1 = BigInt.from_i64(-1);
+    let neg2 = BigInt.from_i64(-2);
+    match bi_lim_pos.try_bitxor_with_limits(&neg1, lim) {
+        ok(_) => { return 75; },
+        err(e) => { if (e != .limit_exceeded) { return 76; } },
+    }
+    match bi_lim_neg.try_bitand_with_limits(&neg2, lim) {
+        ok(_) => { return 77; },
+        err(e) => { if (e != .limit_exceeded) { return 78; } },
+    }
+    let bi_or_ok = match neg1.try_bitor_with_limits(&bi_lim_pos, lim) {
+        ok(v) => move v,
+        err(_) => { return 79; },
+    };
+    if (!bi_or_ok.eq(&neg1)) { return 80; }
+
+    // Default limit (DEFAULT_MAX_BITS) enforcement on BigInt.try_bitxor / try_bitand / try_bitnot.
+    let half_max = BigInt.one() << (DEFAULT_MAX_BITS - 1);
+    let max_pos = (half_max.clone() - BigInt.one()) + move half_max;
+    match max_pos.try_bitnot() {
+        ok(_) => { return 81; },
+        err(e) => { if (e != .limit_exceeded) { return 82; } },
+    }
+    match max_pos.try_bitxor(&neg1) {
+        ok(_) => { return 83; },
+        err(e) => { if (e != .limit_exceeded) { return 84; } },
+    }
+    match (-max_pos.clone()).try_bitand(&neg2) {
+        ok(_) => { return 85; },
+        err(e) => { if (e != .limit_exceeded) { return 86; } },
+    }
+    let max_or_ok = match neg1.try_bitor(&max_pos) {
+        ok(v) => move v,
+        err(_) => { return 87; },
+    };
+    if (!max_or_ok.eq(&neg1)) { return 88; }
+
+    // Opposite-sign BigInt add/sub with oversized operand under custom BigLimits.
+    let bi_over_p = BigInt.from_biguint(u129.clone());
+    let bi_over_n = -bi_over_p.clone();
+    match bi_over_p.try_add_with_limits(&bi_over_n, lim) {
+        ok(_) => { return 89; },
+        err(e) => { if (e != .limit_exceeded) { return 90; } },
+    }
+    match bi_over_p.try_sub_with_limits(&bi_over_p, lim) {
+        ok(_) => { return 91; },
+        err(e) => { if (e != .limit_exceeded) { return 92; } },
+    }
+    match bi_over_p.try_add_with_limits(&neg1, lim) {
+        ok(_) => { return 93; },
+        err(e) => { if (e != .limit_exceeded) { return 94; } },
+    }
+
+    // Negative two's-complement byte bit-limit bounds (max_input_bytes >> max_bits).
+    let wide_lim16 = BigLimits { max_bits: 16, max_input_bytes: 1024 };
+    let wide_lim17 = BigLimits { max_bits: 17, max_input_bytes: 1024 };
+    let m65536_le: u8[3] = [0x00, 0x00, 0xFF];
+    match BigInt.from_be_bytes_with_limits(&m65536_be, wide_lim16) {
+        ok(_) => { return 95; },
+        err(e) => { if (e != .limit_exceeded) { return 96; } },
+    }
+    match BigInt.from_le_bytes_with_limits(&m65536_le, wide_lim16) {
+        ok(_) => { return 97; },
+        err(e) => { if (e != .limit_exceeded) { return 98; } },
+    }
+    let dm65536_be_ok = match BigInt.from_be_bytes_with_limits(&m65536_be, wide_lim17) {
+        ok(v) => move v,
+        err(_) => { return 99; },
+    };
+    let dm65536_le_ok = match BigInt.from_le_bytes_with_limits(&m65536_le, wide_lim17) {
+        ok(v) => move v,
+        err(_) => { return 100; },
+    };
+    if (bi_i64(&dm65536_be_ok) != -65536 || bi_i64(&dm65536_le_ok) != -65536) { return 101; }
+    let m65535_le: u8[3] = [0x01, 0x00, 0xFF];
+    let dm65535_le = match BigInt.from_le_bytes_with_limits(&m65535_le, wide_lim16) {
+        ok(v) => move v,
+        err(_) => { return 102; },
+    };
+    if (bi_i64(&dm65535_le) != -65535) { return 103; }
 
     return 0;
 }
