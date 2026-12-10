@@ -2171,6 +2171,116 @@ fn no_reset(m: &RawMsg): bool {
     return true;
 }
 
+fn push_env_collation(out: &mut ArrayList<u8>, new_coll: Slice<u8>, old_coll: Slice<u8>) {
+    out.push(token::TOK_ENVCHANGE);
+    push_u16_le(out, (1 + 1 + new_coll.len() + 1 + old_coll.len()) as u16);
+    out.push(token::ENV_SQL_COLLATION);
+    out.push(new_coll.len() as u8);
+    out.extend_from_slice(new_coll);
+    out.push(old_coll.len() as u8);
+    out.extend_from_slice(old_coll);
+}
+
+fn slice_eq5(b: Slice<u8>, off: usize, expected: Slice<u8>): bool {
+    if (off + 5 > b.len() || expected.len() != 5) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < 5) {
+        if (b[off + i] != expected[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Verifies that `sp_prepexec` (proc_id 13) encodes `expected_coll` in `@params`, `@stmt`,
+/// and its first short `NVARCHAR` parameter (`@P1`).
+fn rpc_prepexec_nvarchar_collation_eq(payload: Slice<u8>, expected_coll: Slice<u8>): bool {
+    if (payload.len() < 22) {
+        return false;
+    }
+    let hdr_len = (payload[0] as usize) | ((payload[1] as usize) << 8) | ((payload[2] as usize) << 16) | ((payload[3] as usize) << 24);
+    if (hdr_len + 6 > payload.len()) {
+        return false;
+    }
+    if (payload[hdr_len] != 0xFF || payload[hdr_len + 1] != 0xFF) {
+        return false;
+    }
+    let proc_id = (payload[hdr_len + 2] as u16) | ((payload[hdr_len + 3] as u16) << 8);
+    if (proc_id != 13) {
+        return false;
+    }
+    let p2_hdr = hdr_len + 6 + 5;
+    if (p2_hdr + 10 > payload.len() || payload[p2_hdr + 2] != token::TY_NVARCHAR) {
+        return false;
+    }
+    let p2_coll = p2_hdr + 5;
+    if (!slice_eq5(payload, p2_coll, expected_coll)) {
+        return false;
+    }
+    let p2_val = p2_coll + 5;
+    if (p2_val + 8 > payload.len()) {
+        return false;
+    }
+    let p2_len = (payload[p2_val] as usize) | ((payload[p2_val + 1] as usize) << 8) | ((payload[p2_val + 2] as usize) << 16) | ((payload[p2_val + 3] as usize) << 24);
+    var p3_hdr = p2_val + 8 + 4;
+    if (p2_len > 0) {
+        p3_hdr += p2_len + 4;
+    }
+    if (p3_hdr + 10 > payload.len() || payload[p3_hdr + 2] != token::TY_NVARCHAR) {
+        return false;
+    }
+    let p3_coll = p3_hdr + 5;
+    if (!slice_eq5(payload, p3_coll, expected_coll)) {
+        return false;
+    }
+    let p3_val = p3_coll + 5;
+    if (p3_val + 8 > payload.len()) {
+        return false;
+    }
+    let p3_len = (payload[p3_val] as usize) | ((payload[p3_val + 1] as usize) << 8) | ((payload[p3_val + 2] as usize) << 16) | ((payload[p3_val + 3] as usize) << 24);
+    var p4_hdr = p3_val + 8 + 4;
+    if (p3_len > 0) {
+        p4_hdr += p3_len + 4;
+    }
+    if (p4_hdr >= payload.len()) {
+        return false;
+    }
+    let p4_units = payload[p4_hdr] as usize;
+    let p4_ty = p4_hdr + 1 + p4_units * 2 + 1;
+    if (p4_ty + 8 > payload.len() || payload[p4_ty] != token::TY_NVARCHAR) {
+        return false;
+    }
+    return slice_eq5(payload, p4_ty + 3, expected_coll);
+}
+
+/// Verifies `sp_describe_undeclared_parameters` encodes `expected_coll` in `@tsql`.
+fn rpc_describe_collation_eq(payload: Slice<u8>, expected_coll: Slice<u8>): bool {
+    if (payload.len() < 26) {
+        return false;
+    }
+    let hdr_len = (payload[0] as usize) | ((payload[1] as usize) << 8) | ((payload[2] as usize) << 16) | ((payload[3] as usize) << 24);
+    if (hdr_len + 4 > payload.len()) {
+        return false;
+    }
+    let name_units = (payload[hdr_len] as usize) | ((payload[hdr_len + 1] as usize) << 8);
+    if (name_units == 0xFFFF) {
+        return false;
+    }
+    let p1_hdr = hdr_len + 2 + name_units * 2 + 2;
+    if (p1_hdr >= payload.len()) {
+        return false;
+    }
+    let param_units = payload[p1_hdr] as usize;
+    let ty_off = p1_hdr + 1 + param_units * 2 + 1;
+    if (ty_off + 8 > payload.len() || payload[ty_off] != token::TY_NVARCHAR) {
+        return false;
+    }
+    return slice_eq5(payload, ty_off + 3, expected_coll);
+}
+
 fn build_tm_reply(env_type: u8, done_status: u16): ArrayList<u8> {
     var out = ArrayList<u8>.new();
     out.push(token::TOK_ENVCHANGE);
@@ -2577,6 +2687,139 @@ fn check_reset_preserved_on_presend_cancel(t: &mut T, rx: &mut OsReactor) {
     t.ok(srv_rc == 0, "presend cancel: server received reset on next sent request only");
 }
 
+// Borrower A's ENVCHANGE(ENV_SQL_COLLATION) applies to borrower A's RPCs, then after async
+// pool release borrower B's reset-carrying RPCs (`sp_prepexec` and
+// `sp_describe_undeclared_parameters`) encode `login_collation` in their NVARCHAR metadata.
+fn check_reset_collation_in_rpc_on_reuse(t: &mut T, rx: &mut OsReactor) {
+    let names1: StringView[1] = ["127.0.0.1"];
+    let id = match Identity.self_signed(&names1, Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            t.ok(false, "id_coll");
+            return;
+        },
+    };
+    let pin = id.cert_hash();
+    let srv_ctx = match ServerContext.new(ServerConfig.new(move id)) {
+        ok(c) => move c,
+        err(_) => {
+            t.ok(false, "ctx_coll");
+            return;
+        },
+    };
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            t.ok(false, "listen_coll");
+            return;
+        },
+    };
+    let port = local_port(&listener);
+    let th = thread::start(
+        fn [move listener, move srv_ctx](): i32 {
+            var ts = if let s = accept_tds7(&listener, &srv_ctx) {
+                move s
+            } else {
+                return 1;
+            };
+            let login_coll = token::TdsCollation.default().raw;
+            let alt_coll: u8[5] = [0x09, 0x04, 0x00, 0x04, 0x00];
+
+            // 1. Borrower A runs `USE other_db` -> server emits ENV_SQL_COLLATION.
+            let m1 = if let x = read_raw_msg(&mut ts) { move x } else { return 2; };
+            if (m1.mtype != packet::PKT_SQL_BATCH || !no_reset(&m1)) {
+                return 3;
+            }
+            var r1 = ArrayList<u8>.new();
+            push_env_collation(&mut r1, &alt_coll, &login_coll);
+            r1.extend_from_slice(build_done_ok(0).as_slice());
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r1.as_slice());
+
+            // 2. Borrower A's same-owner RPC uses `alt_coll`.
+            let m2 = if let x = read_raw_msg(&mut ts) { move x } else { return 4; };
+            if (m2.mtype != packet::PKT_RPC || !no_reset(&m2) || !rpc_prepexec_nvarchar_collation_eq(m2.payload.as_slice(), &alt_coll)) {
+                return 5;
+            }
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_prepexec_return(501, null).as_slice());
+
+            // 3. After pool release: Borrower B's first request is `sp_prepexec` with
+            //    `STATUS_RESETCONNECTION` and MUST encode `login_coll` in every NVARCHAR descriptor.
+            let m3 = if let x = read_raw_msg(&mut ts) { move x } else { return 6; };
+            if (m3.mtype != packet::PKT_RPC || !reset_on_first_only(&m3) || !rpc_prepexec_nvarchar_collation_eq(m3.payload.as_slice(), &login_coll)) {
+                return 7;
+            }
+            var r3 = ArrayList<u8>.new();
+            push_env_collation(&mut r3, &alt_coll, &login_coll);
+            r3.extend_from_slice(build_prepexec_return(502, null).as_slice());
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, r3.as_slice());
+
+            // 4. After pool release: Borrower C's first request is `sp_describe_undeclared_parameters`
+            //    with `STATUS_RESETCONNECTION`, followed by `sp_prepexec`; both must use `login_coll`.
+            let m4 = if let x = read_raw_msg(&mut ts) { move x } else { return 8; };
+            if (m4.mtype != packet::PKT_RPC || !reset_on_first_only(&m4) || !rpc_describe_collation_eq(m4.payload.as_slice(), &login_coll)) {
+                return 9;
+            }
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_describe_params_int_response().as_slice());
+            let m5 = if let x = read_raw_msg(&mut ts) { move x } else { return 10; };
+            if (m5.mtype != packet::PKT_RPC || read_rpc_proc_id(m5.payload.as_slice()) != 13 || !no_reset(&m5)) {
+                return 11;
+            }
+            discard send_tds_msg(&mut ts, packet::PKT_TABULAR_RESULT, build_prepexec_return(503, null).as_slice());
+            return 0;
+        }
+    );
+
+    var cfg = TdsConfig.default();
+    cfg.host = String.from("127.0.0.1");
+    cfg.port = port;
+    cfg.server_cert_sha256 = pin;
+    cfg.stmt_cache_capacity = 4;
+    var pcfg = sql::PoolConfig.default();
+    pcfg.max_size = 1;
+    var pool = match wait_op(rx, sql::Pool.connect_tds_async(&cfg, pcfg)) {
+        ok(p) => move p,
+        err(e) => {
+            t.ok(false, e.detail.view());
+            discard (move th).join();
+            return;
+        },
+    };
+    let p_text: SqlParam[1] = [.text_val { v: String.from("hi") }];
+    let p_null: SqlParam[1] = [SqlParam.null_val];
+
+    match wait_op(rx, pool.acquire_async()) {
+        ok(l_val) => {
+            var l = move l_val;
+            t.ok(match wait_op(rx, l.exec_sv("USE other_db")) { ok(_) => true, err(_) => false, }, "coll: USE other_db");
+            t.ok(match wait_op(rx, l.exec("SELECT ?", &p_text)) { ok(_) => true, err(_) => false, }, "coll: same-owner rpc");
+            t.ok(wait_op(rx, l.release()), "coll: release 1");
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+    match wait_op(rx, pool.acquire_async()) {
+        ok(l_val) => {
+            var l = move l_val;
+            t.ok(match wait_op(rx, l.exec("SELECT ?", &p_text)) { ok(_) => true, err(_) => false, }, "coll: borrower B reset rpc");
+            t.ok(wait_op(rx, l.release()), "coll: release 2");
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+    match wait_op(rx, pool.acquire_async()) {
+        ok(l_val) => {
+            var l = move l_val;
+            t.ok(match wait_op(rx, l.exec("SELECT ?", &p_null)) { ok(_) => true, err(_) => false, }, "coll: borrower C reset describe+rpc");
+            t.ok(wait_op(rx, l.release()), "coll: release 3");
+        },
+        err(e) => t.ok(false, e.detail.view()),
+    }
+    pool.close();
+    let srv_rc = (move th).join();
+    if (srv_rc != 0) {
+        discard stdio::println($"coll srv_rc={srv_rc}");
+    }
+    t.ok(srv_rc == 0, "coll: reset-carrying RPCs encoded login_collation");
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     var rx = match OsReactor.new() {
@@ -2593,6 +2836,7 @@ fn main(): i32 {
     check_close_cursor_and_midstream_drop(&mut t, &mut rx);
     check_reset_connection_on_reuse(&mut t, &mut rx);
     check_reset_preserved_on_presend_cancel(&mut t, &mut rx);
+    check_reset_collation_in_rpc_on_reuse(&mut t, &mut rx);
     t.ok(rx.len() == 0, "reactor.len() == 0");
     if (t.first == 0) {
         discard stdio::println("async_tds_unit PASS");

@@ -1864,6 +1864,15 @@ fn TdsConn.apply_session_reset(self: &mut Self) {
     self.collation = self.login_collation;
 }
 
+/// Collation that will be active on the server when the next outgoing request executes
+/// (reverts to `login_collation` once the request carries `STATUS_RESETCONNECTION`).
+fn TdsConn.effective_collation(self: &Self): &TdsCollation {
+    if (self.needs_reset && !self.in_tx) {
+        return &self.login_collation;
+    }
+    return &self.collation;
+}
+
 fn TdsConn.update_tx_from_done(self: &mut Self, status: u16) {
     if ((status & token::DONE_INXACT) == 0) {
         // Keep `in_tx` aligned when top-level non-MORE DONE reports out-of-transaction.
@@ -2156,7 +2165,7 @@ fn TdsConn.resolve_null_param_types(
     let req = try rpc::build_rpc_describe_undeclared(
         rewritten_sql,
         "",
-        &self.collation,
+        self.effective_collation(),
         self.tx_desc
     );
     try self.send_tds_payload(packet::PKT_RPC, req.as_slice(), deadline, allow_interrupt);
@@ -2341,7 +2350,7 @@ fn TdsConn.send_statement(
                         built_h,
                         entry.param_types.as_slice(),
                         params,
-                        &self.collation,
+                        self.effective_collation(),
                         self.tx_desc,
                         evict.as_slice()
                     ) {
@@ -2413,7 +2422,7 @@ fn TdsConn.send_statement(
             sql,
             ptypes.as_slice(),
             params,
-            &self.collation,
+            self.effective_collation(),
             self.tx_desc,
             evict.as_slice()
         ) {
@@ -2442,7 +2451,7 @@ fn TdsConn.send_statement(
         let prep_req = match rpc::build_rpc_prepare(
             sql,
             ptypes.as_slice(),
-            &self.collation,
+            self.effective_collation(),
             self.tx_desc,
             evict.as_slice()
         ) {
@@ -2550,7 +2559,7 @@ fn TdsConn.send_statement(
             h,
             ptypes.as_slice(),
             params,
-            &self.collation,
+            self.effective_collation(),
             self.tx_desc,
             empty_evict.as_slice()
         );
@@ -2567,7 +2576,7 @@ fn TdsConn.send_statement(
         sql,
         ptypes.as_slice(),
         params,
-        &self.collation,
+        self.effective_collation(),
         self.tx_desc,
         evict.as_slice()
     ) {

@@ -2338,6 +2338,15 @@ fn AsyncTdsConn.apply_session_reset(self: &mut Self) {
     self.collation = self.login_collation;
 }
 
+/// Collation that will be active on the server when the next outgoing request executes
+/// (reverts to `login_collation` once the request carries `STATUS_RESETCONNECTION`).
+fn AsyncTdsConn.effective_collation(self: &Self): &TdsCollation {
+    if ((self.needs_reset && !self.in_tx) || self.reset_queued) {
+        return &self.login_collation;
+    }
+    return &self.collation;
+}
+
 fn AsyncTdsConn.queue_attention_packet(self: &mut Self) {
     self.release_pending_row();
     self.unqueue_reset();
@@ -2654,7 +2663,7 @@ fn AsyncTdsConn.begin_statement_send(self: &mut Self, force_reprepare: bool): bo
                         entry.handle,
                         entry.param_types.as_slice(),
                         self.active_params.as_slice(),
-                        &self.collation,
+                        self.effective_collation(),
                         self.tx_desc,
                         self.in_flight_unprepares.as_slice()
                     ) {
@@ -2756,7 +2765,7 @@ fn AsyncTdsConn.begin_statement_send(self: &mut Self, force_reprepare: bool): bo
             let req = match rpc::build_rpc_describe_undeclared(
                 self.active_sql.view(),
                 "",
-                &self.collation,
+                self.effective_collation(),
                 self.tx_desc
             ) {
                 ok(r) => move r,
@@ -2794,7 +2803,7 @@ fn AsyncTdsConn.continue_after_null_types(self: &mut Self): bool {
             self.active_sql.view(),
             self.active_param_types.as_slice(),
             self.active_params.as_slice(),
-            &self.collation,
+            self.effective_collation(),
             self.tx_desc,
             self.in_flight_unprepares.as_slice()
         ) {
@@ -2812,7 +2821,7 @@ fn AsyncTdsConn.continue_after_null_types(self: &mut Self): bool {
         let prep_req = match rpc::build_rpc_prepare(
             self.active_sql.view(),
             self.active_param_types.as_slice(),
-            &self.collation,
+            self.effective_collation(),
             self.tx_desc,
             self.in_flight_unprepares.as_slice()
         ) {
@@ -2838,7 +2847,7 @@ fn AsyncTdsConn.continue_after_null_types(self: &mut Self): bool {
         self.active_sql.view(),
         self.active_param_types.as_slice(),
         self.active_params.as_slice(),
-        &self.collation,
+        self.effective_collation(),
         self.tx_desc,
         self.in_flight_unprepares.as_slice()
     ) {
@@ -3266,7 +3275,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
                     h,
                     self.active_param_types.as_slice(),
                     self.active_params.as_slice(),
-                    &self.collation,
+                    self.effective_collation(),
                     self.tx_desc,
                     empty_evict.as_slice()
                 ) {

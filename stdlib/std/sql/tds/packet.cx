@@ -152,6 +152,8 @@ pub fn write_header(
 
 /// Frames `payload` into one or more TDS packets of at most `packet_size` bytes in `out`.
 /// Empty payloads (such as `PKT_ATTENTION`) produce one 8-byte header-only packet with `EOM`.
+/// When `reset_conn` is true and `accepts_reset_connection(pkt_type)` holds, sets
+/// `STATUS_RESETCONNECTION` on the first packet only.
 pub fn write_message(
     out: &mut WriteBuf,
     pkt_type: u8,
@@ -159,15 +161,23 @@ pub fn write_message(
     packet_size: usize,
     reset_conn: bool
 ) fails BufError {
+    let reset_bit: u8 = if (reset_conn && accepts_reset_connection(pkt_type)) {
+        STATUS_RESETCONNECTION
+    } else {
+        STATUS_NORMAL
+    };
     let ps = clamp_packet_size(packet_size);
     let max_chunk = ps - HEADER_LEN;
     var pkt_id: u8 = 1;
     if (payload.len() == 0) {
-        var st = STATUS_EOM;
-        if (reset_conn) {
-            st = st | STATUS_RESETCONNECTION;
-        }
-        return write_header(out, pkt_type, st, HEADER_LEN as u16, 0, pkt_id);
+        return write_header(
+            out,
+            pkt_type,
+            STATUS_EOM | reset_bit,
+            HEADER_LEN as u16,
+            0,
+            pkt_id
+        );
     }
     var off: usize = 0;
     while (off < payload.len()) {
@@ -177,12 +187,9 @@ pub fn write_message(
         }
         let is_first = off == 0;
         let is_last = off + chunk == payload.len();
-        var st: u8 = STATUS_NORMAL;
-        if (is_first && reset_conn) {
-            st = st | STATUS_RESETCONNECTION;
-        }
-        if (is_last) {
-            st = st | STATUS_EOM;
+        var st: u8 = if (is_last) { STATUS_EOM } else { STATUS_NORMAL };
+        if (is_first) {
+            st = st | reset_bit;
         }
         let total = (HEADER_LEN + chunk) as u16; // bounded: <= MAX_PACKET_SIZE (32767)
         try write_header(out, pkt_type, st, total, 0, pkt_id);

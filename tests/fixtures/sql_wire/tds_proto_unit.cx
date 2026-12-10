@@ -214,6 +214,23 @@ fn check_packets(t: &mut T) {
         types_ok && plain[1] == packet::STATUS_EOM,
         "reset bit only on SQLBatch / RPC / TransactionManager, never by default"
     );
+
+    // write_message also gates STATUS_RESETCONNECTION via accepts_reset_connection.
+    var wm_req = WriteBuf.new(1400);
+    discard packet::write_message(&mut wm_req, packet::PKT_RPC, payload.as_slice(), 512, true);
+    let wr = wm_req.as_slice();
+    var wm_non_req = WriteBuf.new(64);
+    discard packet::write_message(&mut wm_non_req, packet::PKT_PRELOGIN, payload.as_slice()[0..4], 512, true);
+    var wm_empty_non_req = WriteBuf.new(16);
+    discard packet::write_message(&mut wm_empty_non_req, packet::PKT_ATTENTION, payload.as_slice()[0..0], 512, true);
+    t.ok(
+        wr[1] == packet::STATUS_RESETCONNECTION &&
+            wr[512 + 1] == packet::STATUS_NORMAL &&
+            wr[1024 + 1] == packet::STATUS_EOM &&
+            wm_non_req.as_slice()[1] == packet::STATUS_EOM &&
+            wm_empty_non_req.as_slice()[1] == packet::STATUS_EOM,
+        "write_message gates STATUS_RESETCONNECTION by packet type"
+    );
 }
 
 fn check_prelogin(t: &mut T) {
