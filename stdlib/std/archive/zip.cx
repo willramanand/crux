@@ -583,7 +583,7 @@ pub fn ZipReader.read_entry(self: &mut Self, idx: usize): ArrayList<u8> fails Ar
     let lfh_name_len = read_u16_le(&lfh, 26) as usize;
     let lfh_extra_len = read_u16_le(&lfh, 28) as usize;
 
-    if (lfh_method != raw_method || (lfh_flags & FLAG_DATA_DESC) != (flags & FLAG_DATA_DESC)) {
+    if (lfh_method != raw_method || (lfh_flags & FLAG_DATA_DESC) != (flags & FLAG_DATA_DESC) || (lfh_flags & FLAG_ENCRYPTED) != (flags & FLAG_ENCRYPTED) || (lfh_flags & FLAG_ENCRYPTED) != 0) {
         return err(err_mod::make_error_at(.corrupt, idx, lfh_off));
     }
     if (lfh_name_len != cd_name_len) {
@@ -669,7 +669,13 @@ pub fn ZipReader.read_entry(self: &mut Self, idx: usize): ArrayList<u8> fails Ar
         }
     } else {
         // Bound compressed read buffer even if header claims a huge compressed_size.
-        let max_comp_allow = self.limits.max_entry_bytes + (self.limits.max_entry_bytes / 100) + 65536;
+        var max_comp_allow: u64 = ZIP32_MAX_U32;
+        if (self.limits.max_entry_bytes < ZIP32_MAX_U32) {
+            let allow = self.limits.max_entry_bytes + (self.limits.max_entry_bytes / 100) + 65536;
+            if (allow < max_comp_allow) {
+                max_comp_allow = allow;
+            }
+        }
         if (cd_comp > max_comp_allow) {
             return err(err_mod::make_error_at(.limit_exceeded, idx, payload_off));
         }
@@ -836,6 +842,9 @@ pub fn ZipReader.extract_to_with<ref P: PathLike>(
                     i,
                     off
                 );
+                if (self.records[i].entry.uncompressed_size > opts.limits.max_path_bytes as u64) {
+                    return err(err_mod::make_error_at(.limit_exceeded, i, off));
+                }
                 let target_bytes = try self.read_entry(i);
                 let link_target = try apath::validate_symlink_target(
                     rel.view(),

@@ -619,7 +619,7 @@ fn build_ustar_name(
     off: u64
 ) fails ArchiveError {
     let name_part = cstr_slice(hdr[0..100]);
-    let is_ustar = hdr[257] == b'u' && hdr[258] == b's' && hdr[259] == b't' && hdr[260] == b'a' && hdr[261] == b'r';
+    let is_ustar = hdr[257] == b'u' && hdr[258] == b's' && hdr[259] == b't' && hdr[260] == b'a' && hdr[261] == b'r' && hdr[262] == 0;
     if (is_ustar) {
         let prefix = cstr_slice(hdr[345..500]);
         if (prefix.len() > 0) {
@@ -989,7 +989,7 @@ pub fn TarReader.next_entry(self: &mut Self): TarEntry? fails ArchiveError {
             }
         }
 
-        if (size > self.lim.max_entry_bytes || size > self.lim.max_total_bytes - self.total_bytes) {
+        if (self.total_bytes > self.lim.max_total_bytes || size > self.lim.max_entry_bytes || size > self.lim.max_total_bytes - self.total_bytes) {
             return err(
                 self.fail_sticky(
                     err_mod::make_error_at(.limit_exceeded, self.entries_seen, hdr_off)
@@ -1181,7 +1181,17 @@ pub fn TarReader.extract_to_with<ref P: PathLike>(
     dest_dir: P,
     opts: ExtractOptions
 ) fails ArchiveError {
+    if let err_sticky = self.failed {
+        return err(err_sticky);
+    }
     try err_mod::validate_limits(&opts.limits);
+    if (self.total_bytes > opts.limits.max_total_bytes || self.entries_seen > opts.limits.max_entries) {
+        return err(
+            self.fail_sticky(
+                err_mod::make_error_at(.limit_exceeded, self.entries_seen, self.offset)
+            )
+        );
+    }
     self.lim = opts.limits;
     let canonical_root = try apath::prepare_dest_root(dest_dir.as_path_view());
 
@@ -1231,11 +1241,7 @@ pub fn TarReader.extract_to_with<ref P: PathLike>(
                             err(e) => {
                                 return err(
                                     self.fail_sticky(
-                                        err_mod::from_io_error(
-                                            e,
-                                            self.entries_seen,
-                                            self.offset
-                                        )
+                                        err_mod::from_io_error(e, idx, self.offset)
                                     )
                                 );
                             },
@@ -1248,11 +1254,7 @@ pub fn TarReader.extract_to_with<ref P: PathLike>(
                             err(e) => {
                                 return err(
                                     self.fail_sticky(
-                                        err_mod::from_io_error(
-                                            e,
-                                            self.entries_seen,
-                                            self.offset
-                                        )
+                                        err_mod::from_io_error(e, idx, self.offset)
                                     )
                                 );
                             },

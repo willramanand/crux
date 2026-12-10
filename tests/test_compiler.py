@@ -77054,6 +77054,265 @@ fn main(): i32 {
                 self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
                 self.assertTrue(out_json.exists())
 
+        # 3. Verify the Easy Default Path example from docs/architecture/std-archive.md typechecks cleanly.
+        doc_example = self.fixture(
+            "module archive_doc_example;\n"
+            "import std::archive;\n"
+            "import std::archive::tar;\n"
+            "import std::archive::zip;\n"
+            "import std::archive::zip::CompressionMethod;\n"
+            "import std::io::buffered::ByteWriter;\n"
+            "fn run(): i32 fails archive::ArchiveError {\n"
+            "    var tar_bw = ByteWriter.new();\n"
+            "    {\n"
+            "        var tw = tar::writer_to(&mut tar_bw);\n"
+            "        try tw.add_bytes(\"hello.txt\", \"hello world\\n\".bytes());\n"
+            "        try tw.add_dir(\"sub/\");\n"
+            "        let data: u8[4] = [1, 2, 3, 4];\n"
+            "        try tw.add_bytes(\"sub/data.bin\", &data);\n"
+            "        try tw.finish();\n"
+            "    }\n"
+            "    let tgz = try archive::tar_gz_to_bytes(tar_bw.as_bytes(), 6);\n"
+            "    try archive::extract_tar_gz(tgz.as_slice(), \"out_dir\");\n"
+            "    var zip_bw = ByteWriter.new();\n"
+            "    {\n"
+            "        var zw = zip::writer_to(&mut zip_bw);\n"
+            "        try zw.add_bytes(\"notes.txt\", \"safe zip\".bytes(), .deflate);\n"
+            "        try zw.finish();\n"
+            "    }\n"
+            "    var zr = try archive::zip_from_bytes(zip_bw.as_bytes());\n"
+            "    try zr.extract_to(\"zip_out\");\n"
+            "    return ok(0);\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return match run() { ok(v) => v, err(_) => 1, };\n"
+            "}\n",
+            name="archive_doc_example.cx",
+        )
+        ex_chk = self.invoke("check", doc_example, "--format", "json")
+        self.assertEqual(ex_chk.returncode, 0, self.envelope(ex_chk))
+
+    def test_std_archive_review_regressions(self):
+        """Regression tests for drive-prefix segments, limit underflow/overflow, symlink overwrite, LFH flags, and GNU tar."""
+        import io as pyio
+        import struct
+        import tarfile
+        import zipfile
+        import zlib
+
+        work = self.fixture("module dummy;\nfn main(): i32 { return 0; }\n", name="arch_reg_dummy.cx").parent
+        evil_dir = work / "reg_evil"
+        sym_dir = work / "reg_sym"
+
+        def make_tar_bytes(entries):
+            buf = pyio.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+                for kind, name, payload, linkname in entries:
+                    ti = tarfile.TarInfo(name=name)
+                    if kind == "file":
+                        ti.type = tarfile.REGTYPE
+                        ti.size = len(payload)
+                        tf.addfile(ti, pyio.BytesIO(payload))
+                    elif kind == "symlink":
+                        ti.type = tarfile.SYMTYPE
+                        ti.linkname = linkname
+                        tf.addfile(ti)
+            return buf.getvalue()
+
+        def make_raw_zip_entry(name: bytes, payload: bytes, method: int = 0, unix_mode: int = 0o100644,
+                               lfh_flags: int = 0x0800, cd_flags: int = 0x0800,
+                               override_crc: int | None = None, override_uncomp: int | None = None) -> bytes:
+            comp = zlib.compress(payload)[2:-4] if method == 8 else payload
+            crc = (zlib.crc32(payload) & 0xFFFFFFFF) if override_crc is None else override_crc
+            uncomp_len = len(payload) if override_uncomp is None else override_uncomp
+            lfh = struct.pack(
+                "<IHHHHHIIIHH",
+                0x04034B50, 20, lfh_flags, method, 0, 0x0021, crc, len(comp), uncomp_len, len(name), 0
+            ) + name + comp
+            cd = struct.pack(
+                "<IHHHHHHIIIHHHHHII",
+                0x02014B50, (3 << 8) | 20, 20, cd_flags, method, 0, 0x0021, crc, len(comp), uncomp_len,
+                len(name), 0, 0, 0, 0, (unix_mode << 16), 0
+            ) + name
+            eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(cd), len(lfh), 0)
+            return lfh + cd + eocd
+
+        def write_hex_arr(name_var: str, data: bytes) -> str:
+            items = ", ".join(f"0x{b:02x}" for b in data)
+            return f"    let {name_var}: u8[{len(data)}] = [{items}];\n"
+
+        # 1. Drive-prefix segments in tar & zip
+        tar_drive_dot = make_tar_bytes([("file", "./C:escaped_probe.txt", b"pwned", "")])
+        tar_drive_dir = make_tar_bytes([("file", "./C:/dir_esc/file.txt", b"pwned", "")])
+        tar_sym_drive = make_tar_bytes([("symlink", "link_drv", b"", "sub/C:sym_esc.txt")])
+        zip_drive_sub = make_raw_zip_entry(b"sub/C:escaped_zip.txt", b"pwned")
+        zip_drive_dir = make_raw_zip_entry(b"./C:/dir_esc/file.txt", b"pwned")
+
+        # 2. Tar with two 100-byte entries (to test extract_to_with limit check after next_entry)
+        tar_two = make_tar_bytes([
+            ("file", "first.txt", b"a" * 100, ""),
+            ("file", "second.txt", b"b" * 100, ""),
+        ])
+        # Truncated mid-payload on 2nd entry to verify entry_index == 1 in extract_to_with
+        tar_trunc_2nd = tar_two[:1024 + 512 + 10]
+
+        # 3. Old GNU tar header ("ustar  \0") with non-zero atime bytes in 345..355 (must NOT be treated as USTAR prefix)
+        gnu_hdr = bytearray(512)
+        gnu_hdr[0:12] = b"gnu_file.txt"
+        gnu_hdr[100:108] = b"0000644\0"
+        gnu_hdr[108:116] = b"0000000\0"
+        gnu_hdr[116:124] = b"0000000\0"
+        gnu_hdr[124:136] = b"00000000004\0"
+        gnu_hdr[136:148] = b"00000000000\0"
+        gnu_hdr[156] = ord("0")
+        gnu_hdr[257:265] = b"ustar  \0"
+        gnu_hdr[345:356] = b"0123456789\0"
+        gnu_hdr[148:156] = b"        "
+        gnu_chk = sum(gnu_hdr)
+        gnu_hdr[148:156] = f"{gnu_chk:06o}\0 ".encode("ascii")
+        gnu_payload = b"abcd" + (b"\x00" * 508)
+        tar_gnu = bytes(gnu_hdr) + gnu_payload + (b"\x00" * 1024)
+
+        # 4. Deflated zip for u64::MAX max_entry_bytes saturation test
+        zip_deflate_ok = make_raw_zip_entry(b"ok.txt", b"hello deflate world " * 4, method=8)
+
+        # 5. Zip with LFH FLAG_ENCRYPTED set while CD FLAG_ENCRYPTED cleared
+        zip_lfh_enc = make_raw_zip_entry(b"enc.txt", b"secret", lfh_flags=0x0801, cd_flags=0x0800)
+
+        # 6. Zip symlink entry whose uncompressed_size exceeds max_path_bytes (with bogus CRC so read_entry would fail checksum_mismatch if called first)
+        zip_big_sym = make_raw_zip_entry(
+            b"bigsym", b"a" * 128, unix_mode=0o120777, override_crc=0xDEADBEEF
+        )
+
+        # 7. Symlink overwrite test (create target + symlink, then attempt overwrite with symlink)
+        can_symlink = False
+        try:
+            probe_t = work / "probe_sym_target.txt"
+            probe_t.write_text("ok", encoding="utf-8")
+            probe_l = work / "probe_sym_link"
+            if probe_l.exists() or probe_l.is_symlink():
+                probe_l.unlink()
+            os.symlink("probe_sym_target.txt", probe_l)
+            probe_l.unlink()
+            can_symlink = True
+        except OSError:
+            can_symlink = False
+
+        tar_sym_dup = make_tar_bytes([
+            ("file", "real.txt", b"hello", ""),
+            ("symlink", "link_slot", b"", "real.txt"),
+        ])
+
+        evil_s = str(evil_dir).replace("\\", "/")
+        sym_s = str(sym_dir).replace("\\", "/")
+
+        sym_check_code = ""
+        if can_symlink:
+            sym_check_code = (
+                write_hex_arr("t_sym_dup", tar_sym_dup) +
+                "    var r_sym_pre = tar::from_bytes(&t_sym_dup);\n"
+                "    var opts_ow = ExtractOptions.defaults();\n"
+                "    opts_ow.allow_symlinks = true;\n"
+                "    opts_ow.overwrite = true;\n"
+                f"    match r_sym_pre.extract_to_with(\"{sym_s}\", opts_ow) {{ ok() => {{}}, err(_) => {{ return 80; }} }}\n"
+                "    var r_sym_again = tar::from_bytes(&t_sym_dup);\n"
+                f"    match r_sym_again.extract_to_with(\"{sym_s}\", opts_ow) {{\n"
+                "        ok() => { return 81; },\n"
+                "        err(e) => { if (e.kind != .unsafe_link) { return 82; } },\n"
+                "    }\n"
+            )
+
+        code = (
+            "module test_archive_reg;\n"
+            "import std::archive;\n"
+            "import std::archive::ArchiveLimits;\n"
+            "import std::archive::ExtractOptions;\n"
+            "import std::archive::tar;\n"
+            "import std::archive::zip;\n"
+            "fn main(): i32 {\n"
+            "    // 1. Segment drive-prefix rejection in validate_archive_path and extraction\n"
+            "    match archive::validate_archive_path(\"./C:escaped_probe.txt\", 4096) { ok(_) => { return 1; }, err(e) => { if (e.kind != .path_traversal) { return 2; } } }\n"
+            "    match archive::validate_archive_path(\"sub/C:escaped_zip.txt\", 4096) { ok(_) => { return 3; }, err(e) => { if (e.kind != .path_traversal) { return 4; } } }\n"
+            "    match archive::validate_archive_path(\"./C:/dir/file\", 4096) { ok(_) => { return 5; }, err(e) => { if (e.kind != .path_traversal) { return 6; } } }\n"
+            + write_hex_arr("t_drv1", tar_drive_dot) +
+            "    var r_drv1 = tar::from_bytes(&t_drv1);\n"
+            f"    match r_drv1.extract_to(\"{evil_s}\") {{ ok() => {{ return 7; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 8; }} }} }}\n"
+            + write_hex_arr("t_drv2", tar_drive_dir) +
+            "    var r_drv2 = tar::from_bytes(&t_drv2);\n"
+            f"    match r_drv2.extract_to(\"{evil_s}\") {{ ok() => {{ return 9; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 10; }} }} }}\n"
+            + write_hex_arr("t_sdrv", tar_sym_drive) +
+            "    var opts_sdrv = ExtractOptions.defaults();\n"
+            "    opts_sdrv.allow_symlinks = true;\n"
+            "    var r_sdrv = tar::from_bytes(&t_sdrv);\n"
+            f"    match r_sdrv.extract_to_with(\"{evil_s}\", opts_sdrv) {{ ok() => {{ return 11; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 12; }} }} }}\n"
+            + write_hex_arr("z_drv1", zip_drive_sub) +
+            "    var zr_drv1 = match zip::from_bytes(&z_drv1) { ok(v) => move v, err(_) => { return 13; } };\n"
+            f"    match zr_drv1.extract_to(\"{evil_s}\") {{ ok() => {{ return 14; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 15; }} }} }}\n"
+            + write_hex_arr("z_drv2", zip_drive_dir) +
+            "    var zr_drv2 = match zip::from_bytes(&z_drv2) { ok(v) => move v, err(_) => { return 16; } };\n"
+            f"    match zr_drv2.extract_to(\"{evil_s}\") {{ ok() => {{ return 17; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 18; }} }} }}\n"
+            "\n"
+            "    // 2. TarReader.extract_to_with rejects when already-seen total_bytes/entries exceed opts.limits\n"
+            + write_hex_arr("t_two", tar_two) +
+            "    var r_under = tar::from_bytes(&t_two);\n"
+            "    discard match r_under.next_entry() { ok(v) => move v, err(_) => { return 20; } };\n"
+            "    var opts_small = ExtractOptions.defaults();\n"
+            "    opts_small.limits.max_total_bytes = 50;\n"
+            f"    match r_under.extract_to_with(\"{evil_s}\", opts_small) {{ ok() => {{ return 21; }}, err(e) => {{ if (e.kind != .limit_exceeded) {{ return 22; }} }} }}\n"
+            "    var r_ecnt = tar::from_bytes(&t_two);\n"
+            "    discard match r_ecnt.next_entry() { ok(v) => move v, err(_) => { return 23; } };\n"
+            "    discard match r_ecnt.next_entry() { ok(v) => move v, err(_) => { return 24; } };\n"
+            "    var opts_ent = ExtractOptions.defaults();\n"
+            "    opts_ent.limits.max_entries = 1;\n"
+            f"    match r_ecnt.extract_to_with(\"{evil_s}\", opts_ent) {{ ok() => {{ return 25; }}, err(e) => {{ if (e.kind != .limit_exceeded) {{ return 26; }} }} }}\n"
+            + write_hex_arr("t_tr2", tar_trunc_2nd) +
+            "    var r_tr2 = tar::from_bytes(&t_tr2);\n"
+            f"    match r_tr2.extract_to(\"{evil_s}\") {{ ok() => {{ return 27; }}, err(e) => {{ if (e.kind != .unexpected_eof || e.entry_index != 1) {{ return 28; }} }} }}\n"
+            "\n"
+            "    // 3. Old GNU tar header (\"ustar  \\0\") ignores bytes 345..500\n"
+            + write_hex_arr("t_gnu", tar_gnu) +
+            "    var r_gnu = tar::from_bytes(&t_gnu);\n"
+            "    let g_ent = match r_gnu.next_entry() { ok(v) => move v, err(_) => { return 30; } };\n"
+            "    if let ge = move g_ent {\n"
+            "        if (ge.name != \"gnu_file.txt\") { return 31; }\n"
+            "    } else { return 32; }\n"
+            "\n"
+            "    // 4. ZipReader.read_entry with max_entry_bytes == u64::MAX must not overflow\n"
+            + write_hex_arr("z_def", zip_deflate_ok) +
+            "    var lim_max = ArchiveLimits.defaults();\n"
+            "    lim_max.max_entry_bytes = ~(0 as u64);\n"
+            "    lim_max.max_total_bytes = ~(0 as u64);\n"
+            "    var zr_max = match zip::from_bytes_with(&z_def, lim_max) { ok(v) => move v, err(_) => { return 40; } };\n"
+            "    let got_max = match zr_max.read_entry(0) { ok(v) => move v, err(_) => { return 41; } };\n"
+            "    if (got_max.len() != 80) { return 42; }\n"
+            "\n"
+            "    // 5. ZipReader LFH FLAG_ENCRYPTED mismatch rejected immediately as .corrupt\n"
+            + write_hex_arr("z_enc", zip_lfh_enc) +
+            "    var zr_enc = match zip::from_bytes(&z_enc) { ok(v) => move v, err(_) => { return 50; } };\n"
+            "    match zr_enc.read_entry(0) { ok(_) => { return 51; }, err(e) => { if (e.kind != .corrupt) { return 52; } } }\n"
+            "\n"
+            "    // 6. ZipReader.extract_to_with symlink checks uncompressed_size > max_path_bytes before read_entry\n"
+            + write_hex_arr("z_bsym", zip_big_sym) +
+            "    var zr_bsym = match zip::from_bytes(&z_bsym) { ok(v) => move v, err(_) => { return 60; } };\n"
+            "    var opts_bsym = ExtractOptions.defaults();\n"
+            "    opts_bsym.allow_symlinks = true;\n"
+            "    opts_bsym.limits.max_path_bytes = 64;\n"
+            f"    match zr_bsym.extract_to_with(\"{evil_s}\", opts_bsym) {{ ok() => {{ return 61; }}, err(e) => {{ if (e.kind != .limit_exceeded) {{ return 62; }} }} }}\n"
+            + sym_check_code +
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                for d in (evil_dir, sym_dir):
+                    if d.exists():
+                        shutil.rmtree(d)
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+                for escaped_name in ("escaped_probe.txt", "escaped_zip.txt"):
+                    self.assertFalse((work / escaped_name).exists(), f"escaped file in work: {escaped_name}")
+                    self.assertFalse((Path.cwd() / escaped_name).exists(), f"escaped file in cwd: {escaped_name}")
+                self.assertFalse(Path("C:/dir_esc").exists(), "must never create C:/dir_esc")
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 

@@ -13,6 +13,7 @@ import std::fs;
 import std::io;
 import std::path::Path;
 import std::path::PathView;
+import std::path::PrefixKind;
 import std::string::String;
 import std::string::StringView;
 import std::string::utf8;
@@ -20,6 +21,25 @@ import std::string::view::Text;
 
 fn is_ascii_alpha(b: u8): bool {
     return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z');
+}
+
+fn has_drive_prefix(bytes: Slice<u8>): bool {
+    return bytes.len() >= 2 && is_ascii_alpha(bytes[0]) && bytes[1] == b':';
+}
+
+fn check_drive_prefix_segments(bytes: Slice<u8>, entry_index: usize, offset: u64) fails ArchiveError {
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= bytes.len()) {
+        if (i == bytes.len() || bytes[i] == b'/') {
+            if (i > start && has_drive_prefix(bytes[start..i])) {
+                return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+    return ok();
 }
 
 fn path_without_verbatim(p: PathView): Path {
@@ -73,9 +93,10 @@ fn check_common_raw(bytes: Slice<u8>, max_bytes: usize, entry_index: usize, offs
     if (bytes[0] == b'/') {
         return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
     }
-    if (bytes.len() >= 2 && is_ascii_alpha(bytes[0]) && bytes[1] == b':') {
+    if (has_drive_prefix(bytes)) {
         return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
     }
+    try check_drive_prefix_segments(bytes, entry_index, offset);
     if (!utf8::validate(bytes)) {
         return err(err_mod::make_error_at(.invalid_path, entry_index, offset));
     }
@@ -138,6 +159,7 @@ pub(std) fn validate_archive_path_at(
     if (out.len() == 0) {
         return err(err_mod::make_error_at(.invalid_path, entry_index, offset));
     }
+    try check_drive_prefix_segments(out.as_slice(), entry_index, offset);
     return match String.from_utf8(move out) {
         ok(s) => ok(move s),
         err(_) => err(err_mod::make_error_at(.invalid_path, entry_index, offset)),
@@ -218,6 +240,7 @@ pub(std) fn validate_symlink_target(
             return err(err_mod::make_error_at(.out_of_memory, entry_index, offset));
         },
     }
+    try check_drive_prefix_segments(out.as_slice(), entry_index, offset);
     return match String.from_utf8(move out) {
         ok(s) => ok(move s),
         err(_) => err(err_mod::make_error_at(.invalid_path, entry_index, offset)),
@@ -310,16 +333,40 @@ pub(std) fn resolve_confined_target(
         if (i == bytes.len() || bytes[i] == b'/') {
             if (i > start) {
                 let is_last = (i == bytes.len());
-                let seg = PathView.with_style_bytes(
-                    bytes[start..i],
-                    cur.view().style()
-                );
+                let seg_bytes = bytes[start..i];
+                if (has_drive_prefix(seg_bytes) || (seg_bytes.len() == 2 && seg_bytes[0] == b'.' && seg_bytes[1] == b'.') || (seg_bytes.len() == 1 && seg_bytes[0] == b'.')) {
+                    return err(
+                        err_mod::make_error_at(.path_traversal, entry_index, offset)
+                    );
+                }
+                let seg = PathView.with_style_bytes(seg_bytes, cur.view().style());
+                match seg.prefix_kind() {
+                    .none => {},
+                    _ => {
+                        return err(
+                            err_mod::make_error_at(.path_traversal, entry_index, offset)
+                        );
+                    },
+                }
+                if (seg.has_root()) {
+                    return err(
+                        err_mod::make_error_at(.path_traversal, entry_index, offset)
+                    );
+                }
                 let next = cur.view().join(seg);
-                if (!is_last || create_all_dirs) {
-                    try ensure_dir_component(next.view(), entry_index, offset);
-                    cur = move next;
-                } else {
-                    let canon_parent = match fs::canonical(cur.view()) {
+                let next_view = next.view();
+                if (!canonical_within(next_view, canonical_root)) {
+                    return err(
+                        err_mod::make_error_at(.path_traversal, entry_index, offset)
+                    );
+                }
+                if let np = next_view.parent() {
+                    if (!canonical_within(np, canonical_root)) {
+                        return err(
+                            err_mod::make_error_at(.path_traversal, entry_index, offset)
+                        );
+                    }
+                    let canon_parent = match fs::canonical(np) {
                         ok(p) => move p,
                         err(e) => {
                             return err(err_mod::from_io_error(e, entry_index, offset));
@@ -330,6 +377,26 @@ pub(std) fn resolve_confined_target(
                             err_mod::make_error_at(.path_traversal, entry_index, offset)
                         );
                     }
+                } else {
+                    return err(
+                        err_mod::make_error_at(.path_traversal, entry_index, offset)
+                    );
+                }
+                if (!is_last || create_all_dirs) {
+                    try ensure_dir_component(next.view(), entry_index, offset);
+                    let canon_dir = match fs::canonical(next.view()) {
+                        ok(p) => move p,
+                        err(e) => {
+                            return err(err_mod::from_io_error(e, entry_index, offset));
+                        },
+                    };
+                    if (!canonical_within(canon_dir.view(), canonical_root)) {
+                        return err(
+                            err_mod::make_error_at(.path_traversal, entry_index, offset)
+                        );
+                    }
+                    cur = move next;
+                } else {
                     return ok(move next);
                 }
             }
@@ -394,8 +461,8 @@ pub(std) fn create_confined_file(
 }
 
 /// Safely creates a confined symbolic link at `link_path` pointing to relative `target_rel`
-/// (converting `/` to native separator on Windows). Refuses overwriting symlinks or existing files
-/// unless `opts.overwrite` is `true` (never overwrites directories).
+/// (converting `/` to native separator on Windows). Refuses overwriting existing files
+/// unless `opts.overwrite` is `true` (never overwrites symlinks or directories).
 pub(std) fn create_confined_symlink(
     link_path: PathView,
     target_rel: StringView,
@@ -406,6 +473,9 @@ pub(std) fn create_confined_symlink(
     if (opts.overwrite) {
         match fs::symlink_metadata(link_path) {
             ok(meta) => {
+                if (meta.is_symlink()) {
+                    return err(err_mod::make_error_at(.unsafe_link, entry_index, offset));
+                }
                 if (meta.is_dir()) {
                     return err(
                         err_mod::make_error_at(.already_exists, entry_index, offset)
