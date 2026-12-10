@@ -53,9 +53,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (14 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
-- `std::encoding` (10 items, `stdlib/std/encoding.cx`)
+- `std::encoding` (18 items, `stdlib/std/encoding.cx`)
+- `std::encoding::base32` (25 items, `stdlib/std/encoding/base32.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
+- `std::encoding::escape` (15 items, `stdlib/std/encoding/escape.cx`)
 - `std::encoding::hex` (10 items, `stdlib/std/encoding/hex.cx`)
+- `std::encoding::pem` (25 items, `stdlib/std/encoding/pem.cx`)
 - `std::env` (9 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
@@ -1502,6 +1505,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `Base32Error` | re-export | `pub import std::encoding::base32::Base32Error` |  |
 | `Base64Error` | re-export | `pub import std::encoding::base64::Base64Error` |  |
 | `decode` | re-export | `pub import std::encoding::base64::decode` |  |
 | `decode_nopad` | re-export | `pub import std::encoding::base64::decode_nopad` |  |
@@ -1511,7 +1515,44 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `encode_nopad` | re-export | `pub import std::encoding::base64::encode_nopad` |  |
 | `encode_url` | re-export | `pub import std::encoding::base64::encode_url` |  |
 | `encode_url_nopad` | re-export | `pub import std::encoding::base64::encode_url_nopad` |  |
+| `EscapeError` | re-export | `pub import std::encoding::escape::EscapeError` |  |
+| `escape_attr` | re-export | `pub import std::encoding::escape::escape_attr` |  |
+| `escape_text` | re-export | `pub import std::encoding::escape::escape_text` |  |
+| `write_escaped_attr` | re-export | `pub import std::encoding::escape::write_escaped_attr` |  |
+| `write_escaped_text` | re-export | `pub import std::encoding::escape::write_escaped_text` |  |
 | `HexError` | re-export | `pub import std::encoding::hex::HexError` |  |
+| `PemBlock` | re-export | `pub import std::encoding::pem::PemBlock` |  |
+| `PemError` | re-export | `pub import std::encoding::pem::PemError` |  |
+
+## `std::encoding::base32`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Base32Error` | enum | `pub enum Base32Error impl Eq, fmt::Describe` | Error returned when encoding into a buffer or decoding Base32 / Base32hex fails strict RFC 4648 validation. |
+| `Base32Error.Eq.eq` | fn | `pub fn Base32Error.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `Base32Error`. |
+| `Base32Error.description` | fn | `pub fn Base32Error.description(self: &Self): StringView` | Human-readable description of a `Base32Error`. |
+| `encoded_len` | fn | `pub fn encoded_len(src_len: usize, padded: bool): usize?` | Exact Base32 encoded byte length for `src_len` raw bytes, or `null` on `usize` overflow. |
+| `decoded_max_len` | fn | `pub fn decoded_max_len(src_len: usize): usize` | Upper bound on decoded byte length for `src_len` Base32 characters (`<= src_len`). |
+| `encode` | fn | `pub fn encode(src: Slice<u8>): String` | Encodes `src` using standard Base32 (RFC 4648 section 6) with `=` padding. |
+| `encode_nopad` | fn | `pub fn encode_nopad(src: Slice<u8>): String` | Encodes `src` using standard Base32 (RFC 4648 section 6) without `=` padding. |
+| `encode_hex` | fn | `pub fn encode_hex(src: Slice<u8>): String` | Encodes `src` using extended hex Base32 (RFC 4648 section 7) with `=` padding. |
+| `encode_hex_nopad` | fn | `pub fn encode_hex_nopad(src: Slice<u8>): String` | Encodes `src` using extended hex Base32 (RFC 4648 section 7) without `=` padding. |
+| `encode_to` | fn | `pub fn encode_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error` | Encodes `src` using padded standard Base32 into `dst`, returning bytes written. |
+| `encode_nopad_to` | fn | `pub fn encode_nopad_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error` | Encodes `src` using unpadded standard Base32 into `dst`, returning bytes written. |
+| `encode_hex_to` | fn | `pub fn encode_hex_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error` | Encodes `src` using padded extended hex Base32 into `dst`, returning bytes written. |
+| `encode_hex_nopad_to` | fn | `pub fn encode_hex_nopad_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error` | Encodes `src` using unpadded extended hex Base32 into `dst`, returning bytes written. |
+| `write_to` | fn | `pub fn write_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError` | Streams padded standard Base32 output for `src` to `w` without heap allocation. |
+| `write_nopad_to` | fn | `pub fn write_nopad_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError` | Streams unpadded standard Base32 output for `src` to `w` without heap allocation. |
+| `write_hex_to` | fn | `pub fn write_hex_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError` | Streams padded extended hex Base32 output for `src` to `w` without heap allocation. |
+| `write_hex_nopad_to` | fn | `pub fn write_hex_nopad_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError` | Streams unpadded extended hex Base32 output for `src` to `w` without heap allocation. |
+| `decode` | fn | `pub fn decode<ref T: Text>(src: T): ArrayList<u8> fails Base32Error` | Decodes `src` using strict padded standard Base32 (RFC 4648 section 6). |
+| `decode_nopad` | fn | `pub fn decode_nopad<ref T: Text>(src: T): ArrayList<u8> fails Base32Error` | Decodes `src` using strict unpadded standard Base32 (RFC 4648 section 6). |
+| `decode_hex` | fn | `pub fn decode_hex<ref T: Text>(src: T): ArrayList<u8> fails Base32Error` | Decodes `src` using strict padded extended hex Base32 (RFC 4648 section 7). |
+| `decode_hex_nopad` | fn | `pub fn decode_hex_nopad<ref T: Text>(src: T): ArrayList<u8> fails Base32Error` | Decodes `src` using strict unpadded extended hex Base32 (RFC 4648 section 7). |
+| `decode_to` | fn | `pub fn decode_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error` | Decodes `src` using strict padded standard Base32 into `dst`, returning bytes written. |
+| `decode_nopad_to` | fn | `pub fn decode_nopad_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error` | Decodes `src` using strict unpadded standard Base32 into `dst`, returning bytes written. |
+| `decode_hex_to` | fn | `pub fn decode_hex_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error` | Decodes `src` using strict padded extended hex Base32 into `dst`, returning bytes written. |
+| `decode_hex_nopad_to` | fn | `pub fn decode_hex_nopad_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error` | Decodes `src` using strict unpadded extended hex Base32 into `dst`, returning bytes written. |
 
 ## `std::encoding::base64`
 
@@ -1528,6 +1569,26 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `decode_url` | fn | `pub fn decode_url(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict padded Base64URL (RFC 4648 section 5). |
 | `decode_url_nopad` | fn | `pub fn decode_url_nopad(src: StringView): ArrayList<u8> fails Base64Error` | Decodes `src` using strict unpadded Base64URL (RFC 4648 section 5). |
 
+## `std::encoding::escape`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_ENTITY_LEN:` | const | `pub const MAX_ENTITY_LEN: usize = 12` | Maximum byte span scanned between `&` and `;` when unescaping an entity (bounds lookahead to O(1)). |
+| `EscapeError` | enum | `pub enum EscapeError impl Eq, fmt::Describe` | Error returned by buffer-based escaping or strict entity unescaping. |
+| `EscapeError.Eq.eq` | fn | `pub fn EscapeError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `EscapeError` (compares `io` errors by `kind` and `code`). |
+| `EscapeError.description` | fn | `pub fn EscapeError.description(self: &Self): StringView` | Human-readable description of an `EscapeError`. |
+| `escape_text` | fn | `pub fn escape_text<ref T: Text>(src: T): String` | Escapes `&`, `<`, and `>` as `&amp;`, `&lt;`, and `&gt;` for HTML/XML element text nodes. |
+| `escape_attr` | fn | `pub fn escape_attr<ref T: Text>(src: T): String` | Escapes `&`, `<`, `>`, `"`, and `'` (`&#39;`) for HTML quoted attributes (also valid in XML). |
+| `escape_xml_attr` | fn | `pub fn escape_xml_attr<ref T: Text>(src: T): String` | Escapes `&`, `<`, `>`, `"`, and `'` (`&apos;`) for canonical XML 1.0 quoted attributes. |
+| `escape_text_to` | fn | `pub fn escape_text_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails EscapeError` | Escapes `src` for HTML/XML element text nodes into `dst` without heap allocation. |
+| `escape_attr_to` | fn | `pub fn escape_attr_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails EscapeError` | Escapes `src` for HTML quoted attributes into `dst` without heap allocation. |
+| `escape_xml_attr_to` | fn | `pub fn escape_xml_attr_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails EscapeError` | Escapes `src` for canonical XML 1.0 quoted attributes into `dst` without heap allocation. |
+| `write_escaped_text` | fn | `pub fn write_escaped_text<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError` | Streams `src` with `&`, `<`, `>` escaped directly to `w` without heap allocation. |
+| `write_escaped_attr` | fn | `pub fn write_escaped_attr<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError` | Streams `src` with `&`, `<`, `>`, `"`, `'` (`&#39;`) escaped directly to `w` without heap allocation. |
+| `write_escaped_xml_attr` | fn | `pub fn write_escaped_xml_attr<ref W: Write, ref T: Text>(w: &mut W, src: T) fails IoError` | Streams `src` with `&`, `<`, `>`, `"`, `'` (`&apos;`) escaped directly to `w` without heap allocation. |
+| `write_unescaped` | fn | `pub fn write_unescaped<ref W: Write, ref T: Text>(w: &mut W, src: T) fails EscapeError` | Streams single-pass unescaped text to `w` (supports `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`, `&#D;`, `&#xH;`). |
+| `unescape` | fn | `pub fn unescape<ref T: Text>(src: T): String fails EscapeError` | Unescapes XML 1.0 predefined entities and valid numeric character references in a single non-recursive pass. |
+
 ## `std::encoding::hex`
 
 | Item | Kind | Signature | Doc |
@@ -1542,6 +1603,36 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `encode_upper_to` | fn | `pub fn encode_upper_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails HexError` | Encodes `src` as uppercase hexadecimal bytes into `dst`, returning bytes written (`src.len() * 2`). |
 | `decode` | fn | `pub fn decode<ref T: Text>(src: T): ArrayList<u8> fails HexError` | Decodes hexadecimal text `src` (accepting `0-9`, `a-f`, `A-F`) into bytes. |
 | `decode_to` | fn | `pub fn decode_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails HexError` | Decodes hexadecimal text `src` into `dst`, returning the number of decoded bytes written. |
+
+## `std::encoding::pem`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_INPUT_BYTES:` | const | `pub const DEFAULT_MAX_INPUT_BYTES: usize = 4194304` | Default maximum total PEM input length in bytes (4 MiB). |
+| `DEFAULT_MAX_BLOCK_BYTES:` | const | `pub const DEFAULT_MAX_BLOCK_BYTES: usize = 1048576` | Default maximum single PEM block Base64 payload size in bytes (1 MiB). |
+| `DEFAULT_MAX_LABEL_LEN:` | const | `pub const DEFAULT_MAX_LABEL_LEN: usize = 128` | Default maximum PEM encapsulation label length in bytes. |
+| `DEFAULT_MAX_BLOCKS:` | const | `pub const DEFAULT_MAX_BLOCKS: usize = 1024` | Default maximum number of PEM blocks parsed from a single input. |
+| `Limits` | struct | `pub struct Limits` | Security and memory bounds enforced during PEM parsing. |
+| `Limits.defaults` | fn | `pub fn Limits.defaults(): Self` | Default conservative PEM parsing limits. |
+| `PemError` | enum | `pub enum PemError impl Eq, fmt::Describe` | Error returned when parsing or encoding RFC 7468 PEM fails. |
+| `PemError.Eq.eq` | fn | `pub fn PemError.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `PemError`. |
+| `PemError.description` | fn | `pub fn PemError.description(self: &Self): StringView` | Human-readable description of a `PemError`. |
+| `PemWriteError` | enum | `pub enum PemWriteError impl fmt::Describe` | Error returned when streaming PEM output to an `io::Write` sink. |
+| `PemWriteError.description` | fn | `pub fn PemWriteError.description(self: &Self): StringView` | Human-readable description of a `PemWriteError`. |
+| `PemBlock` | struct | `pub struct PemBlock impl Eq` | A decoded RFC 7468 PEM encapsulation block (`-----BEGIN <label>-----` ... |
+| `PemBlock.Eq.eq` | fn | `pub fn PemBlock.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `PemBlock`. |
+| `PemIter` | ref struct | `pub ref struct PemIter` | Streaming RFC 7468 PEM block iterator borrowing the input text. |
+| `PemIter.bytes_consumed` | fn | `pub fn PemIter.bytes_consumed(self: &Self): usize` | Byte offset consumed so far in the underlying input. |
+| `PemIter.remaining` | fn | `pub fn PemIter.remaining(self: &Self): StringView from self` | Unparsed suffix of the underlying input, borrowing from `self`. |
+| `PemIter.next` | fn | `pub fn PemIter.next(self: &mut Self): PemBlock? fails PemError` | Yields the next decoded `PemBlock`, or `null` when no more blocks exist. |
+| `iter` | fn | `pub fn iter(src: StringView): PemIter fails PemError from src` | Creates a `PemIter` over `src` using `Limits.defaults()`. |
+| `iter_with_limits` | fn | `pub fn iter_with_limits(src: StringView, limits: Limits): PemIter fails PemError from src` | Creates a `PemIter` over `src` enforcing explicit `limits`. |
+| `parse` | fn | `pub fn parse<ref T: Text>(src: T): PemBlock fails PemError` | Parses the first RFC 7468 PEM encapsulation block in `src` using default limits. |
+| `parse_with_limits` | fn | `pub fn parse_with_limits<ref T: Text>(src: T, limits: Limits): PemBlock fails PemError` | Parses the first RFC 7468 PEM encapsulation block in `src` using explicit `limits`. |
+| `parse_all` | fn | `pub fn parse_all<ref T: Text>(src: T): ArrayList<PemBlock> fails PemError` | Parses all RFC 7468 PEM encapsulation blocks in `src` using default limits. |
+| `parse_all_with_limits` | fn | `pub fn parse_all_with_limits<ref T: Text>(src: T, limits: Limits): ArrayList<PemBlock> fails PemError` | Parses all RFC 7468 PEM encapsulation blocks in `src` using explicit `limits`. |
+| `write_to` | fn | `pub fn write_to<ref W: Write, ref T: Text>(w: &mut W, label: T, data: Slice<u8>) fails PemWriteError` | Streams a single RFC 7468 PEM block (64-char Base64 lines, LF endings) to `w` without heap allocation. |
+| `encode` | fn | `pub fn encode<ref T: Text>(label: T, data: Slice<u8>): String fails PemError` | Encodes `data` as an RFC 7468 PEM block with validated `label`, 64-char Base64 lines, and LF endings. |
 
 ## `std::env`
 

@@ -1,0 +1,1114 @@
+/// Strict RFC 4648 Base32 and Base32hex encoding and decoding.
+///
+/// Layer: coll.
+module std::encoding::base32;
+
+import std::collection::ArrayList;
+import std::fmt;
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
+import std::io::stream::write_all;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+const STD_ALPHABET: StringView = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const HEX_ALPHABET: StringView = "0123456789ABCDEFGHIJKLMNOPQRSTUV";
+
+// Lookup table for RFC 4648 section 6 standard Base32 (`A-Z` -> 0..25, `2-7` -> 26..31).
+const STD_DEC: u8[256] = [
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+];
+
+// Lookup table for RFC 4648 section 7 extended hex Base32 (`0-9` -> 0..9, `A-V` -> 10..31).
+const HEX_DEC: u8[256] = [
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24,
+    25,
+    26,
+    27,
+    28,
+    29,
+    30,
+    31,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+    255,
+];
+
+/// Error returned when encoding into a buffer or decoding Base32 / Base32hex fails strict RFC 4648 validation.
+pub enum Base32Error impl Eq, fmt::Describe {
+    /// Input length is invalid for the selected padding mode.
+    invalid_length,
+    /// Input contains a byte outside the selected Base32 alphabet.
+    invalid_byte,
+    /// Padding character `=` is missing, disallowed, or in an invalid position.
+    invalid_padding,
+    /// Unused trailing bits before padding or end-of-input are non-zero (RFC 4648 section 3.5).
+    non_canonical,
+    /// Destination buffer is too small (or encoded size overflows `usize`).
+    buffer_too_small,
+}
+
+fn err_id(e: Base32Error): u32 {
+    return match e {
+        .invalid_length => 0,
+        .invalid_byte => 1,
+        .invalid_padding => 2,
+        .non_canonical => 3,
+        .buffer_too_small => 4,
+    };
+}
+
+/// Equality check for `Base32Error`.
+pub fn Base32Error.Eq.eq(self: &Self, other: &Self): bool {
+    return err_id(*self) == err_id(*other);
+}
+
+/// Human-readable description of a `Base32Error`.
+pub fn Base32Error.description(self: &Self): StringView {
+    return match *self {
+        .invalid_length => "invalid base32 input length",
+        .invalid_byte => "invalid base32 byte",
+        .invalid_padding => "invalid or misplaced base32 padding",
+        .non_canonical => "non-canonical non-zero trailing bits in base32",
+        .buffer_too_small => "destination buffer too small for base32 operation",
+    };
+}
+
+/// Exact Base32 encoded byte length for `src_len` raw bytes, or `null` on `usize` overflow.
+pub fn encoded_len(src_len: usize, padded: bool): usize? {
+    if (src_len == 0) {
+        return 0;
+    }
+    let full = src_len / 5;
+    let rem = src_len % 5;
+    var tail: usize = 0;
+    if (rem > 0) {
+        if (padded) {
+            tail = 8;
+        } else if (rem == 1) {
+            tail = 2;
+        } else if (rem == 2) {
+            tail = 4;
+        } else if (rem == 3) {
+            tail = 5;
+        } else {
+            tail = 7;
+        }
+    }
+    let max_u = ~(0 as usize);
+    if (full > (max_u - tail) / 8) {
+        return null;
+    }
+    return full * 8 + tail;
+}
+
+/// Upper bound on decoded byte length for `src_len` Base32 characters (`<= src_len`).
+pub fn decoded_max_len(src_len: usize): usize {
+    let full = src_len / 8;
+    let rem = src_len % 8;
+    var tail: usize = 0;
+    if (rem >= 7) {
+        tail = 4;
+    } else if (rem >= 5) {
+        tail = 3;
+    } else if (rem >= 4) {
+        tail = 2;
+    } else if (rem >= 2) {
+        tail = 1;
+    }
+    return full * 5 + tail;
+}
+
+fn encode_into_slice(
+    src: Slice<u8>,
+    dst: SliceMut<u8>,
+    alphabet: Slice<u8>,
+    padded: bool
+): usize {
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i + 5 <= src.len()) {
+        let b0 = src[i] as u32;
+        let b1 = src[i + 1] as u32;
+        let b2 = src[i + 2] as u32;
+        let b3 = src[i + 3] as u32;
+        let b4 = src[i + 4] as u32;
+        dst[j] = alphabet[((b0 >> 3) & 0x1F) as usize];
+        dst[j + 1] = alphabet[(((b0 & 0x07) << 2) | (b1 >> 6)) as usize];
+        dst[j + 2] = alphabet[((b1 >> 1) & 0x1F) as usize];
+        dst[j + 3] = alphabet[(((b1 & 0x01) << 4) | (b2 >> 4)) as usize];
+        dst[j + 4] = alphabet[(((b2 & 0x0F) << 1) | (b3 >> 7)) as usize];
+        dst[j + 5] = alphabet[((b3 >> 2) & 0x1F) as usize];
+        dst[j + 6] = alphabet[(((b3 & 0x03) << 3) | (b4 >> 5)) as usize];
+        dst[j + 7] = alphabet[(b4 & 0x1F) as usize];
+        i += 5;
+        j += 8;
+    }
+    let rem = src.len() - i;
+    if (rem == 1) {
+        let b0 = src[i] as u32;
+        dst[j] = alphabet[((b0 >> 3) & 0x1F) as usize];
+        dst[j + 1] = alphabet[((b0 & 0x07) << 2) as usize];
+        j += 2;
+        if (padded) {
+            var k: usize = 0;
+            while (k < 6) {
+                dst[j + k] = b'=';
+                k += 1;
+            }
+            j += 6;
+        }
+    } else if (rem == 2) {
+        let b0 = src[i] as u32;
+        let b1 = src[i + 1] as u32;
+        dst[j] = alphabet[((b0 >> 3) & 0x1F) as usize];
+        dst[j + 1] = alphabet[(((b0 & 0x07) << 2) | (b1 >> 6)) as usize];
+        dst[j + 2] = alphabet[((b1 >> 1) & 0x1F) as usize];
+        dst[j + 3] = alphabet[((b1 & 0x01) << 4) as usize];
+        j += 4;
+        if (padded) {
+            var k: usize = 0;
+            while (k < 4) {
+                dst[j + k] = b'=';
+                k += 1;
+            }
+            j += 4;
+        }
+    } else if (rem == 3) {
+        let b0 = src[i] as u32;
+        let b1 = src[i + 1] as u32;
+        let b2 = src[i + 2] as u32;
+        dst[j] = alphabet[((b0 >> 3) & 0x1F) as usize];
+        dst[j + 1] = alphabet[(((b0 & 0x07) << 2) | (b1 >> 6)) as usize];
+        dst[j + 2] = alphabet[((b1 >> 1) & 0x1F) as usize];
+        dst[j + 3] = alphabet[(((b1 & 0x01) << 4) | (b2 >> 4)) as usize];
+        dst[j + 4] = alphabet[((b2 & 0x0F) << 1) as usize];
+        j += 5;
+        if (padded) {
+            dst[j] = b'=';
+            dst[j + 1] = b'=';
+            dst[j + 2] = b'=';
+            j += 3;
+        }
+    } else if (rem == 4) {
+        let b0 = src[i] as u32;
+        let b1 = src[i + 1] as u32;
+        let b2 = src[i + 2] as u32;
+        let b3 = src[i + 3] as u32;
+        dst[j] = alphabet[((b0 >> 3) & 0x1F) as usize];
+        dst[j + 1] = alphabet[(((b0 & 0x07) << 2) | (b1 >> 6)) as usize];
+        dst[j + 2] = alphabet[((b1 >> 1) & 0x1F) as usize];
+        dst[j + 3] = alphabet[(((b1 & 0x01) << 4) | (b2 >> 4)) as usize];
+        dst[j + 4] = alphabet[(((b2 & 0x0F) << 1) | (b3 >> 7)) as usize];
+        dst[j + 5] = alphabet[((b3 >> 2) & 0x1F) as usize];
+        dst[j + 6] = alphabet[((b3 & 0x03) << 3) as usize];
+        j += 7;
+        if (padded) {
+            dst[j] = b'=';
+            j += 1;
+        }
+    }
+    return j;
+}
+
+fn encode_with(src: Slice<u8>, alphabet: Slice<u8>, padded: bool): String {
+    if (src.len() == 0) {
+        return String.new();
+    }
+    let out_len = encoded_len(src.len(), padded) ?? 0;
+    assert(out_len > 0, "base32: encoded length overflow");
+    var out = ArrayList<u8>.new();
+    out.resize_zeroed(out_len);
+    discard encode_into_slice(src, out.as_mut_slice(), alphabet, padded);
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            assert(false, "unreachable: base32 ASCII is valid UTF-8");
+            return String.new();
+        },
+    }
+}
+
+fn encode_to_with(
+    src: Slice<u8>,
+    dst: SliceMut<u8>,
+    alphabet: Slice<u8>,
+    padded: bool
+): usize fails Base32Error {
+    if let need = encoded_len(src.len(), padded) {
+        if (dst.len() < need) {
+            return err(Base32Error.buffer_too_small);
+        }
+        return ok(encode_into_slice(src, move dst, alphabet, padded));
+    }
+    return err(Base32Error.buffer_too_small);
+}
+
+fn write_with<ref W: Write>(
+    w: &mut W,
+    src: Slice<u8>,
+    alphabet: Slice<u8>,
+    padded: bool
+) fails IoError {
+    if (src.len() == 0) {
+        return ok();
+    }
+    // 640 raw bytes = 128 5-byte quanta = 1024 encoded ASCII bytes.
+    var buf: u8[1024] = [0; 1024];
+    var i: usize = 0;
+    while (i + 640 <= src.len()) {
+        let written = encode_into_slice(src[i..i + 640], &mut buf, alphabet, false);
+        try write_all(w, (&buf)[0..written]);
+        i += 640;
+    }
+    if (i < src.len()) {
+        let written = encode_into_slice(src[i..src.len()], &mut buf, alphabet, padded);
+        try write_all(w, (&buf)[0..written]);
+    }
+    return ok();
+}
+
+fn decode_digit(b: u8, table: Slice<u8>): u8 fails Base32Error {
+    if (b == b'=') {
+        return err(Base32Error.invalid_padding);
+    }
+    let v = table[b as usize];
+    if (v == 255) {
+        return err(Base32Error.invalid_byte);
+    }
+    return ok(v);
+}
+
+fn padded_tail_bytes(bytes: Slice<u8>, full_end: usize): usize fails Base32Error {
+    let b0 = bytes[full_end];
+    let b1 = bytes[full_end + 1];
+    let b2 = bytes[full_end + 2];
+    let b3 = bytes[full_end + 3];
+    let b4 = bytes[full_end + 4];
+    let b5 = bytes[full_end + 5];
+    let b6 = bytes[full_end + 6];
+    let b7 = bytes[full_end + 7];
+    if (b0 == b'=' || b1 == b'=') {
+        return err(Base32Error.invalid_padding);
+    }
+    if (b2 == b'=') {
+        if (b3 != b'=' || b4 != b'=' || b5 != b'=' || b6 != b'=' || b7 != b'=') {
+            return err(Base32Error.invalid_padding);
+        }
+        return ok(1);
+    }
+    if (b3 == b'=') {
+        return err(Base32Error.invalid_padding);
+    }
+    if (b4 == b'=') {
+        if (b5 != b'=' || b6 != b'=' || b7 != b'=') {
+            return err(Base32Error.invalid_padding);
+        }
+        return ok(2);
+    }
+    if (b5 == b'=') {
+        if (b6 != b'=' || b7 != b'=') {
+            return err(Base32Error.invalid_padding);
+        }
+        return ok(3);
+    }
+    if (b6 == b'=') {
+        return err(Base32Error.invalid_padding);
+    }
+    if (b7 == b'=') {
+        return ok(4);
+    }
+    return ok(5);
+}
+
+fn decode_into_slice(
+    src: StringView,
+    dst: SliceMut<u8>,
+    table: Slice<u8>,
+    padded: bool
+): usize fails Base32Error {
+    let bytes = src.bytes();
+    let n = bytes.len();
+    if (n == 0) {
+        return ok(0);
+    }
+    var full_end: usize = 0;
+    var exact_out: usize = 0;
+    if (padded) {
+        if (n % 8 != 0) {
+            return err(Base32Error.invalid_length);
+        }
+        full_end = n - 8;
+        let tail = try padded_tail_bytes(bytes, full_end);
+        exact_out = (full_end / 8) * 5 + tail;
+    } else {
+        let rem = n % 8;
+        var tail: usize = 0;
+        if (rem == 0) {
+            tail = 0;
+        } else if (rem == 2) {
+            tail = 1;
+        } else if (rem == 4) {
+            tail = 2;
+        } else if (rem == 5) {
+            tail = 3;
+        } else if (rem == 7) {
+            tail = 4;
+        } else {
+            return err(Base32Error.invalid_length);
+        }
+        full_end = n - rem;
+        exact_out = (full_end / 8) * 5 + tail;
+    }
+    if (dst.len() < exact_out) {
+        return err(Base32Error.buffer_too_small);
+    }
+    var i: usize = 0;
+    var j: usize = 0;
+    while (i < full_end) {
+        let v0 = try decode_digit(bytes[i], table);
+        let v1 = try decode_digit(bytes[i + 1], table);
+        let v2 = try decode_digit(bytes[i + 2], table);
+        let v3 = try decode_digit(bytes[i + 3], table);
+        let v4 = try decode_digit(bytes[i + 4], table);
+        let v5 = try decode_digit(bytes[i + 5], table);
+        let v6 = try decode_digit(bytes[i + 6], table);
+        let v7 = try decode_digit(bytes[i + 7], table);
+        dst[j] = (v0 << 3) | (v1 >> 2);
+        dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+        dst[j + 2] = ((v3 & 0x0F) << 4) | (v4 >> 1);
+        dst[j + 3] = ((v4 & 0x01) << 7) | (v5 << 2) | (v6 >> 3);
+        dst[j + 4] = ((v6 & 0x07) << 5) | v7;
+        i += 8;
+        j += 5;
+    }
+    if (padded) {
+        let v0 = try decode_digit(bytes[full_end], table);
+        let v1 = try decode_digit(bytes[full_end + 1], table);
+        let b2 = bytes[full_end + 2];
+        if (b2 == b'=') {
+            if ((v1 & 0x03) != 0) {
+                return err(Base32Error.non_canonical);
+            }
+            dst[j] = (v0 << 3) | (v1 >> 2);
+            return ok(j + 1);
+        }
+        let v2 = try decode_digit(b2, table);
+        let v3 = try decode_digit(bytes[full_end + 3], table);
+        let b4 = bytes[full_end + 4];
+        if (b4 == b'=') {
+            if ((v3 & 0x0F) != 0) {
+                return err(Base32Error.non_canonical);
+            }
+            dst[j] = (v0 << 3) | (v1 >> 2);
+            dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+            return ok(j + 2);
+        }
+        let v4 = try decode_digit(b4, table);
+        let b5 = bytes[full_end + 5];
+        if (b5 == b'=') {
+            if ((v4 & 0x01) != 0) {
+                return err(Base32Error.non_canonical);
+            }
+            dst[j] = (v0 << 3) | (v1 >> 2);
+            dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+            dst[j + 2] = ((v3 & 0x0F) << 4) | (v4 >> 1);
+            return ok(j + 3);
+        }
+        let v5 = try decode_digit(b5, table);
+        let v6 = try decode_digit(bytes[full_end + 6], table);
+        let b7 = bytes[full_end + 7];
+        if (b7 == b'=') {
+            if ((v6 & 0x07) != 0) {
+                return err(Base32Error.non_canonical);
+            }
+            dst[j] = (v0 << 3) | (v1 >> 2);
+            dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+            dst[j + 2] = ((v3 & 0x0F) << 4) | (v4 >> 1);
+            dst[j + 3] = ((v4 & 0x01) << 7) | (v5 << 2) | (v6 >> 3);
+            return ok(j + 4);
+        }
+        let v7 = try decode_digit(b7, table);
+        dst[j] = (v0 << 3) | (v1 >> 2);
+        dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+        dst[j + 2] = ((v3 & 0x0F) << 4) | (v4 >> 1);
+        dst[j + 3] = ((v4 & 0x01) << 7) | (v5 << 2) | (v6 >> 3);
+        dst[j + 4] = ((v6 & 0x07) << 5) | v7;
+        return ok(j + 5);
+    }
+    let rem = n - full_end;
+    if (rem == 2) {
+        let v0 = try decode_digit(bytes[full_end], table);
+        let v1 = try decode_digit(bytes[full_end + 1], table);
+        if ((v1 & 0x03) != 0) {
+            return err(Base32Error.non_canonical);
+        }
+        dst[j] = (v0 << 3) | (v1 >> 2);
+        return ok(j + 1);
+    } else if (rem == 4) {
+        let v0 = try decode_digit(bytes[full_end], table);
+        let v1 = try decode_digit(bytes[full_end + 1], table);
+        let v2 = try decode_digit(bytes[full_end + 2], table);
+        let v3 = try decode_digit(bytes[full_end + 3], table);
+        if ((v3 & 0x0F) != 0) {
+            return err(Base32Error.non_canonical);
+        }
+        dst[j] = (v0 << 3) | (v1 >> 2);
+        dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+        return ok(j + 2);
+    } else if (rem == 5) {
+        let v0 = try decode_digit(bytes[full_end], table);
+        let v1 = try decode_digit(bytes[full_end + 1], table);
+        let v2 = try decode_digit(bytes[full_end + 2], table);
+        let v3 = try decode_digit(bytes[full_end + 3], table);
+        let v4 = try decode_digit(bytes[full_end + 4], table);
+        if ((v4 & 0x01) != 0) {
+            return err(Base32Error.non_canonical);
+        }
+        dst[j] = (v0 << 3) | (v1 >> 2);
+        dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+        dst[j + 2] = ((v3 & 0x0F) << 4) | (v4 >> 1);
+        return ok(j + 3);
+    } else if (rem == 7) {
+        let v0 = try decode_digit(bytes[full_end], table);
+        let v1 = try decode_digit(bytes[full_end + 1], table);
+        let v2 = try decode_digit(bytes[full_end + 2], table);
+        let v3 = try decode_digit(bytes[full_end + 3], table);
+        let v4 = try decode_digit(bytes[full_end + 4], table);
+        let v5 = try decode_digit(bytes[full_end + 5], table);
+        let v6 = try decode_digit(bytes[full_end + 6], table);
+        if ((v6 & 0x07) != 0) {
+            return err(Base32Error.non_canonical);
+        }
+        dst[j] = (v0 << 3) | (v1 >> 2);
+        dst[j + 1] = ((v1 & 0x03) << 6) | (v2 << 1) | (v3 >> 4);
+        dst[j + 2] = ((v3 & 0x0F) << 4) | (v4 >> 1);
+        dst[j + 3] = ((v4 & 0x01) << 7) | (v5 << 2) | (v6 >> 3);
+        return ok(j + 4);
+    }
+    return ok(j);
+}
+
+fn decode_with(src: StringView, table: Slice<u8>, padded: bool): ArrayList<u8> fails Base32Error {
+    if (src.is_empty()) {
+        return ok(ArrayList<u8>.new());
+    }
+    let max_out = decoded_max_len(src.byte_len());
+    var out = ArrayList<u8>.new();
+    out.resize_zeroed(max_out);
+    let written = try decode_into_slice(src, out.as_mut_slice(), table, padded);
+    out.truncate(written);
+    return ok(move out);
+}
+
+/// Encodes `src` using standard Base32 (RFC 4648 section 6) with `=` padding.
+pub fn encode(src: Slice<u8>): String {
+    return encode_with(src, STD_ALPHABET.bytes(), true);
+}
+
+/// Encodes `src` using standard Base32 (RFC 4648 section 6) without `=` padding.
+pub fn encode_nopad(src: Slice<u8>): String {
+    return encode_with(src, STD_ALPHABET.bytes(), false);
+}
+
+/// Encodes `src` using extended hex Base32 (RFC 4648 section 7) with `=` padding.
+pub fn encode_hex(src: Slice<u8>): String {
+    return encode_with(src, HEX_ALPHABET.bytes(), true);
+}
+
+/// Encodes `src` using extended hex Base32 (RFC 4648 section 7) without `=` padding.
+pub fn encode_hex_nopad(src: Slice<u8>): String {
+    return encode_with(src, HEX_ALPHABET.bytes(), false);
+}
+
+/// Encodes `src` using padded standard Base32 into `dst`, returning bytes written.
+///
+/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+pub fn encode_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
+    return encode_to_with(src, move dst, STD_ALPHABET.bytes(), true);
+}
+
+/// Encodes `src` using unpadded standard Base32 into `dst`, returning bytes written.
+///
+/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+pub fn encode_nopad_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
+    return encode_to_with(src, move dst, STD_ALPHABET.bytes(), false);
+}
+
+/// Encodes `src` using padded extended hex Base32 into `dst`, returning bytes written.
+///
+/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+pub fn encode_hex_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
+    return encode_to_with(src, move dst, HEX_ALPHABET.bytes(), true);
+}
+
+/// Encodes `src` using unpadded extended hex Base32 into `dst`, returning bytes written.
+///
+/// @fails Returns `Base32Error.buffer_too_small` if `dst.len()` is insufficient or output length overflows.
+pub fn encode_hex_nopad_to(src: Slice<u8>, dst: SliceMut<u8>): usize fails Base32Error {
+    return encode_to_with(src, move dst, HEX_ALPHABET.bytes(), false);
+}
+
+/// Streams padded standard Base32 output for `src` to `w` without heap allocation.
+pub fn write_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError {
+    return write_with(w, src, STD_ALPHABET.bytes(), true);
+}
+
+/// Streams unpadded standard Base32 output for `src` to `w` without heap allocation.
+pub fn write_nopad_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError {
+    return write_with(w, src, STD_ALPHABET.bytes(), false);
+}
+
+/// Streams padded extended hex Base32 output for `src` to `w` without heap allocation.
+pub fn write_hex_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError {
+    return write_with(w, src, HEX_ALPHABET.bytes(), true);
+}
+
+/// Streams unpadded extended hex Base32 output for `src` to `w` without heap allocation.
+pub fn write_hex_nopad_to<ref W: Write>(w: &mut W, src: Slice<u8>) fails IoError {
+    return write_with(w, src, HEX_ALPHABET.bytes(), false);
+}
+
+/// Decodes `src` using strict padded standard Base32 (RFC 4648 section 6).
+pub fn decode<ref T: Text>(src: T): ArrayList<u8> fails Base32Error {
+    return decode_with(src.view(), &STD_DEC, true);
+}
+
+/// Decodes `src` using strict unpadded standard Base32 (RFC 4648 section 6).
+pub fn decode_nopad<ref T: Text>(src: T): ArrayList<u8> fails Base32Error {
+    return decode_with(src.view(), &STD_DEC, false);
+}
+
+/// Decodes `src` using strict padded extended hex Base32 (RFC 4648 section 7).
+pub fn decode_hex<ref T: Text>(src: T): ArrayList<u8> fails Base32Error {
+    return decode_with(src.view(), &HEX_DEC, true);
+}
+
+/// Decodes `src` using strict unpadded extended hex Base32 (RFC 4648 section 7).
+pub fn decode_hex_nopad<ref T: Text>(src: T): ArrayList<u8> fails Base32Error {
+    return decode_with(src.view(), &HEX_DEC, false);
+}
+
+/// Decodes `src` using strict padded standard Base32 into `dst`, returning bytes written.
+pub fn decode_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error {
+    return decode_into_slice(src.view(), move dst, &STD_DEC, true);
+}
+
+/// Decodes `src` using strict unpadded standard Base32 into `dst`, returning bytes written.
+pub fn decode_nopad_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error {
+    return decode_into_slice(src.view(), move dst, &STD_DEC, false);
+}
+
+/// Decodes `src` using strict padded extended hex Base32 into `dst`, returning bytes written.
+pub fn decode_hex_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error {
+    return decode_into_slice(src.view(), move dst, &HEX_DEC, true);
+}
+
+/// Decodes `src` using strict unpadded extended hex Base32 into `dst`, returning bytes written.
+pub fn decode_hex_nopad_to<ref T: Text>(src: T, dst: SliceMut<u8>): usize fails Base32Error {
+    return decode_into_slice(src.view(), move dst, &HEX_DEC, false);
+}

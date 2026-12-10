@@ -1,8 +1,9 @@
-/// Binary-to-text and wire encoding facade (`std::encoding::base64`, `std::encoding::hex`).
+/// Binary-to-text and wire encoding facade (`base64`, `base32`, `hex`, `pem`, `escape`).
 ///
-/// Layer: core.
+/// Layer: core/coll.
 module std::encoding;
 
+pub import std::encoding::base32::Base32Error;
 pub import std::encoding::base64::Base64Error;
 pub import std::encoding::base64::decode;
 pub import std::encoding::base64::decode_nopad;
@@ -12,4 +13,11 @@ pub import std::encoding::base64::encode;
 pub import std::encoding::base64::encode_nopad;
 pub import std::encoding::base64::encode_url;
 pub import std::encoding::base64::encode_url_nopad;
+pub import std::encoding::escape::EscapeError;
+pub import std::encoding::escape::escape_attr;
+pub import std::encoding::escape::escape_text;
+pub import std::encoding::escape::write_escaped_attr;
+pub import std::encoding::escape::write_escaped_text;
 pub import std::encoding::hex::HexError;
+pub import std::encoding::pem::PemBlock;
+pub import std::encoding::pem::PemError;
