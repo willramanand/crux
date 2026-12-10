@@ -22,6 +22,33 @@ fn is_ascii_alpha(b: u8): bool {
     return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z');
 }
 
+fn path_without_verbatim(p: PathView): Path {
+    @target::os("windows") {
+        let b = p.as_bytes();
+        // `\\?\UNC\server\share\...` -> `\\server\share\...`
+        if (b.len() >= 8 && b[0] == b'\\' && b[1] == b'\\' && b[2] == b'?' && b[3] == b'\\' && (b[4] == b'U' || b[4] == b'u') && (b[5] == b'N' || b[5] == b'n') && (b[6] == b'C' || b[6] == b'c') && b[7] == b'\\') {
+            var out = ArrayList<u8>.new();
+            out.push(b'\\');
+            out.push(b'\\');
+            collection::extend_from_slice(&mut out, b[8..b.len()]);
+            return PathView.windows_bytes(out.as_slice()).to_path();
+        }
+        // `\\?\C:\...` -> `C:\...`
+        if (b.len() >= 7 && b[0] == b'\\' && b[1] == b'\\' && b[2] == b'?' && b[3] == b'\\' && is_ascii_alpha(
+            b[4]
+        ) && b[5] == b':' && b[6] == b'\\') {
+            return PathView.windows_bytes(b[4..b.len()]).to_path();
+        }
+    }
+    return p.to_path();
+}
+
+fn canonical_within(candidate: PathView, canonical_root: PathView): bool {
+    let a = path_without_verbatim(candidate);
+    let b = path_without_verbatim(canonical_root);
+    return a.view().starts_with(b.view());
+}
+
 fn check_common_raw(bytes: Slice<u8>, max_bytes: usize, entry_index: usize, offset: u64) fails ArchiveError {
     if (max_bytes == 0) {
         return err(err_mod::make_error_at(.invalid_config, entry_index, offset));
@@ -298,7 +325,7 @@ pub(std) fn resolve_confined_target(
                             return err(err_mod::from_io_error(e, entry_index, offset));
                         },
                     };
-                    if (!canon_parent.view().starts_with(canonical_root)) {
+                    if (!canonical_within(canon_parent.view(), canonical_root)) {
                         return err(
                             err_mod::make_error_at(.path_traversal, entry_index, offset)
                         );
@@ -316,7 +343,7 @@ pub(std) fn resolve_confined_target(
             return err(err_mod::from_io_error(e, entry_index, offset));
         },
     };
-    if (!canon_dir.view().starts_with(canonical_root)) {
+    if (!canonical_within(canon_dir.view(), canonical_root)) {
         return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
     }
     return ok(move cur);
@@ -476,7 +503,7 @@ pub(std) fn materialize_confined_hardlink(
             return err(err_mod::from_io_error(e, entry_index, offset));
         },
     };
-    if (!src_canon.view().starts_with(canonical_root)) {
+    if (!canonical_within(src_canon.view(), canonical_root)) {
         return err(err_mod::make_error_at(.path_traversal, entry_index, offset));
     }
     var src_file = match fs::File.open(src_path.view()) {

@@ -11,11 +11,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 ## Modules
 
 - `std::arch` (1 items, `stdlib/std/arch.cx`)
-- `std::archive` (28 items, `stdlib/std/archive.cx`)
+- `std::archive` (31 items, `stdlib/std/archive.cx`)
 - `std::archive::error` (28 items, `stdlib/std/archive/error.cx`)
 - `std::archive::path` (1 items, `stdlib/std/archive/path.cx`)
-- `std::archive::tar` (27 items, `stdlib/std/archive/tar.cx`)
-- `std::archive::zip` (28 items, `stdlib/std/archive/zip.cx`)
+- `std::archive::tar` (29 items, `stdlib/std/archive/tar.cx`)
+- `std::archive::zip` (31 items, `stdlib/std/archive/zip.cx`)
 - `std::atomic` (7 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (71 items, `stdlib/std/collection.cx`)
@@ -281,12 +281,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TarWriter` | re-export | `pub import std::archive::tar::TarWriter` |  |
 | `tar_from_bytes` | re-export | `pub import std::archive::tar::from_bytes as tar_from_bytes` |  |
 | `tar_from_bytes_with` | re-export | `pub import std::archive::tar::from_bytes_with as tar_from_bytes_with` |  |
+| `tar_writer_to` | re-export | `pub import std::archive::tar::writer_to as tar_writer_to` |  |
 | `CompressionMethod` | re-export | `pub import std::archive::zip::CompressionMethod` |  |
 | `ZipEntry` | re-export | `pub import std::archive::zip::ZipEntry` |  |
 | `ZipReader` | re-export | `pub import std::archive::zip::ZipReader` |  |
 | `ZipWriter` | re-export | `pub import std::archive::zip::ZipWriter` |  |
 | `zip_from_bytes` | re-export | `pub import std::archive::zip::from_bytes as zip_from_bytes` |  |
 | `zip_from_bytes_with` | re-export | `pub import std::archive::zip::from_bytes_with as zip_from_bytes_with` |  |
+| `zip_writer_to` | re-export | `pub import std::archive::zip::writer_to as zip_writer_to` |  |
+| `zip_writer_to_with` | re-export | `pub import std::archive::zip::writer_to_with as zip_writer_to_with` |  |
 | `tar_gz_from_bytes` | fn | `pub fn tar_gz_from_bytes(gz_bytes: Slice<u8>): ArrayList<u8> fails ArchiveError` | Decompresses a `.tar.gz` byte slice into raw `.tar` bytes using `ArchiveLimits.defaults()`. |
 | `tar_gz_from_bytes_with` | fn | `pub fn tar_gz_from_bytes_with(gz_bytes: Slice<u8>, limits: ArchiveLimits): ArrayList<u8> fails ArchiveError` | Decompresses a `.tar.gz` byte slice into raw `.tar` bytes bounded by `limits`. |
 | `tar_gz_to_bytes` | fn | `pub fn tar_gz_to_bytes(tar_bytes: Slice<u8>, level: i32): ArrayList<u8> fails ArchiveError` | Gzip-compresses raw `.tar` bytes at compression `level` (`-1` or `0..=9`). |
@@ -356,12 +359,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TarReader.extract_to_with` | fn | `pub fn TarReader.extract_to_with<ref P: PathLike>(self: &mut Self, dest_dir: P, opts: ExtractOptions ) fails ArchiveError` | Safely extracts all entries from this TAR stream into `dest_dir` under `opts`. |
 | `TarWriter` | ref struct | `pub ref struct TarWriter<ref W: Write>` | Streaming USTAR/PAX TAR archive writer over any `std::io::Write`. |
 | `TarWriter.new` | fn | `pub fn TarWriter.new(inner: W): Self from inner` | Creates a `TarWriter` streaming to `inner`. |
-| `TarWriter.add_bytes` | fn | `pub fn TarWriter.add_bytes<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>) fails ArchiveError` | Writes a regular file entry with default mode `0o644` and `mtime = 0`. |
-| `TarWriter.add_file_entry` | fn | `pub fn TarWriter.add_file_entry<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>, mode: u32, mtime: i64 ) fails ArchiveError` | Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`. |
-| `TarWriter.add_dir` | fn | `pub fn TarWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError` | Writes a directory entry with default mode `0o755` and `mtime = 0`. |
-| `TarWriter.add_dir_with` | fn | `pub fn TarWriter.add_dir_with<ref T: Text>(self: &mut Self, name: T, mode: u32, mtime: i64) fails ArchiveError` | Writes a directory entry with explicit POSIX `mode` and Unix `mtime`. |
-| `TarWriter.add_symlink` | fn | `pub fn TarWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError` | Writes a symbolic link entry `name` pointing to `target`. |
-| `TarWriter.add_entry_from` | fn | `pub fn TarWriter.add_entry_from<ref T: Text, ref R: Read>(self: &mut Self, name: T, size: u64, mode: u32, mtime: i64, r: &mut R ) fails ArchiveError` | Streams a regular file entry of exact byte length `size` from `r`. |
+| `writer_to` | fn | `pub fn writer_to(out: &mut Write): TarWriter<WriteRef> from out` | Creates a `TarWriter` borrowing any `std::io::Write` sink via `WriteRef`. |
+| `TarWriter.into_inner` | fn | `pub fn TarWriter.into_inner(self: Self): W from self.inner` | Consumes the `TarWriter` and returns its underlying `Write` sink. |
+| `TarWriter.add_bytes` | fn | `pub fn TarWriter.add_bytes(self: &mut Self, name: StringView, data: Slice<u8>) fails ArchiveError` | Writes a regular file entry with default mode `0o644` and `mtime = 0`. |
+| `TarWriter.add_file_entry` | fn | `pub fn TarWriter.add_file_entry(self: &mut Self, name: StringView, data: Slice<u8>, mode: u32, mtime: i64 ) fails ArchiveError` | Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`. |
+| `TarWriter.add_dir` | fn | `pub fn TarWriter.add_dir(self: &mut Self, name: StringView) fails ArchiveError` | Writes a directory entry with default mode `0o755` and `mtime = 0`. |
+| `TarWriter.add_dir_with` | fn | `pub fn TarWriter.add_dir_with(self: &mut Self, name: StringView, mode: u32, mtime: i64) fails ArchiveError` | Writes a directory entry with explicit POSIX `mode` and Unix `mtime`. |
+| `TarWriter.add_symlink` | fn | `pub fn TarWriter.add_symlink(self: &mut Self, name: StringView, target: StringView) fails ArchiveError` | Writes a symbolic link entry `name` pointing to `target`. |
+| `TarWriter.add_entry_from` | fn | `pub fn TarWriter.add_entry_from(self: &mut Self, name: StringView, size: u64, mode: u32, mtime: i64, r: &mut Read ) fails ArchiveError` | Streams a regular file entry of exact byte length `size` from `r`. |
 | `TarWriter.finish` | fn | `pub fn TarWriter.finish(self: &mut Self) fails ArchiveError` | Writes the two 512-byte zero end-of-archive blocks. |
 
 ## `std::archive::zip`
@@ -391,10 +396,13 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ZipWriter` | ref struct | `pub ref struct ZipWriter<ref W: Write>` | Streaming ZIP32 archive writer over any `std::io::Write`. |
 | `ZipWriter.new` | fn | `pub fn ZipWriter.new(inner: W): Self from inner` | Creates a `ZipWriter` with default deflate level `6`. |
 | `ZipWriter.with_compression_level` | fn | `pub fn ZipWriter.with_compression_level(inner: W, level: i32): Self fails ArchiveError from inner` | Creates a `ZipWriter` with explicit zlib compression `level` (`-1` or `0..=9`). |
-| `ZipWriter.add_bytes` | fn | `pub fn ZipWriter.add_bytes<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>, method: CompressionMethod ) fails ArchiveError` | Writes a regular file entry with default mode `0o644` and `mtime = 0`. |
-| `ZipWriter.add_file_entry` | fn | `pub fn ZipWriter.add_file_entry<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>, method: CompressionMethod, mode: u32, mtime: i64 ) fails ArchiveError` | Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`. |
-| `ZipWriter.add_dir` | fn | `pub fn ZipWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError` | Writes a directory entry (appending `/` if missing) with default mode `0o755`. |
-| `ZipWriter.add_symlink` | fn | `pub fn ZipWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError` | Writes a symbolic link entry `name` storing `target` as its payload with Unix `S_IFLNK` attributes. |
+| `writer_to` | fn | `pub fn writer_to(out: &mut Write): ZipWriter<WriteRef> from out` | Creates a `ZipWriter` borrowing any `std::io::Write` sink via `WriteRef`. |
+| `writer_to_with` | fn | `pub fn writer_to_with(out: &mut Write, level: i32): ZipWriter<WriteRef> fails ArchiveError from out` | Creates a `ZipWriter` borrowing `out` with explicit zlib compression `level` (`-1` or `0..=9`). |
+| `ZipWriter.into_inner` | fn | `pub fn ZipWriter.into_inner(self: Self): W from self.inner` | Consumes the `ZipWriter` and returns its underlying `Write` sink. |
+| `ZipWriter.add_bytes` | fn | `pub fn ZipWriter.add_bytes(self: &mut Self, name: StringView, data: Slice<u8>, method: CompressionMethod ) fails ArchiveError` | Writes a regular file entry with default mode `0o644` and `mtime = 0`. |
+| `ZipWriter.add_file_entry` | fn | `pub fn ZipWriter.add_file_entry(self: &mut Self, name: StringView, data: Slice<u8>, method: CompressionMethod, mode: u32, mtime: i64 ) fails ArchiveError` | Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`. |
+| `ZipWriter.add_dir` | fn | `pub fn ZipWriter.add_dir(self: &mut Self, name: StringView) fails ArchiveError` | Writes a directory entry (appending `/` if missing) with default mode `0o755`. |
+| `ZipWriter.add_symlink` | fn | `pub fn ZipWriter.add_symlink(self: &mut Self, name: StringView, target: StringView) fails ArchiveError` | Writes a symbolic link entry `name` storing `target` as its payload with Unix `S_IFLNK` attributes. |
 | `ZipWriter.finish` | fn | `pub fn ZipWriter.finish(self: &mut Self) fails ArchiveError` | Writes the Central Directory and End of Central Directory (EOCD) record. |
 
 ## `std::atomic`

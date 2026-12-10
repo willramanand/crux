@@ -30,12 +30,15 @@ pub import std::archive::tar::TarReader;
 pub import std::archive::tar::TarWriter;
 pub import std::archive::tar::from_bytes as tar_from_bytes;
 pub import std::archive::tar::from_bytes_with as tar_from_bytes_with;
+pub import std::archive::tar::writer_to as tar_writer_to;
 pub import std::archive::zip::CompressionMethod;
 pub import std::archive::zip::ZipEntry;
 pub import std::archive::zip::ZipReader;
 pub import std::archive::zip::ZipWriter;
 pub import std::archive::zip::from_bytes as zip_from_bytes;
 pub import std::archive::zip::from_bytes_with as zip_from_bytes_with;
+pub import std::archive::zip::writer_to as zip_writer_to;
+pub import std::archive::zip::writer_to_with as zip_writer_to_with;
 
 fn map_gz_err(e: CompressError): ArchiveError {
     return match e {

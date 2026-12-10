@@ -20,6 +20,7 @@ import std::io::error::ErrorKind as IoErrorKind;
 import std::io::stream::Read;
 import std::io::stream::SliceReader;
 import std::io::stream::Write;
+import std::io::stream::WriteRef;
 import std::io::stream::write_all;
 import std::ops::Eq;
 import std::path::PathLike;
@@ -1348,6 +1349,16 @@ pub fn TarWriter.new(inner: W): Self from inner {
     return TarWriter<W> { inner: move inner, entry_count: 0, finished: false };
 }
 
+/// Creates a `TarWriter` borrowing any `std::io::Write` sink via `WriteRef`.
+pub fn writer_to(out: &mut Write): TarWriter<WriteRef> from out {
+    return TarWriter<WriteRef>.new(WriteRef.new(move out));
+}
+
+/// Consumes the `TarWriter` and returns its underlying `Write` sink.
+pub fn TarWriter.into_inner(self: Self): W from self.inner {
+    return move self.inner;
+}
+
 fn write_octal_field(dst: SliceMut<u8>, value: u64) {
     // Leaves final byte as NUL; digits right-aligned with leading '0'.
     var i: usize = 0;
@@ -1609,19 +1620,19 @@ fn TarWriter.write_header_block(
 }
 
 /// Writes a regular file entry with default mode `0o644` and `mtime = 0`.
-pub fn TarWriter.add_bytes<ref T: Text>(self: &mut Self, name: T, data: Slice<u8>) fails ArchiveError {
-    return self.add_file_entry(move name, data, 0x1A4, 0);
+pub fn TarWriter.add_bytes(self: &mut Self, name: StringView, data: Slice<u8>) fails ArchiveError {
+    return self.add_file_entry(name, data, 0x1A4, 0);
 }
 
 /// Writes a regular file entry with explicit POSIX `mode` and Unix `mtime`.
-pub fn TarWriter.add_file_entry<ref T: Text>(
+pub fn TarWriter.add_file_entry(
     self: &mut Self,
-    name: T,
+    name: StringView,
     data: Slice<u8>,
     mode: u32,
     mtime: i64
 ) fails ArchiveError {
-    let nb = name.view().bytes();
+    let nb = name.bytes();
     let empty_link: u8[0] = [];
     try self.write_header_block(nb, &empty_link, b'0', data.len() as u64, mode, mtime);
     try self.write_all_checked(data);
@@ -1635,13 +1646,13 @@ pub fn TarWriter.add_file_entry<ref T: Text>(
 }
 
 /// Writes a directory entry with default mode `0o755` and `mtime = 0`.
-pub fn TarWriter.add_dir<ref T: Text>(self: &mut Self, name: T) fails ArchiveError {
-    return self.add_dir_with(move name, 0x1ED, 0);
+pub fn TarWriter.add_dir(self: &mut Self, name: StringView) fails ArchiveError {
+    return self.add_dir_with(name, 0x1ED, 0);
 }
 
 /// Writes a directory entry with explicit POSIX `mode` and Unix `mtime`.
-pub fn TarWriter.add_dir_with<ref T: Text>(self: &mut Self, name: T, mode: u32, mtime: i64) fails ArchiveError {
-    let nb = name.view().bytes();
+pub fn TarWriter.add_dir_with(self: &mut Self, name: StringView, mode: u32, mtime: i64) fails ArchiveError {
+    let nb = name.bytes();
     let empty_link: u8[0] = [];
     try self.write_header_block(nb, &empty_link, b'5', 0, mode, mtime);
     self.entry_count += 1;
@@ -1649,9 +1660,9 @@ pub fn TarWriter.add_dir_with<ref T: Text>(self: &mut Self, name: T, mode: u32, 
 }
 
 /// Writes a symbolic link entry `name` pointing to `target`.
-pub fn TarWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T, target: U) fails ArchiveError {
-    let nb = name.view().bytes();
-    let tb = target.view().bytes();
+pub fn TarWriter.add_symlink(self: &mut Self, name: StringView, target: StringView) fails ArchiveError {
+    let nb = name.bytes();
+    let tb = target.bytes();
     if (tb.len() == 0) {
         return err(err_mod::make_error_at(.invalid_path, self.entry_count, 0));
     }
@@ -1661,15 +1672,15 @@ pub fn TarWriter.add_symlink<ref T: Text, ref U: Text>(self: &mut Self, name: T,
 }
 
 /// Streams a regular file entry of exact byte length `size` from `r`.
-pub fn TarWriter.add_entry_from<ref T: Text, ref R: Read>(
+pub fn TarWriter.add_entry_from(
     self: &mut Self,
-    name: T,
+    name: StringView,
     size: u64,
     mode: u32,
     mtime: i64,
-    r: &mut R
+    r: &mut Read
 ) fails ArchiveError {
-    let nb = name.view().bytes();
+    let nb = name.bytes();
     let empty_link: u8[0] = [];
     try self.write_header_block(nb, &empty_link, b'0', size, mode, mtime);
     var rem = size;
