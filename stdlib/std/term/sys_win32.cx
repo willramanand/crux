@@ -1,0 +1,213 @@
+/// Windows console backend for `std::term`.
+///
+/// Layer: os.
+@target::os("windows")
+module std::term::sys_win32;
+
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+
+extern C fn GetStdHandle(which: u32): c_size;
+extern C fn GetFileType(handle: c_size): u32;
+extern C fn GetConsoleMode(handle: c_size, mode: u32*): c_int;
+extern C fn SetConsoleMode(handle: c_size, mode: u32): c_int;
+extern C fn GetConsoleScreenBufferInfo(handle: c_size, info: u8*): c_int;
+extern C fn GetLastError(): u32;
+
+const STD_INPUT_HANDLE: u32 = 4294967286;
+const STD_OUTPUT_HANDLE: u32 = 4294967285;
+const STD_ERROR_HANDLE: u32 = 4294967284;
+
+const INVALID_HANDLE: usize = ~(0 as usize);
+const FILE_TYPE_CHAR: u32 = 2;
+
+const ENABLE_PROCESSED_INPUT: u32 = 0x0001;
+const ENABLE_LINE_INPUT: u32 = 0x0002;
+const ENABLE_ECHO_INPUT: u32 = 0x0004;
+const ENABLE_VIRTUAL_TERMINAL_INPUT: u32 = 0x0200;
+const ENABLE_VIRTUAL_TERMINAL_PROCESSING: u32 = 0x0004;
+
+@layout::align(2)
+struct CsbiBuf {
+    bytes: u8[22];
+}
+
+/// Saved Win32 console handle and original mode for `RawModeGuard`.
+pub(std) struct RawState {
+    /// Win32 console handle.
+    pub handle: usize;
+    /// Original Win32 console mode captured before entering raw mode.
+    pub orig_mode: u32;
+}
+
+/// Maps `0` (stdin), `1` (stdout), `2` (stderr) to its Win32 `HANDLE`.
+pub(std) fn std_handle(which: u32): usize {
+    let id: u32 = match which {
+        0 => STD_INPUT_HANDLE,
+        1 => STD_OUTPUT_HANDLE,
+        _ => STD_ERROR_HANDLE,
+    };
+    var h: c_size = 0;
+    // SAFETY: GetStdHandle only reads the process parameter block.
+    unsafe {
+        h = GetStdHandle(id);
+    }
+    return h as usize;
+}
+
+/// Returns `true` when `handle` is a character device with a valid Win32 console mode.
+pub(std) fn is_terminal_handle(handle: usize): bool {
+    if (handle == 0 || handle == INVALID_HANDLE) {
+        return false;
+    }
+    var file_type: u32 = 0;
+    var mode: u32 = 0;
+    var ok_mode: c_int = 0;
+    // SAFETY: GetFileType and GetConsoleMode only inspect `handle` and write `mode`.
+    unsafe {
+        file_type = GetFileType(handle as c_size);
+        if (file_type != FILE_TYPE_CHAR) {
+            return false;
+        }
+        ok_mode = GetConsoleMode(handle as c_size, &raw mut mode);
+    }
+    return ok_mode != 0;
+}
+
+fn read_i16_le(b: Slice<u8>, at: usize): i32 {
+    let lo = b[at] as u16;
+    let hi = b[at + 1] as u16;
+    let raw = lo | (hi << 8);
+    if (raw >= 32768) {
+        return (raw as i32) - 65536;
+    }
+    return raw as i32;
+}
+
+/// Queries visible console window dimensions (`srWindow` width and height) for `handle`.
+pub(std) fn size_handle(handle: usize): (u16, u16)? {
+    if (!is_terminal_handle(handle)) {
+        return null;
+    }
+    var csbi = CsbiBuf { bytes: [0; 22] };
+    var ok_info: c_int = 0;
+    {
+        let into: SliceMut<u8> = &mut csbi.bytes;
+        // SAFETY: `CsbiBuf` is 22 bytes, 2-byte aligned, matching CONSOLE_SCREEN_BUFFER_INFO.
+        unsafe {
+            ok_info = GetConsoleScreenBufferInfo(handle as c_size, into.as_mut_ptr());
+        }
+    }
+    if (ok_info == 0) {
+        return null;
+    }
+    let v: Slice<u8> = &csbi.bytes;
+    // CONSOLE_SCREEN_BUFFER_INFO.srWindow (SMALL_RECT): Left@10, Top@12, Right@14, Bottom@16.
+    let left = read_i16_le(v, 10);
+    let top = read_i16_le(v, 12);
+    let right = read_i16_le(v, 14);
+    let bottom = read_i16_le(v, 16);
+    let cols = right - left + 1;
+    let rows = bottom - top + 1;
+    if (cols <= 0 || rows <= 0 || cols > 65535 || rows > 65535) {
+        return null;
+    }
+    return (cols as u16, rows as u16); // bounded: range checked above
+}
+
+/// Enables Win32 Virtual Terminal processing/input on `which` (`0`=stdin, `1`=stdout, `2`=stderr).
+/// Returns `true` when VT mode was enabled on a console, `false` when the stream is not a console.
+/// @fails IoError when `GetConsoleMode` or `SetConsoleMode` fails.
+pub(std) fn enable_vt_stream(which: u32): bool fails IoError {
+    let handle = std_handle(which);
+    if (!is_terminal_handle(handle)) {
+        return ok(false);
+    }
+    var mode: u32 = 0;
+    var got: c_int = 0;
+    var err_code: u32 = 0;
+    // SAFETY: `handle` was validated as a console and `mode` outlives the call.
+    unsafe {
+        got = GetConsoleMode(handle as c_size, &raw mut mode);
+        if (got == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (got == 0) {
+        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+    }
+    let flag = if (which == 0) {
+        ENABLE_VIRTUAL_TERMINAL_INPUT
+    } else {
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING
+    };
+    let next_mode = mode | flag;
+    if (next_mode == mode) {
+        return ok(true);
+    }
+    var set_ok: c_int = 0;
+    // SAFETY: `handle` is a valid console handle.
+    unsafe {
+        set_ok = SetConsoleMode(handle as c_size, next_mode);
+        if (set_ok == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (set_ok == 0) {
+        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+    }
+    return ok(true);
+}
+
+/// Puts console `handle` into raw input mode and returns its prior state for restoration.
+/// @fails IoError when `handle` is not a console or console mode calls fail.
+pub(std) fn enter_raw_handle(handle: usize): RawState fails IoError {
+    if (!is_terminal_handle(handle)) {
+        return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+    }
+    var orig: u32 = 0;
+    var got: c_int = 0;
+    var err_code: u32 = 0;
+    // SAFETY: `handle` is a validated console handle and `orig` outlives the call.
+    unsafe {
+        got = GetConsoleMode(handle as c_size, &raw mut orig);
+        if (got == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (got == 0) {
+        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+    }
+    let clear_mask = ENABLE_PROCESSED_INPUT | ENABLE_LINE_INPUT | ENABLE_ECHO_INPUT;
+    let raw_mode = (orig & (~clear_mask)) | ENABLE_VIRTUAL_TERMINAL_INPUT;
+    var set_ok: c_int = 0;
+    // SAFETY: `handle` is a validated console handle.
+    unsafe {
+        set_ok = SetConsoleMode(handle as c_size, raw_mode);
+        if (set_ok == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (set_ok == 0) {
+        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+    }
+    return ok(RawState { handle: handle, orig_mode: orig });
+}
+
+/// Restores a previously saved Win32 console mode.
+/// @fails IoError when `SetConsoleMode` fails.
+pub(std) fn restore_raw(state: &RawState) fails IoError {
+    var set_ok: c_int = 0;
+    var err_code: u32 = 0;
+    // SAFETY: `state.handle` was a valid console handle when `RawState` was captured.
+    unsafe {
+        set_ok = SetConsoleMode(state.handle as c_size, state.orig_mode);
+        if (set_ok == 0) {
+            err_code = GetLastError();
+        }
+    }
+    if (set_ok == 0) {
+        return err(IoError.from_os(err_code as i32)); // ffi: Win32 error code range
+    }
+    return ok();
+}

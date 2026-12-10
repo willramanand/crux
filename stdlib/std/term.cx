@@ -1,0 +1,47 @@
+/// Terminal detection, dimensions, RAII raw mode, Windows VT enabling, and ANSI/VT styling.
+///
+/// Layer: os (pure styling helpers live in `std::term::ansi` and `std::term::style`).
+module std::term;
+
+pub import std::term::ansi::ALT_SCREEN_ENTER;
+pub import std::term::ansi::ALT_SCREEN_LEAVE;
+pub import std::term::ansi::CLEAR_LINE;
+pub import std::term::ansi::CLEAR_SCREEN;
+pub import std::term::ansi::CLEAR_TO_EOL;
+pub import std::term::ansi::CLEAR_TO_EOS;
+pub import std::term::ansi::CURSOR_HIDE;
+pub import std::term::ansi::CURSOR_HOME;
+pub import std::term::ansi::CURSOR_SHOW;
+pub import std::term::ansi::ESC;
+pub import std::term::ansi::RESET;
+pub import std::term::ansi::write_alt_screen;
+pub import std::term::ansi::write_clear_line;
+pub import std::term::ansi::write_clear_screen;
+pub import std::term::ansi::write_cursor_down;
+pub import std::term::ansi::write_cursor_left;
+pub import std::term::ansi::write_cursor_right;
+pub import std::term::ansi::write_cursor_to;
+pub import std::term::ansi::write_cursor_up;
+pub import std::term::ansi::write_hide_cursor;
+pub import std::term::ansi::write_reset;
+pub import std::term::ansi::write_show_cursor;
+pub import std::term::style::Color;
+pub import std::term::style::Style;
+pub import std::term::style::StyledText;
+pub import std::term::tty::RawModeGuard;
+pub import std::term::tty::Stream;
+pub import std::term::tty::TermSize;
+pub import std::term::tty::enable_raw_mode;
+pub import std::term::tty::enable_virtual_terminal;
+pub import std::term::tty::enable_virtual_terminal_for;
+pub import std::term::tty::is_terminal;
+@target::family("posix")
+pub import std::term::tty::is_terminal_fd;
+@target::os("windows")
+pub import std::term::tty::is_terminal_handle;
+pub import std::term::tty::should_color;
+pub import std::term::tty::should_color_with;
+pub import std::term::tty::size;
+pub import std::term::tty::size_of;
+@target::family("posix")
+pub import std::term::tty::size_of_fd;

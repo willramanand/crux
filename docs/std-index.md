@@ -246,6 +246,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::task::poll` (16 items, `stdlib/std/task/poll.cx`)
 - `std::task::reactor` (9 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
+- `std::term` (39 items, `stdlib/std/term.cx`)
+- `std::term::ansi` (22 items, `stdlib/std/term/ansi.cx`)
+- `std::term::style` (30 items, `stdlib/std/term/style.cx`)
+- `std::term::tty` (22 items, `stdlib/std/term/tty.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (23 items, `stdlib/std/thread.cx`)
 - `std::time` (8 items, `stdlib/std/time.cx`)
@@ -9071,6 +9075,139 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Sleep` | struct | `pub struct Sleep impl task::Operation` | The leaf `sleep` returns: an OS timer armed on its first poll. |
 | `sleep` | fn | `pub fn sleep(span: Duration): Sleep` | An operation that finishes `span` after its first poll. |
 | `Sleep.poll` | fn | `pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Arms the timer on the first poll; ready once it fired, else pending after registering it with the context's reactor (no reactor: blocks until it fires). |
+
+## `std::term`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ALT_SCREEN_ENTER` | re-export | `pub import std::term::ansi::ALT_SCREEN_ENTER` |  |
+| `ALT_SCREEN_LEAVE` | re-export | `pub import std::term::ansi::ALT_SCREEN_LEAVE` |  |
+| `CLEAR_LINE` | re-export | `pub import std::term::ansi::CLEAR_LINE` |  |
+| `CLEAR_SCREEN` | re-export | `pub import std::term::ansi::CLEAR_SCREEN` |  |
+| `CLEAR_TO_EOL` | re-export | `pub import std::term::ansi::CLEAR_TO_EOL` |  |
+| `CLEAR_TO_EOS` | re-export | `pub import std::term::ansi::CLEAR_TO_EOS` |  |
+| `CURSOR_HIDE` | re-export | `pub import std::term::ansi::CURSOR_HIDE` |  |
+| `CURSOR_HOME` | re-export | `pub import std::term::ansi::CURSOR_HOME` |  |
+| `CURSOR_SHOW` | re-export | `pub import std::term::ansi::CURSOR_SHOW` |  |
+| `ESC` | re-export | `pub import std::term::ansi::ESC` |  |
+| `RESET` | re-export | `pub import std::term::ansi::RESET` |  |
+| `write_alt_screen` | re-export | `pub import std::term::ansi::write_alt_screen` |  |
+| `write_clear_line` | re-export | `pub import std::term::ansi::write_clear_line` |  |
+| `write_clear_screen` | re-export | `pub import std::term::ansi::write_clear_screen` |  |
+| `write_cursor_down` | re-export | `pub import std::term::ansi::write_cursor_down` |  |
+| `write_cursor_left` | re-export | `pub import std::term::ansi::write_cursor_left` |  |
+| `write_cursor_right` | re-export | `pub import std::term::ansi::write_cursor_right` |  |
+| `write_cursor_to` | re-export | `pub import std::term::ansi::write_cursor_to` |  |
+| `write_cursor_up` | re-export | `pub import std::term::ansi::write_cursor_up` |  |
+| `write_hide_cursor` | re-export | `pub import std::term::ansi::write_hide_cursor` |  |
+| `write_reset` | re-export | `pub import std::term::ansi::write_reset` |  |
+| `write_show_cursor` | re-export | `pub import std::term::ansi::write_show_cursor` |  |
+| `Color` | re-export | `pub import std::term::style::Color` |  |
+| `Style` | re-export | `pub import std::term::style::Style` |  |
+| `StyledText` | re-export | `pub import std::term::style::StyledText` |  |
+| `RawModeGuard` | re-export | `pub import std::term::tty::RawModeGuard` |  |
+| `Stream` | re-export | `pub import std::term::tty::Stream` |  |
+| `TermSize` | re-export | `pub import std::term::tty::TermSize` |  |
+| `enable_raw_mode` | re-export | `pub import std::term::tty::enable_raw_mode` |  |
+| `enable_virtual_terminal` | re-export | `pub import std::term::tty::enable_virtual_terminal` |  |
+| `enable_virtual_terminal_for` | re-export | `pub import std::term::tty::enable_virtual_terminal_for` |  |
+| `is_terminal` | re-export | `pub import std::term::tty::is_terminal` |  |
+| `is_terminal_fd` | re-export | `pub import std::term::tty::is_terminal_fd` |  |
+| `is_terminal_handle` | re-export | `pub import std::term::tty::is_terminal_handle` |  |
+| `should_color` | re-export | `pub import std::term::tty::should_color` |  |
+| `should_color_with` | re-export | `pub import std::term::tty::should_color_with` |  |
+| `size` | re-export | `pub import std::term::tty::size` |  |
+| `size_of` | re-export | `pub import std::term::tty::size_of` |  |
+| `size_of_fd` | re-export | `pub import std::term::tty::size_of_fd` |  |
+
+## `std::term::ansi`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `ESC:` | const | `pub const ESC: u8 = 0x1B` | ASCII Escape byte (`0x1B`). |
+| `RESET:` | const | `pub const RESET: StringView = "\u{1B}[0m"` | SGR reset sequence (`ESC [ 0 m`). |
+| `CLEAR_SCREEN:` | const | `pub const CLEAR_SCREEN: StringView = "\u{1B}[2J"` | Clears the entire screen (`ESC [ 2 J`). |
+| `CLEAR_LINE:` | const | `pub const CLEAR_LINE: StringView = "\u{1B}[2K"` | Clears the entire current line (`ESC [ 2 K`). |
+| `CLEAR_TO_EOL:` | const | `pub const CLEAR_TO_EOL: StringView = "\u{1B}[0K"` | Clears from cursor to end of line (`ESC [ 0 K`). |
+| `CLEAR_TO_EOS:` | const | `pub const CLEAR_TO_EOS: StringView = "\u{1B}[0J"` | Clears from cursor to end of screen (`ESC [ 0 J`). |
+| `CURSOR_HIDE:` | const | `pub const CURSOR_HIDE: StringView = "\u{1B}[?25l"` | Hides the terminal cursor (`ESC [ ? 2 5 l`). |
+| `CURSOR_SHOW:` | const | `pub const CURSOR_SHOW: StringView = "\u{1B}[?25h"` | Shows the terminal cursor (`ESC [ ? 2 5 h`). |
+| `CURSOR_HOME:` | const | `pub const CURSOR_HOME: StringView = "\u{1B}[H"` | Moves the cursor to row 1, column 1 (`ESC [ H`). |
+| `ALT_SCREEN_ENTER:` | const | `pub const ALT_SCREEN_ENTER: StringView = "\u{1B}[?1049h"` | Enters the alternate screen buffer (`ESC [ ? 1 0 4 9 h`). |
+| `ALT_SCREEN_LEAVE:` | const | `pub const ALT_SCREEN_LEAVE: StringView = "\u{1B}[?1049l"` | Leaves the alternate screen buffer (`ESC [ ? 1 0 4 9 l`). |
+| `write_reset` | fn | `pub fn write_reset<ref W: Write>(w: &mut W) fails IoError` | Writes the SGR reset sequence (`\x1b[0m`) to `w`. |
+| `write_cursor_to` | fn | `pub fn write_cursor_to<ref W: Write>(w: &mut W, col: u16, row: u16) fails IoError` | Moves the cursor to 1-based column `col` and row `row` (`\x1b[<row>;<col>H`). |
+| `write_cursor_up` | fn | `pub fn write_cursor_up<ref W: Write>(w: &mut W, n: u16) fails IoError` | Moves the cursor up by `n` rows (`\x1b[<n>A`; no-op if `n == 0`). |
+| `write_cursor_down` | fn | `pub fn write_cursor_down<ref W: Write>(w: &mut W, n: u16) fails IoError` | Moves the cursor down by `n` rows (`\x1b[<n>B`; no-op if `n == 0`). |
+| `write_cursor_right` | fn | `pub fn write_cursor_right<ref W: Write>(w: &mut W, n: u16) fails IoError` | Moves the cursor right by `n` columns (`\x1b[<n>C`; no-op if `n == 0`). |
+| `write_cursor_left` | fn | `pub fn write_cursor_left<ref W: Write>(w: &mut W, n: u16) fails IoError` | Moves the cursor left by `n` columns (`\x1b[<n>D`; no-op if `n == 0`). |
+| `write_clear_screen` | fn | `pub fn write_clear_screen<ref W: Write>(w: &mut W) fails IoError` | Clears the entire screen (`\x1b[2J`). |
+| `write_clear_line` | fn | `pub fn write_clear_line<ref W: Write>(w: &mut W) fails IoError` | Clears the entire current line (`\x1b[2K`). |
+| `write_hide_cursor` | fn | `pub fn write_hide_cursor<ref W: Write>(w: &mut W) fails IoError` | Hides the terminal cursor (`\x1b[?25l`). |
+| `write_show_cursor` | fn | `pub fn write_show_cursor<ref W: Write>(w: &mut W) fails IoError` | Shows the terminal cursor (`\x1b[?25h`). |
+| `write_alt_screen` | fn | `pub fn write_alt_screen<ref W: Write>(w: &mut W, enter: bool) fails IoError` | Enters (`enter == true`) or leaves (`enter == false`) the alternate screen buffer. |
+
+## `std::term::style`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Color` | enum | `pub enum Color impl Eq` | Terminal color supporting standard 16 ANSI colors, 256-color palette, and 24-bit RGB. |
+| `Color.from_index` | fn | `pub fn Color.from_index(index: u8): Color` | Creates a 256-color palette entry from `index`. |
+| `Color.from_rgb` | fn | `pub fn Color.from_rgb(r: u8, g: u8, b: u8): Color` | Creates a 24-bit truecolor entry from RGB components. |
+| `Color.Eq.eq` | fn | `pub fn Color.Eq.eq(self: &Self, other: &Self): bool` | Returns `true` when two `Color` values represent the same color. |
+| `Style` | struct | `pub struct Style impl Eq` | Terminal text attributes and optional foreground/background colors. |
+| `Style.new` | fn | `pub fn Style.new(): Self` | Returns an empty `Style` with no colors or text attributes. |
+| `Style.Eq.eq` | fn | `pub fn Style.Eq.eq(self: &Self, other: &Self): bool` | Returns `true` when both styles have identical colors and attributes. |
+| `Style.fg` | fn | `pub fn Style.fg(self: Self, color: Color): Self` | Returns a copy of this style with foreground color `color`. |
+| `Style.bg` | fn | `pub fn Style.bg(self: Self, color: Color): Self` | Returns a copy of this style with background color `color`. |
+| `Style.bold` | fn | `pub fn Style.bold(self: Self): Self` | Returns a copy of this style with bold enabled. |
+| `Style.dim` | fn | `pub fn Style.dim(self: Self): Self` | Returns a copy of this style with dim/faint enabled. |
+| `Style.italic` | fn | `pub fn Style.italic(self: Self): Self` | Returns a copy of this style with italic enabled. |
+| `Style.underline` | fn | `pub fn Style.underline(self: Self): Self` | Returns a copy of this style with underline enabled. |
+| `Style.blink` | fn | `pub fn Style.blink(self: Self): Self` | Returns a copy of this style with blink enabled. |
+| `Style.reverse` | fn | `pub fn Style.reverse(self: Self): Self` | Returns a copy of this style with reverse video enabled. |
+| `Style.strikethrough` | fn | `pub fn Style.strikethrough(self: Self): Self` | Returns a copy of this style with strikethrough enabled. |
+| `Style.reset` | fn | `pub fn Style.reset(self: Self): Self` | Returns a cleared `Style` (`Style.new()`). |
+| `Style.is_empty` | fn | `pub fn Style.is_empty(self: &Self): bool` | Returns `true` when no attributes or colors are set. |
+| `Style.prefix_to` | fn | `pub fn Style.prefix_to(self: &Self, dst: SliceMut<u8>): usize?` | Writes this style's SGR opening escape sequence into `dst` without allocating. |
+| `Style.write_prefix` | fn | `pub fn Style.write_prefix<ref W: Write>(self: &Self, w: &mut W) fails IoError` | Writes this style's SGR opening sequence to `w` (no-op when `is_empty()`). |
+| `Style.write_suffix` | fn | `pub fn Style.write_suffix<ref W: Write>(self: &Self, w: &mut W) fails IoError` | Writes the SGR reset suffix (`\x1b[0m`) to `w` when `self` is non-empty. |
+| `Style.write_styled` | fn | `pub fn Style.write_styled<ref W: Write>(self: &Self, w: &mut W, text: StringView) fails IoError` | Streams `text` wrapped in SGR prefix and `\x1b[0m` reset directly to `w` without allocating. |
+| `Style.write_styled_text` | fn | `pub fn Style.write_styled_text<ref W: Write, ref T: Text>(self: &Self, w: &mut W, text: T) fails IoError` | Streams any `Text` (`StringView` or `&String`) wrapped with this style without heap allocation. |
+| `Style.to_string` | fn | `pub fn Style.to_string<ref T: Text>(self: &Self, text: T): String` | Returns an owned `String` containing `text` wrapped with this style's ANSI SGR sequences. |
+| `Style.paint` | fn | `pub fn Style.paint(self: &Self, text: StringView): StyledText from text` | Pairs this `Style` with a borrowed `StringView` as a `StyledText`. |
+| `StyledText` | ref struct | `pub ref struct StyledText` | A borrowed `StringView` paired with a `Style` for deferred rendering or `to_string()`. |
+| `StyledText.new` | fn | `pub fn StyledText.new(style: Style, text: StringView): Self from text` | Creates a `StyledText` borrowing `text`. |
+| `StyledText.write_to` | fn | `pub fn StyledText.write_to<ref W: Write>(self: &Self, w: &mut W) fails IoError` | Writes the styled text directly to `w` without heap allocation. |
+| `StyledText.write_to_if_colored` | fn | `pub fn StyledText.write_to_if_colored<ref W: Write>(self: &Self, w: &mut W, colored: bool) fails IoError` | Writes styled text when `colored` is `true`, or plain `self.text` when `false`. |
+| `StyledText.to_string` | fn | `pub fn StyledText.to_string(self: &Self): String` | Materializes the styled text into an owned `String`. |
+
+## `std::term::tty`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Stream` | enum | `pub enum Stream impl Eq, fmt::Describe` | Standard I/O stream selector for terminal queries and mode control. |
+| `Stream.Eq.eq` | fn | `pub fn Stream.Eq.eq(self: &Self, other: &Self): bool` | Returns `true` when two `Stream` values select the same standard stream. |
+| `Stream.description` | fn | `pub fn Stream.description(self: &Self): StringView` | Human-readable name of the standard stream. |
+| `TermSize` | struct | `pub struct TermSize impl Eq` | Terminal viewport dimensions in character cells. |
+| `TermSize.Eq.eq` | fn | `pub fn TermSize.Eq.eq(self: &Self, other: &Self): bool` | Returns `true` when both `TermSize` values have identical dimensions. |
+| `is_terminal` | fn | `pub fn is_terminal(stream: Stream): bool` | Returns `true` if `stream` is attached to an interactive terminal / console. |
+| `is_terminal_fd` | fn | `pub fn is_terminal_fd(fd: i32): bool` | Returns `true` if POSIX file descriptor `fd` refers to a terminal (`isatty`). |
+| `is_terminal_handle` | fn | `pub fn is_terminal_handle(handle: usize): bool` | Returns `true` if Win32 `handle` is a character console handle. |
+| `size_of` | fn | `pub fn size_of(stream: Stream): TermSize?` | Queries the terminal size of `stream`, returning `null` if `stream` is not a terminal. |
+| `size_of_fd` | fn | `pub fn size_of_fd(fd: i32): TermSize?` | Queries the terminal size of POSIX file descriptor `fd` (`ioctl(TIOCGWINSZ)`). |
+| `size` | fn | `pub fn size(): TermSize?` | Queries the current terminal size, checking `stdout`, then `stderr`, and on POSIX `stdin`. |
+| `enable_virtual_terminal` | fn | `pub fn enable_virtual_terminal() fails IoError` | Enables ANSI/VT processing on Windows console streams (`ENABLE_VIRTUAL_TERMINAL_PROCESSING` on stdout/stderr and `ENABLE_VIRTUAL_TERMINAL_INPUT` on stdin); no-op on non-console streams and POSIX ta... |
+| `enable_virtual_terminal_for` | fn | `pub fn enable_virtual_terminal_for(stream: Stream): bool fails IoError` | Enables ANSI/VT processing on `stream` if it is a terminal; returns `true` if active on a terminal or `false` when `stream` is not a terminal. |
+| `should_color_with` | fn | `pub fn should_color_with(no_color: StringView?, force_color: StringView?, term_env: StringView?, is_tty: bool ): bool` | Pure helper evaluating color output policy from `NO_COLOR`, `FORCE_COLOR`, `TERM`, and TTY state. |
+| `should_color` | fn | `pub fn should_color(stream: Stream): bool` | Returns `true` when ANSI color sequences should be emitted to `stream`. |
+| `RawModeGuard` | struct | `pub struct RawModeGuard` | RAII guard that puts a terminal into raw mode and restores its original `termios` / Win32 console mode on drop (including early returns and `try` errors) or explicit `restore()`. |
+| `RawModeGuard.enter` | fn | `pub fn RawModeGuard.enter(): Self fails IoError` | Puts standard input into raw mode and returns a `RawModeGuard` that restores it on drop. |
+| `RawModeGuard.enter_fd` | fn | `pub fn RawModeGuard.enter_fd(fd: i32): Self fails IoError` | Puts POSIX terminal descriptor `fd` into raw mode and returns a `RawModeGuard`. |
+| `RawModeGuard.enter_handle` | fn | `pub fn RawModeGuard.enter_handle(handle: usize): Self fails IoError` | Puts Win32 console `handle` into raw mode and returns a `RawModeGuard`. |
+| `RawModeGuard.is_active` | fn | `pub fn RawModeGuard.is_active(self: &Self): bool` | Returns `true` if this guard still owns an active raw-mode session. |
+| `RawModeGuard.restore` | fn | `pub fn RawModeGuard.restore(self: Self) fails IoError` | Explicitly restores the original terminal mode and surfaces any OS error. |
+| `enable_raw_mode` | fn | `pub fn enable_raw_mode(): RawModeGuard fails IoError` | Convenience alias for `RawModeGuard.enter()`. |
 
 ## `std::test`
 

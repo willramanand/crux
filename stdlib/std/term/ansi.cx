@@ -1,0 +1,186 @@
+/// Pure ANSI / VT escape sequence constants and zero-allocation `std::io::Write` helpers.
+///
+/// Layer: core.
+module std::term::ansi;
+
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
+import std::io::stream::write_all;
+import std::string::StringView;
+
+/// ASCII Escape byte (`0x1B`).
+pub const ESC: u8 = 0x1B;
+
+/// SGR reset sequence (`ESC [ 0 m`).
+pub const RESET: StringView = "\u{1B}[0m";
+
+/// Clears the entire screen (`ESC [ 2 J`).
+pub const CLEAR_SCREEN: StringView = "\u{1B}[2J";
+
+/// Clears the entire current line (`ESC [ 2 K`).
+pub const CLEAR_LINE: StringView = "\u{1B}[2K";
+
+/// Clears from cursor to end of line (`ESC [ 0 K`).
+pub const CLEAR_TO_EOL: StringView = "\u{1B}[0K";
+
+/// Clears from cursor to end of screen (`ESC [ 0 J`).
+pub const CLEAR_TO_EOS: StringView = "\u{1B}[0J";
+
+/// Hides the terminal cursor (`ESC [ ? 2 5 l`).
+pub const CURSOR_HIDE: StringView = "\u{1B}[?25l";
+
+/// Shows the terminal cursor (`ESC [ ? 2 5 h`).
+pub const CURSOR_SHOW: StringView = "\u{1B}[?25h";
+
+/// Moves the cursor to row 1, column 1 (`ESC [ H`).
+pub const CURSOR_HOME: StringView = "\u{1B}[H";
+
+/// Enters the alternate screen buffer (`ESC [ ? 1 0 4 9 h`).
+pub const ALT_SCREEN_ENTER: StringView = "\u{1B}[?1049h";
+
+/// Leaves the alternate screen buffer (`ESC [ ? 1 0 4 9 l`).
+pub const ALT_SCREEN_LEAVE: StringView = "\u{1B}[?1049l";
+
+/// Writes `val` as ASCII decimal digits into `dst` starting at `pos` and returns the new offset.
+/// Caller must ensure at least 3 bytes remain in `dst`.
+pub(std) fn push_u8_dec(dst: SliceMut<u8>, pos: usize, val: u8): usize {
+    if (val >= 100) {
+        let d0 = val / 100;
+        let rem = val - d0 * 100;
+        let d1 = rem / 10;
+        let d2 = rem - d1 * 10;
+        dst[pos] = b'0' + d0;
+        dst[pos + 1] = b'0' + d1;
+        dst[pos + 2] = b'0' + d2;
+        return pos + 3;
+    }
+    if (val >= 10) {
+        let d1 = val / 10;
+        let d2 = val - d1 * 10;
+        dst[pos] = b'0' + d1;
+        dst[pos + 1] = b'0' + d2;
+        return pos + 2;
+    }
+    dst[pos] = b'0' + val;
+    return pos + 1;
+}
+
+/// Writes `val` as ASCII decimal digits into `dst` starting at `pos` and returns the new offset.
+/// Caller must ensure at least 5 bytes remain in `dst`.
+pub(std) fn push_u16_dec(dst: SliceMut<u8>, pos: usize, val: u16): usize {
+    var tmp: u8[5] = [0; 5];
+    var at: usize = 5;
+    var n = val;
+    while (true) {
+        at -= 1;
+        tmp[at] = b'0' + (n % 10) as u8;
+        n = n / 10;
+        if (n == 0) {
+            break;
+        }
+    }
+    var out = pos;
+    while (at < 5) {
+        dst[out] = tmp[at];
+        out += 1;
+        at += 1;
+    }
+    return out;
+}
+
+fn write_csi_u16<ref W: Write>(w: &mut W, n: u16, suffix: u8) fails IoError {
+    var buf: u8[16] = [0; 16];
+    buf[0] = ESC;
+    buf[1] = b'[';
+    let p = push_u16_dec(&mut buf, 2, n);
+    buf[p] = suffix;
+    return write_all(w, buf[0..p + 1]);
+}
+
+/// Writes the SGR reset sequence (`\x1b[0m`) to `w`.
+/// @fails IoError when writing to `w` fails.
+pub fn write_reset<ref W: Write>(w: &mut W) fails IoError {
+    return write_all(w, RESET.bytes());
+}
+
+/// Moves the cursor to 1-based column `col` and row `row` (`\x1b[<row>;<col>H`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_cursor_to<ref W: Write>(w: &mut W, col: u16, row: u16) fails IoError {
+    var buf: u8[24] = [0; 24];
+    buf[0] = ESC;
+    buf[1] = b'[';
+    let p1 = push_u16_dec(&mut buf, 2, row);
+    buf[p1] = b';';
+    let p2 = push_u16_dec(&mut buf, p1 + 1, col);
+    buf[p2] = b'H';
+    return write_all(w, buf[0..p2 + 1]);
+}
+
+/// Moves the cursor up by `n` rows (`\x1b[<n>A`; no-op if `n == 0`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_cursor_up<ref W: Write>(w: &mut W, n: u16) fails IoError {
+    if (n == 0) {
+        return ok();
+    }
+    return write_csi_u16(w, n, b'A');
+}
+
+/// Moves the cursor down by `n` rows (`\x1b[<n>B`; no-op if `n == 0`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_cursor_down<ref W: Write>(w: &mut W, n: u16) fails IoError {
+    if (n == 0) {
+        return ok();
+    }
+    return write_csi_u16(w, n, b'B');
+}
+
+/// Moves the cursor right by `n` columns (`\x1b[<n>C`; no-op if `n == 0`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_cursor_right<ref W: Write>(w: &mut W, n: u16) fails IoError {
+    if (n == 0) {
+        return ok();
+    }
+    return write_csi_u16(w, n, b'C');
+}
+
+/// Moves the cursor left by `n` columns (`\x1b[<n>D`; no-op if `n == 0`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_cursor_left<ref W: Write>(w: &mut W, n: u16) fails IoError {
+    if (n == 0) {
+        return ok();
+    }
+    return write_csi_u16(w, n, b'D');
+}
+
+/// Clears the entire screen (`\x1b[2J`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_clear_screen<ref W: Write>(w: &mut W) fails IoError {
+    return write_all(w, CLEAR_SCREEN.bytes());
+}
+
+/// Clears the entire current line (`\x1b[2K`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_clear_line<ref W: Write>(w: &mut W) fails IoError {
+    return write_all(w, CLEAR_LINE.bytes());
+}
+
+/// Hides the terminal cursor (`\x1b[?25l`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_hide_cursor<ref W: Write>(w: &mut W) fails IoError {
+    return write_all(w, CURSOR_HIDE.bytes());
+}
+
+/// Shows the terminal cursor (`\x1b[?25h`).
+/// @fails IoError when writing to `w` fails.
+pub fn write_show_cursor<ref W: Write>(w: &mut W) fails IoError {
+    return write_all(w, CURSOR_SHOW.bytes());
+}
+
+/// Enters (`enter == true`) or leaves (`enter == false`) the alternate screen buffer.
+/// @fails IoError when writing to `w` fails.
+pub fn write_alt_screen<ref W: Write>(w: &mut W, enter: bool) fails IoError {
+    if (enter) {
+        return write_all(w, ALT_SCREEN_ENTER.bytes());
+    }
+    return write_all(w, ALT_SCREEN_LEAVE.bytes());
+}

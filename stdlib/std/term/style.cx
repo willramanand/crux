@@ -1,0 +1,481 @@
+/// ANSI terminal colors, style builder, and zero-allocation styled text writers.
+///
+/// Layer: coll.
+module std::term::style;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::io::error::Error as IoError;
+import std::io::stream::Write;
+import std::io::stream::write_all;
+import std::ops::Eq;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+import std::term::ansi;
+
+// Worst-case SGR prefix: "\x1b[1;2;3;4;5;7;9;38;2;255;255;255;48;2;255;255;255m" = 54 bytes.
+const MAX_SGR_PREFIX: usize = 64;
+const INLINE_WRITE_CAP: usize = 256;
+
+/// Terminal color supporting standard 16 ANSI colors, 256-color palette, and 24-bit RGB.
+pub enum Color impl Eq {
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    bright_black,
+    bright_red,
+    bright_green,
+    bright_yellow,
+    bright_blue,
+    bright_magenta,
+    bright_cyan,
+    bright_white,
+    indexed { pub index: u8 },
+    rgb { pub r: u8, pub g: u8, pub b: u8 },
+}
+
+/// Creates a 256-color palette entry from `index`.
+pub fn Color.from_index(index: u8): Color {
+    return Color.indexed { index: index };
+}
+
+/// Creates a 24-bit truecolor entry from RGB components.
+pub fn Color.from_rgb(r: u8, g: u8, b: u8): Color {
+    return Color.rgb { r: r, g: g, b: b };
+}
+
+fn color_tag(c: &Color): u8 {
+    return match *c {
+        .black => 0,
+        .red => 1,
+        .green => 2,
+        .yellow => 3,
+        .blue => 4,
+        .magenta => 5,
+        .cyan => 6,
+        .white => 7,
+        .bright_black => 8,
+        .bright_red => 9,
+        .bright_green => 10,
+        .bright_yellow => 11,
+        .bright_blue => 12,
+        .bright_magenta => 13,
+        .bright_cyan => 14,
+        .bright_white => 15,
+        .indexed { index: _ } => 16,
+        .rgb { r: _, g: _, b: _ } => 17,
+    };
+}
+
+/// Returns `true` when two `Color` values represent the same color.
+pub fn Color.Eq.eq(self: &Self, other: &Self): bool {
+    let ta = color_tag(self);
+    let tb = color_tag(other);
+    if (ta != tb) {
+        return false;
+    }
+    if (ta == 16) {
+        return match *self {
+            .indexed { index: ia } => match *other {
+                .indexed { index: ib } => ia == ib,
+                _ => false,
+            },
+            _ => false,
+        };
+    }
+    if (ta == 17) {
+        return match *self {
+            .rgb { r: ra, g: ga, b: ba } => match *other {
+                .rgb { r: rb, g: gb, b: bb } => ra == rb && ga == gb && ba == bb,
+                _ => false,
+            },
+            _ => false,
+        };
+    }
+    return true;
+}
+
+fn color_eq_opt(a: Color?, b: Color?): bool {
+    if let ca = a {
+        if let cb = b {
+            return ca == cb;
+        }
+        return false;
+    }
+    if let _cb = b {
+        return false;
+    }
+    return true;
+}
+
+/// Terminal text attributes and optional foreground/background colors.
+pub struct Style impl Eq {
+    /// Foreground color, or `null` for terminal default.
+    pub fg_color: Color?;
+    /// Background color, or `null` for terminal default.
+    pub bg_color: Color?;
+    /// Bold / high-intensity attribute (SGR 1).
+    pub is_bold: bool;
+    /// Dim / faint attribute (SGR 2).
+    pub is_dim: bool;
+    /// Italic attribute (SGR 3).
+    pub is_italic: bool;
+    /// Underline attribute (SGR 4).
+    pub is_underline: bool;
+    /// Blink attribute (SGR 5).
+    pub is_blink: bool;
+    /// Reverse video attribute (SGR 7).
+    pub is_reverse: bool;
+    /// Strikethrough attribute (SGR 9).
+    pub is_strikethrough: bool;
+}
+
+/// Returns an empty `Style` with no colors or text attributes.
+pub fn Style.new(): Self {
+    return Style {
+        fg_color: null,
+        bg_color: null,
+        is_bold: false,
+        is_dim: false,
+        is_italic: false,
+        is_underline: false,
+        is_blink: false,
+        is_reverse: false,
+        is_strikethrough: false,
+    };
+}
+
+/// Returns `true` when both styles have identical colors and attributes.
+pub fn Style.Eq.eq(self: &Self, other: &Self): bool {
+    return color_eq_opt(self.fg_color, other.fg_color) && color_eq_opt(
+        self.bg_color,
+        other.bg_color
+    ) && self.is_bold == other.is_bold && self.is_dim == other.is_dim && self.is_italic == other.is_italic && self.is_underline == other.is_underline && self.is_blink == other.is_blink && self.is_reverse == other.is_reverse && self.is_strikethrough == other.is_strikethrough;
+}
+
+/// Returns a copy of this style with foreground color `color`.
+pub fn Style.fg(self: Self, color: Color): Self {
+    var next = self;
+    next.fg_color = color;
+    return next;
+}
+
+/// Returns a copy of this style with background color `color`.
+pub fn Style.bg(self: Self, color: Color): Self {
+    var next = self;
+    next.bg_color = color;
+    return next;
+}
+
+/// Returns a copy of this style with bold enabled.
+pub fn Style.bold(self: Self): Self {
+    var next = self;
+    next.is_bold = true;
+    return next;
+}
+
+/// Returns a copy of this style with dim/faint enabled.
+pub fn Style.dim(self: Self): Self {
+    var next = self;
+    next.is_dim = true;
+    return next;
+}
+
+/// Returns a copy of this style with italic enabled.
+pub fn Style.italic(self: Self): Self {
+    var next = self;
+    next.is_italic = true;
+    return next;
+}
+
+/// Returns a copy of this style with underline enabled.
+pub fn Style.underline(self: Self): Self {
+    var next = self;
+    next.is_underline = true;
+    return next;
+}
+
+/// Returns a copy of this style with blink enabled.
+pub fn Style.blink(self: Self): Self {
+    var next = self;
+    next.is_blink = true;
+    return next;
+}
+
+/// Returns a copy of this style with reverse video enabled.
+pub fn Style.reverse(self: Self): Self {
+    var next = self;
+    next.is_reverse = true;
+    return next;
+}
+
+/// Returns a copy of this style with strikethrough enabled.
+pub fn Style.strikethrough(self: Self): Self {
+    var next = self;
+    next.is_strikethrough = true;
+    return next;
+}
+
+/// Returns a cleared `Style` (`Style.new()`).
+pub fn Style.reset(self: Self): Self {
+    discard self;
+    return Style.new();
+}
+
+/// Returns `true` when no attributes or colors are set.
+pub fn Style.is_empty(self: &Self): bool {
+    if (self.is_bold || self.is_dim || self.is_italic || self.is_underline || self.is_blink || self.is_reverse || self.is_strikethrough) {
+        return false;
+    }
+    if let _fg = self.fg_color {
+        return false;
+    }
+    if let _bg = self.bg_color {
+        return false;
+    }
+    return true;
+}
+
+fn push_sgr_sep(dst: SliceMut<u8>, pos: usize, has_prev: bool): usize {
+    if (has_prev) {
+        dst[pos] = b';';
+        return pos + 1;
+    }
+    return pos;
+}
+
+fn push_sgr_code(dst: SliceMut<u8>, pos: usize, has_prev: bool, code: u8): usize {
+    let p = push_sgr_sep(dst, pos, has_prev);
+    return ansi::push_u8_dec(dst, p, code);
+}
+
+fn push_sgr_color(
+    dst: SliceMut<u8>,
+    pos: usize,
+    has_prev: bool,
+    color: Color,
+    is_bg: bool
+): usize {
+    let p = push_sgr_sep(dst, pos, has_prev);
+    let base: u8 = match color {
+        .black => 30,
+        .red => 31,
+        .green => 32,
+        .yellow => 33,
+        .blue => 34,
+        .magenta => 35,
+        .cyan => 36,
+        .white => 37,
+        .bright_black => 90,
+        .bright_red => 91,
+        .bright_green => 92,
+        .bright_yellow => 93,
+        .bright_blue => 94,
+        .bright_magenta => 95,
+        .bright_cyan => 96,
+        .bright_white => 97,
+        .indexed { index } => {
+            dst[p] = if (is_bg) { b'4' } else { b'3' };
+            dst[p + 1] = b'8';
+            dst[p + 2] = b';';
+            dst[p + 3] = b'5';
+            dst[p + 4] = b';';
+            return ansi::push_u8_dec(dst, p + 5, index);
+        },
+        .rgb { r, g, b } => {
+            dst[p] = if (is_bg) { b'4' } else { b'3' };
+            dst[p + 1] = b'8';
+            dst[p + 2] = b';';
+            dst[p + 3] = b'2';
+            dst[p + 4] = b';';
+            let p1 = ansi::push_u8_dec(dst, p + 5, r);
+            dst[p1] = b';';
+            let p2 = ansi::push_u8_dec(dst, p1 + 1, g);
+            dst[p2] = b';';
+            return ansi::push_u8_dec(dst, p2 + 1, b);
+        },
+    };
+    let code = if (is_bg) { base + 10 } else { base };
+    return ansi::push_u8_dec(dst, p, code);
+}
+
+// Formats the SGR opening sequence into a `>= MAX_SGR_PREFIX` byte buffer and returns byte count.
+fn encode_prefix_unchecked(style: &Style, dst: SliceMut<u8>): usize {
+    if (style.is_empty()) {
+        return 0;
+    }
+    dst[0] = ansi::ESC;
+    dst[1] = b'[';
+    var pos: usize = 2;
+    var has_prev = false;
+    if (style.is_bold) {
+        pos = push_sgr_code(dst, pos, has_prev, 1);
+        has_prev = true;
+    }
+    if (style.is_dim) {
+        pos = push_sgr_code(dst, pos, has_prev, 2);
+        has_prev = true;
+    }
+    if (style.is_italic) {
+        pos = push_sgr_code(dst, pos, has_prev, 3);
+        has_prev = true;
+    }
+    if (style.is_underline) {
+        pos = push_sgr_code(dst, pos, has_prev, 4);
+        has_prev = true;
+    }
+    if (style.is_blink) {
+        pos = push_sgr_code(dst, pos, has_prev, 5);
+        has_prev = true;
+    }
+    if (style.is_reverse) {
+        pos = push_sgr_code(dst, pos, has_prev, 7);
+        has_prev = true;
+    }
+    if (style.is_strikethrough) {
+        pos = push_sgr_code(dst, pos, has_prev, 9);
+        has_prev = true;
+    }
+    if let fg = style.fg_color {
+        pos = push_sgr_color(dst, pos, has_prev, fg, false);
+        has_prev = true;
+    }
+    if let bg = style.bg_color {
+        pos = push_sgr_color(dst, pos, has_prev, bg, true);
+    }
+    dst[pos] = b'm';
+    return pos + 1;
+}
+
+/// Writes this style's SGR opening escape sequence into `dst` without allocating.
+/// Returns `null` if `dst` is too small.
+pub fn Style.prefix_to(self: &Self, dst: SliceMut<u8>): usize? {
+    if (self.is_empty()) {
+        return 0;
+    }
+    var tmp: u8[64] = [0; 64];
+    let n = encode_prefix_unchecked(self, &mut tmp);
+    if (n > dst.len()) {
+        return null;
+    }
+    slice::copy_from(dst[0..n], tmp[0..n]);
+    return n;
+}
+
+/// Writes this style's SGR opening sequence to `w` (no-op when `is_empty()`).
+/// @fails IoError when writing to `w` fails.
+pub fn Style.write_prefix<ref W: Write>(self: &Self, w: &mut W) fails IoError {
+    if (self.is_empty()) {
+        return ok();
+    }
+    var buf: u8[64] = [0; 64];
+    let n = encode_prefix_unchecked(self, &mut buf);
+    return write_all(w, buf[0..n]);
+}
+
+/// Writes the SGR reset suffix (`\x1b[0m`) to `w` when `self` is non-empty.
+/// @fails IoError when writing to `w` fails.
+pub fn Style.write_suffix<ref W: Write>(self: &Self, w: &mut W) fails IoError {
+    if (self.is_empty()) {
+        return ok();
+    }
+    return write_all(w, ansi::RESET.bytes());
+}
+
+/// Streams `text` wrapped in SGR prefix and `\x1b[0m` reset directly to `w` without allocating.
+/// Empty styles write `text` directly with no escape sequences.
+/// @fails IoError when writing to `w` fails.
+pub fn Style.write_styled<ref W: Write>(self: &Self, w: &mut W, text: StringView) fails IoError {
+    let bytes = text.bytes();
+    if (self.is_empty()) {
+        return write_all(w, bytes);
+    }
+    var stack: u8[256] = [0; 256];
+    let prefix_len = encode_prefix_unchecked(self, &mut stack);
+    let reset = ansi::RESET.bytes();
+    let total = prefix_len + bytes.len() + reset.len();
+    if (bytes.len() <= INLINE_WRITE_CAP - MAX_SGR_PREFIX - 4 && total <= INLINE_WRITE_CAP) {
+        let dst: SliceMut<u8> = &mut stack;
+        slice::copy_from(dst[prefix_len..prefix_len + bytes.len()], bytes);
+        slice::copy_from(dst[prefix_len + bytes.len()..total], reset);
+        return write_all(w, stack[0..total]);
+    }
+    try write_all(w, stack[0..prefix_len]);
+    try write_all(w, bytes);
+    return write_all(w, reset);
+}
+
+/// Streams any `Text` (`StringView` or `&String`) wrapped with this style without heap allocation.
+/// @fails IoError when writing to `w` fails.
+pub fn Style.write_styled_text<ref W: Write, ref T: Text>(self: &Self, w: &mut W, text: T) fails IoError {
+    return self.write_styled(w, text.view());
+}
+
+/// Returns an owned `String` containing `text` wrapped with this style's ANSI SGR sequences.
+pub fn Style.to_string<ref T: Text>(self: &Self, text: T): String {
+    return self.paint(text.view()).to_string();
+}
+
+/// Pairs this `Style` with a borrowed `StringView` as a `StyledText`.
+pub fn Style.paint(self: &Self, text: StringView): StyledText from text {
+    return StyledText { style: *self, text: text };
+}
+
+/// A borrowed `StringView` paired with a `Style` for deferred rendering or `to_string()`.
+pub ref struct StyledText {
+    /// Applied style.
+    pub style: Style;
+    /// Borrowed UTF-8 text.
+    pub text: StringView;
+}
+
+/// Creates a `StyledText` borrowing `text`.
+pub fn StyledText.new(style: Style, text: StringView): Self from text {
+    return StyledText { style: style, text: text };
+}
+
+/// Writes the styled text directly to `w` without heap allocation.
+/// @fails IoError when writing to `w` fails.
+pub fn StyledText.write_to<ref W: Write>(self: &Self, w: &mut W) fails IoError {
+    return self.style.write_styled(w, self.text);
+}
+
+/// Writes styled text when `colored` is `true`, or plain `self.text` when `false`.
+/// @fails IoError when writing to `w` fails.
+pub fn StyledText.write_to_if_colored<ref W: Write>(self: &Self, w: &mut W, colored: bool) fails IoError {
+    if (!colored) {
+        return write_all(w, self.text.bytes());
+    }
+    return self.style.write_styled(w, self.text);
+}
+
+/// Materializes the styled text into an owned `String`.
+pub fn StyledText.to_string(self: &Self): String {
+    let bytes = self.text.bytes();
+    if (self.style.is_empty()) {
+        return String.from(self.text);
+    }
+    var prefix: u8[64] = [0; 64];
+    let prefix_len = encode_prefix_unchecked(&self.style, &mut prefix);
+    let reset = ansi::RESET.bytes();
+    var out = ArrayList<u8>.with_capacity(prefix_len + bytes.len() + reset.len());
+    collection::extend_from_slice(&mut out, prefix[0..prefix_len]);
+    collection::extend_from_slice(&mut out, bytes);
+    collection::extend_from_slice(&mut out, reset);
+    match String.from_utf8(move out) {
+        ok(s) => {
+            return move s;
+        },
+        err(_) => {
+            assert(false, "unreachable: wrapping valid UTF-8 with ASCII SGR preserves UTF-8");
+            return String.new();
+        },
+    }
+}

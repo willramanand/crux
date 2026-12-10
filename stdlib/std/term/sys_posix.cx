@@ -1,0 +1,286 @@
+/// POSIX terminal backend (`termios`, `isatty`, `ioctl(TIOCGWINSZ)`) for `std::term`.
+///
+/// Layer: os.
+module std::term::sys_posix;
+
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+
+@target::family("posix")
+extern C fn isatty(fd: c_int): c_int;
+@target::family("posix")
+extern C fn ioctl(fd: c_int, request: c_ulong, ...): c_int;
+@target::family("posix")
+extern C fn tcgetattr(fd: c_int, termios_p: u8*): c_int;
+@target::family("posix")
+extern C fn tcsetattr(fd: c_int, optional_actions: c_int, termios_p: const u8*): c_int;
+@target::family("posix")
+extern C fn cfmakeraw(termios_p: u8*);
+@target::os("linux")
+extern C fn __errno_location(): c_int*;
+@target::os("macos")
+extern C fn __error(): c_int*;
+
+const EINTR: i32 = 4;
+const ENOTTY: i32 = 25;
+const TCSAFLUSH: c_int = 2;
+
+@target::os("linux")
+fn tiocgwinsz(): c_ulong {
+    return 0x5413;
+}
+
+@target::os("macos")
+fn tiocgwinsz(): c_ulong {
+    return 0x40087468;
+}
+
+c struct Winsize {
+    ws_row: u16;
+    ws_col: u16;
+    ws_xpixel: u16;
+    ws_ypixel: u16;
+}
+
+/// Aligned opaque storage covering `struct termios` across Linux (60 B) and macOS 64-bit (72 B).
+pub(std) struct TermiosBuf {
+    /// 8-byte aligned storage words.
+    pub words: u64[10];
+}
+
+/// Saved POSIX file descriptor and original `termios` state for `RawModeGuard`.
+pub(std) struct RawState {
+    /// Terminal file descriptor.
+    pub fd: i32;
+    /// Original `struct termios` captured before entering raw mode.
+    pub orig: TermiosBuf;
+}
+
+/// Per-target `struct termios` ABI layout and raw-mode flag masks.
+/// Linux (`x86_64` / `aarch64` glibc) uses 32-bit `tcflag_t` (60 B total, `VMIN=6`, `VTIME=5`);
+/// 64-bit macOS (`aarch64` / `x86_64`) uses 64-bit `tcflag_t` (72 B total, `VMIN=16`, `VTIME=17`).
+pub(std) struct TermiosLayout {
+    pub struct_bytes: usize;
+    pub flag_bytes: usize;
+    pub iflag_off: usize;
+    pub oflag_off: usize;
+    pub cflag_off: usize;
+    pub lflag_off: usize;
+    pub cc_off: usize;
+    pub vmin_idx: usize;
+    pub vtime_idx: usize;
+    pub iflag_clear: u64;
+    pub oflag_clear: u64;
+    pub cflag_clear: u64;
+    pub cflag_set: u64;
+    pub lflag_clear: u64;
+}
+
+/// Returns the Linux `x86_64` / `aarch64` glibc `struct termios` ABI layout.
+pub(std) fn termios_layout_linux(): TermiosLayout {
+    return TermiosLayout {
+        struct_bytes: 60,
+        flag_bytes: 4,
+        iflag_off: 0,
+        oflag_off: 4,
+        cflag_off: 8,
+        lflag_off: 12,
+        cc_off: 17,
+        vmin_idx: 6,
+        vtime_idx: 5,
+        // IGNBRK(0x1)|BRKINT(0x2)|PARMRK(0x8)|ISTRIP(0x20)|INLCR(0x40)|IGNCR(0x80)|ICRNL(0x100)|IXON(0x400)
+        iflag_clear: 0x05EB,
+        // OPOST(0x1)
+        oflag_clear: 0x0001,
+        // CSIZE(0x30)|PARENB(0x100) -> CS8(0x30)
+        cflag_clear: 0x0130,
+        cflag_set: 0x0030,
+        // ISIG(0x1)|ICANON(0x2)|ECHO(0x8)|ECHONL(0x40)|IEXTEN(0x8000)
+        lflag_clear: 0x804B,
+    };
+}
+
+/// Returns the 64-bit macOS (`aarch64` / `x86_64`) `struct termios` ABI layout.
+pub(std) fn termios_layout_macos(): TermiosLayout {
+    return TermiosLayout {
+        struct_bytes: 72,
+        flag_bytes: 8,
+        iflag_off: 0,
+        oflag_off: 8,
+        cflag_off: 16,
+        lflag_off: 24,
+        cc_off: 32,
+        vmin_idx: 16,
+        vtime_idx: 17,
+        // IGNBRK(0x1)|BRKINT(0x2)|PARMRK(0x8)|ISTRIP(0x20)|INLCR(0x40)|IGNCR(0x80)|ICRNL(0x100)|IXON(0x200)
+        iflag_clear: 0x03EB,
+        // OPOST(0x1)
+        oflag_clear: 0x0001,
+        // CSIZE(0x300)|PARENB(0x1000) -> CS8(0x300)
+        cflag_clear: 0x1300,
+        cflag_set: 0x0300,
+        // ECHO(0x8)|ECHONL(0x10)|ISIG(0x80)|ICANON(0x100)|IEXTEN(0x400)
+        lflag_clear: 0x0598,
+    };
+}
+
+fn read_flag_le(buf: Slice<u8>, off: usize, width: usize): u64 {
+    var v: u64 = 0;
+    var i: usize = 0;
+    while (i < width) {
+        v = v | ((buf[off + i] as u64) << ((i * 8) as u64));
+        i += 1;
+    }
+    return v;
+}
+
+fn write_flag_le(buf: SliceMut<u8>, off: usize, width: usize, val: u64) {
+    var i: usize = 0;
+    while (i < width) {
+        buf[off + i] = ((val >> ((i * 8) as u64)) & 0xFF) as u8;
+        i += 1;
+    }
+}
+
+/// Applies POSIX raw-mode flag transformations to an encoded `struct termios` byte buffer.
+pub(std) fn apply_raw_flags(layout: TermiosLayout, buf: SliceMut<u8>) {
+    let w = layout.flag_bytes;
+    let ro: Slice<u8> = buf[0..buf.len()];
+    let iflag = read_flag_le(ro, layout.iflag_off, w) & (~layout.iflag_clear);
+    let oflag = read_flag_le(ro, layout.oflag_off, w) & (~layout.oflag_clear);
+    let cflag = (read_flag_le(ro, layout.cflag_off, w) & (~layout.cflag_clear)) | layout.cflag_set;
+    let lflag = read_flag_le(ro, layout.lflag_off, w) & (~layout.lflag_clear);
+    write_flag_le(buf, layout.iflag_off, w, iflag);
+    write_flag_le(buf, layout.oflag_off, w, oflag);
+    write_flag_le(buf, layout.cflag_off, w, cflag);
+    write_flag_le(buf, layout.lflag_off, w, lflag);
+    buf[layout.cc_off + layout.vmin_idx] = 1;
+    buf[layout.cc_off + layout.vtime_idx] = 0;
+}
+
+@target::family("posix")
+fn errno(): i32 {
+    var code: c_int = 0;
+    // SAFETY: __errno_location / __error return this thread's errno slot.
+    @target::os("linux") {
+        unsafe {
+            code = *__errno_location();
+        }
+    }
+    @target::os("macos") {
+        unsafe {
+            code = *__error();
+        }
+    }
+    return code as i32;
+}
+
+/// Returns `true` when file descriptor `fd` refers to a terminal (`isatty(fd) == 1`).
+@target::family("posix")
+pub(std) fn is_terminal_fd(fd: i32): bool {
+    if (fd < 0) {
+        return false;
+    }
+    var rc: c_int = 0;
+    // SAFETY: isatty safely checks any integer descriptor.
+    unsafe {
+        rc = isatty(fd as c_int);
+    }
+    return rc == 1;
+}
+
+/// Queries window dimensions of terminal descriptor `fd` via `ioctl(TIOCGWINSZ)`.
+@target::family("posix")
+pub(std) fn size_fd(fd: i32): (u16, u16)? {
+    if (fd < 0) {
+        return null;
+    }
+    var ws = Winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+    let req = tiocgwinsz();
+    while (true) {
+        var rc: c_int = 0;
+        // SAFETY: `ws` outlives the variadic ioctl(TIOCGWINSZ) call.
+        unsafe {
+            rc = ioctl(fd as c_int, req, &raw mut ws);
+        }
+        if (rc == 0) {
+            if (ws.ws_col == 0 || ws.ws_row == 0) {
+                return null;
+            }
+            return (ws.ws_col, ws.ws_row);
+        }
+        if (errno() != EINTR) {
+            return null;
+        }
+    }
+}
+
+/// Switches terminal descriptor `fd` into raw mode and returns the saved original `termios`.
+/// @fails IoError when `fd` is not a terminal or `tcgetattr`/`tcsetattr` fails.
+@target::family("posix")
+pub(std) fn enter_raw_fd(fd: i32): RawState fails IoError {
+    if (fd < 0) {
+        return err(IoError { kind: IoErrorKind.invalid_input, code: 0 });
+    }
+    if (!is_terminal_fd(fd)) {
+        return err(IoError { kind: IoErrorKind.invalid_input, code: ENOTTY });
+    }
+    var orig = TermiosBuf { words: [0; 10] };
+    {
+        var rc: c_int = 0;
+        // SAFETY: `orig.words` is 8-byte aligned and 80 bytes (>= sizeof(struct termios)).
+        unsafe {
+            rc = tcgetattr(fd as c_int, (&raw mut orig.words[0]).cast<u8>());
+        }
+        if (rc != 0) {
+            let code = errno();
+            if (code == ENOTTY) {
+                return err(IoError { kind: IoErrorKind.invalid_input, code: code });
+            }
+            return err(IoError.from_os(code));
+        }
+    }
+    var raw = orig;
+    // SAFETY: `raw.words` holds a valid `struct termios` populated by `tcgetattr`.
+    unsafe {
+        cfmakeraw((&raw mut raw.words[0]).cast<u8>());
+    }
+    while (true) {
+        var rc: c_int = 0;
+        // SAFETY: `raw.words` is a valid `struct termios` outliving `tcsetattr`.
+        unsafe {
+            rc = tcsetattr(fd as c_int, TCSAFLUSH, (&raw raw.words[0]).cast<u8>());
+        }
+        if (rc == 0) {
+            return ok(RawState { fd: fd, orig: orig });
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(IoError.from_os(code));
+        }
+    }
+}
+
+/// Restores a previously saved POSIX `termios` configuration via `tcsetattr(TCSAFLUSH)`.
+/// @fails IoError when `tcsetattr` fails.
+@target::family("posix")
+pub(std) fn restore_raw(state: &RawState) fails IoError {
+    while (true) {
+        var rc: c_int = 0;
+        // SAFETY: `state.orig.words` holds the original `struct termios` from `tcgetattr`.
+        unsafe {
+            rc = tcsetattr(
+                state.fd as c_int,
+                TCSAFLUSH,
+                (&raw state.orig.words[0]).cast<u8>()
+            );
+        }
+        if (rc == 0) {
+            return ok();
+        }
+        let code = errno();
+        if (code != EINTR) {
+            return err(IoError.from_os(code));
+        }
+    }
+}

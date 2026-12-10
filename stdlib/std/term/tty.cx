@@ -1,0 +1,300 @@
+/// Terminal capability detection, dimensions, Windows VT enable, and RAII raw mode.
+///
+/// Layer: os.
+module std::term::tty;
+
+import std::env;
+import std::fmt;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::ops::Eq;
+import std::string::StringView;
+@target::os("windows")
+import std::term::sys_win32 as sys;
+@target::family("posix")
+import std::term::sys_posix as sys;
+
+/// Standard I/O stream selector for terminal queries and mode control.
+pub enum Stream impl Eq, fmt::Describe {
+    /// Standard input stream.
+    stdin,
+    /// Standard output stream.
+    stdout,
+    /// Standard error stream.
+    stderr,
+}
+
+fn stream_id(s: &Stream): u32 {
+    return match *s {
+        .stdin => 0,
+        .stdout => 1,
+        .stderr => 2,
+    };
+}
+
+/// Returns `true` when two `Stream` values select the same standard stream.
+pub fn Stream.Eq.eq(self: &Self, other: &Self): bool {
+    return stream_id(self) == stream_id(other);
+}
+
+/// Human-readable name of the standard stream.
+pub fn Stream.description(self: &Self): StringView {
+    return match *self {
+        .stdin => "stdin",
+        .stdout => "stdout",
+        .stderr => "stderr",
+    };
+}
+
+/// Terminal viewport dimensions in character cells.
+pub struct TermSize impl Eq {
+    /// Width in columns.
+    pub cols: u16;
+    /// Height in rows.
+    pub rows: u16;
+}
+
+/// Returns `true` when both `TermSize` values have identical dimensions.
+pub fn TermSize.Eq.eq(self: &Self, other: &Self): bool {
+    return self.cols == other.cols && self.rows == other.rows;
+}
+
+/// Returns `true` if `stream` is attached to an interactive terminal / console.
+pub fn is_terminal(stream: Stream): bool {
+    let idx = stream_id(&stream);
+    @target::os("windows") {
+        return sys::is_terminal_handle(sys::std_handle(idx));
+    }
+    @target::family("posix") {
+        return sys::is_terminal_fd(idx as i32); // bounded: 0..=2
+    }
+}
+
+/// Returns `true` if POSIX file descriptor `fd` refers to a terminal (`isatty`).
+@target::family("posix")
+pub fn is_terminal_fd(fd: i32): bool {
+    return sys::is_terminal_fd(fd);
+}
+
+/// Returns `true` if Win32 `handle` is a character console handle.
+@target::os("windows")
+pub fn is_terminal_handle(handle: usize): bool {
+    return sys::is_terminal_handle(handle);
+}
+
+/// Queries the terminal size of `stream`, returning `null` if `stream` is not a terminal.
+pub fn size_of(stream: Stream): TermSize? {
+    let idx = stream_id(&stream);
+    @target::os("windows") {
+        if let dims = sys::size_handle(sys::std_handle(idx)) {
+            return TermSize { cols: dims.0, rows: dims.1 };
+        }
+        return null;
+    }
+    @target::family("posix") {
+        if let dims = sys::size_fd(idx as i32) { // bounded: 0..=2
+            return TermSize { cols: dims.0, rows: dims.1 };
+        }
+        return null;
+    }
+}
+
+/// Queries the terminal size of POSIX file descriptor `fd` (`ioctl(TIOCGWINSZ)`).
+@target::family("posix")
+pub fn size_of_fd(fd: i32): TermSize? {
+    if let dims = sys::size_fd(fd) {
+        return TermSize { cols: dims.0, rows: dims.1 };
+    }
+    return null;
+}
+
+/// Queries the current terminal size, checking `stdout`, then `stderr`, and on POSIX `stdin`.
+pub fn size(): TermSize? {
+    if let s = size_of(.stdout) {
+        return s;
+    }
+    if let s = size_of(.stderr) {
+        return s;
+    }
+    @target::family("posix") {
+        if let s = size_of(.stdin) {
+            return s;
+        }
+    }
+    return null;
+}
+
+/// Enables ANSI/VT processing on Windows console streams (`ENABLE_VIRTUAL_TERMINAL_PROCESSING` on
+/// stdout/stderr and `ENABLE_VIRTUAL_TERMINAL_INPUT` on stdin); no-op on non-console streams and
+/// POSIX targets.
+/// @fails IoError if `SetConsoleMode` fails on an active Windows console.
+pub fn enable_virtual_terminal() fails IoError {
+    @target::os("windows") {
+        discard try sys::enable_vt_stream(1);
+        discard try sys::enable_vt_stream(2);
+        discard try sys::enable_vt_stream(0);
+    }
+    return ok();
+}
+
+/// Enables ANSI/VT processing on `stream` if it is a terminal; returns `true` if active on a
+/// terminal or `false` when `stream` is not a terminal.
+/// @fails IoError if `SetConsoleMode` fails on an active Windows console.
+pub fn enable_virtual_terminal_for(stream: Stream): bool fails IoError {
+    @target::os("windows") {
+        return sys::enable_vt_stream(stream_id(&stream));
+    }
+    @target::family("posix") {
+        return ok(is_terminal(stream));
+    }
+}
+
+/// Pure helper evaluating color output policy from `NO_COLOR`, `FORCE_COLOR`, `TERM`, and TTY state.
+/// Precedence: non-empty `NO_COLOR` disables; non-empty `FORCE_COLOR != "0"` enables;
+/// `TERM == "dumb"` disables; otherwise falls back to `is_tty`.
+pub fn should_color_with(
+    no_color: StringView?,
+    force_color: StringView?,
+    term_env: StringView?,
+    is_tty: bool
+): bool {
+    if let nc = no_color {
+        if (!nc.is_empty()) {
+            return false;
+        }
+    }
+    if let fc = force_color {
+        if (!fc.is_empty() && fc != "0") {
+            return true;
+        }
+    }
+    if let term_val = term_env {
+        if (term_val == "dumb") {
+            return false;
+        }
+    }
+    return is_tty;
+}
+
+fn env_is_nonempty(name: StringView): bool {
+    match env::var_os(name) {
+        ok(maybe) => {
+            if let v = &maybe {
+                return v.as_bytes().len() > 0;
+            }
+            return false;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+fn env_equals(name: StringView, expected: StringView): bool {
+    match env::var_os(name) {
+        ok(maybe) => {
+            if let v = &maybe {
+                let bytes = v.as_bytes();
+                let target = expected.bytes();
+                if (bytes.len() != target.len()) {
+                    return false;
+                }
+                var i: usize = 0;
+                while (i < bytes.len()) {
+                    if (bytes[i] != target[i]) {
+                        return false;
+                    }
+                    i += 1;
+                }
+                return true;
+            }
+            return false;
+        },
+        err(_) => {
+            return false;
+        },
+    }
+}
+
+/// Returns `true` when ANSI color sequences should be emitted to `stream`.
+/// Respects `NO_COLOR`, `FORCE_COLOR`, `TERM=dumb`, and `is_terminal(stream)`.
+pub fn should_color(stream: Stream): bool {
+    if (env_is_nonempty("NO_COLOR")) {
+        return false;
+    }
+    if (env_is_nonempty("FORCE_COLOR") && !env_equals("FORCE_COLOR", "0")) {
+        return true;
+    }
+    if (env_equals("TERM", "dumb")) {
+        return false;
+    }
+    return is_terminal(stream);
+}
+
+/// RAII guard that puts a terminal into raw mode and restores its original `termios` / Win32
+/// console mode on drop (including early returns and `try` errors) or explicit `restore()`.
+pub struct RawModeGuard {
+    active: bool;
+    state: sys::RawState;
+}
+
+/// Puts standard input into raw mode and returns a `RawModeGuard` that restores it on drop.
+/// @fails IoError when standard input is not a terminal or the OS rejects raw mode.
+pub fn RawModeGuard.enter(): Self fails IoError {
+    @target::os("windows") {
+        let state = try sys::enter_raw_handle(sys::std_handle(0));
+        return ok(RawModeGuard { active: true, state: state });
+    }
+    @target::family("posix") {
+        let state = try sys::enter_raw_fd(0);
+        return ok(RawModeGuard { active: true, state: state });
+    }
+}
+
+/// Puts POSIX terminal descriptor `fd` into raw mode and returns a `RawModeGuard`.
+/// @fails IoError when `fd` is not a terminal or `tcgetattr`/`tcsetattr` fails.
+@target::family("posix")
+pub fn RawModeGuard.enter_fd(fd: i32): Self fails IoError {
+    let state = try sys::enter_raw_fd(fd);
+    return ok(RawModeGuard { active: true, state: state });
+}
+
+/// Puts Win32 console `handle` into raw mode and returns a `RawModeGuard`.
+/// @fails IoError when `handle` is not a console or `GetConsoleMode`/`SetConsoleMode` fails.
+@target::os("windows")
+pub fn RawModeGuard.enter_handle(handle: usize): Self fails IoError {
+    let state = try sys::enter_raw_handle(handle);
+    return ok(RawModeGuard { active: true, state: state });
+}
+
+/// Returns `true` if this guard still owns an active raw-mode session.
+pub fn RawModeGuard.is_active(self: &Self): bool {
+    return self.active;
+}
+
+/// Explicitly restores the original terminal mode and surfaces any OS error.
+/// @fails IoError when restoring the saved console or `termios` mode fails.
+pub fn RawModeGuard.restore(self: Self) fails IoError {
+    var guard = move self;
+    if (!guard.active) {
+        return ok();
+    }
+    guard.active = false;
+    return sys::restore_raw(&guard.state);
+}
+
+drop fn RawModeGuard(self: &mut RawModeGuard) {
+    if (self.active) {
+        self.active = false;
+        match sys::restore_raw(&self.state) {
+            ok() => {},
+            err(_) => {},
+        }
+    }
+}
+
+/// Convenience alias for `RawModeGuard.enter()`.
+/// @fails IoError when standard input is not a terminal or the OS rejects raw mode.
+pub fn enable_raw_mode(): RawModeGuard fails IoError {
+    return RawModeGuard.enter();
+}
