@@ -240,8 +240,9 @@ struct ProjectLibrary {
     std::string name;
     fs::path file;
     std::string digest;
-    // Windows: the library asks for the dynamic CRT (`/DEFAULTLIB:msvcrt`, built /MD) while
-    // programs link the static one: the build warns (D-CI2-5), the link would hold both.
+    // Windows: the library asks for the dynamic CRT (`/DEFAULTLIB:msvcrt`, built /MD, or COFF
+    // undefined `__imp_` UCRT/vcruntime symbol references) while programs link the static one:
+    // the build warns (D-CI2-5), the link would hold both.
     bool dynamic_crt = false;
 };
 struct LinkInputs {

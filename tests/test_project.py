@@ -2591,7 +2591,7 @@ class ProjectTests(unittest.TestCase):
             # A no-op past the racily-clean window: digest and CRT scan come from the caches,
             # and the warning still shows.
             time.sleep(2.1)
-            crt=app/'.crux/compiler/link-libraries-crt.v1'
+            crt=app/'.crux/compiler/link-libraries-crt.v2'
             self.assertIn(b' 1\n',crt.read_bytes())
             crt_stamp=crt.stat().st_mtime_ns # a known digest never rescans (nor rewrites it)
             for _ in range(2):
@@ -2600,7 +2600,7 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(run.returncode,0,run.stdout+run.stderr)
                 self.assertIn('libraries thoth_native was built for the dynamic C runtime',run.stderr)
             self.assertEqual(crt.stat().st_mtime_ns,crt_stamp)
-            crt.write_bytes(b'crux-link-crt-1\nnot a row\n') # damaged: ignored, rescanned
+            crt.write_bytes(b'crux-link-crt-2\nnot a row\n') # damaged: ignored, rescanned
             run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
                                capture_output=True,text=True,timeout=120*SLOW)
             self.assertEqual(run.returncode,0,run.stdout+run.stderr)
@@ -2704,10 +2704,146 @@ class ProjectTests(unittest.TestCase):
         manifest=app/'crux.toml'
         manifest.write_text(manifest.read_text()+'\n[target.windows-x64]\nlibrary-dirs = ["native/dll"]\n'
                             'libraries = ["thothdyn"]\n')
-        self.invoke('build','--manifest-path',manifest,'--offline')
+        run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                           capture_output=True,text=True,timeout=120*SLOW)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertNotIn('dynamic C runtime',run.stderr)
         exe=app/'.crux/build/dev/proj-dll.exe'
         shutil.copy2(native/'thothdyn.dll',exe.parent/'thothdyn.dll')
         self.assertEqual(subprocess.run([str(exe)]).returncode,11)
+
+    @unittest.skipUnless(os.name=='nt','COFF CRT archive scan is Windows only')
+    def test_project_link_libraries_coff_crt_scan(self):
+        """G19: COFF archive scan detects undefined `__imp_` UCRT/vcruntime references without
+        `/DEFAULTLIB:MSVCRT`, ignores Win32/user `__imp_` symbols and DLL import libraries, and
+        handles malformed/truncated archives safely without crashing."""
+        import struct
+        import vendor_c
+        clang=str(vendor_c.find_tool(None,['clang']))
+        llvm_ar=str(vendor_c.find_tool(None,['llvm-ar']))
+
+        def make_archive(directory,name,sources):
+            directory.mkdir(parents=True,exist_ok=True)
+            objs=[]
+            for idx,code in enumerate(sources):
+                src=directory/f'{name}_{idx}.c'
+                obj=directory/f'{name}_{idx}.obj'
+                src.write_text(code)
+                subprocess.run([clang,'-c','-O1','-target','x86_64-pc-windows-msvc',str(src),'-o',str(obj)],
+                               check=True,capture_output=True,timeout=120*SLOW)
+                objs.append(str(obj))
+            archive=directory/(name+'.lib')
+            archive.unlink(missing_ok=True)
+            subprocess.run([llvm_ar,'rcsD',str(archive),*objs],check=True,capture_output=True,timeout=120*SLOW)
+            for obj in objs:
+                Path(obj).unlink(missing_ok=True)
+            return archive
+
+        app=self.project_lib_app('proj-crt-scan')
+        manifest=app/'crux.toml'
+        manifest.write_text(manifest.read_text()+'\n[target.windows-x64]\nlibrary-dirs = ["native/out"]\n'
+                            'libraries = ["thoth_native"]\n')
+        exe=app/'.crux/build/dev/proj-crt-scan.exe'
+        out_dir=app/'native/out'
+
+        # (a) COFF .lib with NO /DEFAULTLIB:MSVCRT, referencing __imp_ UCRT/vcruntime symbols.
+        for sym_decl,sig,call_stmt in (
+            ('__declspec(dllimport) void* _calloc_base(unsigned long long, unsigned long long);',
+             'void* unused_crt_ref(unsigned long long n)',
+             'return _calloc_base(n, 4);'),
+            ('__declspec(dllimport) void* malloc(unsigned long long);',
+             'void* unused_crt_ref(unsigned long long n)',
+             'return malloc(n);'),
+            ('__declspec(dllimport) void free(void*);',
+             'void unused_crt_ref(void* p)',
+             'free(p);'),
+            ('__declspec(dllimport) int __C_specific_handler(void);',
+             'int unused_crt_ref(void)',
+             'return __C_specific_handler();'),
+            ('__declspec(dllimport) int _CxxFrameHandler3(void);',
+             'int unused_crt_ref(void)',
+             'return _CxxFrameHandler3();'),
+        ):
+            with self.subTest(crt_import=sym_decl):
+                archive=make_archive(out_dir,'thoth_native',[
+                    'int thoth_value(void) { return 3; }\n',
+                    f'{sym_decl}\n{sig} {{ {call_stmt} }}\n',
+                ])
+                self.assertNotIn(b'msvcrt',archive.read_bytes().lower())
+                run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                                   capture_output=True,text=True,timeout=120*SLOW)
+                self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+                self.assertIn('libraries thoth_native was built for the dynamic C runtime',run.stderr)
+                self.assertEqual(subprocess.run([str(exe)]).returncode,3)
+
+        # Cache version bump: stale v1 cache entry with `0` must not suppress v2 scan.
+        v1=app/'.crux/compiler/link-libraries-crt.v1'
+        v2=app/'.crux/compiler/link-libraries-crt.v2'
+        self.assertTrue(v2.is_file())
+        rows_v2=v2.read_text().splitlines()[1:]
+        self.assertTrue(rows_v2)
+        digest=rows_v2[0].split()[0]
+        v1.write_text(f'crux-link-crt-1\n{digest} 0\n')
+        v2.unlink()
+        run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                           capture_output=True,text=True,timeout=120*SLOW)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertIn('libraries thoth_native was built for the dynamic C runtime',run.stderr)
+        self.assertIn(f'{digest} 1\n',v2.read_text())
+
+        # (b1) Clean static-CRT archive with non-CRT __imp_ Win32/user symbols must NOT warn.
+        make_archive(out_dir,'thoth_native',[
+            'int thoth_value(void) { return 5; }\n',
+            '__declspec(dllimport) void* CreateFileW(const void*, unsigned, unsigned, void*, unsigned, unsigned, void*);\n'
+            '__declspec(dllimport) unsigned GetLastError(void);\n'
+            '__declspec(dllimport) int foo(int);\n'
+            'int unused_win32_ref(void) { (void)CreateFileW(0,0,0,0,0,0,0); return (int)GetLastError() + foo(1); }\n',
+        ])
+        run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                           capture_output=True,text=True,timeout=120*SLOW)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertNotIn('dynamic C runtime',run.stderr)
+        self.assertEqual(subprocess.run([str(exe)]).returncode,5)
+
+        # (b2) Win32 DLL import library (IMPORT_OBJECT_HEADER short import entries) must NOT warn,
+        # even if the DLL exports a symbol named `foo` or `CreateFileW` or `malloc`.
+        dll_src=out_dir/'imp_only.c'
+        dll_src.write_text('__declspec(dllexport) int thoth_value(void) { return 17; }\n'
+                           '__declspec(dllexport) int foo(void) { return 1; }\n'
+                           '__declspec(dllexport) void* malloc(unsigned long long n) { (void)n; return 0; }\n')
+        subprocess.run([clang,'-shared','-nostdlib','-fuse-ld=lld','-Wl,/NOENTRY','-target','x86_64-pc-windows-msvc',
+                        str(dll_src),'-o',str(out_dir/'thoth_native.dll')],
+                       check=True,capture_output=True,timeout=120*SLOW)
+        run=subprocess.run([str(TOOL),'build','--manifest-path',str(manifest),'--offline'],cwd=self.root,
+                           capture_output=True,text=True,timeout=120*SLOW)
+        self.assertEqual(run.returncode,0,run.stdout+run.stderr)
+        self.assertNotIn('dynamic C runtime',run.stderr)
+        shutil.copy2(out_dir/'thoth_native.dll',exe.parent/'thoth_native.dll')
+        self.assertEqual(subprocess.run([str(exe)]).returncode,17)
+
+        # (c) Malformed / truncated archive bytes must never crash crux (clean E9002 link failure).
+        def ar_member(name,body):
+            hdr=f'{name:<16}0           0     0     100644  {len(body):<10}`\n'.encode()
+            return hdr+body+(b'\n' if len(body)%2 else b'')
+        # COFF object with huge NumberOfSymbols / out-of-bounds PointerToSymbolTable / bad strtab
+        bad_coff_symtab=struct.pack('<HHIIIHH',0x8664,0,0,20,0xFFFFFFFF,0,0)
+        bad_coff_strtab=struct.pack('<HHIIIHH',0x8664,0,0,20,1,0,0)+struct.pack('<IIIII',0,4,0,0,0)[:18]+struct.pack('<I',9999)
+        bad_coff_aux=struct.pack('<HHIIIHH',0x8664,0,0,20,1,0,0)+b'\x00'*16+b'\x02\xff'+struct.pack('<I',4)
+        malformed_cases=[
+            ('truncated_magic',b'!<arch'),
+            ('truncated_ar_hdr',b'!<arch>\nshort'),
+            ('bad_ar_trailer',b'!<arch>\n'+b'a'*58+b'XX'),
+            ('oversize_member',b'!<arch>\n'+f'{"m/":<16}0           0     0     100644  {"999999999":<10}`\n'.encode()+b'abc'),
+            ('bad_coff_symtab',b'!<arch>\n'+ar_member('bad.obj/',bad_coff_symtab)),
+            ('bad_coff_strtab',b'!<arch>\n'+ar_member('bad.obj/',bad_coff_strtab)),
+            ('bad_coff_aux',b'!<arch>\n'+ar_member('bad.obj/',bad_coff_aux)),
+        ]
+        archive_path=out_dir/'thoth_native.lib'
+        for label,blob in malformed_cases:
+            with self.subTest(malformed=label):
+                archive_path.write_bytes(blob)
+                failed=self.invoke('build','--manifest-path',manifest,'--offline',expected=1)
+                self.assertIn('compiler_report_json',failed,label)
 
     def test_project_link_libraries_dependency(self):
         """CI.2: a dependency's `library-dirs` resolve against its own root; the application
