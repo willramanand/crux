@@ -76421,6 +76421,639 @@ fn main(): i32 {
         self.assertNotEqual(bad_flag.returncode, 0)
         self.assertEqual(bad_flag_data["diagnostics"][0]["code"], "E0005", bad_flag_data)
 
+    def test_std_hash_crc32_and_raw_deflate(self):
+        """std::hash::crc32 vectors + slicing-by-8 + std::compress::gzip raw_deflate round-trip and bomb caps."""
+        import zlib
+
+        EXE = ".exe" if os.name == "nt" else ""
+        # Precompute reference CRC-32 values for lengths 0..65 of byte pattern (i * 37 + 13) & 0xff.
+        pattern = bytes((i * 37 + 13) & 0xFF for i in range(73))
+        vec_checks = []
+        for length in (0, 1, 2, 3, 7, 8, 9, 15, 16, 31, 32, 63, 64, 73):
+            expected = zlib.crc32(pattern[:length]) & 0xFFFFFFFF
+            vec_checks.append(f"    if (hash::crc32(pat[0..{length}]) != 0x{expected:08x}) {{ return {10 + length}; }}")
+        vec_code = "\n".join(vec_checks)
+
+        code = (
+            "module test_crc32_raw_deflate;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::compress::Error as CompError;\n"
+            "import std::compress::gzip;\n"
+            "import std::hash;\n"
+            "import std::hash::Crc32;\n"
+            "fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    if (a.len() != b.len()) { return false; }\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) { if (a[i] != b[i]) { return false; } i += 1; }\n"
+            "    return true;\n"
+            "}\n"
+            "fn is_comp_err(res_err: CompError, want: i32): bool {\n"
+            "    let code = match res_err {\n"
+            "        .corrupt => 1,\n"
+            "        .limit_exceeded => 2,\n"
+            "        .unsupported => 3,\n"
+            "        _ => 4,\n"
+            "    };\n"
+            "    return code == want;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let empty: u8[0] = [];\n"
+            "    if (hash::crc32(&empty) != 0x00000000) { return 1; }\n"
+            "    if (hash::crc32(\"123456789\".bytes()) != 0xcbf43926) { return 2; }\n"
+            "    var pat: u8[73] = [0; 73];\n"
+            "    var i: usize = 0;\n"
+            "    while (i < 73) { pat[i] = ((i * 37 + 13) & 0xFF) as u8; i += 1; }\n"
+            + vec_code + "\n"
+            "    var inc = Crc32.new();\n"
+            "    inc.update(pat[0..5]);\n"
+            "    inc.update_byte(pat[5]);\n"
+            "    inc.update(pat[6..19]);\n"
+            "    inc.update(pat[19..73]);\n"
+            "    if (inc.finish() != hash::crc32(&pat)) { return 100; }\n"
+            "    if (inc.finish() != hash::crc32(&pat)) { return 101; }\n"
+            "    let p1 = hash::crc32(pat[0..17]);\n"
+            "    var cont = Crc32.from_initial(p1);\n"
+            "    cont.update(pat[17..73]);\n"
+            "    if (cont.finish() != hash::crc32(&pat)) { return 102; }\n"
+            "    inc.reset();\n"
+            "    if (inc.finish() != 0x00000000) { return 103; }\n"
+            "\n"
+            "    // Raw deflate round-trip (empty + repetitive + binary)\n"
+            "    let raw_empty = match gzip::raw_deflate_compress(&empty, 6) { ok(v) => move v, err(_) => { return 110; } };\n"
+            "    let dec_empty = match gzip::raw_deflate_decompress(raw_empty.as_slice(), 0) { ok(v) => move v, err(_) => { return 111; } };\n"
+            "    if (dec_empty.len() != 0) { return 112; }\n"
+            "    var payload = ArrayList<u8>.new();\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 40000) { payload.push(((k % 29) + 65) as u8); k += 1; }\n"
+            "    let raw_comp = match gzip::raw_deflate_compress(payload.as_slice(), 6) { ok(v) => move v, err(_) => { return 113; } };\n"
+            "    let raw_dec = match gzip::raw_deflate_decompress(raw_comp.as_slice(), payload.len()) { ok(v) => move v, err(_) => { return 114; } };\n"
+            "    if (!eq_bytes(raw_dec.as_slice(), payload.as_slice())) { return 115; }\n"
+            "    // Limit exceeded\n"
+            "    match gzip::raw_deflate_decompress(raw_comp.as_slice(), 1024) {\n"
+            "        ok(_) => { return 116; },\n"
+            "        err(e) => { if (!is_comp_err(e, 2)) { return 117; } },\n"
+            "    }\n"
+            "    // Corrupt / empty / truncated / trailing byte / bad level\n"
+            "    match gzip::raw_deflate_decompress(&empty, 1024) {\n"
+            "        ok(_) => { return 118; },\n"
+            "        err(e) => { if (!is_comp_err(e, 1)) { return 119; } },\n"
+            "    }\n"
+            "    match gzip::raw_deflate_decompress(raw_comp.as_slice()[0..(raw_comp.len() - 2)], 100000) {\n"
+            "        ok(_) => { return 120; },\n"
+            "        err(e) => { if (!is_comp_err(e, 1)) { return 121; } },\n"
+            "    }\n"
+            "    var trail = ArrayList<u8>.new();\n"
+            "    trail.extend_from_slice(raw_comp.as_slice());\n"
+            "    trail.push(0x99);\n"
+            "    match gzip::raw_deflate_decompress(trail.as_slice(), 100000) {\n"
+            "        ok(_) => { return 122; },\n"
+            "        err(e) => { if (!is_comp_err(e, 1)) { return 123; } },\n"
+            "    }\n"
+            "    match gzip::raw_deflate_compress(\"hi\".bytes(), 12) {\n"
+            "        ok(_) => { return 124; },\n"
+            "        err(e) => { if (!is_comp_err(e, 3)) { return 125; } },\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        src = self.fixture(code, name="crc32_raw_deflate.cx")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode)
+
+        # Verify std::hash alone remains Layer: core (zero vendor C linkage).
+        hash_only = self.fixture(
+            "module hash_core_only;\n"
+            "import std::hash;\n"
+            "fn main(): i32 {\n"
+            "    if (hash::crc32(\"123456789\".bytes()) != 0xcbf43926) { return 1; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="hash_core_only.cx",
+        )
+        out_exe = hash_only.with_name(f"hash_core_only{EXE}")
+        res = self.invoke("build", hash_only, "-o", out_exe, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        notices = out_exe.parent / (out_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertFalse(notices.exists(), f"std::hash must not link vendor libs: {notices}")
+
+    def test_std_archive_tar_and_targz(self):
+        """std::archive::tar + tar.gz: USTAR/PAX round-trip, corrupt/truncated, bomb bounds, zip-slip & symlink refusal."""
+        import io as pyio
+        import tarfile
+
+        work = self.fixture("module dummy;\nfn main(): i32 { return 0; }\n", name="tar_dummy.cx").parent
+        extract_dir = work / "tar_extract_ok"
+        evil_dir = work / "tar_extract_evil"
+        escape_target = work / "tar_escaped.txt"
+
+        # Build adversarial tarballs in Python to test checksum, truncated, bomb, zip-slip, and symlink attacks.
+        def make_tar_bytes(entries):
+            buf = pyio.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+                for kind, name, payload, linkname in entries:
+                    ti = tarfile.TarInfo(name=name)
+                    if kind == "file":
+                        ti.type = tarfile.REGTYPE
+                        ti.size = len(payload)
+                        tf.addfile(ti, pyio.BytesIO(payload))
+                    elif kind == "dir":
+                        ti.type = tarfile.DIRTYPE
+                        ti.mode = 0o755
+                        tf.addfile(ti)
+                    elif kind == "symlink":
+                        ti.type = tarfile.SYMTYPE
+                        ti.linkname = linkname
+                        tf.addfile(ti)
+                    elif kind == "hardlink":
+                        ti.type = tarfile.LNKTYPE
+                        ti.linkname = linkname
+                        tf.addfile(ti)
+            return buf.getvalue()
+
+        tar_slip_dotdot = make_tar_bytes([("file", "../tar_escaped.txt", b"pwned", "")])
+        tar_slip_abs = make_tar_bytes([("file", "/tmp/tar_abs.txt", b"pwned", "")])
+        tar_slip_win = make_tar_bytes([("file", "C:\\evil\\pwn.txt", b"pwned", "")])
+        tar_symlink_esc = make_tar_bytes([("symlink", "link_out", b"", "../../tar_escaped.txt")])
+        tar_hardlink = make_tar_bytes([
+            ("file", "legit.txt", b"ok", ""),
+            ("hardlink", "hl.txt", b"", "legit.txt"),
+        ])
+
+        def write_hex_arr(name_var: str, data: bytes) -> str:
+            items = ", ".join(f"0x{b:02x}" for b in data)
+            return f"    let {name_var}: u8[{len(data)}] = [{items}];\n"
+
+        # Corrupt checksum tar (flip a byte in header without updating chksum)
+        valid_one = bytearray(make_tar_bytes([("file", "a.txt", b"hello", "")]))
+        bad_chksum = bytearray(valid_one)
+        bad_chksum[0] = ord('z')
+
+        # Bad octal digit in size field (bytes 124..136) with recomputed valid checksum
+        bad_octal = bytearray(valid_one)
+        bad_octal[124] = ord('9')
+        bad_octal[148:156] = b"        "
+        chk = sum(bad_octal[:512])
+        bad_octal[148:156] = f"{chk:06o}\0 ".encode("ascii")
+
+        # Bomb tar (100 KiB zero file)
+        tar_bomb = make_tar_bytes([("file", "zeros.bin", b"\x00" * 65536, "")])
+        import gzip as pygzip
+        tgz_bomb = pygzip.compress(tar_bomb)
+
+        ext_ok_s = str(extract_dir).replace("\\", "/")
+        ext_evil_s = str(evil_dir).replace("\\", "/")
+
+        code = (
+            "module test_tar;\n"
+            "import std::archive;\n"
+            "import std::archive::ArchiveError;\n"
+            "import std::archive::ArchiveErrorKind;\n"
+            "import std::archive::ArchiveLimits;\n"
+            "import std::archive::EntryKind;\n"
+            "import std::archive::ExtractOptions;\n"
+            "import std::archive::tar;\n"
+            "import std::archive::tar::TarReader;\n"
+            "import std::archive::tar::TarWriter;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::fs;\n"
+            "import std::io::buffered::ByteWriter;\n"
+            "import std::io::stream::Read;\n"
+            "import std::io::stream::SliceReader;\n"
+            "import std::string::String;\n"
+            "fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    if (a.len() != b.len()) { return false; }\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) { if (a[i] != b[i]) { return false; } i += 1; }\n"
+            "    return true;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    // 1. validate_archive_path security tests\n"
+            "    let ok_p = match archive::validate_archive_path(\"./sub//a.txt\", 4096) { ok(s) => move s, err(_) => { return 2; } };\n"
+            "    if (ok_p != \"sub/a.txt\") { return 3; }\n"
+            "    match archive::validate_archive_path(\"\", 4096) { ok(_) => { return 4; }, err(e) => { if (e.kind != .invalid_path) { return 5; } } }\n"
+            "    match archive::validate_archive_path(\"./\", 4096) { ok(_) => { return 6; }, err(e) => { if (e.kind != .invalid_path) { return 7; } } }\n"
+            "    match archive::validate_archive_path(\"../evil\", 4096) { ok(_) => { return 8; }, err(e) => { if (e.kind != .path_traversal) { return 9; } } }\n"
+            "    match archive::validate_archive_path(\"a/../../evil\", 4096) { ok(_) => { return 10; }, err(e) => { if (e.kind != .path_traversal) { return 11; } } }\n"
+            "    match archive::validate_archive_path(\"/etc/passwd\", 4096) { ok(_) => { return 12; }, err(e) => { if (e.kind != .path_traversal) { return 13; } } }\n"
+            "    match archive::validate_archive_path(\"a\\\\b.txt\", 4096) { ok(_) => { return 14; }, err(e) => { if (e.kind != .path_traversal) { return 15; } } }\n"
+            "    match archive::validate_archive_path(\"C:evil.txt\", 4096) { ok(_) => { return 16; }, err(e) => { if (e.kind != .path_traversal) { return 17; } } }\n"
+            "    match archive::validate_archive_path(\"abc\", 2) { ok(_) => { return 18; }, err(e) => { if (e.kind != .limit_exceeded) { return 19; } } }\n"
+            "\n"
+            "    // 2. Write tar with dir, empty file, normal file, USTAR >100 path, PAX >300 path, streaming entry\n"
+            "    var long_ustar = String.from(\"dir_\");\n"
+            "    var ui: usize = 0;\n"
+            "    while (ui < 70) { long_ustar.push('x'); ui += 1; }\n"
+            "    long_ustar.push_str(\"/file_\");\n"
+            "    ui = 0;\n"
+            "    while (ui < 50) { long_ustar.push('y'); ui += 1; }\n"
+            "    long_ustar.push_str(\".txt\");\n"
+            "    var long_pax = String.from(\"pax/\");\n"
+            "    ui = 0;\n"
+            "    while (ui < 90) { long_pax.push('p'); ui += 1; }\n"
+            "    long_pax.push_str(\"/\");\n"
+            "    ui = 0;\n"
+            "    while (ui < 90) { long_pax.push('q'); ui += 1; }\n"
+            "    long_pax.push_str(\"/\");\n"
+            "    ui = 0;\n"
+            "    while (ui < 90) { long_pax.push('r'); ui += 1; }\n"
+            "    long_pax.push_str(\"/leaf_\");\n"
+            "    ui = 0;\n"
+            "    while (ui < 40) { long_pax.push('s'); ui += 1; }\n"
+            "    long_pax.push_str(\".dat\");\n"
+            "\n"
+            "    var bw = ByteWriter.new();\n"
+            "    {\n"
+            "        var tw = tar::writer_to(&mut bw);\n"
+            "        match tw.add_dir(\"sub/\") { ok() => {}, err(_) => { return 20; } }\n"
+            "        match tw.add_bytes(\"empty.txt\", \"\".bytes()) { ok() => {}, err(_) => { return 21; } }\n"
+            "        match tw.add_file_entry(\"sub/hello.txt\", \"hello tar\".bytes(), 0x1ED, 1700000000) { ok() => {}, err(_) => { return 22; } }\n"
+            "        match tw.add_bytes(long_ustar.view(), \"ustar_ok\".bytes()) { ok() => {}, err(_) => { return 23; } }\n"
+            "        match tw.add_bytes(long_pax.view(), \"pax_ok\".bytes()) { ok() => {}, err(_) => { return 24; } }\n"
+            "        var sr = SliceReader.new(\"streamed_payload\".bytes());\n"
+            "        match tw.add_entry_from(\"stream.bin\", 16, 0x1A4, 42, &mut sr) { ok() => {}, err(_) => { return 25; } }\n"
+            "        match tw.finish() { ok() => {}, err(_) => { return 26; } }\n"
+            "    }\n"
+            "\n"
+            "    // 3. Read back & check metadata, skip unread entry, stream io::Read\n"
+            "    var tr = tar::from_bytes(bw.as_bytes());\n"
+            "    let e0 = match tr.next_entry() { ok(v) => move v, err(_) => { return 30; } };\n"
+            "    if let en0 = move e0 {\n"
+            "        if (en0.kind != .directory || en0.name != \"sub/\") { return 31; }\n"
+            "    } else { return 32; }\n"
+            "    let e1 = match tr.next_entry() { ok(v) => move v, err(_) => { return 33; } };\n"
+            "    if let en1 = move e1 {\n"
+            "        if (en1.kind != .file || en1.size != 0) { return 34; }\n"
+            "    } else { return 35; }\n"
+            "    // Intentionally skip reading e2 payload via next_entry()\n"
+            "    let e2 = match tr.next_entry() { ok(v) => move v, err(_) => { return 36; } };\n"
+            "    if let en2 = move e2 {\n"
+            "        if (en2.name != \"sub/hello.txt\" || en2.mtime != 1700000000 || en2.mode != 0x1ED) { return 37; }\n"
+            "    } else { return 38; }\n"
+            "    let e3 = match tr.next_entry() { ok(v) => move v, err(_) => { return 39; } };\n"
+            "    if let en3 = move e3 {\n"
+            "        if (en3.name != long_ustar) { return 40; }\n"
+            "        let d3 = match tr.read_entry_bytes() { ok(v) => move v, err(_) => { return 41; } };\n"
+            "        if (!eq_bytes(d3.as_slice(), \"ustar_ok\".bytes())) { return 42; }\n"
+            "    } else { return 43; }\n"
+            "    let e4 = match tr.next_entry() { ok(v) => move v, err(_) => { return 44; } };\n"
+            "    if let en4 = move e4 {\n"
+            "        if (en4.name != long_pax) { return 45; }\n"
+            "        let d4 = match tr.read_entry_bytes() { ok(v) => move v, err(_) => { return 46; } };\n"
+            "        if (!eq_bytes(d4.as_slice(), \"pax_ok\".bytes())) { return 47; }\n"
+            "    } else { return 48; }\n"
+            "    let e5 = match tr.next_entry() { ok(v) => move v, err(_) => { return 49; } };\n"
+            "    if let en5 = move e5 {\n"
+            "        var part: u8[8] = [0; 8];\n"
+            "        let r1 = match tr.read(&mut part) { ok(n) => n, err(_) => { return 50; } };\n"
+            "        if (r1 != 8 || !eq_bytes(&part, \"streamed\".bytes())) { return 51; }\n"
+            "        let rest = match tr.read_entry_bytes() { ok(v) => move v, err(_) => { return 52; } };\n"
+            "        if (!eq_bytes(rest.as_slice(), \"_payload\".bytes())) { return 53; }\n"
+            "    } else { return 54; }\n"
+            "    let e6 = match tr.next_entry() { ok(v) => move v, err(_) => { return 55; } };\n"
+            "    if let _e6 = move e6 { return 56; }\n"
+            "\n"
+            "    // 4. tar.gz round-trip + safe filesystem extraction\n"
+            "    let tgz = match archive::tar_gz_to_bytes(bw.as_bytes(), 6) { ok(v) => move v, err(_) => { return 60; } };\n"
+            f"    match archive::extract_tar_gz(tgz.as_slice(), \"{ext_ok_s}\") {{ ok() => {{}}, err(_) => {{ return 61; }} }}\n"
+            f"    let ex_hello = match fs::read_bytes(\"{ext_ok_s}/sub/hello.txt\") {{ ok(v) => move v, err(_) => {{ return 62; }} }};\n"
+            "    if (!eq_bytes(ex_hello.as_slice(), \"hello tar\".bytes())) { return 63; }\n"
+            "\n"
+            "    // 5. Corrupt, truncated, bomb limits\n"
+            "    let empty: u8[0] = [];\n"
+            "    var r_empty = tar::from_bytes(&empty);\n"
+            "    match r_empty.next_entry() { ok(_) => { return 70; }, err(e) => { if (e.kind != .unexpected_eof) { return 71; } } }\n"
+            "    var r_trunc = tar::from_bytes(bw.as_bytes()[0..100]);\n"
+            "    match r_trunc.next_entry() { ok(_) => { return 72; }, err(e) => { if (e.kind != .unexpected_eof) { return 73; } } }\n"
+            + write_hex_arr("bad_chk", bytes(bad_chksum)) +
+            "    var r_chk = tar::from_bytes(&bad_chk);\n"
+            "    match r_chk.next_entry() { ok(_) => { return 74; }, err(e) => { if (e.kind != .checksum_mismatch) { return 75; } } }\n"
+            + write_hex_arr("bad_oct", bytes(bad_octal)) +
+            "    var r_oct = tar::from_bytes(&bad_oct);\n"
+            "    match r_oct.next_entry() { ok(_) => { return 76; }, err(e) => { if (e.kind != .corrupt) { return 77; } } }\n"
+            "    var lim_entries = ArchiveLimits.defaults();\n"
+            "    lim_entries.max_entries = 2;\n"
+            "    var r_lim = match tar::from_bytes_with(bw.as_bytes(), lim_entries) { ok(r) => move r, err(_) => { return 78; } };\n"
+            "    discard match r_lim.next_entry() { ok(v) => move v, err(_) => { return 79; } };\n"
+            "    discard match r_lim.next_entry() { ok(v) => move v, err(_) => { return 80; } };\n"
+            "    match r_lim.next_entry() { ok(_) => { return 81; }, err(e) => { if (e.kind != .limit_exceeded) { return 82; } } }\n"
+            + write_hex_arr("tgz_bomb_bytes", tgz_bomb) +
+            "    var lim_bomb = ArchiveLimits.defaults();\n"
+            "    lim_bomb.max_entry_bytes = 1024;\n"
+            "    lim_bomb.max_total_bytes = 2048;\n"
+            "    var opts_bomb = ExtractOptions.defaults();\n"
+            "    opts_bomb.limits = lim_bomb;\n"
+            f"    match archive::extract_tar_gz_with(&tgz_bomb_bytes, \"{ext_evil_s}\", opts_bomb) {{\n"
+            "        ok() => { return 83; },\n"
+            "        err(e) => { if (e.kind != .limit_exceeded) { return 84; } },\n"
+            "    }\n"
+            "\n"
+            "    // 6. Adversarial zip-slip, symlink, and hardlink refusal\n"
+            + write_hex_arr("t_dotdot", tar_slip_dotdot) +
+            "    var r_dd = tar::from_bytes(&t_dotdot);\n"
+            f"    match r_dd.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 90; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 91; }} }} }}\n"
+            + write_hex_arr("t_abs", tar_slip_abs) +
+            "    var r_abs = tar::from_bytes(&t_abs);\n"
+            f"    match r_abs.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 92; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 93; }} }} }}\n"
+            + write_hex_arr("t_win", tar_slip_win) +
+            "    var r_win = tar::from_bytes(&t_win);\n"
+            f"    match r_win.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 94; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 95; }} }} }}\n"
+            + write_hex_arr("t_sym", tar_symlink_esc) +
+            "    var r_sym1 = tar::from_bytes(&t_sym);\n"
+            f"    match r_sym1.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 96; }}, err(e) => {{ if (e.kind != .unsafe_link) {{ return 97; }} }} }}\n"
+            "    var opts_sym = ExtractOptions.defaults();\n"
+            "    opts_sym.allow_symlinks = true;\n"
+            "    var r_sym2 = tar::from_bytes(&t_sym);\n"
+            f"    match r_sym2.extract_to_with(\"{ext_evil_s}\", opts_sym) {{ ok() => {{ return 98; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 99; }} }} }}\n"
+            + write_hex_arr("t_hl", tar_hardlink) +
+            "    var r_hl = tar::from_bytes(&t_hl);\n"
+            f"    match r_hl.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 100; }}, err(e) => {{ if (e.kind != .unsafe_link) {{ return 101; }} }} }}\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                if extract_dir.exists():
+                    shutil.rmtree(extract_dir)
+                if evil_dir.exists():
+                    shutil.rmtree(evil_dir)
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+                self.assertFalse(escape_target.exists(), "zip-slip must never create escaped file")
+
+    def test_std_archive_zip(self):
+        """std::archive::zip: Stored & Deflate round-trip, Python interop, CRC/LFH spoofing/bomb/zip-slip rejections."""
+        import io as pyio
+        import struct
+        import zipfile
+
+        work = self.fixture("module dummy;\nfn main(): i32 { return 0; }\n", name="zip_dummy.cx").parent
+        extract_dir = work / "zip_extract_ok"
+        evil_dir = work / "zip_extract_evil"
+        escape_target = work / "zip_escaped.txt"
+        out_zip_path = work / "crux_written.zip"
+
+        # 1. Python-created ZIP with Stored + Deflate + dir
+        py_zip_buf = pyio.BytesIO()
+        with zipfile.ZipFile(py_zip_buf, "w") as zf:
+            zf.writestr("hello.txt", b"hello from python", compress_type=zipfile.ZIP_STORED)
+            zf.writestr("sub/deep.txt", b"repetitive deflate payload " * 200, compress_type=zipfile.ZIP_DEFLATED)
+        py_zip = py_zip_buf.getvalue()
+
+        # 2. Mutated CRC-32 mismatch ZIP
+        bad_crc = bytearray(py_zip)
+        # Flip CRC in both LFH (offset 14) and CD? Actually just flip 1 byte in payload of first stored file!
+        idx_hello = py_zip.index(b"hello from python")
+        bad_crc[idx_hello] ^= 0xFF
+
+        # 3. CD-vs-LFH size spoofing ZIP: mutate LFH uncompressed_size at offset 22 while CD keeps real size
+        spoof_lfh = bytearray(py_zip)
+        spoof_lfh[22] ^= 0x01
+
+        # 4. Lying zip-bomb: 65536 zeros deflated, with CD+LFH claiming uncompressed_size = 10
+        bomb_buf = pyio.BytesIO()
+        with zipfile.ZipFile(bomb_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("bomb.bin", b"\x00" * 65536)
+        bomb_real = bomb_buf.getvalue()
+        # Craft a copy where LFH+CD claim uncompressed_size=10
+        bomb_lying = bytearray(bomb_real)
+        # LFH uncompressed size is at offset 22..26
+        struct.pack_into("<I", bomb_lying, 22, 10)
+        # Find CD signature PK\x01\x02
+        cd_at = bomb_lying.index(b"PK\x01\x02")
+        struct.pack_into("<I", bomb_lying, cd_at + 24, 10)
+
+        # 5. Zip-slip ZIPs
+        def make_raw_zip_entry(name: bytes, payload: bytes, unix_mode: int = 0o100644) -> bytes:
+            import zlib
+            crc = zlib.crc32(payload) & 0xFFFFFFFF
+            lfh = struct.pack(
+                "<IHHHHHIIIHH",
+                0x04034B50, 20, 0x0800, 0, 0, 0x0021, crc, len(payload), len(payload), len(name), 0
+            ) + name + payload
+            cd = struct.pack(
+                "<IHHHHHHIIIHHHHHII",
+                0x02014B50, (3 << 8) | 20, 20, 0x0800, 0, 0, 0x0021, crc, len(payload), len(payload),
+                len(name), 0, 0, 0, 0, (unix_mode << 16), 0
+            ) + name
+            eocd = struct.pack("<IHHHHIIH", 0x06054B50, 0, 0, 1, 1, len(cd), len(lfh), 0)
+            return lfh + cd + eocd
+
+        zip_slip_dd = make_raw_zip_entry(b"../zip_escaped.txt", b"pwned")
+        zip_slip_win = make_raw_zip_entry(b"C:\\evil\\pwn.txt", b"pwned")
+        zip_symlink = make_raw_zip_entry(b"sym", b"../../zip_escaped.txt", unix_mode=0o120777)
+
+        def write_hex_arr(name_var: str, data: bytes) -> str:
+            items = ", ".join(f"0x{b:02x}" for b in data)
+            return f"    let {name_var}: u8[{len(data)}] = [{items}];\n"
+
+        ext_ok_s = str(extract_dir).replace("\\", "/")
+        ext_evil_s = str(evil_dir).replace("\\", "/")
+        out_zip_s = str(out_zip_path).replace("\\", "/")
+
+        code = (
+            "module test_zip;\n"
+            "import std::archive;\n"
+            "import std::archive::ArchiveLimits;\n"
+            "import std::archive::ExtractOptions;\n"
+            "import std::archive::zip;\n"
+            "import std::archive::zip::CompressionMethod;\n"
+            "import std::archive::zip::ZipReader;\n"
+            "import std::archive::zip::ZipWriter;\n"
+            "import std::collection::ArrayList;\n"
+            "import std::fs;\n"
+            "import std::io::buffered::ByteWriter;\n"
+            "fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {\n"
+            "    if (a.len() != b.len()) { return false; }\n"
+            "    var i: usize = 0;\n"
+            "    while (i < a.len()) { if (a[i] != b[i]) { return false; } i += 1; }\n"
+            "    return true;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    // 1. Write ZIP (empty, stored, deflate, dir) -> write to disk -> read back\n"
+            "    var bw_empty = ByteWriter.new();\n"
+            "    {\n"
+            "        var zw_e = zip::writer_to(&mut bw_empty);\n"
+            "        match zw_e.finish() { ok() => {}, err(_) => { return 1; } }\n"
+            "    }\n"
+            "    let zr_e = match zip::from_bytes(bw_empty.as_bytes()) { ok(v) => move v, err(_) => { return 2; } };\n"
+            "    if (!zr_e.is_empty() || zr_e.len() != 0) { return 3; }\n"
+            "\n"
+            "    var big_rep = ArrayList<u8>.new();\n"
+            "    var k: usize = 0;\n"
+            "    while (k < 4096) { big_rep.push(((k % 17) + 65) as u8); k += 1; }\n"
+            "    var bw = ByteWriter.new();\n"
+            "    {\n"
+            "        var zw = zip::writer_to(&mut bw);\n"
+            "        match zw.add_dir(\"assets\") { ok() => {}, err(_) => { return 10; } }\n"
+            "        match zw.add_bytes(\"empty.bin\", \"\".bytes(), .deflate) { ok() => {}, err(_) => { return 11; } }\n"
+            "        match zw.add_bytes(\"assets/raw.txt\", \"stored text\".bytes(), .stored) { ok() => {}, err(_) => { return 12; } }\n"
+            "        match zw.add_file_entry(\"assets/comp.bin\", big_rep.as_slice(), .deflate, 0x1A4, 1700000000) { ok() => {}, err(_) => { return 13; } }\n"
+            "        match zw.finish() { ok() => {}, err(_) => { return 14; } }\n"
+            "    }\n"
+            f"    match fs::write_file(\"{out_zip_s}\", bw.as_bytes()) {{ ok() => {{}}, err(_) => {{ return 15; }} }}\n"
+            "\n"
+            "    var zr = match zip::from_bytes(bw.as_bytes()) { ok(v) => move v, err(_) => { return 20; } };\n"
+            "    if (zr.len() != 4) { return 21; }\n"
+            "    if let e0 = zr.entry(0) {\n"
+            "        if (e0.kind != .directory || e0.name != \"assets/\") { return 22; }\n"
+            "    } else { return 23; }\n"
+            "    let raw_got = match zr.read_by_name(\"assets/raw.txt\") { ok(v) => move v, err(_) => { return 24; } };\n"
+            "    if (!eq_bytes(raw_got.as_slice(), \"stored text\".bytes())) { return 25; }\n"
+            "    let comp_got = match zr.read_by_name(\"assets/comp.bin\") { ok(v) => move v, err(_) => { return 26; } };\n"
+            "    if (!eq_bytes(comp_got.as_slice(), big_rep.as_slice())) { return 27; }\n"
+            "    let empty_got = match zr.read_by_name(\"empty.bin\") { ok(v) => move v, err(_) => { return 28; } };\n"
+            "    if (empty_got.len() != 0) { return 29; }\n"
+            f"    match zr.extract_to(\"{ext_ok_s}\") {{ ok() => {{}}, err(_) => {{ return 30; }} }}\n"
+            f"    let disk_raw = match fs::read_bytes(\"{ext_ok_s}/assets/raw.txt\") {{ ok(v) => move v, err(_) => {{ return 31; }} }};\n"
+            "    if (!eq_bytes(disk_raw.as_slice(), \"stored text\".bytes())) { return 32; }\n"
+            "\n"
+            "    // 2. Read Python-generated ZIP\n"
+            + write_hex_arr("py_zip_b", py_zip) +
+            "    var zr_py = match zip::from_bytes(&py_zip_b) { ok(v) => move v, err(_) => { return 40; } };\n"
+            "    let py_h = match zr_py.read_by_name(\"hello.txt\") { ok(v) => move v, err(_) => { return 41; } };\n"
+            "    if (!eq_bytes(py_h.as_slice(), \"hello from python\".bytes())) { return 42; }\n"
+            "    let py_d = match zr_py.read_by_name(\"sub/deep.txt\") { ok(v) => move v, err(_) => { return 43; } };\n"
+            "    if (py_d.len() != 5400) { return 44; }\n"
+            "\n"
+            "    // 3. Corrupt, truncated, CRC mismatch, LFH spoofing\n"
+            "    match zip::from_bytes(py_zip_b[0..10]) { ok(_) => { return 50; }, err(e) => { if (e.kind != .unexpected_eof) { return 51; } } }\n"
+            "    match zip::from_bytes(py_zip_b[0..(py_zip_b.len() - 5)]) { ok(_) => { return 52; }, err(e) => { if (e.kind != .corrupt) { return 53; } } }\n"
+            + write_hex_arr("bad_crc_b", bytes(bad_crc)) +
+            "    var zr_crc = match zip::from_bytes(&bad_crc_b) { ok(v) => move v, err(_) => { return 54; } };\n"
+            "    match zr_crc.read_entry(0) { ok(_) => { return 55; }, err(e) => { if (e.kind != .checksum_mismatch) { return 56; } } }\n"
+            + write_hex_arr("spoof_b", bytes(spoof_lfh)) +
+            "    var zr_spoof = match zip::from_bytes(&spoof_b) { ok(v) => move v, err(_) => { return 57; } };\n"
+            "    match zr_spoof.read_entry(0) { ok(_) => { return 58; }, err(e) => { if (e.kind != .corrupt) { return 59; } } }\n"
+            "\n"
+            "    // 4. Zip-bomb bounds (declared + lying header + ratio)\n"
+            + write_hex_arr("bomb_real_b", bomb_real) +
+            "    var lim_b = ArchiveLimits.defaults();\n"
+            "    lim_b.max_entry_bytes = 1024;\n"
+            "    var zr_b1 = match zip::from_bytes_with(&bomb_real_b, lim_b) { ok(v) => move v, err(_) => { return 60; } };\n"
+            "    match zr_b1.read_entry(0) { ok(_) => { return 61; }, err(e) => { if (e.kind != .limit_exceeded) { return 62; } } }\n"
+            + write_hex_arr("bomb_lie_b", bytes(bomb_lying)) +
+            "    var zr_b2 = match zip::from_bytes_with(&bomb_lie_b, lim_b) { ok(v) => move v, err(_) => { return 63; } };\n"
+            "    match zr_b2.read_entry(0) { ok(_) => { return 64; }, err(e) => { if (e.kind != .limit_exceeded) { return 65; } } }\n"
+            "    var lim_rat = ArchiveLimits.defaults();\n"
+            "    lim_rat.max_compression_ratio = 10;\n"
+            "    var zr_b3 = match zip::from_bytes_with(&bomb_real_b, lim_rat) { ok(v) => move v, err(_) => { return 66; } };\n"
+            "    match zr_b3.read_entry(0) { ok(_) => { return 67; }, err(e) => { if (e.kind != .limit_exceeded) { return 68; } } }\n"
+            "\n"
+            "    // 5. Zip-slip & symlink extraction refusal\n"
+            + write_hex_arr("z_dd", zip_slip_dd) +
+            "    var zr_dd = match zip::from_bytes(&z_dd) { ok(v) => move v, err(_) => { return 70; } };\n"
+            f"    match zr_dd.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 71; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 72; }} }} }}\n"
+            + write_hex_arr("z_win", zip_slip_win) +
+            "    var zr_win = match zip::from_bytes(&z_win) { ok(v) => move v, err(_) => { return 73; } };\n"
+            f"    match zr_win.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 74; }}, err(e) => {{ if (e.kind != .path_traversal) {{ return 75; }} }} }}\n"
+            + write_hex_arr("z_sym", zip_symlink) +
+            "    var zr_sym = match zip::from_bytes(&z_sym) { ok(v) => move v, err(_) => { return 76; } };\n"
+            f"    match zr_sym.extract_to(\"{ext_evil_s}\") {{ ok() => {{ return 77; }}, err(e) => {{ if (e.kind != .unsafe_link) {{ return 78; }} }} }}\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                if extract_dir.exists():
+                    shutil.rmtree(extract_dir)
+                if evil_dir.exists():
+                    shutil.rmtree(evil_dir)
+                if out_zip_path.exists():
+                    out_zip_path.unlink()
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+                self.assertFalse(escape_target.exists(), "zip-slip must never create escaped file")
+                self.assertTrue(out_zip_path.exists())
+                with zipfile.ZipFile(out_zip_path, "r") as zf:
+                    self.assertEqual(zf.testzip(), None)
+                    self.assertEqual(zf.read("assets/raw.txt"), b"stored text")
+                    self.assertEqual(len(zf.read("assets/comp.bin")), 4096)
+
+    def test_std_archive_pay_for_what_you_use_and_doc_check(self):
+        """std::archive::tar avoids zlib-ng linkage; downstream --doc-check and cruxc doc succeed."""
+        EXE = ".exe" if os.name == "nt" else ""
+        # 1. Plain std::archive::tar must NOT link zlib-ng, zstd, lz4, or aws-lc.
+        tar_only = self.fixture(
+            "module tar_no_zlib;\n"
+            "import std::archive::tar;\n"
+            "import std::archive::tar::TarWriter;\n"
+            "import std::io::buffered::ByteWriter;\n"
+            "fn main(): i32 {\n"
+            "    var bw = ByteWriter.new();\n"
+            "    var tw = tar::writer_to(&mut bw);\n"
+            "    match tw.add_bytes(\"a.txt\", \"ok\".bytes()) { ok() => {}, err(_) => { return 1; } }\n"
+            "    match tw.finish() { ok() => {}, err(_) => { return 2; } }\n"
+            "    var tr = tar::from_bytes(bw.as_bytes());\n"
+            "    let got_e = match tr.next_entry() { ok(v) => move v, err(_) => { return 3; } };\n"
+            "    if let _ge = move got_e {\n"
+            "        return 0;\n"
+            "    }\n"
+            "    return 4;\n"
+            "}\n",
+            name="tar_no_zlib.cx",
+        )
+        tar_exe = tar_only.with_name(f"tar_no_zlib{EXE}")
+        res_tar = self.invoke("build", tar_only, "-o", tar_exe, "--format", "json")
+        self.assertEqual(res_tar.returncode, 0, self.envelope(res_tar))
+        run_tar = subprocess.run([str(tar_exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run_tar.returncode, 0, (run_tar.returncode, run_tar.stdout, run_tar.stderr))
+        tar_notices = tar_exe.parent / (tar_exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertFalse(tar_notices.exists(), f"std::archive::tar must not link vendor libs: {tar_notices}")
+
+        # 2. Downstream --doc-check on std::hash::crc32 (exit 0) and std::archive (zero errors in user/archive/hash)
+        hash_doc_user = self.fixture(
+            "module hash_doc_user;\n"
+            "import std::hash;\n"
+            "/// Computes CRC-32.\n"
+            "pub fn run(): u32 {\n"
+            "    return hash::crc32(\"123456789\".bytes());\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    if (run() != 0xcbf43926) { return 1; }\n"
+            "    return 0;\n"
+            "}\n",
+            name="hash_doc_user.cx",
+        )
+        hash_doc_chk = self.invoke("check", hash_doc_user, "--format", "json", "--doc-check")
+        hash_data = self.envelope(hash_doc_chk)
+        self.assertEqual(hash_doc_chk.returncode, 0, hash_data)
+        self.assertEqual([d for d in hash_data.get("diagnostics", []) if d.get("severity") == "error"], [], hash_data)
+
+        doc_user = self.fixture(
+            "module archive_doc_user;\n"
+            "import std::archive;\n"
+            "import std::hash;\n"
+            "/// Runs an archive limits check.\n"
+            "pub fn run(): i32 {\n"
+            "    let lim = archive::ArchiveLimits.defaults();\n"
+            "    if (lim.max_entries == 0) { return 1; }\n"
+            "    if (hash::crc32(\"123456789\".bytes()) != 0xcbf43926) { return 2; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="archive_doc_user.cx",
+        )
+        doc_chk = self.invoke("check", doc_user, "--format", "json", "--doc-check")
+        data = self.envelope(doc_chk)
+        archive_errors = [
+            d for d in data.get("diagnostics", [])
+            if d.get("severity") == "error" and (
+                "archive" in d.get("primary_span", {}).get("file", "")
+                or "hash" in d.get("primary_span", {}).get("file", "")
+            )
+        ]
+        self.assertEqual(archive_errors, [], archive_errors)
+
+        for mod_path in (
+            ROOT / "stdlib" / "std" / "hash.cx",
+            ROOT / "stdlib" / "std" / "hash" / "crc32.cx",
+            ROOT / "stdlib" / "std" / "archive" / "error.cx",
+        ):
+            with self.subTest(mod=mod_path.name):
+                out_json = doc_user.with_name(f"{mod_path.name}.doc.json")
+                doc_res = self.invoke("doc", mod_path, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
