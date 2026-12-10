@@ -19,6 +19,59 @@ bool valid_git_url(std::string_view url);
 // A full commit hash: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits; branch and tag names are
 // refused so the lock always pins content.
 bool valid_git_rev(std::string_view rev);
+// Manifest `rev` selector (G0.1): a full 40/64-hex commit hash or a short 7..63-hex prefix.
+bool valid_git_rev_spec(std::string_view rev);
+// Manifest `tag` / `branch` selector (G0.1): 1..256 bytes of safe printable ASCII without
+// whitespace, control bytes, leading '-', '..', '//', '@{', '.lock', or git ref metacharacters.
+bool valid_git_ref(std::string_view ref);
+// Manifest `subdir` selector (G0.1): 1..256 bytes, `/`-separated relative segments without
+// whitespace, control bytes, leading '-', '.', '..', '\', or ':'.
+bool valid_git_subdir(std::string_view subdir);
+// Manifest `package` selector (G0.1): 1..256 bytes of [A-Za-z0-9_-], no leading '-', no '..'.
+bool valid_git_package_name(std::string_view package);
+
+// G0.1 SemVer 2.0.0 version and requirement matching (Cargo/CPM style).
+struct SemVer {
+    uint64_t major = 0, minor = 0, patch = 0;
+    std::vector<std::string> pre;
+    bool operator==(const SemVer& other) const;
+    bool operator<(const SemVer& other) const;
+    bool operator<=(const SemVer& other) const {
+        return *this < other || *this == other;
+    }
+    bool operator>(const SemVer& other) const {
+        return other < *this;
+    }
+    bool operator>=(const SemVer& other) const {
+        return !(*this < other);
+    }
+};
+std::optional<SemVer> parse_semver(std::string_view text);
+bool valid_semver_req(std::string_view req);
+bool semver_req_matches(const SemVer& version, std::string_view req);
+
+struct GitTagRef {
+    std::string tag;
+    std::string rev;
+};
+// Resolves a tag or branch via `git ls-remote` (clean config, `--` separator, bounded output).
+// Prefers peeled `^{}` commit OIDs for annotated tags.
+std::string git_resolve_tag(const std::string& url, const std::string& tag, GitFetch fetch);
+std::string git_resolve_branch(const std::string& url, const std::string& branch, GitFetch fetch);
+std::vector<GitTagRef> git_list_tags(const std::string& url, GitFetch fetch);
+// Resolves a manifest `rev` spec (full 40/64-hex or short 7..63-hex prefix) to a full commit hash,
+// fetching and caching the checkout if short and not yet cached.
+std::string git_resolve_short_rev(const std::string& url, const std::string& rev_spec,
+                                  GitFetch fetch);
+// Selects the highest semver tag from `tags` matching `req` (using `<package>-vX.Y.Z` /
+// `<package>-X.Y.Z` when `package` is set and any such tag exists, else `vX.Y.Z` / `X.Y.Z`).
+std::optional<GitTagRef> select_semver_tag(const std::vector<GitTagRef>& tags,
+                                             const std::vector<std::string>& reqs,
+                                             std::string_view package = {});
+// Returns true if `tag` is a semver tag (for `package` if non-empty) matching all `reqs`.
+bool tag_matches_semver_reqs(std::string_view tag, const std::vector<std::string>& reqs,
+                             std::string_view package = {}, bool has_pkg_prefixed_tags = false);
+bool has_package_semver_tags(const std::vector<GitTagRef>& tags, std::string_view package);
 // `$CRUX_HOME/git` when CRUX_HOME is set (absolute), else `%LOCALAPPDATA%\crux\git` on Windows
 // and `$XDG_CACHE_HOME/crux/git` (else `~/.cache/crux/git`) elsewhere.
 fs::path git_cache_root();

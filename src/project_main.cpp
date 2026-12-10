@@ -515,7 +515,17 @@ struct Report {
                 }
                 relay(std::cerr, compiler->err);
             }
+            if (!program && !quiet && graph) {
+                for (const auto& w : graph->warnings) {
+                    std::cerr << "warning: " << w << '\n';
+                }
+            }
             if (program) {
+                if (!quiet && graph) {
+                    for (const auto& w : graph->warnings) {
+                        std::cerr << "warning: " << w << '\n';
+                    }
+                }
                 relay(std::cout, program->out);
                 relay(std::cerr, program->err);
             }
@@ -633,6 +643,13 @@ struct Report {
             std::cout << ",\"copied_artifacts\":[";
             for (size_t i = 0; i < copied_artifacts.size(); ++i) {
                 std::cout << (i ? "," : "") << crux::json_string(copied_artifacts[i]);
+            }
+            std::cout << ']';
+        }
+        if (graph && !graph->warnings.empty()) {
+            std::cout << ",\"warnings\":[";
+            for (size_t i = 0; i < graph->warnings.size(); ++i) {
+                std::cout << (i ? "," : "") << crux::json_string(graph->warnings[i]);
             }
             std::cout << ']';
         }
@@ -1725,7 +1742,9 @@ void help() {
         << title << " project tool " CRUX_COMPILER_VERSION "\n"
         << "  " << cli << " new DIRECTORY [--lib]\n"
         << "  " << cli << " migrate [--dry-run] [--manifest-path PATH] [--format json]\n"
-        << "  " << cli << " add ALIAS --path DIRECTORY | --git URL --rev HASH\n"
+        << "  " << cli
+        << " add ALIAS --path DIRECTORY | --git URL (--rev HASH | --tag TAG | --branch BRANCH | "
+           "--version REQ) [--subdir DIR | --package PKG]\n"
         << "  " << cli << " update [ALIAS] [--manifest-path PATH] [--offline]\n"
         << "  " << cli
         << " fetch|check|build|run|test|plan [--manifest-path PATH] [--locked] [--offline]\n"
@@ -2140,7 +2159,9 @@ int run_project(int argc, char** argv) {
         std::string backend;   // Phase 5A: `--backend=auto|fast|llvm`
         std::optional<bool>
             dev_shared_deps_flag;     // Phase 8B: `--dev-shared-deps|--no-dev-shared-deps`
-        std::string git_url, git_rev; // crux add --git URL --rev HASH (PK.1)
+        std::string git_url, git_rev, git_tag, git_branch, git_version, git_subdir, git_package;
+        bool has_git_url = false, has_git_rev = false, has_git_tag = false, has_git_branch = false,
+             has_git_version = false, has_git_subdir = false, has_git_package = false;
         // RF2.d.5 (F-040): forwarded to cruxc; the flags win over `[lib]` deny-panic-from /
         // panic-allowlist.
         std::vector<std::string> deny_panic_from;
@@ -2338,6 +2359,11 @@ int run_project(int argc, char** argv) {
                 const bool excluding = arg == "--exclude-tag" || arg.starts_with("--exclude-tag=");
                 const auto eq = arg.find('=');
                 const std::string raw = eq == std::string::npos ? value() : arg.substr(eq + 1);
+                if (!excluding && report.command == "add") {
+                    git_tag = raw;
+                    has_git_tag = true;
+                    continue;
+                }
                 if (raw.empty()) {
                     throw cp::Error("PKG0001", std::string(excluding ? "--exclude-tag" : "--tag") +
                                                    " takes comma-separated tag names");
@@ -2376,10 +2402,24 @@ int run_project(int argc, char** argv) {
                 timings = value();
             } else if (arg == "--path") {
                 path = value();
-            } else if (arg == "--git") {
-                git_url = value();
-            } else if (arg == "--rev") {
-                git_rev = value();
+            } else if (arg == "--git" || arg.starts_with("--git=")) {
+                git_url = arg == "--git" ? value() : arg.substr(6);
+                has_git_url = true;
+            } else if (arg == "--rev" || arg.starts_with("--rev=")) {
+                git_rev = arg == "--rev" ? value() : arg.substr(6);
+                has_git_rev = true;
+            } else if (arg == "--branch" || arg.starts_with("--branch=")) {
+                git_branch = arg == "--branch" ? value() : arg.substr(9);
+                has_git_branch = true;
+            } else if (arg == "--version" || arg.starts_with("--version=")) {
+                git_version = arg == "--version" ? value() : arg.substr(10);
+                has_git_version = true;
+            } else if (arg == "--subdir" || arg.starts_with("--subdir=")) {
+                git_subdir = arg == "--subdir" ? value() : arg.substr(9);
+                has_git_subdir = true;
+            } else if (arg == "--package" || arg.starts_with("--package=")) {
+                git_package = arg == "--package" ? value() : arg.substr(10);
+                has_git_package = true;
             } else if (arg == "--out") {
                 doc_out = value();
             } else if (arg == "--open") {
@@ -2524,7 +2564,9 @@ int run_project(int argc, char** argv) {
         const bool build_dir_command = executable_command || report.command == "test" ||
                                        bench_cmd || fuzz || report.command == "clean";
         if ((library && report.command != "new") ||
-            ((!path.empty() || !git_url.empty() || !git_rev.empty()) && report.command != "add") ||
+            ((!path.empty() || has_git_url || has_git_rev || has_git_tag || has_git_branch ||
+              has_git_version || has_git_subdir || has_git_package) &&
+             report.command != "add") ||
             ((!output.empty() || !timings.empty()) && !executable_command) ||
             (!build_dir.empty() && !build_dir_command) ||
             (!copy_to.empty() && !executable_command) ||
@@ -2674,15 +2716,24 @@ int run_project(int argc, char** argv) {
             return 0;
         }
         if (report.command == "add") {
-            if (positional.size() != 1 || path.empty() == git_url.empty() ||
-                git_url.empty() != git_rev.empty()) {
-                throw cp::Error("PKG0001", "add requires an alias and either --path DIRECTORY or "
-                                           "--git URL --rev HASH");
+            const bool empty_git_arg =
+                (has_git_url && git_url.empty()) || (has_git_rev && git_rev.empty()) ||
+                (has_git_tag && git_tag.empty()) || (has_git_branch && git_branch.empty()) ||
+                (has_git_version && git_version.empty()) ||
+                (has_git_subdir && git_subdir.empty()) || (has_git_package && git_package.empty());
+            if (positional.size() != 1 || empty_git_arg ||
+                path.empty() == !has_git_url) {
+                throw cp::Error(
+                    "PKG0001",
+                    "add requires an alias and either --path DIRECTORY or --git URL "
+                    "[--rev H | --tag T | --branch B | --version V] [--subdir D | --package P]");
             }
             fs::path logical_root;
             const auto root = cp::discover(manifest, &logical_root);
-            cp::add_dependency(root, positional[0], {path, git_url, git_rev}, report.locked,
-                               report.offline, logical_root);
+            cp::add_dependency(
+                root, positional[0],
+                {path, git_url, git_rev, git_tag, git_branch, git_version, git_subdir, git_package},
+                report.locked, report.offline, logical_root);
             report.graph = cp::resolve(root, report.locked, true, report.offline, logical_root);
             report.emit(0);
             return 0;
@@ -2697,6 +2748,11 @@ int run_project(int argc, char** argv) {
             const auto root = cp::discover(manifest, &logical_root);
             report.graph = cp::update(root, positional.empty() ? std::string() : positional[0],
                                       report.offline, logical_root);
+            if (!report.quiet && report.json) {
+                for (const auto& w : report.graph->warnings) {
+                    std::cerr << "warning: " << w << '\n';
+                }
+            }
             report.emit(0);
             return 0;
         }

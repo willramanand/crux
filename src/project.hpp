@@ -16,9 +16,11 @@ struct Dependency {
     fs::path path; // the selected directory (a git checkout's cache directory for git sources)
     fs::path logical_path; // un-dereferenced logical directory for non-git path sources
     std::string version;
-    // RF2.c PK.1: `{ git = URL, rev = HASH }` sources, and the path sources that land inside a
-    // fetched checkout (`subdir` = the directory in it). All empty for any other path source.
+    // RF2.c PK.1 & G0.1: `{ git = URL, rev|tag|branch|version = ... }` sources, and path sources
+    // inside a fetched checkout (`subdir` = the directory in it). All empty for other path sources.
     std::string git = {}, rev = {}, subdir = {};
+    std::string git_rev_spec = {}, git_tag = {}, git_branch = {}, git_package = {},
+                resolved_tag = {};
     // H5.3a slice 2: `features = [..]` / `default_features = false` of the requirement.
     std::vector<std::string> features = {};
     bool default_features = true;
@@ -120,9 +122,9 @@ struct Package {
     // VG G3a (PK.2): `[c-source.<name>]` host C / C++ tables (root or dependency package).
     std::map<std::string, CSource> c_sources;
     fs::path root, logical_root, source_root, entry;
-    // RF2.c PK.1: set when the package lies in a git checkout (crux.lock `source = "git"` row);
+    // RF2.c PK.1 & G0.1: set when the package lies in a git checkout (`source = "git"` row);
     // `subdir` is its directory inside the checkout (empty at the checkout root).
-    std::string git, rev, checksum, subdir;
+    std::string git, rev, checksum, subdir, git_tag, git_branch;
     std::map<std::string, Dependency> requirements;
     std::map<std::string, std::string> dependencies;
     // H1.3a: `[profile.dev]` / `[profile.release]` `debug` (none|lines|full; empty = unset).
@@ -183,6 +185,7 @@ struct Graph {
     // command ran at a workspace root without a `[package]` (only fetch / update apply there).
     std::vector<std::string> members = {};
     bool virtual_root = false;
+    std::vector<std::string> warnings = {};
     Graph() = default;
     Graph(const Graph&) = default;
     Graph& operator=(const Graph&) = default;
@@ -267,10 +270,11 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
 // c-imports (source root = its cache directory) and the alias to the entry package. A missing
 // generated module -> PKG0002 "run crux build" (check / LSP never run libclang).
 void attach_c_imports(Graph& graph, const std::vector<CImport>& extra = {});
-// `crux add ALIAS --path DIR` or (PK.1) `--git URL --rev HASH`: exactly one source.
+// `crux add ALIAS --path DIR` or `--git URL [--rev H | --tag T | --branch B | --version V]
+// [--subdir D | --package P]`.
 struct AddSource {
     fs::path path;
-    std::string git, rev;
+    std::string git, rev, tag, branch, version, subdir, package;
 };
 // Writes the requirement into the manifest and re-resolves the lock (git: fetched unless
 // `offline`). The same source again only re-resolves; `locked` refuses any change.
