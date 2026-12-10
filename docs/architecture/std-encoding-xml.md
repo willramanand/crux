@@ -343,9 +343,11 @@ var bw = ByteWriter.new();
 
 - **Cross-platform**: Pure Clynx code in `Layer: core`/`coll`; identical behavior on Windows and
   Linux over UTF-8 streams with `\n`, `\r\n`, or `\r` line endings.
-- **Performance targets (Release `--opt-level=2`, `std::time::Instant` on Windows x64)**:
-  - `Reader.next_event` (zero-alloc pull over structured XML): target `>= 100 MiB/s`
-  - `Reader.next` (owned `Event` pull): target `>= 40 MiB/s`
-  - `Writer` (`start_element`/`attr`/`write_text`/`end_element` -> `ByteWriter`): target `>= 150 MiB/s`
+- **Benchmark results** (Release `--release --opt-level=2` using `std::time::Instant` on Windows x64,
+  400 iterations over a 46,857-byte structured XML catalog with 400 `<item>` elements, 17.87 MiB total):
 
-Measured Release `-O2` numbers will be recorded here in Commit 3 after running the benchmark harness.
+| Workload | Target (Release `-O2`) | Measured (Release `-O2`) |
+| --- | --- | --- |
+| `Reader.next_event` (zero-alloc pull over structured XML, 17.87 MiB total) | >= 100 MiB/s | **182.3 MiB/s** (17.87 MiB in 98.1 ms) |
+| `Reader.next` (owned `Event` pull, 17.87 MiB total) | >= 40 MiB/s | **61.9 MiB/s** (17.87 MiB in 288.6 ms) |
+| `Writer` (`start_element`/`attr`/`write_text`/`end_element` -> `ByteWriter`, 17.87 MiB total) | >= 150 MiB/s | **236.7 MiB/s** (17.87 MiB in 75.5 ms) |

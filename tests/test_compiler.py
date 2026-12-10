@@ -68372,6 +68372,526 @@ fn main(): i32 {
                 self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
                 self.assertTrue(out_json.exists())
 
+    def test_std_encoding_xml_reader_and_writer(self):
+        code = r"""module test_std_encoding_xml_reader_and_writer;
+import std::collection::ArrayList;
+import std::encoding;
+import std::encoding::xml;
+import std::fmt;
+import std::io::buffered::ByteWriter;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::io::stream::Read;
+import std::io::stream::Write;
+import std::string::String;
+import std::string::StringView;
+
+fn view_utf8(b: Slice<u8>): StringView {
+    unsafe {
+        return StringView.from_utf8_unchecked(b);
+    }
+}
+
+ref struct OneByteReader impl Read {
+    data: Slice<u8>;
+    pos: usize;
+    calls: usize;
+}
+
+fn OneByteReader.new(data: Slice<u8>): Self from data {
+    return OneByteReader { data: data, pos: 0, calls: 0 };
+}
+
+fn OneByteReader.Read.read(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (buf.len() == 0 || self.pos >= self.data.len()) {
+        return ok(0);
+    }
+    self.calls += 1;
+    if ((self.calls % 5) == 0) {
+        return err(IoError { kind: IoErrorKind.interrupted, code: 0 });
+    }
+    buf[0] = self.data[self.pos];
+    self.pos += 1;
+    return ok(1);
+}
+
+struct FailingWriter impl Write {
+    limit: usize;
+    written: usize;
+}
+
+fn FailingWriter.Write.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    if (self.written + bytes.len() > self.limit) {
+        return err(IoError { kind: IoErrorKind.broken_pipe, code: 32 });
+    }
+    self.written += bytes.len();
+    return ok(bytes.len());
+}
+
+fn main(): i32 {
+    // 1. Pull Reader.next() over full XML 1.0 doc: XML decl, comments, PIs, namespaces, self-closing, attrs, entities, CDATA, CRLF, UTF-8.
+    let doc = "<?xml version=\"1.0\" encoding='UTF-8' standalone=\"yes\"?>\r\n"
+        + "<!-- top comment - ok -->\r\n"
+        + "<?app-pi   key=\"val\"?>\r\n"
+        + "<ns:root xmlns:ns=\"urn:test\" attr1='a\t\r\nb' attr2=\"&lt;&gt;&amp;&apos;&quot;&#65;&#x1F600;\">\r\n"
+        + "  <empty id=\"1\"/>\r\n"
+        + "  <ns:item caf\u{00E9}=\"\u{03B1}\">hello &amp;lt; world</ns:item>\r\n"
+        + "  <raw><![CDATA[<tag>&amp;]]]>done</raw>\r\n"
+        + "</ns:root>\r\n"
+        + "<!-- epilog -->";
+
+    var r = xml::from_str(doc);
+    var events = ArrayList<xml::Event>.new();
+    while (true) {
+        let ev = match r.next() { ok(e) => move e, err(_) => { return 10; } };
+        if (ev.is_eof()) {
+            break;
+        }
+        events.push(move ev);
+    }
+    if (events.len() < 12) { return 11; }
+
+    // Verify xml_decl.
+    match &events[0] {
+        .xml_decl { version, encoding, standalone } => {
+            if (*version != "1.0" || (*standalone ?? false) != true) { return 12; }
+            if let enc = encoding {
+                if (*enc != "UTF-8") { return 12; }
+            } else {
+                return 12;
+            }
+        },
+        _ => { return 13; },
+    }
+    // Verify comment & PI with CRLF normalized.
+    match &events[1] {
+        .comment { content } => { if (*content != " top comment - ok ") { return 14; } },
+        _ => { return 15; },
+    }
+    match &events[2] {
+        .processing_instruction { target, data } => {
+            if (*target != "app-pi" || *data != "key=\"val\"") { return 16; }
+        },
+        _ => { return 17; },
+    }
+    // Verify ns:root attributes (whitespace normalized + entity decoded + non-recursive).
+    match &events[3] {
+        .start_element { name, attributes } => {
+            if (*name != "ns:root" || attributes.len() != 3) { return 18; }
+            if (attributes[0].name != "xmlns:ns" || attributes[0].value != "urn:test") { return 19; }
+            if (attributes[1].name != "attr1" || attributes[1].value != "a  b") { return 20; }
+            if (attributes[2].name != "attr2" || attributes[2].value != "<>&'\"A\u{1F600}") { return 21; }
+        },
+        _ => { return 22; },
+    }
+
+    // 2. Zero-alloc Reader.next_event() + borrowed accessors + ignore_whitespace_text.
+    var ws_opt = xml::XmlOptions.defaults();
+    ws_opt.ignore_whitespace_text = true;
+    var r2 = match xml::from_str_with(doc, ws_opt) { ok(v) => move v, err(_) => { return 30; } };
+    var kinds = ArrayList<xml::EventKind>.new();
+    var saw_empty = false;
+    var saw_cdata_text = false;
+    while (true) {
+        let k = match r2.next_event() { ok(v) => v, err(_) => { return 31; } };
+        if (k == .eof) { break; }
+        if (k == .xml_decl) {
+            if (r2.decl_version() != "1.0" || (r2.decl_encoding() ?? "") != "UTF-8" || (r2.decl_standalone() ?? false) != true) {
+                return 32;
+            }
+        } else if (k == .start_element) {
+            if (r2.name() == "empty") {
+                saw_empty = r2.is_empty_element();
+                if ((r2.attr("id") ?? "") != "1" || (r2.attr_name(0) ?? "") != "id" || (r2.attr_value(0) ?? "") != "1" || r2.attr_name(1) != null) {
+                    return 33;
+                }
+            } else if (r2.name() == "ns:item") {
+                if ((r2.attr("caf\u{00E9}") ?? "") != "\u{03B1}") { return 34; }
+            }
+        } else if (k == .cdata) {
+            if (r2.text() == "<tag>&amp;]") {
+                saw_cdata_text = true;
+            }
+        }
+        kinds.push(k);
+    }
+    if (!saw_empty || !saw_cdata_text) { return 35; }
+    // Expected event sequence with ignore_whitespace_text=true (15 events):
+    // decl, comment, pi, start(ns:root), start(empty), end(empty), start(ns:item), text, end(ns:item), start(raw), cdata, text("done"), end(raw), end(ns:root), comment
+    if (kinds.len() != 15) { return 36; }
+
+    // 3. UTF-8 BOM + 1-byte .interrupted chunked io::Read streaming parity.
+    var bom_doc_bytes = ArrayList<u8>.new();
+    bom_doc_bytes.push(0xEF);
+    bom_doc_bytes.push(0xBB);
+    bom_doc_bytes.push(0xBF);
+    let doc_b = doc.bytes();
+    var bi: usize = 0;
+    while (bi < doc_b.len()) {
+        bom_doc_bytes.push(doc_b[bi]);
+        bi += 1;
+    }
+    var obr = OneByteReader.new(bom_doc_bytes.as_slice());
+    var r_chunk = xml::Reader.new(move obr);
+    var chunk_events = ArrayList<xml::Event>.new();
+    while (true) {
+        let ev = match r_chunk.next() { ok(e) => move e, err(_) => { return 40; } };
+        if (ev.is_eof()) { break; }
+        chunk_events.push(move ev);
+    }
+    if (chunk_events.len() != events.len()) { return 41; }
+    var ei: usize = 0;
+    while (ei < events.len()) {
+        if (chunk_events[ei] != events[ei]) { return 42; }
+        ei += 1;
+    }
+
+    // 4. > 16 attributes (exercises SipHash13 duplicate check in both Reader & Writer).
+    var bw_many = ByteWriter.new();
+    {
+        var wm = xml::writer_to(&mut bw_many);
+        match wm.start_element("wide") { ok() => {}, err(_) => { return 50; } };
+        var ai: usize = 0;
+        while (ai < 24) {
+            let d0 = (b'0' + ((ai / 10) as u8));
+            let d1 = (b'0' + ((ai % 10) as u8));
+            var nm_b: u8[3] = [b'a', d0, d1];
+            match wm.attr(view_utf8(&nm_b), "v") { ok() => {}, err(_) => { return 51; } };
+            ai += 1;
+        }
+        match wm.end_element() { ok() => {}, err(_) => { return 52; } };
+        match wm.finish() { ok() => {}, err(_) => { return 53; } };
+    }
+    var r_many = xml::from_bytes(bw_many.as_bytes());
+    let k_many = match r_many.next_event() { ok(k) => k, err(_) => { return 54; } };
+    if (k_many != .start_element || r_many.attr_count() != 24 || (r_many.attr("a23") ?? "") != "v") {
+        return 55;
+    }
+
+    // 5. Writer streaming, escape reuse, & Reader <-> Writer Event round-trip.
+    var bw = ByteWriter.new();
+    {
+        var w = xml::writer_to(&mut bw);
+        match w.write_decl("1.0", "UTF-8", false) { ok() => {}, err(_) => { return 60; } };
+        match w.write_comment("header") { ok() => {}, err(_) => { return 61; } };
+        match w.write_pi("target", "") { ok() => {}, err(_) => { return 62; } };
+        match w.start_element("book") { ok() => {}, err(_) => { return 63; } };
+        match w.attr("q", "a\"b'c&<d>") { ok() => {}, err(_) => { return 64; } };
+        match w.write_text("x < y & z > w ]]>") { ok() => {}, err(_) => { return 65; } };
+        match w.start_element("empty") { ok() => {}, err(_) => { return 66; } };
+        match w.end_element() { ok() => {}, err(_) => { return 67; } };
+        match w.write_cdata("<raw>&ok</raw>") { ok() => {}, err(_) => { return 68; } };
+        match w.end_element_named("book") { ok() => {}, err(_) => { return 69; } };
+        match w.finish() { ok() => {}, err(_) => { return 70; } };
+    }
+    let out_xml = view_utf8(bw.as_bytes());
+    let want_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?><!--header--><?target?><book q=\"a&quot;b&apos;c&amp;&lt;d&gt;\">x &lt; y &amp; z &gt; w ]]&gt;<empty/><![CDATA[<raw>&ok</raw>]]></book>";
+    if (out_xml != want_xml) { return 71; }
+
+    // Round-trip via to_string(events).
+    let rt_str = match xml::to_string(events.as_slice()) { ok(s) => move s, err(_) => { return 72; } };
+    var r_rt = xml::from_str(rt_str.view());
+    var rt_events = ArrayList<xml::Event>.new();
+    while (true) {
+        let ev = match r_rt.next() { ok(e) => move e, err(_) => { return 73; } };
+        if (ev.is_eof()) { break; }
+        rt_events.push(move ev);
+    }
+    if (rt_events.len() != events.len()) { return 74; }
+    var ri: usize = 0;
+    while (ri < events.len()) {
+        if (rt_events[ri] != events[ri]) { return 75; }
+        ri += 1;
+    }
+
+    // 6. Underlying IoError propagation on Writer + facade re-exports + Error Eq/Describe.
+    var fw = FailingWriter { limit: 3, written: 0 };
+    var w_fail = encoding::XmlWriter.new(move fw);
+    match w_fail.start_element("longname") {
+        ok() => { return 80; },
+        err(e) => { if (e.kind != .io_error || e.io == null) { return 81; } },
+    }
+    if (xml::escape_text("a&b") != "a&amp;b" || xml::escape_attr("'x'") != "&apos;x&apos;") { return 82; }
+    let ex1 = encoding::XmlError.from_kind(.dtd_forbidden);
+    let ex2 = encoding::XmlError.from_kind(.dtd_forbidden);
+    let ex3 = encoding::XmlError.from_kind(.too_deep);
+    if (ex1 != ex2 || ex1 == ex3 || ex1.description().is_empty()) { return 83; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        pfwyu_src = self.fixture(
+            "module xml_pfwyu;\n"
+            "import std::encoding::xml;\n"
+            "fn main(): i32 {\n"
+            "    var r = xml::from_str(\"<a k=\\\"v\\\">hi</a>\");\n"
+            "    while (true) {\n"
+            "        let k = match r.next_event() { ok(v) => v, err(_) => { return 1; } };\n"
+            "        if (k == .eof) { break; }\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n",
+            name="xml_pfwyu.cx",
+        )
+        ir_cache = pfwyu_src.with_name("xml_pfwyu_cache")
+        exe = ".exe" if os.name == "nt" else ""
+        pfwyu_exe = pfwyu_src.with_name(f"xml_pfwyu{exe}")
+        sr = self.invoke("build", pfwyu_src, "--opt-level=2", "--emit-llvm", "--cache-root", ir_cache, "-o", pfwyu_exe, "--format", "json")
+        self.assertEqual(sr.returncode, 0, self.envelope(sr))
+        ir_text = "\n".join(p.read_text(encoding="utf-8") for p in ir_cache.rglob("*.ll"))
+        self.assertNotIn("EVP_", ir_text)
+        self.assertNotIn("SSL_", ir_text)
+        self.assertNotIn("OPENSSL_", ir_text)
+        self.assertNotIn("aws_lc", ir_text)
+
+    def test_std_encoding_xml_security_and_invalid(self):
+        code = r"""module test_std_encoding_xml_security_and_invalid;
+import std::encoding::xml;
+import std::io::buffered::ByteWriter;
+import std::string::String;
+import std::string::StringView;
+
+fn expect_err_str(src: StringView, want: xml::XmlErrorKind, code_base: i32): i32 {
+    var r = xml::from_str(src);
+    while (true) {
+        match r.next_event() {
+            ok(k) => {
+                if (k == .eof) { return code_base; }
+            },
+            err(e) => {
+                if (e.kind != want) { return code_base + 1; }
+                return 0;
+            },
+        }
+    }
+}
+
+fn expect_err_bytes(src: Slice<u8>, want: xml::XmlErrorKind, code_base: i32): i32 {
+    var r = xml::from_bytes(src);
+    while (true) {
+        match r.next_event() {
+            ok(k) => {
+                if (k == .eof) { return code_base; }
+            },
+            err(e) => {
+                if (e.kind != want) { return code_base + 1; }
+                return 0;
+            },
+        }
+    }
+}
+
+fn expect_err_with(src: StringView, opts: xml::XmlOptions, want: xml::XmlErrorKind, code_base: i32): i32 {
+    match xml::from_str_with(src, opts) {
+        ok(r) => {
+            var rr = move r;
+            while (true) {
+                match rr.next_event() {
+                    ok(k) => {
+                        if (k == .eof) { return code_base; }
+                    },
+                    err(e) => {
+                        if (e.kind != want) { return code_base + 1; }
+                        return 0;
+                    },
+                }
+            }
+        },
+        err(e) => {
+            if (e.kind != want) { return code_base + 1; }
+            return 0;
+        },
+    }
+}
+
+fn main(): i32 {
+    var rc: i32 = 0;
+
+    // 1. Structural well-formedness rejections.
+    rc = expect_err_str("", .missing_root, 10); if (rc != 0) { return rc; }
+    rc = expect_err_str("   \r\n<!-- only comment -->", .missing_root, 12); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a></b>", .mismatched_tag, 14); if (rc != 0) { return rc; }
+    rc = expect_err_str("</a>", .mismatched_tag, 16); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a><b></b>", .unclosed_tag, 18); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>hello", .unclosed_tag, 20); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a/><b/>", .multiple_roots, 22); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a/>trailing", .multiple_roots, 24); if (rc != 0) { return rc; }
+    rc = expect_err_str("text<a/>", .unexpected_token, 26); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a x=\"1\" y=\"2\" x=\"3\"/>", .duplicate_attribute, 28); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a b=\"1\"c=\"2\"/>", .unexpected_token, 30); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a b=\"<\"/>", .unexpected_token, 32); if (rc != 0) { return rc; }
+
+    // 2. Invalid names, comments, CDATA, PIs, XML decls.
+    rc = expect_err_str("<1bad/>", .invalid_name, 40); if (rc != 0) { return rc; }
+    rc = expect_err_str("<-bad/>", .invalid_name, 42); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a 1b=\"1\"/>", .invalid_name, 44); if (rc != 0) { return rc; }
+    rc = expect_err_str("<!-- a -- b --><a/>", .invalid_comment, 46); if (rc != 0) { return rc; }
+    rc = expect_err_str("<!-- a ---><a/>", .invalid_comment, 48); if (rc != 0) { return rc; }
+    rc = expect_err_str("<!-- unclosed", .unexpected_eof, 50); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>]]></a>", .invalid_cdata, 52); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a><![CDATA[unclosed</a>", .unexpected_eof, 54); if (rc != 0) { return rc; }
+    rc = expect_err_str(" <?xml version=\"1.0\"?><a/>", .invalid_pi, 56); if (rc != 0) { return rc; }
+    rc = expect_err_str("<?XML version=\"1.0\"?><a/>", .invalid_pi, 58); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a><?xml foo?></a>", .invalid_pi, 60); if (rc != 0) { return rc; }
+    rc = expect_err_str("<?xml version=\"2.0\"?><a/>", .invalid_xml_decl, 62); if (rc != 0) { return rc; }
+    rc = expect_err_str("<?xml version=\"1.0\" standalone=\"true\"?><a/>", .invalid_xml_decl, 64); if (rc != 0) { return rc; }
+
+    // 3. Entity & numeric character reference security rejections (no custom entities, no surrogates, no XML 1.0 control chars).
+    rc = expect_err_str("<a>&nbsp;</a>", .invalid_entity, 70); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&lol9;</a>", .invalid_entity, 72); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&amp</a>", .invalid_entity, 74); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&;</a>", .invalid_entity, 76); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;</a>", .invalid_entity, 78); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#X3C;</a>", .invalid_codepoint, 80); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#0;</a>", .invalid_codepoint, 82); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#1;</a>", .invalid_codepoint, 84); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#11;</a>", .invalid_codepoint, 86); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#31;</a>", .invalid_codepoint, 88); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#xD800;</a>", .invalid_codepoint, 90); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#57343;</a>", .invalid_codepoint, 92); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#xFFFE;</a>", .invalid_codepoint, 94); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#xFFFF;</a>", .invalid_codepoint, 96); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#x110000;</a>", .invalid_codepoint, 98); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#99999999;</a>", .invalid_codepoint, 100); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#;</a>", .invalid_codepoint, 102); if (rc != 0) { return rc; }
+    rc = expect_err_str("<a>&#x;</a>", .invalid_codepoint, 104); if (rc != 0) { return rc; }
+
+    // 4. Raw forbidden XML 1.0 chars & invalid UTF-8 bytes.
+    let nul_bytes: u8[8] = [b'<', b'a', b'>', 0x00, b'<', b'/', b'a', b'>'];
+    rc = expect_err_bytes(&nul_bytes, .invalid_char, 110); if (rc != 0) { return rc; }
+    let ctrl_bytes: u8[8] = [b'<', b'a', b'>', 0x07, b'<', b'/', b'a', b'>'];
+    rc = expect_err_bytes(&ctrl_bytes, .invalid_char, 112); if (rc != 0) { return rc; }
+    let fffe_bytes: u8[10] = [b'<', b'a', b'>', 0xEF, 0xBF, 0xBE, b'<', b'/', b'a', b'>'];
+    rc = expect_err_bytes(&fffe_bytes, .invalid_char, 114); if (rc != 0) { return rc; }
+    let bad_utf8: u8[9] = [b'<', b'a', b'>', 0xFF, 0xFE, b'<', b'/', b'a', b'>'];
+    rc = expect_err_bytes(&bad_utf8, .invalid_utf8, 116); if (rc != 0) { return rc; }
+    let bad_bom: u8[5] = [0xEF, 0x00, b'<', b'a', b'/'];
+    rc = expect_err_bytes(&bad_bom, .invalid_utf8, 118); if (rc != 0) { return rc; }
+
+    // 5. DTD / XXE / Billion-Laughs rejection (default AND with allow_empty_doctype: true).
+    rc = expect_err_str("<!DOCTYPE root><root/>", .dtd_forbidden, 120); if (rc != 0) { return rc; }
+    let billion_laughs = "<!DOCTYPE lolz [<!ENTITY lol \"lol\"><!ENTITY lol2 \"&lol;&lol;\">]><lolz>&lol2;</lolz>";
+    rc = expect_err_str(billion_laughs, .dtd_forbidden, 122); if (rc != 0) { return rc; }
+    let xxe_sys = "<!DOCTYPE foo [<!ENTITY xxe SYSTEM \"file:///etc/passwd\">]><foo>&xxe;</foo>";
+    rc = expect_err_str(xxe_sys, .dtd_forbidden, 124); if (rc != 0) { return rc; }
+
+    var dtd_opt = xml::XmlOptions.defaults();
+    dtd_opt.allow_empty_doctype = true;
+    // Empty doctype succeeds when explicitly enabled:
+    var r_ok_dtd = match xml::from_str_with("<!DOCTYPE root><root/>", dtd_opt) { ok(v) => move v, err(_) => { return 126; } };
+    let k_dtd = match r_ok_dtd.next_event() { ok(k) => k, err(_) => { return 127; } };
+    if (k_dtd != .start_element) { return 128; }
+    // External SYSTEM/PUBLIC & internal subset [...] remain forbidden even when allow_empty_doctype=true:
+    rc = expect_err_with("<!DOCTYPE root SYSTEM \"http://evil.invalid/x.dtd\"><root/>", dtd_opt, .dtd_forbidden, 130); if (rc != 0) { return rc; }
+    rc = expect_err_with("<!DOCTYPE root PUBLIC \"-//X//Y\" \"x.dtd\"><root/>", dtd_opt, .dtd_forbidden, 132); if (rc != 0) { return rc; }
+    rc = expect_err_with(billion_laughs, dtd_opt, .dtd_forbidden, 134); if (rc != 0) { return rc; }
+
+    // 6. DoS limits: max_depth, max_attributes, max_token_bytes, max_name_bytes, max_input_bytes, invalid_config.
+    var bad_opt = xml::XmlOptions.defaults();
+    bad_opt.max_depth = 0;
+    rc = expect_err_with("<a/>", bad_opt, .invalid_config, 140); if (rc != 0) { return rc; }
+
+    var dep_opt = xml::XmlOptions.defaults();
+    dep_opt.max_depth = 2;
+    rc = expect_err_with("<a><b><c/></b></a>", dep_opt, .too_deep, 142); if (rc != 0) { return rc; }
+
+    var attr_opt = xml::XmlOptions.defaults();
+    attr_opt.max_attributes = 2;
+    rc = expect_err_with("<a x=\"1\" y=\"2\" z=\"3\"/>", attr_opt, .too_many_attributes, 144); if (rc != 0) { return rc; }
+
+    var tok_opt = xml::XmlOptions.defaults();
+    tok_opt.max_token_bytes = 4;
+    rc = expect_err_with("<a>hello</a>", tok_opt, .token_too_large, 146); if (rc != 0) { return rc; }
+    rc = expect_err_with("<a k=\"hello\"/>", tok_opt, .token_too_large, 148); if (rc != 0) { return rc; }
+    rc = expect_err_with("<!--hello--><a/>", tok_opt, .token_too_large, 150); if (rc != 0) { return rc; }
+    rc = expect_err_with("<a><![CDATA[hello]]></a>", tok_opt, .token_too_large, 152); if (rc != 0) { return rc; }
+
+    var nm_opt = xml::XmlOptions.defaults();
+    nm_opt.max_name_bytes = 3;
+    rc = expect_err_with("<abcd/>", nm_opt, .name_too_long, 154); if (rc != 0) { return rc; }
+
+    var in_opt = xml::XmlOptions.defaults();
+    in_opt.max_input_bytes = 6;
+    rc = expect_err_with("<a>x</a>", in_opt, .input_too_large, 156); if (rc != 0) { return rc; }
+
+    // 7. Duplicate attribute check past hash threshold (> 16 attributes).
+    var dup_wide = String.from("<wide ");
+    var i: usize = 0;
+    while (i < 18) {
+        dup_wide.push_str("a");
+        dup_wide.push(char.from_u32((b'0' + ((i / 10) as u8)) as u32) ?? '0');
+        dup_wide.push(char.from_u32((b'0' + ((i % 10) as u8)) as u32) ?? '0');
+        dup_wide.push_str("=\"1\" ");
+        i += 1;
+    }
+    dup_wide.push_str("a05=\"2\"/>");
+    rc = expect_err_str(dup_wide.view(), .duplicate_attribute, 158); if (rc != 0) { return rc; }
+
+    // 8. Writer well-formedness & bounds validation.
+    var bw = ByteWriter.new();
+    var w = xml::writer_to(&mut bw);
+    match w.attr("k", "v") { ok() => { return 170; }, err(e) => { if (e.kind != .writer_state_error) { return 171; } } };
+    match w.write_text("x") { ok() => { return 172; }, err(e) => { if (e.kind != .writer_state_error) { return 173; } } };
+    match w.finish() { ok() => { return 174; }, err(e) => { if (e.kind != .missing_root) { return 175; } } };
+    match w.start_element("1bad") { ok() => { return 176; }, err(e) => { if (e.kind != .invalid_name) { return 177; } } };
+    match w.start_element("root") { ok() => {}, err(_) => { return 178; } };
+    match w.attr("x", "1") { ok() => {}, err(_) => { return 179; } };
+    match w.attr("x", "2") { ok() => { return 180; }, err(e) => { if (e.kind != .duplicate_attribute) { return 181; } } };
+    match w.write_cdata("a]]>b") { ok() => { return 182; }, err(e) => { if (e.kind != .invalid_cdata) { return 183; } } };
+    match w.write_comment("bad--comment") { ok() => { return 184; }, err(e) => { if (e.kind != .invalid_comment) { return 185; } } };
+    match w.write_comment("bad-") { ok() => { return 186; }, err(e) => { if (e.kind != .invalid_comment) { return 187; } } };
+    match w.write_pi("xml", "x") { ok() => { return 188; }, err(e) => { if (e.kind != .invalid_pi) { return 189; } } };
+    match w.end_element_named("other") { ok() => { return 190; }, err(e) => { if (e.kind != .mismatched_tag) { return 191; } } };
+    match w.finish() { ok() => { return 192; }, err(e) => { if (e.kind != .unclosed_tag) { return 193; } } };
+    match w.end_element() { ok() => {}, err(_) => { return 194; } };
+    match w.start_element("second") { ok() => { return 195; }, err(e) => { if (e.kind != .multiple_roots) { return 196; } } };
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_encoding_xml_doc_check(self):
+        """Downstream doc-check and `cruxc doc` on std::encoding::xml emit zero errors."""
+        src = self.fixture(
+            "module xml_doc_user;\n"
+            "import std::encoding::xml;\n"
+            "/// Entry point.\n"
+            "pub fn run(): i32 {\n"
+            "    let opts = xml::XmlOptions.defaults();\n"
+            "    if (opts.max_depth == 0) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="xml_doc_user.cx",
+        )
+        res = self.invoke("check", src, "--format", "json", "--doc-check")
+        data = self.envelope(res)
+        self.assertEqual(res.returncode, 0, data)
+        errors = [d for d in data.get("diagnostics", []) if d.get("severity") == "error"]
+        self.assertEqual(errors, [], errors)
+
+        xml_files = [
+            ROOT / "stdlib" / "std" / "encoding" / "xml.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "xml" / "error.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "xml" / "chars.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "xml" / "event.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "xml" / "reader.cx",
+            ROOT / "stdlib" / "std" / "encoding" / "xml" / "writer.cx",
+        ]
+        for mod_path in xml_files:
+            with self.subTest(mod=mod_path.name):
+                out_json = src.with_name(f"{mod_path.name}.doc.json")
+                doc_res = self.invoke("doc", mod_path, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
+
     def test_std_http_percent_and_form_encode(self):
         code = """module test_std_http_percent_and_form_encode;
 import std::collection::ArrayList;
