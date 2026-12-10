@@ -614,14 +614,21 @@ class ProjectTests(unittest.TestCase):
     def test_git_dependency_rejects_unpinned_and_foreign_sources(self):
         repo,url,rev,home,env,app=self.git_fixture()
         bad={'branch rev':f'{{ git = "{url}", rev = "main" }}',
-             'short rev':f'{{ git = "{url}", rev = "{rev[:12]}" }}',
+             'too-short rev':f'{{ git = "{url}", rev = "{rev[:6]}" }}',
              'upper rev':f'{{ git = "{url}", rev = "{rev.upper()}" }}',
+             'missing selector':f'{{ git = "{url}" }}',
+             'two selectors':f'{{ git = "{url}", tag = "v1", branch = "main" }}',
+             'subdir and package':f'{{ git = "{url}", rev = "{rev}", subdir = "a", package = "a" }}',
              'ext transport':f'{{ git = "ext::sh -c touch% pwned", rev = "{rev}" }}',
              'option url':f'{{ git = "-uhttps://x", rev = "{rev}" }}',
              'non-ascii url':f'{{ git = "https://h\u00e9.example/x", rev = "{rev}" }}',
              'plain path url':f'{{ git = "{repo.as_posix()}", rev = "{rev}" }}',
              'path and git':f'{{ git = "{url}", rev = "{rev}", path = "." }}',
-             'rev without git':f'{{ path = ".", rev = "{rev}" }}'}
+             'rev without git':f'{{ path = ".", rev = "{rev}" }}',
+             'tag without git':f'{{ path = ".", tag = "v1" }}',
+             'branch without git':f'{{ path = ".", branch = "main" }}',
+             'subdir without git':f'{{ path = ".", subdir = "sub" }}',
+             'package without git':f'{{ path = ".", package = "sub" }}'}
         for name,table in bad.items():
             with self.subTest(name):
                 self.set_dependency(app,table)
@@ -990,6 +997,269 @@ class ProjectTests(unittest.TestCase):
         self.assertEqual(self.git(sentinel,'status','--porcelain'),'')
         self.assertEqual(len(list((home/'git').iterdir())),1)
         self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=hooked)
+
+    def test_git_dependency_tag_branch_and_short_rev(self):
+        # G0.1: tag (lightweight & annotated), branch (plain build keeps locked rev; update advances),
+        # short rev, warm --offline --locked, and cold --offline PKG0002.
+        repo,url,rev1,home,env,app=self.git_fixture('module lib; pub fn value():i32{return 41;}')
+        self.git(repo,'tag','-a','v0.1.0','-m','annotated v0.1.0')
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'commit','-q','-am','v2')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v0.2.0')
+        branch=self.git(repo,'rev-parse','--abbrev-ref','HEAD')
+
+        # 1. Annotated tag: pins peeled commit hash in lock; manifest keeps tag.
+        self.set_dependency(app,f'{{ git = "{url}", tag = "v0.1.0" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        lock=tomllib.loads((app/'crux.lock').read_text())
+        row=[r for r in lock['packages'] if r['name']=='common'][0]
+        self.assertEqual((row['rev'],row['tag']),(rev1,'v0.1.0'))
+        self.assertIn('tag = ',(app/'crux.toml').read_text())
+        self.assertNotIn('rev = ',(app/'crux.toml').read_text())
+
+        # 2. Lightweight tag: builds and runs; warm --offline --locked works; cold --offline is PKG0002.
+        self.set_dependency(app,f'{{ git = "{url}", tag = "v0.2.0" }}')
+        self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=env)
+        cold=dict(env,CRUX_HOME=str(Path(tempfile.mkdtemp(prefix='cold-',dir=WORK))))
+        self.assertEqual(self.code(self.invoke('build','--manifest-path',app/'crux.toml','--offline',env=cold,expected=1)),'PKG0002')
+
+        # 3. Short rev (12 hex): resolves to full 40-hex rev in lock, runs offline --locked.
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{rev2[:12]}" }}')
+        self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(row['rev'],rev2)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=env)
+        self.assertEqual(self.code(self.invoke('update','--manifest-path',app/'crux.toml','--offline',env=cold,expected=1)),'PKG0002')
+
+        # 4. Branch: plain build keeps locked rev even when remote advances; update advances it.
+        self.set_dependency(app,f'{{ git = "{url}", branch = "{branch}" }}')
+        self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual((row['rev'],row['branch']),(rev2,branch))
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 43;}')
+        self.git(repo,'commit','-q','-am','v3')
+        rev3=self.git(repo,'rev-parse','HEAD')
+        # Plain build/run keeps rev2 (exit 0 because value()==42) and never re-resolves branch.
+        self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(row['rev'],rev2)
+        # update --offline refuses to re-resolve branch.
+        self.assertEqual(self.code(self.invoke('update','--manifest-path',app/'crux.toml','--offline',env=env,expected=1)),'PKG0002')
+        # update advances branch to rev3.
+        self.invoke('update','--manifest-path',app/'crux.toml',env=env)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(row['rev'],rev3)
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=env,expected=1)
+
+    def test_git_dependency_moved_tag_locked_and_update(self):
+        # G0.1: moving a tag upstream causes online --locked to fail (PKG0007), --offline --locked
+        # to succeed from warm cache, and `update` to re-resolve + emit a moved-tag warning.
+        repo,url,rev1,home,env,app=self.git_fixture()
+        self.git(repo,'tag','v1.0.0')
+        self.set_dependency(app,f'{{ git = "{url}", tag = "v1.0.0" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 99;}')
+        self.git(repo,'commit','-q','-am','moved')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','-f','v1.0.0',rev2)
+        # Online --locked refuses moved tag with PKG0007.
+        failed=self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0007',failed)
+        self.assertIn('moved',failed['diagnostics'][0]['message'])
+        # Offline --locked uses warm cache without hitting remote.
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=env)
+        # `update` re-resolves and emits a clear warning.
+        upd=subprocess.run([str(TOOL),'update','--manifest-path',str(app/'crux.toml'),'--format','json'],
+                           cwd=self.root,capture_output=True,text=True,timeout=45*SLOW,env=env)
+        self.assertEqual(upd.returncode,0,upd.stdout+upd.stderr)
+        data=json.loads(upd.stdout)
+        self.assertTrue(data.get('warnings'),data)
+        self.assertIn('v1.0.0',data['warnings'][0])
+        self.assertIn(rev1,data['warnings'][0])
+        self.assertIn(rev2,data['warnings'][0])
+        self.assertIn('warning:',upd.stderr)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual(row['rev'],rev2)
+        # Subsequent update with no move emits no warnings.
+        again=self.invoke('update','--manifest-path',app/'crux.toml',env=env)
+        self.assertNotIn('warnings',again)
+
+    def test_git_dependency_semver_version_and_conflict(self):
+        # G0.1: semver version requirement selects highest matching tag, unifies constraints across
+        # the graph, and reports a clear PKG0001 naming both requirers on conflict.
+        repo,url,_,home,env,app=self.git_fixture('module lib; pub fn value():i32{return 10;}')
+        self.git(repo,'tag','v1.0.0')
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'commit','-q','-am','1.2.0')
+        rev120=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v1.2.0')
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 125;}')
+        self.git(repo,'commit','-q','-am','1.2.5')
+        rev125=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v1.2.5')
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 130;}')
+        self.git(repo,'commit','-q','-am','1.3.0-rc.1')
+        self.git(repo,'tag','v1.3.0-rc.1')
+        (repo/'src/lib.cx').write_text('module lib; pub fn value():i32{return 200;}')
+        self.git(repo,'commit','-q','-am','2.0.0')
+        rev200=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v2.0.0')
+
+        # ^1.2 skips prerelease 1.3.0-rc.1 and 2.0.0 -> picks v1.2.5
+        for req,expected_rev,expected_tag in (('^1.2',rev125,'v1.2.5'),
+                                             ('~1.2.0',rev125,'v1.2.5'),
+                                             ('>=1.0, <1.2.5',rev120,'v1.2.0'),
+                                             ('=1.2.0',rev120,'v1.2.0'),
+                                             ('^2.0',rev200,'v2.0.0')):
+            with self.subTest(req=req):
+                self.set_dependency(app,f'{{ git = "{url}", version = "{req}" }}')
+                self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+                row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+                self.assertEqual((row['rev'],row['tag']),(expected_rev,expected_tag))
+
+        # Diamond graph: app wants ^1.0, mid wants >=1.0, <1.2.5 -> unifies on v1.2.0 (value() == 42).
+        mid=self.new('mid',True)
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\ncommon = {{ git = "{url}", version = ">=1.0, <1.2.5" }}\n')
+        (mid/'src/lib.cx').write_text('module lib; import common; pub fn answer():i32{return common::value();}')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n'
+                                     f'[dependencies]\ncommon = {{ git = "{url}", version = "^1.0" }}\nmid = {{ path = "../mid" }}\n')
+        (app/'src/main.cx').write_text('module main; import common; import mid; fn main():i32{if(common::value()==42 && mid::answer()==42){return 0;}return 1;}')
+        self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='common'][0]
+        self.assertEqual((row['rev'],row['tag']),(rev120,'v1.2.0'))
+
+        # Conflicting version constraints across graph -> PKG0001 naming both requirers.
+        (mid/'crux.toml').write_text('[package]\nname = "mid"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                     f'[dependencies]\ncommon = {{ git = "{url}", version = "^2.0" }}\n')
+        failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(failed),'PKG0001',failed)
+        msg=failed['diagnostics'][0]['message']
+        self.assertIn('app',msg)
+        self.assertIn('mid',msg)
+
+    def test_git_dependency_monorepo_subdir_and_package(self):
+        # G0.1: monorepo selection via `subdir` and `package` (workspace members + nested packages),
+        # `<pkg>-vX.Y.Z` semver tags, missing/ambiguous package errors (PKG0001).
+        repo=Path(tempfile.mkdtemp(prefix='monorepo-',dir=WORK))
+        url=repo.as_uri()
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        (repo/'crux.toml').write_text('[workspace]\nmembers = ["packages/weft", "packages/syn"]\n')
+        for pkg,val in (('weft',20),('syn',22)):
+            p=repo/'packages'/pkg/'src'
+            p.mkdir(parents=True)
+            (repo/'packages'/pkg/'crux.toml').write_text(f'[package]\nname = "{pkg}"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+            (p/'lib.cx').write_text(f'module lib; pub fn value():i32{{return {val};}}')
+        self.git(repo,'init','-q')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','initial')
+        self.git(repo,'tag','weft-v0.1.0')
+        self.git(repo,'tag','syn-v0.3.0')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 21;}')
+        self.git(repo,'commit','-q','-am','weft 0.1.2')
+        rev_weft12=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','weft-v0.1.2')
+        (repo/'packages/weft/src/lib.cx').write_text('module lib; pub fn value():i32{return 25;}')
+        self.git(repo,'commit','-q','-am','weft 0.2.0')
+        self.git(repo,'tag','weft-v0.2.0')
+
+        app=self.new('mono-app')
+        (app/'crux.toml').write_text('[package]\nname = "mono-app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'weft = {{ git = "{url}", version = "^0.1", package = "weft" }}\n'
+                                     f'syn = {{ git = "{url}", tag = "syn-v0.3.0", subdir = "packages/syn" }}\n')
+        (app/'src/main.cx').write_text('module main; import weft; import syn; fn main():i32{if(weft::value()+syn::value()==43){return 0;}return 1;}')
+        self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        rows={r['name']:r for r in tomllib.loads((app/'crux.lock').read_text())['packages']}
+        self.assertEqual((rows['weft']['subdir'],rows['weft']['rev'],rows['weft']['tag']),('packages/weft',rev_weft12,'weft-v0.1.2'))
+        self.assertEqual((rows['syn']['subdir'],rows['syn']['tag']),('packages/syn','syn-v0.3.0'))
+        self.invoke('run','--manifest-path',app/'crux.toml','--offline','--locked',env=env)
+
+        # Missing package -> PKG0001.
+        self.set_dependency(app,f'{{ git = "{url}", tag = "weft-v0.1.2", package = "missing" }}')
+        self.assertEqual(self.code(self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)),'PKG0001')
+
+        # Non-workspace nested packages + ambiguous duplicate package -> PKG0001.
+        nested_repo=Path(tempfile.mkdtemp(prefix='nested-',dir=WORK))
+        for sub in ('a','b'):
+            d=nested_repo/'pkgs'/sub/'src'
+            d.mkdir(parents=True)
+            (nested_repo/'pkgs'/sub/'crux.toml').write_text('[package]\nname = "dup"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+            (d/'lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        (nested_repo/'pkgs/solo/src').mkdir(parents=True)
+        (nested_repo/'pkgs/solo/crux.toml').write_text('[package]\nname = "solo"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (nested_repo/'pkgs/solo/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(nested_repo,'init','-q')
+        self.git(nested_repo,'add','-A')
+        self.git(nested_repo,'commit','-q','-m','nested')
+        self.git(nested_repo,'tag','v1.0.0')
+        self.set_dependency(app,f'{{ git = "{nested_repo.as_uri()}", tag = "v1.0.0", package = "solo" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        self.set_dependency(app,f'{{ git = "{nested_repo.as_uri()}", tag = "v1.0.0", package = "dup" }}')
+        self.assertEqual(self.code(self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)),'PKG0001')
+
+    def test_add_git_dependency_selectors_and_monorepo(self):
+        # G0.1: `crux add <alias> --git URL [--rev | --tag | --branch | --version] [--subdir | --package]`.
+        repo,url,rev,home,env,app=self.git_fixture()
+        (repo/'packages/sub/src').mkdir(parents=True)
+        (repo/'packages/sub/crux.toml').write_text('[package]\nname = "subpkg"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (repo/'packages/sub/src/lib.cx').write_text('module lib; pub fn value():i32{return 42;}')
+        self.git(repo,'add','-A')
+        self.git(repo,'commit','-q','-m','sub')
+        rev2=self.git(repo,'rev-parse','HEAD')
+        self.git(repo,'tag','v1.4.0')
+        branch=self.git(repo,'rev-parse','--abbrev-ref','HEAD')
+
+        manifest=app/'crux.toml'
+        cases=(('--tag','v1.4.0','--package','subpkg',{'git':url,'tag':'v1.4.0','package':'subpkg'}),
+               ('--branch',branch,'--subdir','packages/sub',{'git':url,'branch':branch,'subdir':'packages/sub'}),
+               ('--version','^1.2','--package','subpkg',{'git':url,'version':'^1.2','package':'subpkg'}),
+               ('--rev',rev2[:10],'--subdir','packages/sub',{'git':url,'rev':rev2[:10],'subdir':'packages/sub'}))
+        for a,b,c,d,expected_tbl in cases:
+            with self.subTest(expected=expected_tbl):
+                manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n')
+                (app/'crux.lock').unlink(missing_ok=True)
+                self.invoke('add','subpkg','--git',url,a,b,c,d,'--manifest-path',manifest,env=env)
+                self.assertEqual(tomllib.loads(manifest.read_text())['dependencies']['subpkg'],expected_tbl)
+                row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='subpkg'][0]
+                self.assertEqual((row['rev'],row['subdir']),(rev2,'packages/sub'))
+                # Idempotent under --locked; conflicting flags fail PKG0001.
+                self.invoke('add','subpkg','--git',url,a,b,c,d,'--manifest-path',manifest,'--locked',env=env)
+
+        for bad_args in (('--git',url,'--tag','v1.4.0','--branch',branch),
+                         ('--git',url,'--tag','v1.4.0','--subdir','packages/sub','--package','subpkg'),
+                         ('--path',repo,'--tag','v1.4.0'),
+                         ('--tag','v1.4.0'),
+                         ('--version','^1.0')):
+            self.assertEqual(self.code(self.invoke('add','x',*bad_args,'--manifest-path',manifest,env=env,expected=1)),'PKG0001',bad_args)
+
+    def test_git_dependency_adversarial_selectors(self):
+        # G0.1 security boundary: adversarial tag/branch/version/subdir/package values -> PKG0001, empty cache.
+        repo,url,rev,home,env,app=self.git_fixture()
+        manifest=app/'crux.toml'
+        bad_refs=('--upload-pack=evil','../escape','a b','a\nb','a\x7fb','x'*257,'a..b','a//b','a@{0}','a~1','a^1','a:b','a*b','a?b','a[b]','v1.lock')
+        for field in ('tag','branch'):
+            for val in bad_refs:
+                with self.subTest(field=field,val=repr(val)):
+                    manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n'
+                                        f'[dependencies]\ncommon = {{ git = {json.dumps(url)}, {field} = {json.dumps(val)} }}\n')
+                    self.assertEqual(self.code(self.invoke('fetch','--manifest-path',manifest,env=env,expected=1)),'PKG0001')
+                    self.assertEqual(self.code(self.invoke('add','common','--git',url,f'--{field}={val}','--manifest-path',manifest,env=env,expected=1)),'PKG0001')
+        for val in ('--upload-pack=evil','../escape','a\nb','^1.0'*90,'^1..2','bad'):
+            manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n'
+                                f'[dependencies]\ncommon = {{ git = {json.dumps(url)}, version = {json.dumps(val)} }}\n')
+            self.assertEqual(self.code(self.invoke('fetch','--manifest-path',manifest,env=env,expected=1)),'PKG0001')
+        for val in ('--upload-pack=evil','../escape','/abs','C:drive','a\\b','a b','a/./b','x'*257):
+            manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n'
+                                f'[dependencies]\ncommon = {{ git = {json.dumps(url)}, rev = {json.dumps(rev)}, subdir = {json.dumps(val)} }}\n')
+            self.assertEqual(self.code(self.invoke('fetch','--manifest-path',manifest,env=env,expected=1)),'PKG0001')
+        for val in ('--evil','../escape','a/b','a b','x'*257,'a..b'):
+            manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n'
+                                f'[dependencies]\ncommon = {{ git = {json.dumps(url)}, rev = {json.dumps(rev)}, package = {json.dumps(val)} }}\n')
+            self.assertEqual(self.code(self.invoke('fetch','--manifest-path',manifest,env=env,expected=1)),'PKG0001')
+        self.assertFalse((home/'git').exists(),'adversarial selectors must never populate cache')
 
     def test_lib_table_builds_a_library(self):
         # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the

@@ -288,24 +288,50 @@ The block above is not run here because it needs the second package: the full ex
 `examples/packages/` (`crux run --manifest-path examples/packages/vortex-packer/crux.toml --offline`).
 `crux fetch` writes `crux.lock` and `--locked` refuses to change it.
 
-A dependency can also come from git, pinned to a full commit hash (branch and tag names are refused):
+A dependency can also come from git, pinned by a commit hash, tag, branch, or semver requirement:
 
 ```toml
 [dependencies]
 rhift = { git = "https://example.com/rhift.git", rev = "0123456789abcdef0123456789abcdef01234567" }
+weft = { git = "https://example.com/clynx-packages.git", tag = "weft-v0.1.0", package = "weft" }
+kit = { git = "https://example.com/kit.git", version = "^1.2" }
+bleed = { git = "https://example.com/bleed.git", branch = "main", subdir = "packages/bleed" }
 ```
 
-`crux fetch` (or the first build) checks the commit out into a shared cache (`CRUX_HOME`, else your
-user cache directory) and records a checksum of its files in `crux.lock`; later builds refuse a
-checkout whose files no longer match. After the first fetch, `--offline` builds need no network;
-`--offline` with an empty cache is `PKG0002`. Only `https://`, `ssh://` and `file://` URLs are
-accepted, and no git hooks or filters run during the fetch. Git runs without your system or global
-git config (no credential helper or `insteadOf` rewrite) and never prompts: reach a private
-repository over `ssh://`.
+- **Ref selectors (exactly one required with `git`)**:
+  - `rev`: a full 40- or 64-digit lower-case commit hash, or a short 7..63-digit lower-case prefix.
+  - `tag`: an exact git tag name.
+  - `branch`: a git branch name.
+  - `version`: a SemVer requirement (such as `"^1.2"`, `"~1.2.3"`, `">=1.0, <2.0"`, or `"=1.2.3"`),
+    picking the highest matching semver tag (`vX.Y.Z` / `X.Y.Z`, or `<pkg>-vX.Y.Z` when `package`
+    is set). If multiple packages in the graph require the same git package, they must agree on one
+    compatible version or the build fails naming both requirers.
+- **Monorepo selectors (at most one optional)**:
+  - `subdir`: a safe package-relative subdirectory inside the repository.
+  - `package`: locates the workspace member or nested package inside the repository whose
+    `[package].name` matches (fails `PKG0001` if missing or ambiguous).
 
-`crux add rhift --git URL --rev HASH` writes that line for you. `crux update` rewrites `crux.lock`
-from the manifests; it refuses (`PKG0007`) when a cached checkout no longer matches the checksum the
-lock pinned for the same commit, and `crux update rhift` fetches that dependency again.
+The manifest keeps your human selector (`tag`, `branch`, `version`, or short `rev`), while `crux.lock`
+always pins the resolved full commit hash and the BLAKE3 checksum of its files (plus `subdir` when
+nested). `crux fetch` (or the first build) checks the commit out into a shared cache (`CRUX_HOME`,
+else your user cache directory); later plain builds reuse the locked commit and never re-resolve a
+branch on their own.
+
+- `--locked`: builds offline/online against the pinned lock and refuses (`PKG0007`) if the lock is
+  missing or stale, a cached checkout's checksum drifted, or (when online) a `tag` selector moved to
+  a different commit upstream.
+- `--offline`: works against the warm cache with no network; an empty cache or uncached ref
+  resolution is `PKG0002`.
+- Security: only `https://`, `ssh://` and `file://` URLs are accepted; selector values are bounded
+  printable ASCII (no leading `-`, no `..`, no control characters); no git hooks, filters, or
+  submodules run; and git runs without your system or global git config and never prompts (reach
+  private repositories over `ssh://`).
+
+`crux add <alias> --git URL [--rev HASH | --tag TAG | --branch BRANCH | --version REQ] [--subdir DIR | --package PKG]`
+writes the dependency to `crux.toml` and resolves `crux.lock`. `crux update [ALIAS]` re-resolves
+`branch`, `tag`, `version`, and short `rev` selectors from the remote (refusing `--offline` when
+network resolution is needed), warns if an existing tag moved to a different commit, and refuses
+(`PKG0007`) if a cached checkout no longer matches the checksum pinned for the same commit.
 
 Several packages in one repository share one lock through a workspace: the root `crux.toml` lists
 them (it may also hold a `[package]` of its own).
