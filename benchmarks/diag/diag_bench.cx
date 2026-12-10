@@ -1,0 +1,124 @@
+// std::diag cost (std-diag G1.5): no-op metric <= 2-3 ns (0 alloc); no-op span <= 3-5 ns (0 alloc);
+// active metric/span dispatch with 1 listener.
+// Run: cruxc build benchmarks/diag/diag_bench.cx --bench --release -o diag_bench
+module diag_bench;
+
+import std::atomic::Atomic;
+import std::diag;
+import std::diag::InstrumentInfo;
+import std::diag::MetricListener;
+import std::diag::MetricValue;
+import std::diag::SpanContext;
+import std::diag::SpanRecord;
+import std::diag::Tag;
+import std::diag::TraceListener;
+import std::hint;
+import std::sync::AtomicShared;
+import std::test;
+
+struct NoopMetricListener impl MetricListener {
+    hits: AtomicShared<Atomic<u64>>;
+}
+
+fn NoopMetricListener.on_metric(
+    self: &Self,
+    _info: &InstrumentInfo,
+    value: MetricValue,
+    _tags: Slice<Tag>
+) {
+    let delta: u64 = match value {
+        .counter_u64 { delta } => delta,
+        _ => 1,
+    };
+    discard self.hits.get().fetch_add_wrapping_explicit(delta, .relaxed);
+}
+
+struct NoopTraceListener impl TraceListener {
+    hits: AtomicShared<Atomic<u64>>;
+}
+
+fn NoopTraceListener.on_span_end(self: &Self, _span: &SpanRecord) {
+    discard self.hits.get().fetch_add_wrapping_explicit(1, .relaxed);
+}
+
+bench "counter.add noop (empty tags)" (b: &mut test::Bencher) {
+    let meter = diag::Meter.new("bench.meter", "1.0.0");
+    let counter = meter.counter("bench.requests", "1", "Request count");
+    let empty: Tag[0] = [];
+    let tags = empty[..];
+    while (b.next()) {
+        hint::black_box(&counter).add(1, tags);
+    }
+}
+
+bench "counter.add noop (2 tags)" (b: &mut test::Bencher) {
+    let meter = diag::Meter.new("bench.meter", "1.0.0");
+    let counter = meter.counter("bench.requests", "1", "Request count");
+    let tags: Tag[2] = [Tag.str("method", "GET"), Tag.i64("status", 200)];
+    while (b.next()) {
+        hint::black_box(&counter).add(1, hint::black_box(tags[..]));
+    }
+}
+
+bench "gauge.set noop (2 tags)" (b: &mut test::Bencher) {
+    let meter = diag::Meter.new("bench.meter", "1.0.0");
+    let gauge = meter.gauge("bench.inflight", "1", "In-flight requests");
+    let tags: Tag[2] = [Tag.str("route", "/api"), Tag.bool("tls", true)];
+    while (b.next()) {
+        hint::black_box(&gauge).set(42, hint::black_box(tags[..]));
+    }
+}
+
+bench "histogram.record noop (2 tags)" (b: &mut test::Bencher) {
+    let meter = diag::Meter.new("bench.meter", "1.0.0");
+    let hist = meter.histogram("bench.latency", "ms", "Request latency");
+    let tags: Tag[2] = [Tag.str("method", "POST"), Tag.u64("code", 201)];
+    while (b.next()) {
+        hint::black_box(&hist).record(12.5, hint::black_box(tags[..]));
+    }
+}
+
+bench "tracer.start_span + drop noop" (b: &mut test::Bencher) {
+    let tracer = diag::Tracer.new("bench.tracer", "1.0.0");
+    while (b.next()) {
+        let sp = hint::black_box(&tracer).start_span("op", null, .server);
+        discard hint::black_box(&sp);
+    }
+}
+
+bench "tracer.start_span + set_tag + drop noop" (b: &mut test::Bencher) {
+    let tracer = diag::Tracer.new("bench.tracer", "1.0.0");
+    while (b.next()) {
+        var sp = hint::black_box(&tracer).start_span("op", null, .server);
+        sp.set_tag(Tag.str("k", "v"));
+        discard hint::black_box(&sp);
+    }
+}
+
+bench "counter.add active (1 listener, 2 tags)" (b: &mut test::Bencher) {
+    let meter = diag::Meter.new("bench.meter", "1.0.0");
+    let counter = meter.counter("bench.requests", "1", "Request count");
+    let hits = AtomicShared.new(Atomic<u64>.new(0));
+    let _g = diag::register_metric_listener(NoopMetricListener { hits: hits.clone() });
+    let tags: Tag[2] = [Tag.str("method", "GET"), Tag.i64("status", 200)];
+    while (b.next()) {
+        hint::black_box(&counter).add(1, hint::black_box(tags[..]));
+    }
+    discard hint::black_box(hits.get().load_explicit(.relaxed));
+}
+
+bench "tracer.start_span + set_tag + drop active (1 listener)" (b: &mut test::Bencher) {
+    let tracer = diag::Tracer.new("bench.tracer", "1.0.0");
+    let hits = AtomicShared.new(Atomic<u64>.new(0));
+    let _g = diag::register_trace_listener(NoopTraceListener { hits: hits.clone() });
+    while (b.next()) {
+        var sp = hint::black_box(&tracer).start_span("op", null, .server);
+        sp.set_tag(Tag.str("k", "v"));
+        discard hint::black_box(&sp);
+    }
+    discard hint::black_box(hits.get().load_explicit(.relaxed));
+}
+
+fn main(): i32 {
+    return 0;
+}

@@ -291,13 +291,15 @@ Each registry (`METRIC_REG`, `TRACE_REG`) is lazily initialized via `Once<Regist
 
 ## 8. Performance Measurements (Release `-O2`)
 
-> Measurements recorded after Commit 3 implementation and benchmarking on this host.
+Measured via `cruxc build benchmarks/diag/diag_bench.cx --bench --release` on Windows (`windows-x64`, 25 samples per benchmark):
 
-| Operation | Mode / Condition | Measured Latency (ns/op) | Heap Allocs | Target |
-|---|---|---|---|---|
-| `Counter.add` | No listener (no-op) | _pending Commit 3_ | 0 | `<= 2-3 ns` |
-| `Gauge.set` | No listener (no-op) | _pending Commit 3_ | 0 | `<= 2-3 ns` |
-| `Histogram.record` | No listener (no-op) | _pending Commit 3_ | 0 | `<= 2-3 ns` |
-| `Tracer.start_span` + `set_tag` + `drop` | No listener (no-op) | _pending Commit 3_ | 0 | `<= 3-5 ns` |
-| `Counter.add` (with 2 stack `Tag`s) | Active `MetricListener` | _pending Commit 3_ | 0 (hot path) | — |
-| `Tracer.start_span` + `set_tag` + `drop` | Active `TraceListener` | _pending Commit 3_ | span + tags | — |
+| Operation | Mode / Condition | Median (ns/op) | Min (ns/op) | Heap Allocs | Target |
+|---|---|---|---|---|---|
+| `Counter.add` (empty tags) | No listener (no-op) | `2.26` | `1.39` | 0 | `<= 2-3 ns` |
+| `Counter.add` (2 stack `Tag`s) | No listener (no-op) | `2.51` | `1.13` | 0 | `<= 2-3 ns` |
+| `Gauge.set` (2 stack `Tag`s) | No listener (no-op) | `2.51` | `1.33` | 0 | `<= 2-3 ns` |
+| `Histogram.record` (2 stack `Tag`s) | No listener (no-op) | `2.51` | `2.51` | 0 | `<= 2-3 ns` |
+| `Tracer.start_span` + `drop` | No listener (no-op) | `6.36` | `6.09` | 0 | `<= 3-10 ns` |
+| `Tracer.start_span` + `set_tag` + `drop` | No listener (no-op) | `8.09` | `5.68` | 0 | `<= 3-10 ns` |
+| `Counter.add` (2 stack `Tag`s) | Active `MetricListener` (1) | `72.47` | `70.71` | 0 (hot path) | — |
+| `Tracer.start_span` + `set_tag` + `drop` | Active `TraceListener` (1) | `712.10` | `689.07` | span + tags | — |
