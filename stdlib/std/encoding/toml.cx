@@ -1,0 +1,53 @@
+/// TOML v1.0.0 parser, DOM (`Document`, `Table`, `Value`), serializer, and `meta`-driven typed codecs (`docs/architecture/std-encoding-toml.md`).
+///
+/// Layer: coll.
+module std::encoding::toml;
+
+pub import std::encoding::toml::error::DEFAULT_MAX_DEPTH;
+pub import std::encoding::toml::error::DEFAULT_MAX_INPUT_BYTES;
+pub import std::encoding::toml::error::DEFAULT_MAX_KEYS;
+pub import std::encoding::toml::error::DEFAULT_MAX_NUMBER_BYTES;
+pub import std::encoding::toml::error::DEFAULT_MAX_STRING_BYTES;
+pub import std::encoding::toml::error::TomlError;
+pub import std::encoding::toml::error::TomlErrorKind;
+pub import std::encoding::toml::error::TomlOptions;
+
+pub import std::encoding::toml::value::Date;
+pub import std::encoding::toml::value::DateTime;
+pub import std::encoding::toml::value::Document;
+pub import std::encoding::toml::value::Table;
+pub import std::encoding::toml::value::TableEntry;
+pub import std::encoding::toml::value::TableIter;
+pub import std::encoding::toml::value::Time;
+pub import std::encoding::toml::value::Value;
+pub import std::encoding::toml::value::ValueKind;
+pub import std::encoding::toml::value::days_in_month;
+pub import std::encoding::toml::value::is_leap_year;
+
+pub import std::encoding::toml::parser::parse;
+pub import std::encoding::toml::parser::parse_bytes;
+pub import std::encoding::toml::parser::parse_bytes_with;
+pub import std::encoding::toml::parser::parse_with;
+
+pub import std::encoding::toml::writer::document_to_string;
+pub import std::encoding::toml::writer::table_to_string;
+pub import std::encoding::toml::writer::value_to_string;
+pub import std::encoding::toml::writer::write_table;
+pub import std::encoding::toml::writer::write_to;
+pub import std::encoding::toml::writer::write_value;
+
+pub import std::encoding::toml::typed::Decode;
+pub import std::encoding::toml::typed::Default;
+pub import std::encoding::toml::typed::DenyUnknown;
+pub import std::encoding::toml::typed::Encode;
+pub import std::encoding::toml::typed::Rename;
+pub import std::encoding::toml::typed::Skip;
+pub import std::encoding::toml::typed::SkipIfNull;
+pub import std::encoding::toml::typed::TomlKey;
+pub import std::encoding::toml::typed::encode_to;
+pub import std::encoding::toml::typed::from_bytes;
+pub import std::encoding::toml::typed::from_str;
+pub import std::encoding::toml::typed::from_str_with;
+pub import std::encoding::toml::typed::from_table;
+pub import std::encoding::toml::typed::from_value;
+pub import std::encoding::toml::typed::to_string;

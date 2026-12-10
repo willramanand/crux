@@ -1,0 +1,451 @@
+/// TOML v1.0.0 serializer (`write_to`, `Table.write_to`, `Document.write_to`, `Table.to_string`, `Document.to_string`).
+///
+/// Layer: coll.
+module std::encoding::toml::writer;
+
+import std::collection::ArrayList;
+import std::encoding::toml::error::TomlError;
+import std::encoding::toml::value::Date;
+import std::encoding::toml::value::DateTime;
+import std::encoding::toml::value::Document;
+import std::encoding::toml::value::Table;
+import std::encoding::toml::value::Time;
+import std::encoding::toml::value::Value;
+import std::encoding::toml::value as val_mod;
+import std::io::buffered::ByteWriter;
+import std::io::stream::Write;
+import std::io::stream::WriteRef;
+import std::io::stream::write_all;
+import std::memory::core as memory;
+import std::string::String;
+import std::string::StringView;
+import std::string::float;
+
+const F64_EXP_MASK: u64 = 0x7FF0000000000000;
+const F64_MANT_MASK: u64 = 0x000FFFFFFFFFFFFF;
+
+fn write_raw(w: &mut WriteRef, bytes: Slice<u8>) fails TomlError {
+    if (bytes.len() == 0) {
+        return ok();
+    }
+    match write_all(w, bytes) {
+        ok() => {
+            return ok();
+        },
+        err(e) => {
+            return err(TomlError.from_io(e));
+        },
+    }
+}
+
+fn write_byte(w: &mut WriteRef, b: u8) fails TomlError {
+    var one: u8[1] = [b];
+    return write_raw(w, (&one)[0..1]);
+}
+
+fn is_bare_key(s: StringView): bool {
+    let bytes = s.bytes();
+    if (bytes.len() == 0) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        let ok_ch = (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-';
+        if (!ok_ch) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn hex_lower(n: u8): u8 {
+    if (n < 10) {
+        return b'0' + n;
+    }
+    return b'a' + (n - 10);
+}
+
+fn write_quoted_str(w: &mut WriteRef, s: StringView) fails TomlError {
+    let bytes = s.bytes();
+    try write_byte(w, b'"');
+    var i: usize = 0;
+    var run_start: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b == b'"' || b == b'\\' || b < 0x20 || b == 0x7F) {
+            if (i > run_start) {
+                try write_raw(w, bytes[run_start..i]);
+            }
+            if (b == b'"') {
+                try write_raw(w, "\\\"".bytes());
+            } else if (b == b'\\') {
+                try write_raw(w, "\\\\".bytes());
+            } else if (b == 0x08) {
+                try write_raw(w, "\\b".bytes());
+            } else if (b == b'\t') {
+                try write_raw(w, "\\t".bytes());
+            } else if (b == b'\n') {
+                try write_raw(w, "\\n".bytes());
+            } else if (b == 0x0C) {
+                try write_raw(w, "\\f".bytes());
+            } else if (b == b'\r') {
+                try write_raw(w, "\\r".bytes());
+            } else {
+                var esc: u8[6] = [
+                    b'\\',
+                    b'u',
+                    b'0',
+                    b'0',
+                    hex_lower((b >> 4) & 0xF),
+                    hex_lower(b & 0xF),
+                ];
+                try write_raw(w, (&esc)[0..6]);
+            }
+            i += 1;
+            run_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if (i > run_start) {
+        try write_raw(w, bytes[run_start..i]);
+    }
+    return write_byte(w, b'"');
+}
+
+fn write_key(w: &mut WriteRef, key: StringView) fails TomlError {
+    if (is_bare_key(key)) {
+        return write_raw(w, key.bytes());
+    }
+    return write_quoted_str(w, key);
+}
+
+fn write_dotted_path(w: &mut WriteRef, path: Slice<String>) fails TomlError {
+    var i: usize = 0;
+    while (i < path.len()) {
+        if (i > 0) {
+            try write_byte(w, b'.');
+        }
+        try write_key(w, path[i].view());
+        i += 1;
+    }
+    return ok();
+}
+
+fn write_i64(w: &mut WriteRef, v: i64) fails TomlError {
+    var scratch: u8[24] = [0; 24];
+    var at: usize = 24;
+    var mag: u64 = 0;
+    let neg = v < 0;
+    if (neg) {
+        mag = ((0 - (v + 1)) as u64) + 1;
+    } else {
+        mag = v as u64;
+    }
+    while (true) {
+        at -= 1;
+        scratch[at] = b'0' + ((mag % 10) as u8);
+        mag = mag / 10;
+        if (mag == 0) {
+            break;
+        }
+    }
+    if (neg) {
+        at -= 1;
+        scratch[at] = b'-';
+    }
+    return write_raw(w, (&scratch)[at..24]);
+}
+
+fn write_f64(w: &mut WriteRef, v: f64) fails TomlError {
+    let bits = memory::bitcast<u64>(v);
+    let exp = bits & F64_EXP_MASK;
+    let mant = bits & F64_MANT_MASK;
+    let neg = (bits >> 63) != 0;
+    if (exp == F64_EXP_MASK) {
+        if (mant != 0) {
+            return write_raw(w, "nan".bytes());
+        }
+        if (neg) {
+            return write_raw(w, "-inf".bytes());
+        }
+        return write_raw(w, "inf".bytes());
+    }
+    var buf: u8[34] = [0; 34];
+    var n = float::format_f64(v, (&mut buf)[0..32]);
+    var has_dot_or_exp = false;
+    var i: usize = 0;
+    while (i < n) {
+        if (buf[i] == b'.' || buf[i] == b'e' || buf[i] == b'E') {
+            has_dot_or_exp = true;
+            break;
+        }
+        i += 1;
+    }
+    if (!has_dot_or_exp) {
+        buf[n] = b'.';
+        buf[n + 1] = b'0';
+        n += 2;
+    }
+    return write_raw(w, (&buf)[0..n]);
+}
+
+fn write_date(w: &mut WriteRef, d: &Date) fails TomlError {
+    var out = ArrayList<u8>.with_capacity(10);
+    val_mod::append_date_bytes(&mut out, d);
+    return write_raw(w, out.as_slice());
+}
+
+fn write_time(w: &mut WriteRef, t: &Time) fails TomlError {
+    var out = ArrayList<u8>.with_capacity(18);
+    val_mod::append_time_bytes(&mut out, t);
+    return write_raw(w, out.as_slice());
+}
+
+fn write_datetime(w: &mut WriteRef, dt: &DateTime) fails TomlError {
+    var out = ArrayList<u8>.with_capacity(32);
+    val_mod::append_datetime_bytes(&mut out, dt);
+    return write_raw(w, out.as_slice());
+}
+
+fn is_aot_array(arr: &ArrayList<Value>): bool {
+    if (arr.len() == 0) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < arr.len()) {
+        if (!arr[i].is_table()) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn write_inline_table(w: &mut WriteRef, tbl: &Table) fails TomlError {
+    try write_raw(w, "{ ".bytes());
+    var i: usize = 0;
+    let n = tbl.len();
+    while (i < n) {
+        if (i > 0) {
+            try write_raw(w, ", ".bytes());
+        }
+        let e = tbl.entry_at(i);
+        try write_key(w, e.key.view());
+        try write_raw(w, " = ".bytes());
+        try write_inline_value(w, &e.value);
+        i += 1;
+    }
+    if (n > 0) {
+        return write_raw(w, " }".bytes());
+    }
+    return write_byte(w, b'}');
+}
+
+fn write_inline_value(w: &mut WriteRef, val: &Value) fails TomlError {
+    match val {
+        .string { value } => {
+            return write_quoted_str(w, value.view());
+        },
+        .integer { value } => {
+            return write_i64(w, *value);
+        },
+        .float { value } => {
+            return write_f64(w, *value);
+        },
+        .boolean { value } => {
+            if (*value) {
+                return write_raw(w, "true".bytes());
+            }
+            return write_raw(w, "false".bytes());
+        },
+        .offset_datetime { value } => {
+            return write_datetime(w, value);
+        },
+        .local_datetime { value } => {
+            return write_datetime(w, value);
+        },
+        .local_date { value } => {
+            return write_date(w, value);
+        },
+        .local_time { value } => {
+            return write_time(w, value);
+        },
+        .array { items } => {
+            try write_byte(w, b'[');
+            var i: usize = 0;
+            while (i < items.len()) {
+                if (i > 0) {
+                    try write_raw(w, ", ".bytes());
+                }
+                try write_inline_value(w, &items[i]);
+                i += 1;
+            }
+            return write_byte(w, b']');
+        },
+        .table { entries } => {
+            if (entries.is_empty()) {
+                return write_raw(w, "{}".bytes());
+            }
+            return write_inline_table(w, entries);
+        },
+    }
+}
+
+fn write_table_body(
+    w: &mut WriteRef,
+    tbl: &Table,
+    prefix: &mut ArrayList<String>,
+    wrote_anything: &mut bool
+) fails TomlError {
+    let n = tbl.len();
+    // Pass 1: emit all inline/scalar/non-AoT-array key-value pairs before sub-table headers.
+    var i: usize = 0;
+    while (i < n) {
+        let e = tbl.entry_at(i);
+        var is_section = e.value.is_table();
+        if let arr = e.value.as_array() {
+            if (is_aot_array(arr)) {
+                is_section = true;
+            }
+        }
+        if (!is_section) {
+            try write_key(w, e.key.view());
+            try write_raw(w, " = ".bytes());
+            try write_inline_value(w, &e.value);
+            try write_byte(w, b'\n');
+            *wrote_anything = true;
+        }
+        i += 1;
+    }
+
+    // Pass 2: emit [subtable] and [[array_of_tables]] sections.
+    i = 0;
+    while (i < n) {
+        let e = tbl.entry_at(i);
+        if let sub = e.value.as_table() {
+            var kcopy = String.new();
+            match String.try_from(e.key.view()) {
+                ok(s) => {
+                    kcopy = move s;
+                },
+                err(_) => {
+                    return err(TomlError.from_kind(.out_of_memory));
+                },
+            }
+            match prefix.try_push(move kcopy) {
+                ok() => {},
+                err(_) => {
+                    return err(TomlError.from_kind(.out_of_memory));
+                },
+            }
+            if (*wrote_anything) {
+                try write_byte(w, b'\n');
+            }
+            try write_byte(w, b'[');
+            try write_dotted_path(w, prefix.as_slice());
+            try write_raw(w, "]\n".bytes());
+            *wrote_anything = true;
+            try write_table_body(w, sub, prefix, wrote_anything);
+            discard prefix.pop();
+        } else if let arr = e.value.as_array() {
+            if (is_aot_array(arr)) {
+                var kcopy = String.new();
+                match String.try_from(e.key.view()) {
+                    ok(s) => {
+                        kcopy = move s;
+                    },
+                    err(_) => {
+                        return err(TomlError.from_kind(.out_of_memory));
+                    },
+                }
+                match prefix.try_push(move kcopy) {
+                    ok() => {},
+                    err(_) => {
+                        return err(TomlError.from_kind(.out_of_memory));
+                    },
+                }
+                var j: usize = 0;
+                while (j < arr.len()) {
+                    if let elem_tbl = arr[j].as_table() {
+                        if (*wrote_anything) {
+                            try write_byte(w, b'\n');
+                        }
+                        try write_raw(w, "[[".bytes());
+                        try write_dotted_path(w, prefix.as_slice());
+                        try write_raw(w, "]]\n".bytes());
+                        *wrote_anything = true;
+                        try write_table_body(w, elem_tbl, prefix, wrote_anything);
+                    }
+                    j += 1;
+                }
+                discard prefix.pop();
+            }
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+/// Serializes `table` as a TOML v1.0.0 table into any `std::io::Write` sink.
+/// @fails TomlError `io_error` or `out_of_memory` if writing or buffering fails.
+pub fn write_table<ref W: Write>(table: &Table, out: &mut W) fails TomlError {
+    var w = WriteRef.new(move out);
+    var prefix = ArrayList<String>.new();
+    var wrote_anything = false;
+    return write_table_body(&mut w, table, &mut prefix, &mut wrote_anything);
+}
+
+/// Serializes `table` into a TOML v1.0.0 `String`.
+/// @fails TomlError `out_of_memory` or `invalid_utf8` if formatting fails.
+pub fn table_to_string(table: &Table): String fails TomlError {
+    var sink = ByteWriter.new();
+    try write_table(table, &mut sink);
+    match String.from_utf8((move sink).into_bytes()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(TomlError.from_kind(.invalid_utf8));
+        },
+    }
+}
+
+/// Serializes `doc` in TOML v1.0.0 format directly to `out`.
+/// @fails TomlError `io_error` or `out_of_memory` if writing or buffering fails.
+pub fn write_to<ref W: Write>(doc: &Document, out: &mut W) fails TomlError {
+    return write_table(doc.root(), out);
+}
+
+/// Serializes `doc` into a TOML v1.0.0 `String`.
+/// @fails TomlError `out_of_memory` or `invalid_utf8` if formatting fails.
+pub fn document_to_string(doc: &Document): String fails TomlError {
+    return table_to_string(doc.root());
+}
+
+/// Serializes a standalone `Value` in TOML inline literal syntax into `String`.
+/// @fails TomlError `out_of_memory` or `invalid_utf8` if formatting fails.
+pub fn value_to_string(val: &Value): String fails TomlError {
+    var sink = ByteWriter.new();
+    {
+        var w = WriteRef.new(&mut sink);
+        try write_inline_value(&mut w, val);
+    }
+    match String.from_utf8((move sink).into_bytes()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(TomlError.from_kind(.invalid_utf8));
+        },
+    }
+}
+
+/// Serializes a standalone `Value` in TOML inline literal syntax directly to `out`.
+/// @fails TomlError `io_error` or `out_of_memory` if writing or buffering fails.
+pub fn write_value<ref W: Write>(val: &Value, out: &mut W) fails TomlError {
+    var w = WriteRef.new(move out);
+    return write_inline_value(&mut w, val);
+}

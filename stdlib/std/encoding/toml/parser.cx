@@ -1,0 +1,1827 @@
+/// TOML v1.0.0 compliant parser (`parse`, `parse_bytes`, `parse_with`, `parse_bytes_with`).
+///
+/// Layer: coll.
+module std::encoding::toml::parser;
+
+import std::collection::ArrayList;
+import std::collection;
+import std::encoding::toml::error::TomlError;
+import std::encoding::toml::error::TomlErrorKind;
+import std::encoding::toml::error::TomlOptions;
+import std::encoding::toml::error as err_mod;
+import std::encoding::toml::value as val_mod;
+import std::encoding::toml::value::Date;
+import std::encoding::toml::value::DateTime;
+import std::encoding::toml::value::Document;
+import std::encoding::toml::value::Table;
+import std::encoding::toml::value::Time;
+import std::encoding::toml::value::Value;
+import std::memory::core as memory;
+import std::slice;
+import std::string::String;
+import std::string::StringView;
+import std::string::float;
+import std::string::utf8;
+import std::string::view::Text;
+
+const I64_MAX_U64: u64 = 9223372036854775807;
+const I64_MIN_MAG_U64: u64 = 9223372036854775808;
+const I64_MIN_VAL: i64 = -9223372036854775808;
+const F64_POS_INF_BITS: u64 = 0x7FF0000000000000;
+const F64_NEG_INF_BITS: u64 = 0xFFF0000000000000;
+const F64_POS_NAN_BITS: u64 = 0x7FF8000000000000;
+const F64_NEG_NAN_BITS: u64 = 0xFFF8000000000000;
+
+struct PathStep {
+    entry_idx: usize;
+    is_aot: bool;
+}
+
+ref struct Parser {
+    bytes: Slice<u8>;
+    pos: usize;
+    opts: TomlOptions;
+    depth: u32;
+    total_keys: usize;
+    seed_ctr: u64;
+}
+
+fn Parser.error_at(self: &Self, kind: TomlErrorKind, offset: usize): TomlError {
+    return err_mod::err_at(self.bytes, kind, offset);
+}
+
+fn Parser.next_seed(self: &mut Self): (u64, u64) {
+    self.seed_ctr += 1;
+    let s0 = (self.seed_ctr *% 0x9E3779B97F4A7C15) ^ ((self.bytes.len() as u64) +% 0x517CC1B727220A95);
+    let s1 = ((self.seed_ctr +% 1) *% 0xBF58476D1CE4E5B9) ^ 0x94D049BB133111EB;
+    return (s0, s1);
+}
+
+fn Parser.count_item(self: &mut Self, err_pos: usize) fails TomlError {
+    if (self.total_keys >= self.opts.max_keys) {
+        return err(self.error_at(.too_many_keys, err_pos));
+    }
+    self.total_keys += 1;
+    return ok();
+}
+
+fn Parser.enter_depth(self: &mut Self, err_pos: usize) fails TomlError {
+    if (self.depth >= self.opts.max_depth) {
+        return err(self.error_at(.too_deep, err_pos));
+    }
+    self.depth += 1;
+    return ok();
+}
+
+fn Parser.leave_depth(self: &mut Self) {
+    if (self.depth > 0) {
+        self.depth -= 1;
+    }
+}
+
+fn is_ws(b: u8): bool {
+    return b == b' ' || b == b'\t';
+}
+
+fn is_bare_key_byte(b: u8): bool {
+    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-';
+}
+
+fn is_value_terminator(b: u8): bool {
+    return is_ws(b) || b == b',' || b == b']' || b == b'}' || b == b'#' || b == b'\r' || b == b'\n';
+}
+
+fn is_digit(b: u8): bool {
+    return b >= b'0' && b <= b'9';
+}
+
+fn hex_val(b: u8): u32? {
+    if (b >= b'0' && b <= b'9') {
+        return (b - b'0') as u32;
+    }
+    if (b >= b'a' && b <= b'f') {
+        return ((b - b'a') + 10) as u32;
+    }
+    if (b >= b'A' && b <= b'F') {
+        return ((b - b'A') + 10) as u32;
+    }
+    return null;
+}
+
+fn Parser.skip_ws(self: &mut Self) {
+    while (self.pos < self.bytes.len() && is_ws(self.bytes[self.pos])) {
+        self.pos += 1;
+    }
+}
+
+fn Parser.consume_newline(self: &mut Self): bool fails TomlError {
+    if (self.pos >= self.bytes.len()) {
+        return ok(false);
+    }
+    let b = self.bytes[self.pos];
+    if (b == b'\n') {
+        self.pos += 1;
+        return ok(true);
+    }
+    if (b == b'\r') {
+        if (self.pos + 1 < self.bytes.len() && self.bytes[self.pos + 1] == b'\n') {
+            self.pos += 2;
+            return ok(true);
+        }
+        return err(self.error_at(.unexpected_byte, self.pos));
+    }
+    return ok(false);
+}
+
+fn Parser.skip_comment(self: &mut Self) fails TomlError {
+    if (self.pos >= self.bytes.len() || self.bytes[self.pos] != b'#') {
+        return ok();
+    }
+    self.pos += 1;
+    while (self.pos < self.bytes.len()) {
+        let b = self.bytes[self.pos];
+        if (b == b'\n') {
+            return ok();
+        }
+        if (b == b'\r') {
+            if (self.pos + 1 < self.bytes.len() && self.bytes[self.pos + 1] == b'\n') {
+                return ok();
+            }
+            return err(self.error_at(.unexpected_byte, self.pos));
+        }
+        if ((b < 0x20 && b != b'\t') || b == 0x7F) {
+            return err(self.error_at(.unexpected_byte, self.pos));
+        }
+        self.pos += 1;
+    }
+    return ok();
+}
+
+fn Parser.expect_statement_end(self: &mut Self) fails TomlError {
+    self.skip_ws();
+    if (self.pos < self.bytes.len() && self.bytes[self.pos] == b'#') {
+        try self.skip_comment();
+    }
+    if (self.pos >= self.bytes.len()) {
+        return ok();
+    }
+    if (try self.consume_newline()) {
+        return ok();
+    }
+    return err(self.error_at(.expected_newline, self.pos));
+}
+
+fn Parser.skip_array_ws_and_comments(self: &mut Self) fails TomlError {
+    while (self.pos < self.bytes.len()) {
+        self.skip_ws();
+        if (try self.consume_newline()) {
+            continue;
+        }
+        if (self.pos < self.bytes.len() && self.bytes[self.pos] == b'#') {
+            try self.skip_comment();
+            continue;
+        }
+        break;
+    }
+    return ok();
+}
+
+fn append_slice_bounded(
+    buf: &mut ArrayList<u8>,
+    src: Slice<u8>,
+    max_len: usize,
+    bytes: Slice<u8>,
+    err_pos: usize
+) fails TomlError {
+    if (src.len() > max_len || buf.len() > max_len - src.len()) {
+        return err(err_mod::err_at(bytes, .string_too_long, err_pos));
+    }
+    match collection::try_extend_from_slice(buf, src) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(err_mod::err_at(bytes, .out_of_memory, err_pos));
+        },
+    }
+}
+
+fn append_byte_bounded(
+    buf: &mut ArrayList<u8>,
+    b: u8,
+    max_len: usize,
+    bytes: Slice<u8>,
+    err_pos: usize
+) fails TomlError {
+    if (buf.len() >= max_len) {
+        return err(err_mod::err_at(bytes, .string_too_long, err_pos));
+    }
+    match buf.try_push(b) {
+        ok() => {
+            return ok();
+        },
+        err(_) => {
+            return err(err_mod::err_at(bytes, .out_of_memory, err_pos));
+        },
+    }
+}
+
+fn append_unicode_scalar(
+    buf: &mut ArrayList<u8>,
+    cp: u32,
+    max_len: usize,
+    bytes: Slice<u8>,
+    err_pos: usize
+) fails TomlError {
+    if ((cp >= 0xD800 && cp <= 0xDFFF) || cp > 0x10FFFF) {
+        return err(err_mod::err_at(bytes, .invalid_unicode_scalar, err_pos));
+    }
+    var tmp: u8[4] = [0; 4];
+    var len: usize = 0;
+    if (cp <= 0x7F) {
+        tmp[0] = cp as u8;
+        len = 1;
+    } else if (cp <= 0x7FF) {
+        tmp[0] = (0xC0 | (cp >> 6)) as u8;
+        tmp[1] = (0x80 | (cp & 0x3F)) as u8;
+        len = 2;
+    } else if (cp <= 0xFFFF) {
+        tmp[0] = (0xE0 | (cp >> 12)) as u8;
+        tmp[1] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
+        tmp[2] = (0x80 | (cp & 0x3F)) as u8;
+        len = 3;
+    } else {
+        tmp[0] = (0xF0 | (cp >> 18)) as u8;
+        tmp[1] = (0x80 | ((cp >> 12) & 0x3F)) as u8;
+        tmp[2] = (0x80 | ((cp >> 6) & 0x3F)) as u8;
+        tmp[3] = (0x80 | (cp & 0x3F)) as u8;
+        len = 4;
+    }
+    return append_slice_bounded(buf, (&tmp)[0..len], max_len, bytes, err_pos);
+}
+
+fn Parser.parse_hex_escape(self: &mut Self, digits: usize, esc_pos: usize): u32 fails TomlError {
+    if (self.pos + digits > self.bytes.len()) {
+        return err(self.error_at(.invalid_escape, esc_pos));
+    }
+    var cp: u32 = 0;
+    var i: usize = 0;
+    while (i < digits) {
+        if let d = hex_val(self.bytes[self.pos + i]) {
+            cp = (cp << 4) | d;
+        } else {
+            return err(self.error_at(.invalid_escape, self.pos + i));
+        }
+        i += 1;
+    }
+    self.pos += digits;
+    return ok(cp);
+}
+
+fn Parser.parse_basic_escape(self: &mut Self, buf: &mut ArrayList<u8>) fails TomlError {
+    let esc_pos = self.pos;
+    self.pos += 1; // skip '\\'
+    if (self.pos >= self.bytes.len()) {
+        return err(self.error_at(.unexpected_end, esc_pos));
+    }
+    let ch = self.bytes[self.pos];
+    self.pos += 1;
+    if (ch == b'b') {
+        return append_byte_bounded(
+            buf,
+            0x08,
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b't') {
+        return append_byte_bounded(
+            buf,
+            b'\t',
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b'n') {
+        return append_byte_bounded(
+            buf,
+            b'\n',
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b'f') {
+        return append_byte_bounded(
+            buf,
+            0x0C,
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b'r') {
+        return append_byte_bounded(
+            buf,
+            b'\r',
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b'"') {
+        return append_byte_bounded(
+            buf,
+            b'"',
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b'\\') {
+        return append_byte_bounded(
+            buf,
+            b'\\',
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b'u') {
+        let cp = try self.parse_hex_escape(4, esc_pos);
+        return append_unicode_scalar(
+            buf,
+            cp,
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    if (ch == b'U') {
+        let cp = try self.parse_hex_escape(8, esc_pos);
+        return append_unicode_scalar(
+            buf,
+            cp,
+            self.opts.max_string_bytes,
+            self.bytes,
+            esc_pos
+        );
+    }
+    return err(self.error_at(.invalid_escape, esc_pos));
+}
+
+fn Parser.parse_basic_string(self: &mut Self, allow_multiline: bool): String fails TomlError {
+    let start_pos = self.pos;
+    let len = self.bytes.len();
+    let is_multi = self.pos + 2 < len && self.bytes[self.pos + 1] == b'"' && self.bytes[self.pos + 2] == b'"';
+    if (is_multi) {
+        if (!allow_multiline) {
+            return err(self.error_at(.invalid_key, start_pos));
+        }
+        self.pos += 3;
+        discard try self.consume_newline();
+        var buf = ArrayList<u8>.new();
+        while (true) {
+            if (self.pos >= len) {
+                return err(self.error_at(.unexpected_end, self.pos));
+            }
+            let b = self.bytes[self.pos];
+            if (b == b'"') {
+                var qcount: usize = 0;
+                while (self.pos + qcount < len && self.bytes[self.pos + qcount] == b'"' && qcount < 6) {
+                    qcount += 1;
+                }
+                if (qcount < 3) {
+                    var k: usize = 0;
+                    while (k < qcount) {
+                        try append_byte_bounded(
+                            &mut buf,
+                            b'"',
+                            self.opts.max_string_bytes,
+                            self.bytes,
+                            self.pos
+                        );
+                        k += 1;
+                    }
+                    self.pos += qcount;
+                    continue;
+                }
+                if (qcount <= 5) {
+                    var extra = qcount - 3;
+                    while (extra > 0) {
+                        try append_byte_bounded(
+                            &mut buf,
+                            b'"',
+                            self.opts.max_string_bytes,
+                            self.bytes,
+                            self.pos
+                        );
+                        extra -= 1;
+                    }
+                    self.pos += qcount;
+                    break;
+                }
+                return err(self.error_at(.invalid_string, self.pos));
+            }
+            if (b == b'\\') {
+                if (self.pos + 1 >= len) {
+                    return err(self.error_at(.unexpected_end, self.pos));
+                }
+                let next = self.bytes[self.pos + 1];
+                if (next == b' ' || next == b'\t' || next == b'\n' || next == b'\r') {
+                    let esc_pos = self.pos;
+                    self.pos += 1;
+                    self.skip_ws();
+                    if (!(try self.consume_newline())) {
+                        return err(self.error_at(.invalid_escape, esc_pos));
+                    }
+                    while (self.pos < len) {
+                        self.skip_ws();
+                        if (!(try self.consume_newline())) {
+                            break;
+                        }
+                    }
+                    continue;
+                }
+                try self.parse_basic_escape(&mut buf);
+                continue;
+            }
+            if (b == b'\r') {
+                if (!(try self.consume_newline())) {
+                    return err(self.error_at(.invalid_string, self.pos));
+                }
+                try append_byte_bounded(
+                    &mut buf,
+                    b'\n',
+                    self.opts.max_string_bytes,
+                    self.bytes,
+                    self.pos
+                );
+                continue;
+            }
+            if (b == b'\n') {
+                self.pos += 1;
+                try append_byte_bounded(
+                    &mut buf,
+                    b'\n',
+                    self.opts.max_string_bytes,
+                    self.bytes,
+                    self.pos
+                );
+                continue;
+            }
+            if ((b < 0x20 && b != b'\t') || b == 0x7F) {
+                return err(self.error_at(.invalid_string, self.pos));
+            }
+            let span_start = self.pos;
+            while (self.pos < len) {
+                let c = self.bytes[self.pos];
+                if (c == b'"' || c == b'\\' || c == b'\r' || c == b'\n' || (c < 0x20 && c != b'\t') || c == 0x7F) {
+                    break;
+                }
+                self.pos += 1;
+            }
+            try append_slice_bounded(
+                &mut buf,
+                self.bytes[span_start..self.pos],
+                self.opts.max_string_bytes,
+                self.bytes,
+                span_start
+            );
+        }
+        match String.from_utf8(move buf) {
+            ok(s) => {
+                return ok(move s);
+            },
+            err(_) => {
+                return err(self.error_at(.invalid_utf8, start_pos));
+            },
+        }
+    }
+
+    // Single-line basic string "..."
+    self.pos += 1;
+    let fast_start = self.pos;
+    var has_escape = false;
+    while (self.pos < len) {
+        let b = self.bytes[self.pos];
+        if (b == b'"') {
+            break;
+        }
+        if (b == b'\\') {
+            has_escape = true;
+            break;
+        }
+        if (b == b'\n' || b == b'\r' || (b < 0x20 && b != b'\t') || b == 0x7F) {
+            return err(self.error_at(.invalid_string, self.pos));
+        }
+        self.pos += 1;
+    }
+    if (!has_escape) {
+        if (self.pos >= len) {
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        let raw_len = self.pos - fast_start;
+        if (raw_len > self.opts.max_string_bytes) {
+            return err(self.error_at(.string_too_long, fast_start));
+        }
+        let span = self.bytes[fast_start..self.pos];
+        self.pos += 1;
+        unsafe {
+            match String.try_from(StringView.from_utf8_unchecked(span)) {
+                ok(s) => {
+                    return ok(move s);
+                },
+                err(_) => {
+                    return err(self.error_at(.out_of_memory, fast_start));
+                },
+            }
+        }
+    }
+
+    var buf = ArrayList<u8>.new();
+    try append_slice_bounded(
+        &mut buf,
+        self.bytes[fast_start..self.pos],
+        self.opts.max_string_bytes,
+        self.bytes,
+        fast_start
+    );
+    while (true) {
+        if (self.pos >= len) {
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        let b = self.bytes[self.pos];
+        if (b == b'"') {
+            self.pos += 1;
+            break;
+        }
+        if (b == b'\\') {
+            try self.parse_basic_escape(&mut buf);
+            continue;
+        }
+        if (b == b'\n' || b == b'\r' || (b < 0x20 && b != b'\t') || b == 0x7F) {
+            return err(self.error_at(.invalid_string, self.pos));
+        }
+        let span_start = self.pos;
+        while (self.pos < len) {
+            let c = self.bytes[self.pos];
+            if (c == b'"' || c == b'\\' || c == b'\n' || c == b'\r' || (c < 0x20 && c != b'\t') || c == 0x7F) {
+                break;
+            }
+            self.pos += 1;
+        }
+        try append_slice_bounded(
+            &mut buf,
+            self.bytes[span_start..self.pos],
+            self.opts.max_string_bytes,
+            self.bytes,
+            span_start
+        );
+    }
+    match String.from_utf8(move buf) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(_) => {
+            return err(self.error_at(.invalid_utf8, start_pos));
+        },
+    }
+}
+
+fn Parser.parse_literal_string(self: &mut Self, allow_multiline: bool): String fails TomlError {
+    let start_pos = self.pos;
+    let len = self.bytes.len();
+    let is_multi = self.pos + 2 < len && self.bytes[self.pos + 1] == b'\'' && self.bytes[self.pos + 2] == b'\'';
+    if (is_multi) {
+        if (!allow_multiline) {
+            return err(self.error_at(.invalid_key, start_pos));
+        }
+        self.pos += 3;
+        discard try self.consume_newline();
+        var buf = ArrayList<u8>.new();
+        while (true) {
+            if (self.pos >= len) {
+                return err(self.error_at(.unexpected_end, self.pos));
+            }
+            let b = self.bytes[self.pos];
+            if (b == b'\'') {
+                var qcount: usize = 0;
+                while (self.pos + qcount < len && self.bytes[self.pos + qcount] == b'\'' && qcount < 6) {
+                    qcount += 1;
+                }
+                if (qcount < 3) {
+                    var k: usize = 0;
+                    while (k < qcount) {
+                        try append_byte_bounded(
+                            &mut buf,
+                            b'\'',
+                            self.opts.max_string_bytes,
+                            self.bytes,
+                            self.pos
+                        );
+                        k += 1;
+                    }
+                    self.pos += qcount;
+                    continue;
+                }
+                if (qcount <= 5) {
+                    var extra = qcount - 3;
+                    while (extra > 0) {
+                        try append_byte_bounded(
+                            &mut buf,
+                            b'\'',
+                            self.opts.max_string_bytes,
+                            self.bytes,
+                            self.pos
+                        );
+                        extra -= 1;
+                    }
+                    self.pos += qcount;
+                    break;
+                }
+                return err(self.error_at(.invalid_string, self.pos));
+            }
+            if (b == b'\r') {
+                if (!(try self.consume_newline())) {
+                    return err(self.error_at(.invalid_string, self.pos));
+                }
+                try append_byte_bounded(
+                    &mut buf,
+                    b'\n',
+                    self.opts.max_string_bytes,
+                    self.bytes,
+                    self.pos
+                );
+                continue;
+            }
+            if (b == b'\n') {
+                self.pos += 1;
+                try append_byte_bounded(
+                    &mut buf,
+                    b'\n',
+                    self.opts.max_string_bytes,
+                    self.bytes,
+                    self.pos
+                );
+                continue;
+            }
+            if ((b < 0x20 && b != b'\t') || b == 0x7F) {
+                return err(self.error_at(.invalid_string, self.pos));
+            }
+            let span_start = self.pos;
+            while (self.pos < len) {
+                let c = self.bytes[self.pos];
+                if (c == b'\'' || c == b'\r' || c == b'\n' || (c < 0x20 && c != b'\t') || c == 0x7F) {
+                    break;
+                }
+                self.pos += 1;
+            }
+            try append_slice_bounded(
+                &mut buf,
+                self.bytes[span_start..self.pos],
+                self.opts.max_string_bytes,
+                self.bytes,
+                span_start
+            );
+        }
+        match String.from_utf8(move buf) {
+            ok(s) => {
+                return ok(move s);
+            },
+            err(_) => {
+                return err(self.error_at(.invalid_utf8, start_pos));
+            },
+        }
+    }
+
+    // Single-line literal string '...'
+    self.pos += 1;
+    let fast_start = self.pos;
+    while (self.pos < len) {
+        let b = self.bytes[self.pos];
+        if (b == b'\'') {
+            let raw_len = self.pos - fast_start;
+            if (raw_len > self.opts.max_string_bytes) {
+                return err(self.error_at(.string_too_long, fast_start));
+            }
+            let span = self.bytes[fast_start..self.pos];
+            self.pos += 1;
+            unsafe {
+                match String.try_from(StringView.from_utf8_unchecked(span)) {
+                    ok(s) => {
+                        return ok(move s);
+                    },
+                    err(_) => {
+                        return err(self.error_at(.out_of_memory, fast_start));
+                    },
+                }
+            }
+        }
+        if (b == b'\n' || b == b'\r' || (b < 0x20 && b != b'\t') || b == 0x7F) {
+            return err(self.error_at(.invalid_string, self.pos));
+        }
+        self.pos += 1;
+    }
+    return err(self.error_at(.unexpected_end, self.pos));
+}
+
+fn Parser.parse_key_segment(self: &mut Self): String fails TomlError {
+    if (self.pos >= self.bytes.len()) {
+        return err(self.error_at(.unexpected_end, self.pos));
+    }
+    let b = self.bytes[self.pos];
+    if (b == b'"') {
+        return self.parse_basic_string(false);
+    }
+    if (b == b'\'') {
+        return self.parse_literal_string(false);
+    }
+    if (!is_bare_key_byte(b)) {
+        return err(self.error_at(.invalid_key, self.pos));
+    }
+    let start = self.pos;
+    while (self.pos < self.bytes.len() && is_bare_key_byte(self.bytes[self.pos])) {
+        self.pos += 1;
+    }
+    let raw_len = self.pos - start;
+    if (raw_len > self.opts.max_string_bytes) {
+        return err(self.error_at(.string_too_long, start));
+    }
+    unsafe {
+        match String.try_from(
+            StringView.from_utf8_unchecked(self.bytes[start..self.pos])
+        ) {
+            ok(s) => {
+                return ok(move s);
+            },
+            err(_) => {
+                return err(self.error_at(.out_of_memory, start));
+            },
+        }
+    }
+}
+
+fn Parser.parse_dotted_key(self: &mut Self): ArrayList<String> fails TomlError {
+    var segs = ArrayList<String>.new();
+    while (true) {
+        let seg = try self.parse_key_segment();
+        match segs.try_push(move seg) {
+            ok() => {},
+            err(_) => {
+                return err(self.error_at(.out_of_memory, self.pos));
+            },
+        }
+        if (segs.len() > (self.opts.max_depth as usize)) {
+            return err(self.error_at(.too_deep, self.pos));
+        }
+        self.skip_ws();
+        if (self.pos < self.bytes.len() && self.bytes[self.pos] == b'.') {
+            self.pos += 1;
+            self.skip_ws();
+            continue;
+        }
+        break;
+    }
+    return ok(move segs);
+}
+
+// ---- Numbers & Temporal Values ----
+
+fn looks_like_date_prefix(bytes: Slice<u8>, pos: usize): bool {
+    if (pos + 10 > bytes.len()) {
+        return false;
+    }
+    return is_digit(bytes[pos]) && is_digit(bytes[pos + 1]) && is_digit(bytes[pos + 2]) && is_digit(
+        bytes[pos + 3]
+    ) && bytes[pos + 4] == b'-' && is_digit(bytes[pos + 5]) && is_digit(bytes[pos + 6]) && bytes[pos + 7] == b'-' && is_digit(
+        bytes[pos + 8]
+    ) && is_digit(bytes[pos + 9]);
+}
+
+fn looks_like_time_prefix(bytes: Slice<u8>, pos: usize): bool {
+    if (pos + 8 > bytes.len()) {
+        return false;
+    }
+    return is_digit(bytes[pos]) && is_digit(bytes[pos + 1]) && bytes[pos + 2] == b':' && is_digit(
+        bytes[pos + 3]
+    ) && is_digit(bytes[pos + 4]) && bytes[pos + 5] == b':' && is_digit(bytes[pos + 6]) && is_digit(
+        bytes[pos + 7]
+    );
+}
+
+fn Parser.parse_temporal(self: &mut Self): Value fails TomlError {
+    let start = self.pos;
+    if (looks_like_date_prefix(self.bytes, self.pos)) {
+        var cur = self.pos;
+        let date = match val_mod::parse_date_at(self.bytes, &mut cur) {
+            ok(d) => d,
+            err(_) => {
+                return err(self.error_at(.invalid_datetime, start));
+            },
+        };
+        let len = self.bytes.len();
+        var has_time = false;
+        if (cur < len) {
+            let sep = self.bytes[cur];
+            if (sep == b'T' || sep == b't') {
+                has_time = true;
+                cur += 1;
+            } else if (sep == b' ' && looks_like_time_prefix(self.bytes, cur + 1)) {
+                has_time = true;
+                cur += 1;
+            }
+        }
+        if (!has_time) {
+            if (cur < len && !is_value_terminator(self.bytes[cur])) {
+                return err(self.error_at(.invalid_datetime, cur));
+            }
+            if (cur - start > self.opts.max_number_bytes) {
+                return err(self.error_at(.invalid_datetime, start));
+            }
+            self.pos = cur;
+            return ok(Value.local_date { value: date });
+        }
+        let time = match val_mod::parse_time_at(self.bytes, &mut cur) {
+            ok(t) => t,
+            err(_) => {
+                return err(self.error_at(.invalid_datetime, cur));
+            },
+        };
+        if (cur < len) {
+            let tz = self.bytes[cur];
+            if (tz == b'Z' || tz == b'z' || tz == b'+' || tz == b'-') {
+                let off = match val_mod::parse_offset_at(self.bytes, &mut cur) {
+                    ok(o) => o,
+                    err(_) => {
+                        return err(self.error_at(.invalid_datetime, cur));
+                    },
+                };
+                if (cur < len && !is_value_terminator(self.bytes[cur])) {
+                    return err(self.error_at(.invalid_datetime, cur));
+                }
+                if (cur - start > self.opts.max_number_bytes) {
+                    return err(self.error_at(.invalid_datetime, start));
+                }
+                self.pos = cur;
+                return ok(
+                    Value.offset_datetime {
+                        value: DateTime { date: date, time: time, offset_minutes: off },
+                    }
+                );
+            }
+        }
+        if (cur < len && !is_value_terminator(self.bytes[cur])) {
+            return err(self.error_at(.invalid_datetime, cur));
+        }
+        if (cur - start > self.opts.max_number_bytes) {
+            return err(self.error_at(.invalid_datetime, start));
+        }
+        self.pos = cur;
+        return ok(
+            Value.local_datetime {
+                value: DateTime { date: date, time: time, offset_minutes: null }
+            }
+        );
+    }
+
+    // Local time HH:MM:SS[.frac]
+    var cur = self.pos;
+    let time = match val_mod::parse_time_at(self.bytes, &mut cur) {
+        ok(t) => t,
+        err(_) => {
+            return err(self.error_at(.invalid_datetime, start));
+        },
+    };
+    if (cur < self.bytes.len() && !is_value_terminator(self.bytes[cur])) {
+        return err(self.error_at(.invalid_datetime, cur));
+    }
+    if (cur - start > self.opts.max_number_bytes) {
+        return err(self.error_at(.invalid_datetime, start));
+    }
+    self.pos = cur;
+    return ok(Value.local_time { value: time });
+}
+
+fn parse_based_int(tok: Slice<u8>, base: u64, bytes: Slice<u8>, tok_start: usize): i64 fails TomlError {
+    if (tok.len() <= 2) {
+        return err(err_mod::err_at(bytes, .invalid_number, tok_start));
+    }
+    var val: u64 = 0;
+    var i: usize = 2;
+    var prev_underscore = true; // forbid leading '_' right after 0x/0o/0b
+    while (i < tok.len()) {
+        let b = tok[i];
+        if (b == b'_') {
+            if (prev_underscore || i + 1 >= tok.len()) {
+                return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+            }
+            prev_underscore = true;
+            i += 1;
+            continue;
+        }
+        prev_underscore = false;
+        var digit: u64 = 99;
+        if (base == 16) {
+            if let hv = hex_val(b) {
+                digit = hv as u64;
+            }
+        } else if (base == 8) {
+            if (b >= b'0' && b <= b'7') {
+                digit = (b - b'0') as u64;
+            }
+        } else if (base == 2) {
+            if (b == b'0' || b == b'1') {
+                digit = (b - b'0') as u64;
+            }
+        }
+        if (digit >= base) {
+            return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+        }
+        if (val > (I64_MAX_U64 - digit) / base) {
+            return err(err_mod::err_at(bytes, .number_out_of_range, tok_start));
+        }
+        val = val * base + digit;
+        i += 1;
+    }
+    return ok(val as i64);
+}
+
+fn parse_dec_int(tok: Slice<u8>, bytes: Slice<u8>, tok_start: usize): i64 fails TomlError {
+    var i: usize = 0;
+    var neg = false;
+    if (tok[0] == b'-') {
+        neg = true;
+        i = 1;
+    } else if (tok[0] == b'+') {
+        i = 1;
+    }
+    if (i >= tok.len()) {
+        return err(err_mod::err_at(bytes, .invalid_number, tok_start));
+    }
+    if (!is_digit(tok[i])) {
+        return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+    }
+    if (tok[i] == b'0' && i + 1 < tok.len()) {
+        return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+    }
+    let limit = if (neg) { I64_MIN_MAG_U64 } else { I64_MAX_U64 };
+    var mag: u64 = 0;
+    var prev_underscore = false;
+    while (i < tok.len()) {
+        let b = tok[i];
+        if (b == b'_') {
+            if (prev_underscore || i + 1 >= tok.len()) {
+                return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+            }
+            prev_underscore = true;
+            i += 1;
+            continue;
+        }
+        prev_underscore = false;
+        if (!is_digit(b)) {
+            return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+        }
+        let d = (b - b'0') as u64;
+        if (mag > (limit - d) / 10) {
+            return err(err_mod::err_at(bytes, .number_out_of_range, tok_start));
+        }
+        mag = mag * 10 + d;
+        i += 1;
+    }
+    if (neg) {
+        if (mag == I64_MIN_MAG_U64) {
+            return ok(I64_MIN_VAL);
+        }
+        return ok(-(mag as i64));
+    }
+    return ok(mag as i64);
+}
+
+fn scan_digit_run(tok: Slice<u8>, pos: &mut usize, allow_leading_zero: bool): bool {
+    let start = *pos;
+    if (start >= tok.len() || !is_digit(tok[start])) {
+        return false;
+    }
+    if (!allow_leading_zero && tok[start] == b'0' && start + 1 < tok.len() && (is_digit(
+        tok[start + 1]
+    ) || tok[start + 1] == b'_')) {
+        return false;
+    }
+    var prev_underscore = false;
+    while (*pos < tok.len()) {
+        let b = tok[*pos];
+        if (b == b'_') {
+            if (prev_underscore || *pos + 1 >= tok.len() || !is_digit(tok[*pos + 1])) {
+                return false;
+            }
+            prev_underscore = true;
+            *pos += 1;
+            continue;
+        }
+        if (is_digit(b)) {
+            prev_underscore = false;
+            *pos += 1;
+            continue;
+        }
+        break;
+    }
+    return !prev_underscore;
+}
+
+fn parse_float_tok(tok: Slice<u8>, bytes: Slice<u8>, tok_start: usize): f64 fails TomlError {
+    var i: usize = 0;
+    if (tok[0] == b'-' || tok[0] == b'+') {
+        i = 1;
+    }
+    if (!scan_digit_run(tok, &mut i, false)) {
+        return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+    }
+    var has_frac = false;
+    var has_exp = false;
+    if (i < tok.len() && tok[i] == b'.') {
+        has_frac = true;
+        i += 1;
+        if (!scan_digit_run(tok, &mut i, true)) {
+            return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+        }
+    }
+    if (i < tok.len() && (tok[i] == b'e' || tok[i] == b'E')) {
+        has_exp = true;
+        i += 1;
+        if (i < tok.len() && (tok[i] == b'+' || tok[i] == b'-')) {
+            i += 1;
+        }
+        if (!scan_digit_run(tok, &mut i, true)) {
+            return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+        }
+    }
+    if ((!has_frac && !has_exp) || i != tok.len()) {
+        return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
+    }
+
+    var has_underscore = false;
+    var k: usize = 0;
+    while (k < tok.len()) {
+        if (tok[k] == b'_') {
+            has_underscore = true;
+            break;
+        }
+        k += 1;
+    }
+    if (!has_underscore && tok.len() <= 4096) {
+        unsafe {
+            match float::parse_f64(StringView.from_utf8_unchecked(tok)) {
+                ok(v) => {
+                    return ok(v);
+                },
+                err(_) => {
+                    return err(err_mod::err_at(bytes, .invalid_number, tok_start));
+                },
+            }
+        }
+    }
+    var clean: u8[4096] = [0; 4096];
+    var clen: usize = 0;
+    k = 0;
+    while (k < tok.len()) {
+        if (tok[k] != b'_') {
+            if (clen >= 4096) {
+                return err(err_mod::err_at(bytes, .invalid_number, tok_start));
+            }
+            clean[clen] = tok[k];
+            clen += 1;
+        }
+        k += 1;
+    }
+    unsafe {
+        match float::parse_f64(StringView.from_utf8_unchecked((&clean)[0..clen])) {
+            ok(v) => {
+                return ok(v);
+            },
+            err(_) => {
+                return err(err_mod::err_at(bytes, .invalid_number, tok_start));
+            },
+        }
+    }
+}
+
+fn eq_bytes(a: Slice<u8>, b: StringView): bool {
+    return a.len() == b.byte_len() && slice::eq<u8>(a, b.bytes());
+}
+
+fn Parser.parse_scalar_word(self: &mut Self): Value fails TomlError {
+    let start = self.pos;
+    if (looks_like_date_prefix(self.bytes, start) || looks_like_time_prefix(self.bytes, start)) {
+        return self.parse_temporal();
+    }
+    while (self.pos < self.bytes.len() && !is_value_terminator(self.bytes[self.pos])) {
+        self.pos += 1;
+    }
+    let tok = self.bytes[start..self.pos];
+    if (tok.len() == 0) {
+        return err(self.error_at(.unexpected_byte, start));
+    }
+    if (tok.len() > self.opts.max_number_bytes) {
+        return err(self.error_at(.invalid_number, start));
+    }
+    if (eq_bytes(tok, "true")) {
+        return ok(Value.boolean { value: true });
+    }
+    if (eq_bytes(tok, "false")) {
+        return ok(Value.boolean { value: false });
+    }
+    if (eq_bytes(tok, "inf") || eq_bytes(tok, "+inf")) {
+        return ok(Value.float { value: memory::bitcast<f64>(F64_POS_INF_BITS) });
+    }
+    if (eq_bytes(tok, "-inf")) {
+        return ok(Value.float { value: memory::bitcast<f64>(F64_NEG_INF_BITS) });
+    }
+    if (eq_bytes(tok, "nan") || eq_bytes(tok, "+nan")) {
+        return ok(Value.float { value: memory::bitcast<f64>(F64_POS_NAN_BITS) });
+    }
+    if (eq_bytes(tok, "-nan")) {
+        return ok(Value.float { value: memory::bitcast<f64>(F64_NEG_NAN_BITS) });
+    }
+
+    let first = tok[0];
+    if (!is_digit(first) && first != b'+' && first != b'-') {
+        return err(self.error_at(.unexpected_byte, start));
+    }
+    if (first == b'0' && tok.len() >= 2) {
+        let p = tok[1];
+        if (p == b'x') {
+            return ok(
+                Value.integer { value: try parse_based_int(tok, 16, self.bytes, start) }
+            );
+        }
+        if (p == b'o') {
+            return ok(
+                Value.integer { value: try parse_based_int(tok, 8, self.bytes, start) }
+            );
+        }
+        if (p == b'b') {
+            return ok(
+                Value.integer { value: try parse_based_int(tok, 2, self.bytes, start) }
+            );
+        }
+    }
+
+    var has_float_char = false;
+    var i: usize = 0;
+    while (i < tok.len()) {
+        let c = tok[i];
+        if (c == b'.' || c == b'e' || c == b'E') {
+            has_float_char = true;
+            break;
+        }
+        i += 1;
+    }
+    if (has_float_char) {
+        return ok(Value.float { value: try parse_float_tok(tok, self.bytes, start) });
+    }
+    return ok(Value.integer { value: try parse_dec_int(tok, self.bytes, start) });
+}
+
+fn Parser.parse_array(self: &mut Self): Value fails TomlError {
+    let open_pos = self.pos;
+    try self.enter_depth(open_pos);
+    self.pos += 1; // '['
+    var items = ArrayList<Value>.new();
+    while (true) {
+        match self.skip_array_ws_and_comments() {
+            ok() => {},
+            err(e) => {
+                self.leave_depth();
+                return err(e);
+            },
+        }
+        if (self.pos >= self.bytes.len()) {
+            self.leave_depth();
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        if (self.bytes[self.pos] == b']') {
+            self.pos += 1;
+            self.leave_depth();
+            return ok(Value.array { items: move items });
+        }
+        let elem_pos = self.pos;
+        match self.count_item(elem_pos) {
+            ok() => {},
+            err(e) => {
+                self.leave_depth();
+                return err(e);
+            },
+        }
+        var elem = match self.parse_value() {
+            ok(v) => move v,
+            err(e) => {
+                self.leave_depth();
+                return err(e);
+            },
+        };
+        match items.try_push(move elem) {
+            ok() => {},
+            err(_) => {
+                self.leave_depth();
+                return err(self.error_at(.out_of_memory, elem_pos));
+            },
+        }
+        match self.skip_array_ws_and_comments() {
+            ok() => {},
+            err(e) => {
+                self.leave_depth();
+                return err(e);
+            },
+        }
+        if (self.pos >= self.bytes.len()) {
+            self.leave_depth();
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        let next = self.bytes[self.pos];
+        if (next == b',') {
+            self.pos += 1;
+            continue;
+        }
+        if (next == b']') {
+            self.pos += 1;
+            self.leave_depth();
+            return ok(Value.array { items: move items });
+        }
+        self.leave_depth();
+        return err(self.error_at(.unexpected_byte, self.pos));
+    }
+}
+
+fn Parser.insert_dotted_rec(
+    self: &mut Self,
+    cur: &mut Table,
+    segs: Slice<String>,
+    i: usize,
+    val: Value,
+    stmt_pos: usize
+) fails TomlError {
+    if (i + 1 >= segs.len()) {
+        let last_view = segs[segs.len() - 1].view();
+        if (cur.find_index(last_view) != null) {
+            return err(self.error_at(.duplicate_key, stmt_pos));
+        }
+        try self.count_item(stmt_pos);
+        var last_owned = String.new();
+        match String.try_from(last_view) {
+            ok(s) => {
+                last_owned = move s;
+            },
+            err(_) => {
+                return err(self.error_at(.out_of_memory, stmt_pos));
+            },
+        }
+        discard try cur.try_push_new_entry(move last_owned, move val, val_mod::ENTRY_NORMAL);
+        return ok();
+    }
+
+    let seg_view = segs[i].view();
+    if let idx = cur.find_index(seg_view) {
+        let entry = cur.entry_at_mut(idx);
+        if let sub = entry.value.as_table_mut() {
+            let org = sub.get_origin();
+            if (org == val_mod::TBL_INLINE) {
+                return err(self.error_at(.inline_table_immutable, stmt_pos));
+            }
+            if (org == val_mod::TBL_EXPLICIT) {
+                return err(self.error_at(.dotted_key_conflict, stmt_pos));
+            }
+            if (org == val_mod::TBL_IMPLICIT) {
+                sub.set_origin(val_mod::TBL_DOTTED);
+            }
+            return self.insert_dotted_rec(move sub, segs, i + 1, move val, stmt_pos);
+        }
+        return err(self.error_at(.dotted_key_conflict, stmt_pos));
+    }
+
+    try self.count_item(stmt_pos);
+    let (s0, s1) = self.next_seed();
+    var seg_owned = String.new();
+    match String.try_from(seg_view) {
+        ok(s) => {
+            seg_owned = move s;
+        },
+        err(_) => {
+            return err(self.error_at(.out_of_memory, stmt_pos));
+        },
+    }
+    let sub_tbl = Table.with_meta(s0, s1, val_mod::TBL_DOTTED);
+    let new_idx = try cur.try_push_new_entry(
+        move seg_owned,
+        Value.table { entries: move sub_tbl },
+        val_mod::ENTRY_NORMAL
+    );
+    if let sub = cur.entry_at_mut(new_idx).value.as_table_mut() {
+        return self.insert_dotted_rec(move sub, segs, i + 1, move val, stmt_pos);
+    }
+    return err(self.error_at(.dotted_key_conflict, stmt_pos));
+}
+
+fn Parser.insert_dotted_kv(
+    self: &mut Self,
+    target_root: &mut Table,
+    segs: ArrayList<String>,
+    val: Value,
+    stmt_pos: usize
+) fails TomlError {
+    if (segs.len() == 0) {
+        return err(self.error_at(.invalid_key, stmt_pos));
+    }
+    return self.insert_dotted_rec(move target_root, segs.as_slice(), 0, move val, stmt_pos);
+}
+
+fn Parser.parse_inline_table(self: &mut Self): Value fails TomlError {
+    let open_pos = self.pos;
+    try self.enter_depth(open_pos);
+    self.pos += 1; // '{'
+    let (s0, s1) = self.next_seed();
+    var tbl = Table.with_meta(s0, s1, val_mod::TBL_INLINE);
+    self.skip_ws();
+    if (self.pos >= self.bytes.len()) {
+        self.leave_depth();
+        return err(self.error_at(.unexpected_end, self.pos));
+    }
+    if (self.bytes[self.pos] == b'}') {
+        self.pos += 1;
+        self.leave_depth();
+        return ok(Value.table { entries: move tbl });
+    }
+    while (true) {
+        let kv_pos = self.pos;
+        let segs = match self.parse_dotted_key() {
+            ok(s) => move s,
+            err(e) => {
+                self.leave_depth();
+                return err(e);
+            },
+        };
+        self.skip_ws();
+        if (self.pos >= self.bytes.len()) {
+            self.leave_depth();
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        if (self.bytes[self.pos] != b'=') {
+            self.leave_depth();
+            return err(self.error_at(.unexpected_byte, self.pos));
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if (self.pos >= self.bytes.len()) {
+            self.leave_depth();
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        let extra_depth = (segs.len() - 1) as u32;
+        if (extra_depth > self.opts.max_depth || self.depth > self.opts.max_depth - extra_depth) {
+            self.leave_depth();
+            return err(self.error_at(.too_deep, kv_pos));
+        }
+        self.depth += extra_depth;
+        let val = match self.parse_value() {
+            ok(v) => move v,
+            err(e) => {
+                self.depth -= extra_depth;
+                self.leave_depth();
+                return err(e);
+            },
+        };
+        self.depth -= extra_depth;
+        match self.insert_dotted_kv(&mut tbl, move segs, move val, kv_pos) {
+            ok() => {},
+            err(e) => {
+                self.leave_depth();
+                return err(e);
+            },
+        }
+        self.skip_ws();
+        if (self.pos >= self.bytes.len()) {
+            self.leave_depth();
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        let next = self.bytes[self.pos];
+        if (next == b'}') {
+            self.pos += 1;
+            self.leave_depth();
+            return ok(Value.table { entries: move tbl });
+        }
+        if (next == b',') {
+            self.pos += 1;
+            self.skip_ws();
+            if (self.pos >= self.bytes.len()) {
+                self.leave_depth();
+                return err(self.error_at(.unexpected_end, self.pos));
+            }
+            // TOML v1.0.0 forbids trailing commas in inline tables.
+            if (self.bytes[self.pos] == b'}') {
+                self.leave_depth();
+                return err(self.error_at(.unexpected_byte, self.pos));
+            }
+            continue;
+        }
+        self.leave_depth();
+        return err(self.error_at(.unexpected_byte, self.pos));
+    }
+}
+
+fn Parser.parse_value(self: &mut Self): Value fails TomlError {
+    if (self.pos >= self.bytes.len()) {
+        return err(self.error_at(.unexpected_end, self.pos));
+    }
+    let b = self.bytes[self.pos];
+    if (b == b'"') {
+        let s = try self.parse_basic_string(true);
+        return ok(Value.string { value: move s });
+    }
+    if (b == b'\'') {
+        let s = try self.parse_literal_string(true);
+        return ok(Value.string { value: move s });
+    }
+    if (b == b'[') {
+        return self.parse_array();
+    }
+    if (b == b'{') {
+        return self.parse_inline_table();
+    }
+    return self.parse_scalar_word();
+}
+
+fn resolve_table_path(root: &mut Table, path: Slice<PathStep>, step: usize): &mut Table from root {
+    if (step >= path.len()) {
+        return move root;
+    }
+    let ps = path[step];
+    let entry = root.entry_at_mut(ps.entry_idx);
+    if (ps.is_aot) {
+        if let arr = entry.value.as_array_mut() {
+            let last = arr.len() - 1;
+            if let sub = arr[last].as_table_mut() {
+                return resolve_table_path(move sub, path, step + 1);
+            }
+        }
+    } else if let sub = entry.value.as_table_mut() {
+        return resolve_table_path(move sub, path, step + 1);
+    }
+    return move root;
+}
+
+fn Parser.navigate_header_rec(
+    self: &mut Self,
+    cur: &mut Table,
+    segs: Slice<String>,
+    i: usize,
+    is_aot: bool,
+    hdr_pos: usize,
+    path: &mut ArrayList<PathStep>
+) fails TomlError {
+    if (i + 1 < segs.len()) {
+        let seg_view = segs[i].view();
+        if let idx = cur.find_index(seg_view) {
+            let flags = cur.entry_flags(idx);
+            let entry = cur.entry_at_mut(idx);
+            if (flags == val_mod::ENTRY_AOT) {
+                if let arr = entry.value.as_array_mut() {
+                    if (arr.len() == 0) {
+                        return err(self.error_at(.table_redefined, hdr_pos));
+                    }
+                    let last = arr.len() - 1;
+                    if let sub = arr[last].as_table_mut() {
+                        match path.try_push(PathStep { entry_idx: idx, is_aot: true }) {
+                            ok() => {},
+                            err(_) => {
+                                return err(self.error_at(.out_of_memory, hdr_pos));
+                            },
+                        }
+                        return self.navigate_header_rec(
+                            move sub,
+                            segs,
+                            i + 1,
+                            is_aot,
+                            hdr_pos,
+                            path
+                        );
+                    }
+                }
+                return err(self.error_at(.table_redefined, hdr_pos));
+            }
+            if let sub = entry.value.as_table_mut() {
+                if (sub.get_origin() == val_mod::TBL_INLINE) {
+                    return err(self.error_at(.inline_table_immutable, hdr_pos));
+                }
+                match path.try_push(PathStep { entry_idx: idx, is_aot: false }) {
+                    ok() => {},
+                    err(_) => {
+                        return err(self.error_at(.out_of_memory, hdr_pos));
+                    },
+                }
+                return self.navigate_header_rec(move sub, segs, i + 1, is_aot, hdr_pos, path);
+            }
+            return err(self.error_at(.table_redefined, hdr_pos));
+        }
+
+        try self.count_item(hdr_pos);
+        let (s0, s1) = self.next_seed();
+        var seg_owned = String.new();
+        match String.try_from(seg_view) {
+            ok(s) => {
+                seg_owned = move s;
+            },
+            err(_) => {
+                return err(self.error_at(.out_of_memory, hdr_pos));
+            },
+        }
+        let sub_tbl = Table.with_meta(s0, s1, val_mod::TBL_IMPLICIT);
+        let new_idx = try cur.try_push_new_entry(
+            move seg_owned,
+            Value.table { entries: move sub_tbl },
+            val_mod::ENTRY_NORMAL
+        );
+        match path.try_push(PathStep { entry_idx: new_idx, is_aot: false }) {
+            ok() => {},
+            err(_) => {
+                return err(self.error_at(.out_of_memory, hdr_pos));
+            },
+        }
+        if let sub = cur.entry_at_mut(new_idx).value.as_table_mut() {
+            return self.navigate_header_rec(move sub, segs, i + 1, is_aot, hdr_pos, path);
+        }
+        return err(self.error_at(.table_redefined, hdr_pos));
+    }
+
+    let last_view = segs[segs.len() - 1].view();
+    if let idx = cur.find_index(last_view) {
+        let flags = cur.entry_flags(idx);
+        let entry = cur.entry_at_mut(idx);
+        if (is_aot) {
+            if (flags != val_mod::ENTRY_AOT) {
+                return err(self.error_at(.table_redefined, hdr_pos));
+            }
+            if let arr = entry.value.as_array_mut() {
+                try self.count_item(hdr_pos);
+                let (s0, s1) = self.next_seed();
+                let elem_tbl = Table.with_meta(s0, s1, val_mod::TBL_EXPLICIT);
+                match arr.try_push(Value.table { entries: move elem_tbl }) {
+                    ok() => {},
+                    err(_) => {
+                        return err(self.error_at(.out_of_memory, hdr_pos));
+                    },
+                }
+                match path.try_push(PathStep { entry_idx: idx, is_aot: true }) {
+                    ok() => {},
+                    err(_) => {
+                        return err(self.error_at(.out_of_memory, hdr_pos));
+                    },
+                }
+                return ok();
+            }
+            return err(self.error_at(.table_redefined, hdr_pos));
+        }
+
+        // Standard [table] header on existing entry: only allowed if TBL_IMPLICIT.
+        if let sub = entry.value.as_table_mut() {
+            let org = sub.get_origin();
+            if (org == val_mod::TBL_INLINE) {
+                return err(self.error_at(.inline_table_immutable, hdr_pos));
+            }
+            if (org == val_mod::TBL_DOTTED) {
+                return err(self.error_at(.dotted_key_conflict, hdr_pos));
+            }
+            if (org != val_mod::TBL_IMPLICIT) {
+                return err(self.error_at(.table_redefined, hdr_pos));
+            }
+            sub.set_origin(val_mod::TBL_EXPLICIT);
+            match path.try_push(PathStep { entry_idx: idx, is_aot: false }) {
+                ok() => {},
+                err(_) => {
+                    return err(self.error_at(.out_of_memory, hdr_pos));
+                },
+            }
+            return ok();
+        }
+        return err(self.error_at(.table_redefined, hdr_pos));
+    }
+
+    // Fresh table or array of tables.
+    try self.count_item(hdr_pos);
+    var last_owned = String.new();
+    match String.try_from(last_view) {
+        ok(s) => {
+            last_owned = move s;
+        },
+        err(_) => {
+            return err(self.error_at(.out_of_memory, hdr_pos));
+        },
+    }
+    if (is_aot) {
+        try self.count_item(hdr_pos);
+        var arr = ArrayList<Value>.new();
+        let (s0, s1) = self.next_seed();
+        let elem_tbl = Table.with_meta(s0, s1, val_mod::TBL_EXPLICIT);
+        match arr.try_push(Value.table { entries: move elem_tbl }) {
+            ok() => {},
+            err(_) => {
+                return err(self.error_at(.out_of_memory, hdr_pos));
+            },
+        }
+        let new_idx = try cur.try_push_new_entry(
+            move last_owned,
+            Value.array { items: move arr },
+            val_mod::ENTRY_AOT
+        );
+        match path.try_push(PathStep { entry_idx: new_idx, is_aot: true }) {
+            ok() => {},
+            err(_) => {
+                return err(self.error_at(.out_of_memory, hdr_pos));
+            },
+        }
+        return ok();
+    }
+
+    let (s0, s1) = self.next_seed();
+    let new_tbl = Table.with_meta(s0, s1, val_mod::TBL_EXPLICIT);
+    let new_idx = try cur.try_push_new_entry(
+        move last_owned,
+        Value.table { entries: move new_tbl },
+        val_mod::ENTRY_NORMAL
+    );
+    match path.try_push(PathStep { entry_idx: new_idx, is_aot: false }) {
+        ok() => {},
+        err(_) => {
+            return err(self.error_at(.out_of_memory, hdr_pos));
+        },
+    }
+    return ok();
+}
+
+fn Parser.navigate_header(
+    self: &mut Self,
+    root: &mut Table,
+    segs: ArrayList<String>,
+    is_aot: bool,
+    hdr_pos: usize
+): ArrayList<PathStep> fails TomlError {
+    if (segs.len() > (self.opts.max_depth as usize)) {
+        return err(self.error_at(.too_deep, hdr_pos));
+    }
+    var path = ArrayList<PathStep>.new();
+    try self.navigate_header_rec(
+        move root,
+        segs.as_slice(),
+        0,
+        is_aot,
+        hdr_pos,
+        &mut path
+    );
+    return ok(move path);
+}
+
+fn Parser.parse_table_header(self: &mut Self, root: &mut Table): ArrayList<PathStep> fails TomlError {
+    let hdr_pos = self.pos;
+    let len = self.bytes.len();
+    self.pos += 1; // first '['
+    var is_aot = false;
+    if (self.pos < len && self.bytes[self.pos] == b'[') {
+        is_aot = true;
+        self.pos += 1;
+    }
+    self.skip_ws();
+    if (self.pos >= len) {
+        return err(self.error_at(.unexpected_end, self.pos));
+    }
+    let segs = try self.parse_dotted_key();
+    self.skip_ws();
+    if (self.pos >= len) {
+        return err(self.error_at(.unexpected_end, self.pos));
+    }
+    if (self.bytes[self.pos] != b']') {
+        return err(self.error_at(.unexpected_byte, self.pos));
+    }
+    self.pos += 1;
+    if (is_aot) {
+        if (self.pos >= len) {
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        if (self.bytes[self.pos] != b']') {
+            return err(self.error_at(.unexpected_byte, self.pos));
+        }
+        self.pos += 1;
+    }
+    try self.expect_statement_end();
+    return self.navigate_header(root, move segs, is_aot, hdr_pos);
+}
+
+fn Parser.parse_document(self: &mut Self): Document fails TomlError {
+    let (s0, s1) = self.next_seed();
+    var root = Table.with_meta(s0, s1, val_mod::TBL_ROOT);
+    var current_path = ArrayList<PathStep>.new();
+    let len = self.bytes.len();
+
+    while (self.pos < len) {
+        self.skip_ws();
+        if (self.pos >= len) {
+            break;
+        }
+        if (try self.consume_newline()) {
+            continue;
+        }
+        let b = self.bytes[self.pos];
+        if (b == b'#') {
+            try self.skip_comment();
+            if (self.pos < len) {
+                discard try self.consume_newline();
+            }
+            continue;
+        }
+        if (b == b'[') {
+            current_path = try self.parse_table_header(&mut root);
+            continue;
+        }
+
+        let kv_pos = self.pos;
+        let segs = try self.parse_dotted_key();
+        self.skip_ws();
+        if (self.pos >= len) {
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        if (self.bytes[self.pos] != b'=') {
+            return err(self.error_at(.unexpected_byte, self.pos));
+        }
+        self.pos += 1;
+        self.skip_ws();
+        if (self.pos >= len) {
+            return err(self.error_at(.unexpected_end, self.pos));
+        }
+        let extra_depth = (current_path.len() + segs.len() - 1) as u32;
+        if (extra_depth > self.opts.max_depth) {
+            return err(self.error_at(.too_deep, kv_pos));
+        }
+        self.depth = extra_depth;
+        let val = match self.parse_value() {
+            ok(v) => move v,
+            err(e) => {
+                self.depth = 0;
+                return err(e);
+            },
+        };
+        self.depth = 0;
+        try self.expect_statement_end();
+        let target_tbl = resolve_table_path(&mut root, current_path.as_slice(), 0);
+        try self.insert_dotted_kv(target_tbl, move segs, move val, kv_pos);
+    }
+
+    return ok(Document.from_root(move root));
+}
+
+/// Parses UTF-8 TOML v1.0.0 bytes using `options`.
+/// @fails TomlError `invalid_config`, `input_too_large`, `invalid_utf8`, or syntax/structural/bounds error with line/column context.
+pub fn parse_bytes_with(bytes: Slice<u8>, options: &TomlOptions): Document fails TomlError {
+    try err_mod::validate_options(options);
+    if (bytes.len() > options.max_input_bytes) {
+        return err(
+            TomlError {
+                kind: .input_too_large,
+                line: 0,
+                column: 0,
+                offset: options.max_input_bytes,
+                io: null,
+            }
+        );
+    }
+    if let uerr = utf8::first_error(bytes) {
+        return err(err_mod::err_at(bytes, .invalid_utf8, uerr.offset));
+    }
+    var p = Parser {
+        bytes: bytes,
+        pos: 0,
+        opts: *options,
+        depth: 0,
+        total_keys: 0,
+        seed_ctr: 0,
+    };
+    return p.parse_document();
+}
+
+/// Parses UTF-8 TOML v1.0.0 bytes using `TomlOptions.defaults()`.
+/// @fails TomlError `input_too_large`, `invalid_utf8`, or syntax/structural/bounds error with line/column context.
+pub fn parse_bytes(bytes: Slice<u8>): Document fails TomlError {
+    let opts = TomlOptions.defaults();
+    return parse_bytes_with(bytes, &opts);
+}
+
+/// Parses TOML v1.0.0 text (`StringView` or `&String`) using `options`.
+/// @fails TomlError `invalid_config`, `input_too_large`, `invalid_utf8`, or syntax/structural/bounds error with line/column context.
+pub fn parse_with<ref T: Text>(src: T, options: &TomlOptions): Document fails TomlError {
+    return parse_bytes_with(src.view().bytes(), options);
+}
+
+/// Parses TOML v1.0.0 text (`StringView` or `&String`) using `TomlOptions.defaults()`.
+/// @fails TomlError `input_too_large`, `invalid_utf8`, or syntax/structural/bounds error with line/column context.
+pub fn parse<ref T: Text>(src: T): Document fails TomlError {
+    let opts = TomlOptions.defaults();
+    return parse_bytes_with(src.view().bytes(), &opts);
+}

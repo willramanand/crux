@@ -53,13 +53,19 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
 - `std::dylib` (14 items, `stdlib/std/dylib.cx`)
 - `std::dylib::reload` (10 items, `stdlib/std/dylib/reload.cx`)
-- `std::encoding` (24 items, `stdlib/std/encoding.cx`)
+- `std::encoding` (33 items, `stdlib/std/encoding.cx`)
 - `std::encoding::base32` (25 items, `stdlib/std/encoding/base32.cx`)
 - `std::encoding::base64` (10 items, `stdlib/std/encoding/base64.cx`)
 - `std::encoding::csv` (123 items, `stdlib/std/encoding/csv.cx`)
 - `std::encoding::escape` (15 items, `stdlib/std/encoding/escape.cx`)
 - `std::encoding::hex` (10 items, `stdlib/std/encoding/hex.cx`)
 - `std::encoding::pem` (25 items, `stdlib/std/encoding/pem.cx`)
+- `std::encoding::toml` (44 items, `stdlib/std/encoding/toml.cx`)
+- `std::encoding::toml::error` (17 items, `stdlib/std/encoding/toml/error.cx`)
+- `std::encoding::toml::parser` (4 items, `stdlib/std/encoding/toml/parser.cx`)
+- `std::encoding::toml::typed` (91 items, `stdlib/std/encoding/toml/typed.cx`)
+- `std::encoding::toml::value` (79 items, `stdlib/std/encoding/toml/value.cx`)
+- `std::encoding::toml::writer` (6 items, `stdlib/std/encoding/toml/writer.cx`)
 - `std::env` (9 items, `stdlib/std/env.cx`)
 - `std::ffi` (36 items, `stdlib/std/ffi.cx`)
 - `std::ffi::cstr` (13 items, `stdlib/std/ffi/cstr.cx`)
@@ -1530,6 +1536,15 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `HexError` | re-export | `pub import std::encoding::hex::HexError` |  |
 | `PemBlock` | re-export | `pub import std::encoding::pem::PemBlock` |  |
 | `PemError` | re-export | `pub import std::encoding::pem::PemError` |  |
+| `TomlDate` | re-export | `pub import std::encoding::toml::Date as TomlDate` |  |
+| `TomlDateTime` | re-export | `pub import std::encoding::toml::DateTime as TomlDateTime` |  |
+| `TomlDocument` | re-export | `pub import std::encoding::toml::Document as TomlDocument` |  |
+| `TomlTable` | re-export | `pub import std::encoding::toml::Table as TomlTable` |  |
+| `TomlTime` | re-export | `pub import std::encoding::toml::Time as TomlTime` |  |
+| `TomlError` | re-export | `pub import std::encoding::toml::TomlError` |  |
+| `TomlErrorKind` | re-export | `pub import std::encoding::toml::TomlErrorKind` |  |
+| `TomlOptions` | re-export | `pub import std::encoding::toml::TomlOptions` |  |
+| `TomlValue` | re-export | `pub import std::encoding::toml::Value as TomlValue` |  |
 
 ## `std::encoding::base32`
 
@@ -1768,6 +1783,277 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `parse_all_with_limits` | fn | `pub fn parse_all_with_limits<ref T: Text>(src: T, limits: Limits): ArrayList<PemBlock> fails PemError` | Parses all RFC 7468 PEM encapsulation blocks in `src` using explicit `limits`. |
 | `write_to` | fn | `pub fn write_to<ref T: Text>(w: &mut Write, label: T, data: Slice<u8>) fails PemWriteError` | Streams a single RFC 7468 PEM block (64-char Base64 lines, LF endings) to `w` without heap allocation. |
 | `encode` | fn | `pub fn encode<ref T: Text>(label: T, data: Slice<u8>): String fails PemError` | Encodes `data` as an RFC 7468 PEM block with validated `label`, 64-char Base64 lines, and LF endings. |
+
+## `std::encoding::toml`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_DEPTH` | re-export | `pub import std::encoding::toml::error::DEFAULT_MAX_DEPTH` |  |
+| `DEFAULT_MAX_INPUT_BYTES` | re-export | `pub import std::encoding::toml::error::DEFAULT_MAX_INPUT_BYTES` |  |
+| `DEFAULT_MAX_KEYS` | re-export | `pub import std::encoding::toml::error::DEFAULT_MAX_KEYS` |  |
+| `DEFAULT_MAX_NUMBER_BYTES` | re-export | `pub import std::encoding::toml::error::DEFAULT_MAX_NUMBER_BYTES` |  |
+| `DEFAULT_MAX_STRING_BYTES` | re-export | `pub import std::encoding::toml::error::DEFAULT_MAX_STRING_BYTES` |  |
+| `TomlError` | re-export | `pub import std::encoding::toml::error::TomlError` |  |
+| `TomlErrorKind` | re-export | `pub import std::encoding::toml::error::TomlErrorKind` |  |
+| `TomlOptions` | re-export | `pub import std::encoding::toml::error::TomlOptions` |  |
+| `Date` | re-export | `pub import std::encoding::toml::value::Date` |  |
+| `DateTime` | re-export | `pub import std::encoding::toml::value::DateTime` |  |
+| `Document` | re-export | `pub import std::encoding::toml::value::Document` |  |
+| `Table` | re-export | `pub import std::encoding::toml::value::Table` |  |
+| `TableEntry` | re-export | `pub import std::encoding::toml::value::TableEntry` |  |
+| `TableIter` | re-export | `pub import std::encoding::toml::value::TableIter` |  |
+| `Time` | re-export | `pub import std::encoding::toml::value::Time` |  |
+| `Value` | re-export | `pub import std::encoding::toml::value::Value` |  |
+| `ValueKind` | re-export | `pub import std::encoding::toml::value::ValueKind` |  |
+| `days_in_month` | re-export | `pub import std::encoding::toml::value::days_in_month` |  |
+| `is_leap_year` | re-export | `pub import std::encoding::toml::value::is_leap_year` |  |
+| `parse` | re-export | `pub import std::encoding::toml::parser::parse` |  |
+| `parse_bytes` | re-export | `pub import std::encoding::toml::parser::parse_bytes` |  |
+| `parse_bytes_with` | re-export | `pub import std::encoding::toml::parser::parse_bytes_with` |  |
+| `parse_with` | re-export | `pub import std::encoding::toml::parser::parse_with` |  |
+| `document_to_string` | re-export | `pub import std::encoding::toml::writer::document_to_string` |  |
+| `table_to_string` | re-export | `pub import std::encoding::toml::writer::table_to_string` |  |
+| `value_to_string` | re-export | `pub import std::encoding::toml::writer::value_to_string` |  |
+| `write_table` | re-export | `pub import std::encoding::toml::writer::write_table` |  |
+| `write_to` | re-export | `pub import std::encoding::toml::writer::write_to` |  |
+| `write_value` | re-export | `pub import std::encoding::toml::writer::write_value` |  |
+| `Decode` | re-export | `pub import std::encoding::toml::typed::Decode` |  |
+| `Default` | re-export | `pub import std::encoding::toml::typed::Default` |  |
+| `DenyUnknown` | re-export | `pub import std::encoding::toml::typed::DenyUnknown` |  |
+| `Encode` | re-export | `pub import std::encoding::toml::typed::Encode` |  |
+| `Rename` | re-export | `pub import std::encoding::toml::typed::Rename` |  |
+| `Skip` | re-export | `pub import std::encoding::toml::typed::Skip` |  |
+| `SkipIfNull` | re-export | `pub import std::encoding::toml::typed::SkipIfNull` |  |
+| `TomlKey` | re-export | `pub import std::encoding::toml::typed::TomlKey` |  |
+| `encode_to` | re-export | `pub import std::encoding::toml::typed::encode_to` |  |
+| `from_bytes` | re-export | `pub import std::encoding::toml::typed::from_bytes` |  |
+| `from_str` | re-export | `pub import std::encoding::toml::typed::from_str` |  |
+| `from_str_with` | re-export | `pub import std::encoding::toml::typed::from_str_with` |  |
+| `from_table` | re-export | `pub import std::encoding::toml::typed::from_table` |  |
+| `from_value` | re-export | `pub import std::encoding::toml::typed::from_value` |  |
+| `to_string` | re-export | `pub import std::encoding::toml::typed::to_string` |  |
+
+## `std::encoding::toml::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_INPUT_BYTES:` | const | `pub const DEFAULT_MAX_INPUT_BYTES: usize = 16777216` | Default maximum input size in bytes accepted by TOML parsers (16 MiB). |
+| `DEFAULT_MAX_DEPTH:` | const | `pub const DEFAULT_MAX_DEPTH: u32 = 128` | Default maximum nesting depth for tables, dotted keys, arrays, and inline tables. |
+| `DEFAULT_MAX_KEYS:` | const | `pub const DEFAULT_MAX_KEYS: usize = 65536` | Default maximum total key-value entries and array elements across a document. |
+| `DEFAULT_MAX_STRING_BYTES:` | const | `pub const DEFAULT_MAX_STRING_BYTES: usize = 4194304` | Default maximum decoded byte length of a single key or string value (4 MiB). |
+| `DEFAULT_MAX_NUMBER_BYTES:` | const | `pub const DEFAULT_MAX_NUMBER_BYTES: usize = 4096` | Default maximum raw byte length of a single numeric or temporal literal. |
+| `TomlOptions` | struct | `pub struct TomlOptions impl ops::Eq` | Trust-boundary bounds and options for TOML parsing. |
+| `TomlOptions.defaults` | fn | `pub fn TomlOptions.defaults(): Self` | Default TOML v1.0.0 parser options with conservative trust-boundary limits. |
+| `TomlOptions.new` | fn | `pub fn TomlOptions.new(): Self` | Alias for `TomlOptions.defaults()`. |
+| `TomlOptions.eq` | fn | `pub fn TomlOptions.eq(self: &Self, other: &Self): bool` | Equality check for `TomlOptions`. |
+| `TomlErrorKind` | enum | `pub enum TomlErrorKind impl ops::Eq, fmt::Describe` | Reason a TOML parse, serialization, or typed decode/encode failed. |
+| `TomlErrorKind.eq` | fn | `pub fn TomlErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `TomlErrorKind`. |
+| `TomlErrorKind.description` | fn | `pub fn TomlErrorKind.description(self: &Self): StringView` | Human-readable description of a `TomlErrorKind`. |
+| `TomlError` | struct | `pub struct TomlError impl ops::Eq, fmt::Describe` | TOML error carrying kind, 1-based line/column, byte offset, and optional underlying I/O error. |
+| `TomlError.from_kind` | fn | `pub fn TomlError.from_kind(kind: TomlErrorKind): Self` | Creates a `TomlError` with `kind` and zeroed location fields. |
+| `TomlError.from_io` | fn | `pub fn TomlError.from_io(io: IoError): Self` | Creates a `TomlError` wrapping an underlying `std::io::Error`. |
+| `TomlError.eq` | fn | `pub fn TomlError.eq(self: &Self, other: &Self): bool` | Equality check for `TomlError`. |
+| `TomlError.description` | fn | `pub fn TomlError.description(self: &Self): StringView` | Human-readable description of a `TomlError`. |
+
+## `std::encoding::toml::parser`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `parse_bytes_with` | fn | `pub fn parse_bytes_with(bytes: Slice<u8>, options: &TomlOptions): Document fails TomlError` | Parses UTF-8 TOML v1.0.0 bytes using `options`. |
+| `parse_bytes` | fn | `pub fn parse_bytes(bytes: Slice<u8>): Document fails TomlError` | Parses UTF-8 TOML v1.0.0 bytes using `TomlOptions.defaults()`. |
+| `parse_with` | fn | `pub fn parse_with<ref T: Text>(src: T, options: &TomlOptions): Document fails TomlError` | Parses TOML v1.0.0 text (`StringView` or `&String`) using `options`. |
+| `parse` | fn | `pub fn parse<ref T: Text>(src: T): Document fails TomlError` | Parses TOML v1.0.0 text (`StringView` or `&String`) using `TomlOptions.defaults()`. |
+
+## `std::encoding::toml::typed`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Rename` | ref struct | `pub ref struct Rename` | Overrides the TOML key name for a struct field or enum variant. |
+| `Skip` | struct | `pub struct Skip` | Omits a struct field from TOML encoding and populates it with `Default` during decoding. |
+| `SkipIfNull` | struct | `pub struct SkipIfNull` | Omits a struct field from TOML encoding when absent (e.g., `Option<T>` when `null`). |
+| `Default` | struct | `pub struct Default` | Marks a missing non-optional field to be populated with its `Decode.default_toml` value. |
+| `DenyUnknown` | struct | `pub struct DenyUnknown` | Rejects unknown TOML table keys on the annotated struct with `TomlErrorKind.unknown_field`. |
+| `Decode` | interface | `pub interface Decode` | Typed TOML decoder. |
+| `Encode` | interface | `pub interface Encode` | Typed TOML encoder. |
+| `bool.default_toml` | fn | `pub fn bool.default_toml(): bool fails TomlError` | Returns `false`. |
+| `bool.decode_toml` | fn | `pub fn bool.decode_toml(val: &Value): bool fails TomlError` | Decodes a TOML boolean value. |
+| `bool.encode_toml` | fn | `pub fn bool.encode_toml(self: &Self): Value fails TomlError` | Encodes a `bool` as `Value.boolean`. |
+| `i8.default_toml` | fn | `pub fn i8.default_toml(): i8 fails TomlError` | Returns `0`. |
+| `i8.decode_toml` | fn | `pub fn i8.decode_toml(val: &Value): i8 fails TomlError` | Decodes a TOML integer in `-128..=127`. |
+| `i8.encode_toml` | fn | `pub fn i8.encode_toml(self: &Self): Value fails TomlError` | Encodes an `i8` as `Value.integer`. |
+| `i16.default_toml` | fn | `pub fn i16.default_toml(): i16 fails TomlError` | Returns `0`. |
+| `i16.decode_toml` | fn | `pub fn i16.decode_toml(val: &Value): i16 fails TomlError` | Decodes a TOML integer in `-32768..=32767`. |
+| `i16.encode_toml` | fn | `pub fn i16.encode_toml(self: &Self): Value fails TomlError` | Encodes an `i16` as `Value.integer`. |
+| `i32.default_toml` | fn | `pub fn i32.default_toml(): i32 fails TomlError` | Returns `0`. |
+| `i32.decode_toml` | fn | `pub fn i32.decode_toml(val: &Value): i32 fails TomlError` | Decodes a TOML integer in `-2147483648..=2147483647`. |
+| `i32.encode_toml` | fn | `pub fn i32.encode_toml(self: &Self): Value fails TomlError` | Encodes an `i32` as `Value.integer`. |
+| `i64.default_toml` | fn | `pub fn i64.default_toml(): i64 fails TomlError` | Returns `0`. |
+| `i64.decode_toml` | fn | `pub fn i64.decode_toml(val: &Value): i64 fails TomlError` | Decodes a TOML `i64` integer. |
+| `i64.encode_toml` | fn | `pub fn i64.encode_toml(self: &Self): Value fails TomlError` | Encodes an `i64` as `Value.integer`. |
+| `isize.default_toml` | fn | `pub fn isize.default_toml(): isize fails TomlError` | Returns `0`. |
+| `isize.decode_toml` | fn | `pub fn isize.decode_toml(val: &Value): isize fails TomlError` | Decodes a TOML integer as `isize`. |
+| `isize.encode_toml` | fn | `pub fn isize.encode_toml(self: &Self): Value fails TomlError` | Encodes an `isize` as `Value.integer`. |
+| `u8.default_toml` | fn | `pub fn u8.default_toml(): u8 fails TomlError` | Returns `0`. |
+| `u8.decode_toml` | fn | `pub fn u8.decode_toml(val: &Value): u8 fails TomlError` | Decodes a TOML integer in `0..=255`. |
+| `u8.encode_toml` | fn | `pub fn u8.encode_toml(self: &Self): Value fails TomlError` | Encodes a `u8` as `Value.integer`. |
+| `u16.default_toml` | fn | `pub fn u16.default_toml(): u16 fails TomlError` | Returns `0`. |
+| `u16.decode_toml` | fn | `pub fn u16.decode_toml(val: &Value): u16 fails TomlError` | Decodes a TOML integer in `0..=65535`. |
+| `u16.encode_toml` | fn | `pub fn u16.encode_toml(self: &Self): Value fails TomlError` | Encodes a `u16` as `Value.integer`. |
+| `u32.default_toml` | fn | `pub fn u32.default_toml(): u32 fails TomlError` | Returns `0`. |
+| `u32.decode_toml` | fn | `pub fn u32.decode_toml(val: &Value): u32 fails TomlError` | Decodes a TOML integer in `0..=4294967295`. |
+| `u32.encode_toml` | fn | `pub fn u32.encode_toml(self: &Self): Value fails TomlError` | Encodes a `u32` as `Value.integer`. |
+| `u64.default_toml` | fn | `pub fn u64.default_toml(): u64 fails TomlError` | Returns `0`. |
+| `u64.decode_toml` | fn | `pub fn u64.decode_toml(val: &Value): u64 fails TomlError` | Decodes a non-negative TOML integer (`0..=i64::MAX`) as `u64`. |
+| `u64.encode_toml` | fn | `pub fn u64.encode_toml(self: &Self): Value fails TomlError` | Encodes a `u64` as `Value.integer` (`<= i64::MAX`). |
+| `usize.default_toml` | fn | `pub fn usize.default_toml(): usize fails TomlError` | Returns `0`. |
+| `usize.decode_toml` | fn | `pub fn usize.decode_toml(val: &Value): usize fails TomlError` | Decodes a non-negative TOML integer (`0..=i64::MAX`) as `usize`. |
+| `usize.encode_toml` | fn | `pub fn usize.encode_toml(self: &Self): Value fails TomlError` | Encodes a `usize` as `Value.integer` (`<= i64::MAX`). |
+| `f32.default_toml` | fn | `pub fn f32.default_toml(): f32 fails TomlError` | Returns `0.0`. |
+| `f32.decode_toml` | fn | `pub fn f32.decode_toml(val: &Value): f32 fails TomlError` | Decodes a TOML float into `f32`. |
+| `f32.encode_toml` | fn | `pub fn f32.encode_toml(self: &Self): Value fails TomlError` | Encodes an `f32` as `Value.float`. |
+| `f64.default_toml` | fn | `pub fn f64.default_toml(): f64 fails TomlError` | Returns `0.0`. |
+| `f64.decode_toml` | fn | `pub fn f64.decode_toml(val: &Value): f64 fails TomlError` | Decodes a TOML `f64` float. |
+| `f64.encode_toml` | fn | `pub fn f64.encode_toml(self: &Self): Value fails TomlError` | Encodes an `f64` as `Value.float`. |
+| `std::string::String.default_toml` | fn | `pub fn std::string::String.default_toml(): String fails TomlError` | Returns an empty `String`. |
+| `std::string::String.decode_toml` | fn | `pub fn std::string::String.decode_toml(val: &Value): String fails TomlError` | Decodes a TOML `.string` into an owned `String`. |
+| `std::string::String.encode_toml` | fn | `pub fn std::string::String.encode_toml(self: &Self): Value fails TomlError` | Encodes a `String` as `Value.string`. |
+| `value::Date.decode_toml` | fn | `pub fn value::Date.decode_toml(val: &Value): Date fails TomlError` | Decodes a TOML local date. |
+| `value::Date.encode_toml` | fn | `pub fn value::Date.encode_toml(self: &Self): Value fails TomlError` | Encodes a `Date` as `Value.local_date`. |
+| `value::Time.decode_toml` | fn | `pub fn value::Time.decode_toml(val: &Value): Time fails TomlError` | Decodes a TOML local time. |
+| `value::Time.encode_toml` | fn | `pub fn value::Time.encode_toml(self: &Self): Value fails TomlError` | Encodes a `Time` as `Value.local_time`. |
+| `value::DateTime.decode_toml` | fn | `pub fn value::DateTime.decode_toml(val: &Value): DateTime fails TomlError` | Decodes a TOML offset or local date-time. |
+| `value::DateTime.encode_toml` | fn | `pub fn value::DateTime.encode_toml(self: &Self): Value fails TomlError` | Encodes a `DateTime` as `Value.offset_datetime` or `Value.local_datetime`. |
+| `value::Value.decode_toml` | fn | `pub fn value::Value.decode_toml(val: &Value): Value fails TomlError` | Decodes any TOML `Value` (deep copy). |
+| `value::Value.encode_toml` | fn | `pub fn value::Value.encode_toml(self: &Self): Value fails TomlError` | Encodes `self` by deep-copying the `Value`. |
+| `value::Value.write_toml` | fn | `pub fn value::Value.write_toml(self: &Self, out: &mut WriteRef) fails TomlError` | Writes `self` to `out` (table as TOML sections, non-table as inline literal). |
+| `value::Table.default_toml` | fn | `pub fn value::Table.default_toml(): Table fails TomlError` | Returns an empty `Table`. |
+| `value::Table.decode_toml` | fn | `pub fn value::Table.decode_toml(val: &Value): Table fails TomlError` | Decodes a TOML `Value.table` into `Table` (deep copy). |
+| `value::Table.encode_toml` | fn | `pub fn value::Table.encode_toml(self: &Self): Value fails TomlError` | Encodes `self` as `Value.table`. |
+| `value::Table.write_toml` | fn | `pub fn value::Table.write_toml(self: &Self, out: &mut WriteRef) fails TomlError` | Writes `self` directly to `out` with zero intermediate cloning. |
+| `value::Document.default_toml` | fn | `pub fn value::Document.default_toml(): Document fails TomlError` | Returns an empty `Document`. |
+| `value::Document.decode_toml` | fn | `pub fn value::Document.decode_toml(val: &Value): Document fails TomlError` | Decodes a TOML `Value.table` into `Document` (deep copy). |
+| `value::Document.encode_toml` | fn | `pub fn value::Document.encode_toml(self: &Self): Value fails TomlError` | Encodes `self` as `Value.table`. |
+| `value::Document.write_toml` | fn | `pub fn value::Document.write_toml(self: &Self, out: &mut WriteRef) fails TomlError` | Writes `self` directly to `out` with zero intermediate cloning. |
+| `Option.is_optional_toml` | fn | `pub fn Option<T: Decode>.is_optional_toml(): bool` | Reports that absent TOML keys decode to `null`. |
+| `Option.default_toml` | fn | `pub fn Option<T: Decode>.default_toml(): Self fails TomlError` | Returns `null`. |
+| `Option.decode_toml` | fn | `pub fn Option<T: Decode>.decode_toml(val: &Value): Self fails TomlError` | Decodes a present TOML `Value` via `T.decode_toml`. |
+| `Option.should_skip_toml` | fn | `pub fn Option<T: Encode>.should_skip_toml(self: &Self): bool` | Reports `true` when `self` is `null` so derived encoders omit the key. |
+| `Option.is_null_toml` | fn | `pub fn Option<T: Encode>.is_null_toml(self: &Self): bool` | Reports `true` when `self` is `null`. |
+| `Option.encode_toml` | fn | `pub fn Option<T: Encode>.encode_toml(self: &Self): Value fails TomlError` | Encodes the inner `T` when present; fails `.type_mismatch` when `null`. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.default_toml(): Self fails TomlError` | Returns an empty `ArrayList<T>`. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Decode>.decode_toml(val: &Value): Self fails TomlError` | Decodes a TOML array (or array of tables) into `ArrayList<T>`. |
+| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Encode>.encode_toml(self: &Self): Value fails TomlError` | Encodes `ArrayList<T>` as `Value.array`. |
+| `TomlKey` | interface | `pub interface TomlKey` | Table-key conversion interface enabling `Map<K, V>` and `OrderedMap<K, V>` TOML `Decode` / `Encode`. |
+| `std::string::String.from_toml_key` | fn | `pub fn std::string::String.from_toml_key(key: String): String` | Converts an owned `String` key without copying. |
+| `std::string::String.as_toml_key` | fn | `pub fn std::string::String.as_toml_key(self: &Self): StringView from self` | Borrows `self` as a `StringView`. |
+| `hash_map::Map` | fn | `pub fn hash_map::Map<K: hash::Hash + ops::Eq + TomlKey, V: Decode>.default_toml(): Self fails TomlError` | Returns an empty `Map<K, V>`. |
+| `hash_map::Map` | fn | `pub fn hash_map::Map<K: hash::Hash + ops::Eq + TomlKey, V: Decode>.decode_toml(val: &Value): Self fails TomlError` | Decodes a TOML table into `Map<K, V>`. |
+| `hash_map::Map` | fn | `pub fn hash_map::Map<K: hash::Hash + ops::Eq + TomlKey, V: Encode>.encode_toml(self: &Self): Value fails TomlError` | Encodes `Map<K, V>` as `Value.table` (omitting entries where `value.should_skip_toml()` is true). |
+| `ordered_map::OrderedMap` | fn | `pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + TomlKey, V: Decode>.default_toml(): Self fails TomlError` | Returns an empty `OrderedMap<K, V>`. |
+| `ordered_map::OrderedMap` | fn | `pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + TomlKey, V: Decode>.decode_toml(val: &Value ): Self fails TomlError` | Decodes a TOML table into `OrderedMap<K, V>` in ascending key order. |
+| `ordered_map::OrderedMap` | fn | `pub fn ordered_map::OrderedMap<K: ops::Eq + ops::Order + TomlKey, V: Encode>.encode_toml(self: &Self ): Value fails TomlError` | Encodes `OrderedMap<K, V>` as `Value.table` in ascending key order. |
+| `from_value` | fn | `pub fn from_value<T: Decode>(val: &Value): T fails TomlError` | Decodes `T` from an already-parsed TOML `Value`. |
+| `from_table` | fn | `pub fn from_table<T: Decode>(table: &Table): T fails TomlError` | Decodes `T` from an already-parsed TOML `Table`. |
+| `from_bytes` | fn | `pub fn from_bytes<T: Decode>(bytes: Slice<u8>, options: &TomlOptions): T fails TomlError` | Parses TOML v1.0.0 UTF-8 `bytes` with `options` and decodes the root table into `T`. |
+| `from_str_with` | fn | `pub fn from_str_with<T: Decode>(src: StringView, options: &TomlOptions): T fails TomlError` | Parses TOML v1.0.0 text `src` with `options` and decodes the root table into `T`. |
+| `from_str` | fn | `pub fn from_str<T: Decode>(src: StringView): T fails TomlError` | Parses TOML v1.0.0 text `src` with default options and decodes the root table into `T`. |
+| `encode_to` | fn | `pub fn encode_to<T: Encode, ref W: Write>(value: &T, out: &mut W) fails TomlError` | Serializes `value` (`Document`, `Table`, `Value`, or any `Encode` struct) into `out`. |
+| `to_string` | fn | `pub fn to_string<T: Encode>(value: &T): String fails TomlError` | Serializes `value` (`Document`, `Table`, `Value`, or any `Encode` struct) into a TOML `String`. |
+
+## `std::encoding::toml::value`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `is_leap_year` | fn | `pub fn is_leap_year(year: i32): bool` | Returns `true` if `year` is a leap year in the proleptic Gregorian calendar. |
+| `days_in_month` | fn | `pub fn days_in_month(year: i32, month: u8): u8` | Returns the number of days in `month` (`1..=12`) of `year`, or `0` if `month` is invalid. |
+| `Date` | struct | `pub struct Date impl ops::Eq, ops::Order` | TOML local calendar date (`YYYY-MM-DD`, years `0..=9999`). |
+| `Date.new` | fn | `pub fn Date.new(year: i32, month: u8, day: u8): Date fails TomlError` | Constructs a validated TOML `Date`. |
+| `Date.parse` | fn | `pub fn Date.parse(text: StringView): Date fails TomlError` | Parses a TOML local date (`YYYY-MM-DD`). |
+| `Date.to_string` | fn | `pub fn Date.to_string(self: &Self): String` | Formats this `Date` as `YYYY-MM-DD`. |
+| `Date.eq` | fn | `pub fn Date.eq(self: &Self, other: &Self): bool` | Equality check for `Date`. |
+| `Date.compare` | fn | `pub fn Date.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison for `Date`. |
+| `Time` | struct | `pub struct Time impl ops::Eq, ops::Order` | TOML local wall-clock time (`HH:MM:SS[.frac]`). |
+| `Time.new` | fn | `pub fn Time.new(hour: u8, minute: u8, second: u8, nanosecond: u32): Time fails TomlError` | Constructs a validated TOML `Time`. |
+| `Time.parse` | fn | `pub fn Time.parse(text: StringView): Time fails TomlError` | Parses a TOML local time (`HH:MM:SS[.frac]`). |
+| `Time.to_string` | fn | `pub fn Time.to_string(self: &Self): String` | Formats this `Time` as `HH:MM:SS` (with minimal fractional seconds if non-zero). |
+| `Time.eq` | fn | `pub fn Time.eq(self: &Self, other: &Self): bool` | Equality check for `Time`. |
+| `Time.compare` | fn | `pub fn Time.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison for `Time`. |
+| `DateTime` | struct | `pub struct DateTime impl ops::Eq` | TOML RFC 3339 date-time (offset date-time when `offset_minutes != null`, or local date-time when `null`). |
+| `DateTime.local` | fn | `pub fn DateTime.local(date: Date, time: Time): DateTime` | Constructs a TOML local date-time (`offset_minutes = null`). |
+| `DateTime.utc` | fn | `pub fn DateTime.utc(date: Date, time: Time): DateTime` | Constructs a UTC offset date-time (`offset_minutes = 0`). |
+| `DateTime.with_offset` | fn | `pub fn DateTime.with_offset(date: Date, time: Time, offset_minutes: i16): DateTime fails TomlError` | Constructs an offset date-time with `offset_minutes` in `-1439..=1439`. |
+| `DateTime.is_offset` | fn | `pub fn DateTime.is_offset(self: &Self): bool` | Returns `true` when this `DateTime` carries a UTC offset (TOML offset date-time). |
+| `DateTime.is_local` | fn | `pub fn DateTime.is_local(self: &Self): bool` | Returns `true` when this `DateTime` has no UTC offset (TOML local date-time). |
+| `DateTime.parse` | fn | `pub fn DateTime.parse(text: StringView): DateTime fails TomlError` | Parses a TOML offset or local date-time (`YYYY-MM-DD[T\|t\| ]HH:MM:SS[.frac][Z\|z\|[+-]HH:MM]`). |
+| `DateTime.to_string` | fn | `pub fn DateTime.to_string(self: &Self): String` | Formats this `DateTime` in RFC 3339 notation. |
+| `DateTime.eq` | fn | `pub fn DateTime.eq(self: &Self, other: &Self): bool` | Equality check for `DateTime`. |
+| `ValueKind` | enum | `pub enum ValueKind impl ops::Eq` | Discriminator for a TOML `Value`. |
+| `ValueKind.eq` | fn | `pub fn ValueKind.eq(self: &Self, other: &Self): bool` | Equality check for `ValueKind`. |
+| `TableEntry` | struct | `pub struct TableEntry impl ops::Eq` | Key-value pair stored inside a TOML `Table`. |
+| `TableEntry.eq` | fn | `pub fn TableEntry.eq(self: &Self, other: &Self): bool` | Equality check for `TableEntry` (compares `key` and `value`). |
+| `Table` | struct | `pub struct Table impl ops::Eq` | Ordered-insertion TOML table mapping string keys to `Value`s with O(1) lookup on large tables. |
+| `Value` | enum | `pub enum Value impl ops::Eq` | Dynamically typed TOML value covering all TOML v1.0.0 types. |
+| `Table.new` | fn | `pub fn Table.new(): Self` | Creates an empty `Table`. |
+| `Table.len` | fn | `pub fn Table.len(self: &Self): usize` | Number of entries in this `Table`. |
+| `Table.is_empty` | fn | `pub fn Table.is_empty(self: &Self): bool` | Returns `true` when this `Table` contains zero entries. |
+| `Table.contains_key` | fn | `pub fn Table.contains_key<ref T: Text>(self: &Self, key: T): bool` | Returns `true` when `key` is present in this `Table`. |
+| `Table.get` | fn | `pub fn Table.get<ref T: Text>(self: &Self, key: T): &Value? from self` | Returns a reference to the `Value` for `key`, or `null` when absent. |
+| `Table.get_mut` | fn | `pub fn Table.get_mut<ref T: Text>(self: &mut Self, key: T): &mut Value? from self` | Returns a mutable reference to the `Value` for `key`, or `null` when absent. |
+| `Table.get_str` | fn | `pub fn Table.get_str<ref T: Text>(self: &Self, key: T): StringView? from self` | Returns the string view for `key` if present and `.string`, else `null`. |
+| `Table.get_i64` | fn | `pub fn Table.get_i64<ref T: Text>(self: &Self, key: T): i64?` | Returns the `i64` for `key` if present and `.integer`, else `null`. |
+| `Table.get_f64` | fn | `pub fn Table.get_f64<ref T: Text>(self: &Self, key: T): f64?` | Returns the `f64` for `key` if present and `.float`, else `null`. |
+| `Table.get_bool` | fn | `pub fn Table.get_bool<ref T: Text>(self: &Self, key: T): bool?` | Returns the `bool` for `key` if present and `.boolean`, else `null`. |
+| `Table.get_table` | fn | `pub fn Table.get_table<ref T: Text>(self: &Self, key: T): &Table? from self` | Returns a reference to the sub-table for `key` if present and `.table`, else `null`. |
+| `Table.get_array` | fn | `pub fn Table.get_array<ref T: Text>(self: &Self, key: T): &ArrayList<Value>? from self` | Returns a reference to the array for `key` if present and `.array`, else `null`. |
+| `Table.try_insert` | fn | `pub fn Table.try_insert(self: &mut Self, key: String, value: Value): Value? fails TomlError` | Inserts `(key, value)` into the table, returning the previous value if `key` already existed. |
+| `Table.insert` | fn | `pub fn Table.insert(self: &mut Self, key: String, value: Value): Value?` | Inserts `(key, value)` into the table, returning the previous value if `key` already existed; panics on OOM. |
+| `Table.remove` | fn | `pub fn Table.remove<ref T: Text>(self: &mut Self, key: T): Value?` | Removes `key` from the table and returns its value, or `null` when absent. |
+| `TableIter` | ref struct | `pub ref struct TableIter impl Iterator` | Iterator yielding `&TableEntry` references in insertion order. |
+| `TableIter.next` | fn | `pub fn TableIter.next(self: &mut Self): &TableEntry? from self.tbl` | Yields the next `&TableEntry`, or `null` when finished. |
+| `Table.iter` | fn | `pub fn Table.iter(self: &Self): TableIter from self` | Returns an iterator over this table's entries in insertion order. |
+| `Table.eq` | fn | `pub fn Table.eq(self: &Self, other: &Self): bool` | Equality check for `Table` (order-independent key-value comparison). |
+| `Value.kind` | fn | `pub fn Value.kind(self: &Self): ValueKind` | Returns the `ValueKind` discriminator of this `Value`. |
+| `Value.is_str` | fn | `pub fn Value.is_str(self: &Self): bool` | Returns `true` when this value is a string. |
+| `Value.is_i64` | fn | `pub fn Value.is_i64(self: &Self): bool` | Returns `true` when this value is an integer. |
+| `Value.is_f64` | fn | `pub fn Value.is_f64(self: &Self): bool` | Returns `true` when this value is a float. |
+| `Value.is_bool` | fn | `pub fn Value.is_bool(self: &Self): bool` | Returns `true` when this value is a boolean. |
+| `Value.is_datetime` | fn | `pub fn Value.is_datetime(self: &Self): bool` | Returns `true` when this value is an offset or local date-time. |
+| `Value.is_date` | fn | `pub fn Value.is_date(self: &Self): bool` | Returns `true` when this value is a local date. |
+| `Value.is_time` | fn | `pub fn Value.is_time(self: &Self): bool` | Returns `true` when this value is a local time. |
+| `Value.is_array` | fn | `pub fn Value.is_array(self: &Self): bool` | Returns `true` when this value is an array. |
+| `Value.is_table` | fn | `pub fn Value.is_table(self: &Self): bool` | Returns `true` when this value is a table. |
+| `Value.as_str` | fn | `pub fn Value.as_str(self: &Self): StringView? from self` | Returns a `StringView` if this value is `.string`, else `null`. |
+| `Value.as_i64` | fn | `pub fn Value.as_i64(self: &Self): i64?` | Returns the `i64` payload if this value is `.integer`, else `null`. |
+| `Value.as_f64` | fn | `pub fn Value.as_f64(self: &Self): f64?` | Returns the `f64` payload if this value is `.float`, else `null`. |
+| `Value.as_bool` | fn | `pub fn Value.as_bool(self: &Self): bool?` | Returns the `bool` payload if this value is `.boolean`, else `null`. |
+| `Value.as_datetime` | fn | `pub fn Value.as_datetime(self: &Self): &DateTime? from self` | Returns a reference to the `DateTime` if this value is `.offset_datetime` or `.local_datetime`, else `null`. |
+| `Value.as_date` | fn | `pub fn Value.as_date(self: &Self): &Date? from self` | Returns a reference to the `Date` if this value is `.local_date`, else `null`. |
+| `Value.as_time` | fn | `pub fn Value.as_time(self: &Self): &Time? from self` | Returns a reference to the `Time` if this value is `.local_time`, else `null`. |
+| `Value.as_array` | fn | `pub fn Value.as_array(self: &Self): &ArrayList<Value>? from self` | Returns a reference to the inner `ArrayList<Value>` if this value is `.array`, else `null`. |
+| `Value.as_array_mut` | fn | `pub fn Value.as_array_mut(self: &mut Self): &mut ArrayList<Value>? from self` | Returns a mutable reference to the inner `ArrayList<Value>` if this value is `.array`, else `null`. |
+| `Value.as_table` | fn | `pub fn Value.as_table(self: &Self): &Table? from self` | Returns a reference to the inner `Table` if this value is `.table`, else `null`. |
+| `Value.as_table_mut` | fn | `pub fn Value.as_table_mut(self: &mut Self): &mut Table? from self` | Returns a mutable reference to the inner `Table` if this value is `.table`, else `null`. |
+| `Value.get` | fn | `pub fn Value.get<ref T: Text>(self: &Self, key: T): &Value? from self` | Looks up `key` if this value is a table, else returns `null`. |
+| `Value.at` | fn | `pub fn Value.at(self: &Self, index: usize): &Value? from self` | Indexes element `index` if this value is an array, else returns `null`. |
+| `Value.eq` | fn | `pub fn Value.eq(self: &Self, other: &Self): bool` | Equality check for `Value`. |
+| `Document` | struct | `pub struct Document impl ops::Eq` | Owned TOML v1.0.0 document wrapping the root `Table`. |
+| `Document.new` | fn | `pub fn Document.new(): Self` | Creates an empty `Document`. |
+| `Document.root` | fn | `pub fn Document.root(self: &Self): &Table from self` | Returns a reference to the root `Table`. |
+| `Document.root_mut` | fn | `pub fn Document.root_mut(self: &mut Self): &mut Table from self` | Returns a mutable reference to the root `Table`. |
+| `Document.get` | fn | `pub fn Document.get<ref T: Text>(self: &Self, key: T): &Value? from self` | Looks up a top-level `key` on the root table. |
+| `Document.get_path` | fn | `pub fn Document.get_path(self: &Self, path: StringView): &Value? from self` | Looks up a simple dot-separated path (such as `"package.name"`) from the root table. |
+| `Document.eq` | fn | `pub fn Document.eq(self: &Self, other: &Self): bool` | Equality check for `Document`. |
+
+## `std::encoding::toml::writer`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `write_table` | fn | `pub fn write_table<ref W: Write>(table: &Table, out: &mut W) fails TomlError` | Serializes `table` as a TOML v1.0.0 table into any `std::io::Write` sink. |
+| `table_to_string` | fn | `pub fn table_to_string(table: &Table): String fails TomlError` | Serializes `table` into a TOML v1.0.0 `String`. |
+| `write_to` | fn | `pub fn write_to<ref W: Write>(doc: &Document, out: &mut W) fails TomlError` | Serializes `doc` in TOML v1.0.0 format directly to `out`. |
+| `document_to_string` | fn | `pub fn document_to_string(doc: &Document): String fails TomlError` | Serializes `doc` into a TOML v1.0.0 `String`. |
+| `value_to_string` | fn | `pub fn value_to_string(val: &Value): String fails TomlError` | Serializes a standalone `Value` in TOML inline literal syntax into `String`. |
+| `write_value` | fn | `pub fn write_value<ref W: Write>(val: &Value, out: &mut W) fails TomlError` | Serializes a standalone `Value` in TOML inline literal syntax directly to `out`. |
 
 ## `std::env`
 

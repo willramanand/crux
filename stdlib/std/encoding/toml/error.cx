@@ -1,0 +1,255 @@
+/// TOML v1.0.0 error kinds, source positions, and trust-boundary options (`docs/architecture/std-encoding-toml.md`).
+///
+/// Layer: core.
+module std::encoding::toml::error;
+
+import std::fmt;
+import std::io::error::Error as IoError;
+import std::ops;
+import std::string::StringView;
+
+/// Default maximum input size in bytes accepted by TOML parsers (16 MiB).
+pub const DEFAULT_MAX_INPUT_BYTES: usize = 16777216;
+/// Default maximum nesting depth for tables, dotted keys, arrays, and inline tables.
+pub const DEFAULT_MAX_DEPTH: u32 = 128;
+/// Default maximum total key-value entries and array elements across a document.
+pub const DEFAULT_MAX_KEYS: usize = 65536;
+/// Default maximum decoded byte length of a single key or string value (4 MiB).
+pub const DEFAULT_MAX_STRING_BYTES: usize = 4194304;
+/// Default maximum raw byte length of a single numeric or temporal literal.
+pub const DEFAULT_MAX_NUMBER_BYTES: usize = 4096;
+
+/// Trust-boundary bounds and options for TOML parsing.
+pub struct TomlOptions impl ops::Eq {
+    /// Maximum nesting depth of tables, dotted keys, arrays, and inline tables (default 128).
+    pub max_depth: u32;
+    /// Maximum total key-value entries and array elements created in a document (default 65,536).
+    pub max_keys: usize;
+    /// Maximum input byte length accepted by parse entry points (default 16 MiB).
+    pub max_input_bytes: usize;
+    /// Maximum decoded byte length of any single key or string value (default 4 MiB).
+    pub max_string_bytes: usize;
+    /// Maximum raw byte length of a single numeric or temporal literal (default 4096).
+    pub max_number_bytes: usize;
+}
+
+/// Default TOML v1.0.0 parser options with conservative trust-boundary limits.
+pub fn TomlOptions.defaults(): Self {
+    return TomlOptions {
+        max_depth: DEFAULT_MAX_DEPTH,
+        max_keys: DEFAULT_MAX_KEYS,
+        max_input_bytes: DEFAULT_MAX_INPUT_BYTES,
+        max_string_bytes: DEFAULT_MAX_STRING_BYTES,
+        max_number_bytes: DEFAULT_MAX_NUMBER_BYTES,
+    };
+}
+
+/// Alias for `TomlOptions.defaults()`.
+pub fn TomlOptions.new(): Self {
+    return TomlOptions.defaults();
+}
+
+/// Equality check for `TomlOptions`.
+pub fn TomlOptions.eq(self: &Self, other: &Self): bool {
+    return self.max_depth == other.max_depth && self.max_keys == other.max_keys && self.max_input_bytes == other.max_input_bytes && self.max_string_bytes == other.max_string_bytes && self.max_number_bytes == other.max_number_bytes;
+}
+
+/// Reason a TOML parse, serialization, or typed decode/encode failed.
+pub enum TomlErrorKind impl ops::Eq, fmt::Describe {
+    /// Underlying `std::io::Write` failure during serialization.
+    io_error,
+    /// Invalid `TomlOptions` (zero limit).
+    invalid_config,
+    /// Input bytes were not well-formed UTF-8.
+    invalid_utf8,
+    /// Input ended unexpectedly while reading a key, string, array, or table.
+    unexpected_end,
+    /// Unexpected byte or token in TOML input.
+    unexpected_byte,
+    /// Invalid bare, quoted, or dotted key syntax.
+    invalid_key,
+    /// Malformed basic, literal, or multiline string (e.g. unescaped control char or bare `\r`).
+    invalid_string,
+    /// Invalid backslash escape sequence inside a basic string.
+    invalid_escape,
+    /// Unicode escape (`\uXXXX` / `\UXXXXXXXX`) was a surrogate or out of scalar range.
+    invalid_unicode_scalar,
+    /// Malformed integer or floating-point literal.
+    invalid_number,
+    /// Integer or numeric field value overflowed the target signed/unsigned range.
+    number_out_of_range,
+    /// Malformed or out-of-range RFC 3339 date, time, or date-time literal.
+    invalid_datetime,
+    /// Duplicate key within the same table or inline table.
+    duplicate_key,
+    /// Attempted to redefine an already-defined table or mix table and array-of-tables forms.
+    table_redefined,
+    /// Attempted to mutate or extend a closed inline table.
+    inline_table_immutable,
+    /// Dotted key conflicted with an explicit `[table]` definition or non-table value.
+    dotted_key_conflict,
+    /// Expected a newline or comment after a key-value pair or table header.
+    expected_newline,
+    /// Structural nesting exceeded `TomlOptions.max_depth`.
+    too_deep,
+    /// Document entries and array items exceeded `TomlOptions.max_keys`.
+    too_many_keys,
+    /// Input byte length exceeded `TomlOptions.max_input_bytes`.
+    input_too_large,
+    /// Decoded key or string exceeded `TomlOptions.max_string_bytes`.
+    string_too_long,
+    /// Heap allocation failed.
+    out_of_memory,
+    /// Required struct field was missing during typed `Decode`.
+    missing_field,
+    /// Unknown key rejected by `@toml::DenyUnknown`.
+    unknown_field,
+    /// TOML value type did not match the target typed field or method expectation.
+    type_mismatch,
+}
+
+fn err_kind_id(k: TomlErrorKind): u32 {
+    return match k {
+        .io_error => 0,
+        .invalid_config => 1,
+        .invalid_utf8 => 2,
+        .unexpected_end => 3,
+        .unexpected_byte => 4,
+        .invalid_key => 5,
+        .invalid_string => 6,
+        .invalid_escape => 7,
+        .invalid_unicode_scalar => 8,
+        .invalid_number => 9,
+        .number_out_of_range => 10,
+        .invalid_datetime => 11,
+        .duplicate_key => 12,
+        .table_redefined => 13,
+        .inline_table_immutable => 14,
+        .dotted_key_conflict => 15,
+        .expected_newline => 16,
+        .too_deep => 17,
+        .too_many_keys => 18,
+        .input_too_large => 19,
+        .string_too_long => 20,
+        .out_of_memory => 21,
+        .missing_field => 22,
+        .unknown_field => 23,
+        .type_mismatch => 24,
+    };
+}
+
+/// Equality check for `TomlErrorKind`.
+pub fn TomlErrorKind.eq(self: &Self, other: &Self): bool {
+    return err_kind_id(*self) == err_kind_id(*other);
+}
+
+/// Human-readable description of a `TomlErrorKind`.
+pub fn TomlErrorKind.description(self: &Self): StringView {
+    return match *self {
+        .io_error => "TOML underlying I/O error",
+        .invalid_config => "invalid TOML parser options",
+        .invalid_utf8 => "TOML input contains invalid UTF-8",
+        .unexpected_end => "unexpected end of TOML input",
+        .unexpected_byte => "unexpected character in TOML input",
+        .invalid_key => "invalid TOML key",
+        .invalid_string => "invalid TOML string literal",
+        .invalid_escape => "invalid TOML escape sequence",
+        .invalid_unicode_scalar => "invalid Unicode scalar in TOML escape",
+        .invalid_number => "invalid TOML number literal",
+        .number_out_of_range => "TOML number out of target range",
+        .invalid_datetime => "invalid TOML date or time literal",
+        .duplicate_key => "duplicate key in TOML table",
+        .table_redefined => "cannot redefine existing TOML table",
+        .inline_table_immutable => "cannot modify or extend inline TOML table",
+        .dotted_key_conflict => "TOML dotted key conflicts with existing table or value",
+        .expected_newline => "expected newline or comment after TOML statement",
+        .too_deep => "TOML nesting exceeds maximum depth",
+        .too_many_keys => "TOML document exceeds maximum key/element count",
+        .input_too_large => "TOML input exceeds maximum byte length",
+        .string_too_long => "TOML string exceeds maximum byte length",
+        .out_of_memory => "out of memory while processing TOML",
+        .missing_field => "missing required TOML field",
+        .unknown_field => "unknown TOML key rejected by DenyUnknown",
+        .type_mismatch => "TOML value has unexpected type",
+    };
+}
+
+/// TOML error carrying kind, 1-based line/column, byte offset, and optional underlying I/O error.
+pub struct TomlError impl ops::Eq, fmt::Describe {
+    /// Classification of the failure.
+    pub kind: TomlErrorKind;
+    /// 1-based physical line number (`0` when not applicable).
+    pub line: u64;
+    /// 1-based byte column on `line` (`0` when not applicable).
+    pub column: u64;
+    /// 0-based byte offset into input (`0` when not applicable).
+    pub offset: usize;
+    /// Underlying `std::io::Error` when `kind == .io_error`, else `null`.
+    pub io: IoError?;
+}
+
+/// Creates a `TomlError` with `kind` and zeroed location fields.
+pub fn TomlError.from_kind(kind: TomlErrorKind): Self {
+    return TomlError { kind: kind, line: 0, column: 0, offset: 0, io: null, };
+}
+
+/// Creates a `TomlError` wrapping an underlying `std::io::Error`.
+pub fn TomlError.from_io(io: IoError): Self {
+    return TomlError { kind: .io_error, line: 0, column: 0, offset: 0, io: io, };
+}
+
+/// Equality check for `TomlError`.
+pub fn TomlError.eq(self: &Self, other: &Self): bool {
+    if (self.kind != other.kind || self.line != other.line || self.column != other.column || self.offset != other.offset) {
+        return false;
+    }
+    if let ea = &self.io {
+        if let eb = &other.io {
+            return ea.code == eb.code && ea.description() == eb.description();
+        }
+        return false;
+    }
+    if let _eb = &other.io {
+        return false;
+    }
+    return true;
+}
+
+/// Human-readable description of a `TomlError`.
+pub fn TomlError.description(self: &Self): StringView {
+    if let e = &self.io {
+        return e.description();
+    }
+    return self.kind.description();
+}
+
+pub(std) fn compute_line_col(bytes: Slice<u8>, offset: usize): (u64, u64) {
+    var end = offset;
+    if (end > bytes.len()) {
+        end = bytes.len();
+    }
+    var line: u64 = 1;
+    var line_start: usize = 0;
+    var i: usize = 0;
+    while (i < end) {
+        if (bytes[i] == b'\n') {
+            line += 1;
+            line_start = i + 1;
+        }
+        i += 1;
+    }
+    let col = ((end - line_start) + 1) as u64;
+    return (line, col);
+}
+
+pub(std) fn err_at(bytes: Slice<u8>, kind: TomlErrorKind, offset: usize): TomlError {
+    let (line, col) = compute_line_col(bytes, offset);
+    return TomlError { kind: kind, line: line, column: col, offset: offset, io: null, };
+}
+
+pub(std) fn validate_options(opt: &TomlOptions) fails TomlError {
+    if (opt.max_depth == 0 || opt.max_keys == 0 || opt.max_input_bytes == 0 || opt.max_string_bytes == 0 || opt.max_number_bytes == 0) {
+        return err(TomlError.from_kind(.invalid_config));
+    }
+    return ok();
+}
