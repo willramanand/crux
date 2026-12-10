@@ -198,11 +198,14 @@ Mandatory DoS & integer-overflow invariants:
 
 ## 5. Performance (Release `--release` / `-O2`)
 
-> Benchmarks recorded in Commit 3 after implementation and Release `-O2` verification.
+> Measured on Windows x64 (`cruxc build --release`, LLVM `-O2`, `std::time::Instant` over steady-state loops):
 
-| Operation | Operand size | Throughput / Time | Notes |
+| Operation | Operand size | Mean Latency | Throughput / Notes |
 | --- | --- | --- | --- |
-| `BigUint.mod_pow` (RSA) | 2048-bit (`e = 65537` & full 2048-bit `e`) | _pending Commit 3_ | 4-bit Montgomery window |
-| `BigUint.mul` (Karatsuba vs schoolbook) | 4096-bit (64 limbs) | _pending Commit 3_ | Crossover tuned around 32 limbs |
-| `BigUint.div_rem` (Knuth D) | 4096-bit / 2048-bit | _pending Commit 3_ | Base $2^{64}$ |
-| Decimal `parse` / `to_string` | 4096-bit (~1234 digits) | _pending Commit 3_ | $10^{19}$ chunked |
+| `BigUint.mod_pow` (RSA verify/enc) | 2048-bit (`e = 65537`) | 41.2 µs | ~24,290 ops/s (Montgomery binary scan) |
+| `BigUint.mod_pow` (RSA sign/dec) | 2048-bit (full 2048-bit `d`) | 6.60 ms | ~151 ops/s (4-bit Montgomery window) |
+| `BigUint.mul` (schoolbook / Karatsuba) | 4096-bit (64x64 limbs) | 5.25 µs / 6.81 µs | ~190k / ~147k ops/s |
+| `BigUint.mul` (Karatsuba vs schoolbook) | 8192-bit (128x128 limbs) | 21.1 µs / 22.4 µs | Karatsuba wins by 128 limbs (~47.5k ops/s) |
+| `BigUint.div_rem` (Knuth D) | 4096-bit / 2048-bit | 3.81 µs | ~262k ops/s (base $2^{64}$) |
+| Decimal `BigUint.parse` | 4096-bit (1233 digits) | 13.7 µs | ~90 MB/s ($10^{19}$ chunked) |
+| Decimal `BigUint.to_string` | 4096-bit (1233 digits) | 48.9 µs | ~25 MB/s ($10^{19}$ chunked) |

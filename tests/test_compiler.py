@@ -78458,6 +78458,567 @@ fn main(): i32 {
         ex_chk = self.invoke("check", doc_ex, "--format", "json")
         self.assertEqual(ex_chk.returncode, 0, self.envelope(ex_chk))
 
+    def test_std_math_big_core_and_boundaries(self):
+        """BigUint/BigInt core arithmetic, limb boundaries, zero normalization, Eq/Order/Hash, conversions."""
+        code = r"""module test_std_math_big_core;
+import std::hash;
+import std::math::big::BigInt;
+import std::math::big::BigIntError;
+import std::math::big::BigUint;
+import std::math::big::Sign;
+import std::ops;
+import std::string::String;
+
+fn bu_u64(x: &BigUint): u64 { return match x.to_u64() { ok(v) => v, err(_) => 0, }; }
+fn bu_u128(x: &BigUint): u128 { return match x.to_u128() { ok(v) => v, err(_) => 0, }; }
+fn bi_i64(x: &BigInt): i64 { return match x.to_i64() { ok(v) => v, err(_) => 0, }; }
+fn bi_i128(x: &BigInt): i128 { return match x.to_i128() { ok(v) => v, err(_) => 0, }; }
+
+fn main(): i32 {
+    // 1. Zero / one / small constructors and zero-normalization invariants.
+    let u0 = BigUint.zero();
+    let u1 = BigUint.one();
+    if (!u0.is_zero() || u0.limb_len() != 0 || u0.bit_len() != 0) { return 1; }
+    if (!u1.is_one() || u1.limb_len() != 1 || u1.bit_len() != 1) { return 2; }
+    if (!u0.is_even() || !u1.is_odd()) { return 3; }
+
+    let i0 = BigInt.zero();
+    let neg_z = -BigInt.zero();
+    let norm_z = BigInt.from_parts(.negative, BigUint.zero());
+    let parsed_neg_z = match BigInt.parse("-0") { ok(v) => move v, err(_) => { return 4; } };
+    if (i0.sign() != .zero || neg_z.sign() != .zero || norm_z.sign() != .zero || parsed_neg_z.sign() != .zero) {
+        return 5;
+    }
+    if (!i0.eq(&neg_z) || !i0.eq(&norm_z) || !i0.eq(&parsed_neg_z)) { return 6; }
+    if (hash::hash_one(11, 22, &i0) != hash::hash_one(11, 22, &parsed_neg_z)) { return 7; }
+    if (parsed_neg_z.to_string() != "0") { return 8; }
+
+    // 2. Fixed-width integer round-trips including i64::MIN / u64::MAX / i128::MIN / u128::MAX.
+    let u64_max: u64 = 18446744073709551615;
+    let i64_min: i64 = -9223372036854775807 - 1;
+    let i64_max: i64 = 9223372036854775807;
+    let u128_max: u128 = (0 as u128) -% 1;
+    let i128_min: i128 = -170141183460469231731687303715884105727 - 1;
+    let i128_max: i128 = 170141183460469231731687303715884105727;
+
+    let bu64 = BigUint.from_u64(u64_max);
+    let bu128 = BigUint.from_u128(u128_max);
+    let bi64_min = BigInt.from_i64(i64_min);
+    let bi64_max = BigInt.from_i64(i64_max);
+    let bi128_min = BigInt.from_i128(i128_min);
+    let bi128_max = BigInt.from_i128(i128_max);
+
+    if (bu_u64(&bu64) != u64_max) { return 10; }
+    if (bu_u128(&bu128) != u128_max) { return 11; }
+    if (bi_i64(&bi64_min) != i64_min || bi_i64(&bi64_max) != i64_max) { return 12; }
+    if (bi_i128(&bi128_min) != i128_min || bi_i128(&bi128_max) != i128_max) { return 13; }
+    match bu128.to_u64() { ok(_) => { return 14; }, err(e) => { if (e != .overflow) { return 15; } } }
+    match bi64_min.to_u64() { ok(_) => { return 16; }, err(e) => { if (e != .negative_value) { return 17; } } }
+    match bi64_min.to_biguint() { ok(_) => { return 18; }, err(e) => { if (e != .negative_value) { return 19; } } }
+    let bi_over_min = bi128_min.clone() - BigInt.one();
+    match bi_over_min.to_i128() { ok(_) => { return 20; }, err(e) => { if (e != .overflow) { return 21; } } }
+
+    // 3. Edge carries & borrows across 2^64 limb boundaries.
+    let two64 = bu64.clone() + BigUint.one();
+    if (two64.limb_len() != 2 || two64.limbs()[0] != 0 || two64.limbs()[1] != 1) { return 22; }
+    let back_u64_max = two64.clone() - BigUint.one();
+    if (!back_u64_max.eq(&bu64) || back_u64_max.limb_len() != 1) { return 23; }
+
+    let two128 = bu128.clone() + BigUint.one();
+    if (two128.limb_len() != 3 || two128.limbs()[0] != 0 || two128.limbs()[1] != 0 || two128.limbs()[2] != 1) {
+        return 24;
+    }
+    let back_u128_max = two128.clone() - BigUint.one();
+    if (!back_u128_max.eq(&bu128) || back_u128_max.limb_len() != 2) { return 25; }
+
+    // Multi-limb cancel borrow: (2^256 - 1) - (2^256 - 2) == 1.
+    let p256 = (BigUint.one() << 256) - BigUint.one();
+    let p256_m2 = (BigUint.one() << 256) - BigUint.from_u64(2);
+    let diff1 = p256.clone() - move p256_m2;
+    if (!diff1.is_one() || diff1.limb_len() != 1) { return 26; }
+    match BigUint.one().try_sub(&two64) {
+        ok(_) => { return 27; },
+        err(e) => { if (e != .negative_value) { return 28; } },
+    }
+    if (BigUint.one().checked_sub(&two64) != null) { return 29; }
+
+    // 4. Signed BigInt add/sub/mul cancellation, Eq/Order/Hash.
+    let a = BigInt.from_biguint(two128.clone());
+    let b = -a.clone();
+    let sum_z = a.clone() + b.clone();
+    if (!sum_z.is_zero() || sum_z.sign() != .zero) { return 30; }
+    let sub_z = a.clone() - a.clone();
+    if (!sub_z.is_zero() || sub_z.sign() != .zero) { return 31; }
+    let neg_mul_z = b.clone() * BigInt.zero();
+    if (!neg_mul_z.is_zero() || neg_mul_z.sign() != .zero) { return 32; }
+    if (!(&b < &i0) || !(&i0 < &a) || !(&b < &a)) { return 33; }
+    if (&b == &a) { return 34; }
+    if (hash::hash_one(3, 4, &a) == hash::hash_one(3, 4, &b)) { return 35; }
+
+    // Cross-sign add/sub magnitudes: (-100) + 37 = -63, 37 + (-100) = -63, (-37) - (-100) = 63.
+    let m100 = BigInt.from_i64(-100);
+    let p37 = BigInt.from_i64(37);
+    let m37 = BigInt.from_i64(-37);
+    if (bi_i64(&(m100.clone() + p37.clone())) != -63) { return 36; }
+    if (bi_i64(&(p37.clone() + m100.clone())) != -63) { return 37; }
+    if (bi_i64(&(m37.clone() - m100.clone())) != 63) { return 38; }
+    if (bi_i64(&m100.abs()) != 100 || bu_u64(m100.magnitude()) != 100) { return 39; }
+    if (bu_u64(&m100.clone().into_magnitude()) != 100) { return 40; }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_math_big_mul_karatsuba_and_knuth_div(self):
+        """Karatsuba vs schoolbook across 1..96 limbs, Knuth D 1..N limbs, and BigInt trunc vs Euclid."""
+        code = r"""module test_std_math_big_mul_div;
+import std::collection::ArrayList;
+import std::math::big::BigInt;
+import std::math::big::BigIntError;
+import std::math::big::BigUint;
+
+fn make_pattern(n: usize, seed: u64, all_ones: bool): BigUint {
+    var limbs = ArrayList<u64>.with_capacity(n);
+    var s = seed;
+    var i: usize = 0;
+    while (i < n) {
+        if (all_ones) {
+            limbs.push(18446744073709551615);
+        } else {
+            s = s *% 6364136223846793005 +% 1442695040888963407;
+            limbs.push(s | 1);
+        }
+        i += 1;
+    }
+    return match BigUint.from_limbs(limbs.as_slice()) {
+        ok(v) => move v,
+        err(_) => BigUint.zero(),
+    };
+}
+
+fn check_div_identity(a: &BigUint, b: &BigUint): bool {
+    let (q, r) = match a.div_rem(b) {
+        ok(pair) => move pair,
+        err(_) => { return false; },
+    };
+    if (!(&r < b)) { return false; }
+    let prod = match q.try_mul(b) {
+        ok(v) => move v,
+        err(_) => { return false; },
+    };
+    let recon = match prod.try_add(&r) {
+        ok(v) => move v,
+        err(_) => { return false; },
+    };
+    return recon.eq(a);
+}
+
+fn bi_i64(x: &BigInt): i64 { return match x.to_i64() { ok(v) => v, err(_) => 0, }; }
+
+fn main(): i32 {
+    // 1. Karatsuba vs schoolbook across balanced, threshold-crossing, unbalanced, and all-0xFF limbs.
+    let sizes: usize[9] = [1, 2, 16, 31, 32, 33, 47, 64, 95];
+    var i: usize = 0;
+    while (i < 9) {
+        let n = sizes[i];
+        let a = make_pattern(n, 0x123456789abcdef0 + (i as u64), false);
+        let b = make_pattern(n, 0xfedcba9876543211 + (i as u64) * 17, false);
+        let ks = match a.mul_karatsuba(&b) { ok(v) => move v, err(_) => { return 1; } };
+        let sb = match a.mul_schoolbook(&b) { ok(v) => move v, err(_) => { return 2; } };
+        if (!ks.eq(&sb)) { return 3; }
+
+        let ones_a = make_pattern(n, 0, true);
+        let ones_b = make_pattern(n, 0, true);
+        let ks1 = match ones_a.mul_karatsuba(&ones_b) { ok(v) => move v, err(_) => { return 4; } };
+        let sb1 = match ones_a.mul_schoolbook(&ones_b) { ok(v) => move v, err(_) => { return 5; } };
+        if (!ks1.eq(&sb1)) { return 6; }
+        i += 1;
+    }
+
+    // Unbalanced Karatsuba (96 x 33 and 33 x 96).
+    let big_a = make_pattern(96, 0xaaaa555511119999, false);
+    let med_b = make_pattern(33, 0x77773333cccc8888, false);
+    let u1_k = match big_a.mul_karatsuba(&med_b) { ok(v) => move v, err(_) => { return 7; } };
+    let u1_s = match big_a.mul_schoolbook(&med_b) { ok(v) => move v, err(_) => { return 8; } };
+    if (!u1_k.eq(&u1_s)) { return 9; }
+    let u2_k = match med_b.mul_karatsuba(&big_a) { ok(v) => move v, err(_) => { return 10; } };
+    if (!u2_k.eq(&u1_s)) { return 11; }
+
+    // 2. Knuth D div_rem identities across 1..64 limbs + shift==0 / qhat==B-1 / add-back triggers.
+    let div_sizes: usize[7] = [1, 2, 3, 7, 16, 32, 64];
+    i = 0;
+    while (i < 7) {
+        let nb = div_sizes[i];
+        let b = make_pattern(nb, 0x9988776655443322 + (i as u64), false);
+        let a_small = make_pattern(nb, 0x1122334455667788, false);
+        let a_big = make_pattern(nb * 2 + 3, 0x5566778899aabbcc + (i as u64), false);
+        if (!check_div_identity(&a_small, &b)) { return 12; }
+        if (!check_div_identity(&a_big, &b)) { return 13; }
+        i += 1;
+    }
+
+    // Specific Knuth D edge cases:
+    // (a) shift == 0 (top bit of divisor already 1) and u2 == v1 triggering qhat = B-1 / add-back.
+    let d_limbs: u64[2] = [18446744073709551615, 9223372036854775808];
+    let n_limbs: u64[3] = [0, 18446744073709551615, 9223372036854775808];
+    let kd = match BigUint.from_limbs(&d_limbs) { ok(v) => move v, err(_) => { return 14; } };
+    let kn = match BigUint.from_limbs(&n_limbs) { ok(v) => move v, err(_) => { return 15; } };
+    if (!check_div_identity(&kn, &kd)) { return 16; }
+
+    // (b) Exact multiple check: (a * b) / b == a, rem == 0.
+    let prod = match big_a.try_mul(&med_b) { ok(v) => move v, err(_) => { return 17; } };
+    let (pq, pr) = match prod.div_rem(&med_b) { ok(p) => move p, err(_) => { return 18; } };
+    if (!pq.eq(&big_a) || !pr.is_zero()) { return 19; }
+
+    // 3. BigInt truncated vs Euclidean div/rem conventions.
+    let s7 = BigInt.from_i64(7);
+    let sm7 = BigInt.from_i64(-7);
+    let s2 = BigInt.from_i64(2);
+    let sm2 = BigInt.from_i64(-2);
+
+    let (tq1, tr1) = match sm7.div_rem(&s2) { ok(p) => move p, err(_) => { return 20; } };
+    if (bi_i64(&tq1) != -3 || bi_i64(&tr1) != -1) { return 21; }
+    let (tq2, tr2) = match s7.div_rem(&sm2) { ok(p) => move p, err(_) => { return 22; } };
+    if (bi_i64(&tq2) != -3 || bi_i64(&tr2) != 1) { return 23; }
+    let (tq3, tr3) = match sm7.div_rem(&sm2) { ok(p) => move p, err(_) => { return 24; } };
+    if (bi_i64(&tq3) != 3 || bi_i64(&tr3) != -1) { return 25; }
+
+    let (eq1, er1) = match sm7.div_rem_euclid(&s2) { ok(p) => move p, err(_) => { return 26; } };
+    if (bi_i64(&eq1) != -4 || bi_i64(&er1) != 1) { return 27; }
+    let (eq2, er2) = match sm7.div_rem_euclid(&sm2) { ok(p) => move p, err(_) => { return 28; } };
+    if (bi_i64(&eq2) != 4 || bi_i64(&er2) != 1) { return 29; }
+    if (bi_i64(&(sm7.clone() / s2.clone())) != -3 || bi_i64(&(sm7.clone() % s2.clone())) != -1) {
+        return 30;
+    }
+
+    // Division by zero errors.
+    match big_a.div_rem(&BigUint.zero()) {
+        ok(_) => { return 31; },
+        err(e) => { if (e != .division_by_zero) { return 32; } },
+    }
+    match sm7.div_rem(&BigInt.zero()) {
+        ok(_) => { return 33; },
+        err(e) => { if (e != .division_by_zero) { return 34; } },
+    }
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_math_big_pow_modpow_gcd_and_bits(self):
+        """pow, 2048-bit RSA mod_pow, even/odd mod_pow, gcd, lcm, bitwise ops across limb boundaries."""
+        rsa_n = "0xe790717c2d1307c94d842c86b5d17f481b3997852418b9e70300f381696872ac12c6d8b642096a39baec3ad4fffd4eec43ad651a97c96eee0d7f3478af1484b2ddca5de41a6a3f9a7607a24ab624d4bc9f2529210f7c339a3af58651ae44759be9e54fb87850d789dd040be378338a041f475e15c5e6d6cd8c31c2e80599481bfd5bf6f0f6d089f220f190d83ffae4e78124b27105a9269fdb00e8e3c48b4892832488e25d1c6a592f4eabf1760f282436f6f8d1393234bf9666909625327914eca7b35c91d14f50425231776c1c66b3c746a4755ad5a6c6f653815bf95a428e179b1d91de3bfb1fc272a468eca3e66f6fc69bafd876639227d58a8b125cd5e1"
+        rsa_d = "0x8e05be44bdd4752b16bae12041f55a8e5bfc479d261570376a553404042546679920921bbe86cdbad89538441939402592208fe8ee7d61e6e92a42815e484456fbc6b92d44b2338e45a3cafaed99cb4c608347257abcdf5d5199f2a6b82e4ebfb085af0e61e49b3d77eb9a6b09f6fa482af2f7967d0966672cfbfc21980579fe5def361871f68b24d9e61a61a28ee7a5e290d0e67dd0de048dcf505c98fbf50cae00ca5756ba4e871d693a6f7ddad9f67470230fd445e022d6ad48c52c4f43e19b2447bb7b89f0f61b310fcb92a3eccf00847186e856d1ff256e0a2e9416d53173365f6699aa0fed7a44f0d0be63102b0673e40552eed438809b9b894f8e9001"
+        rsa_m = "0x43727578207374643a3a6d6174683a3a62696720323034382d626974205253412074657374206d6573736167652121"
+        rsa_c = "0x5bc83bb3716c289a90d179ab8ccfb4802ee18aea6ae3cff5d90461bf2c0f5c97c329064d4745b8d4fc75914b7ec40e61308d558bde545d63ffe313b817d4b82cb6f3ba2b30f62dfe6f2261d146fd3673fea6117799a7ef8e38236ba772b00b5c558f20e1386be0a80a0b929250a1edb6542787a5f90b00fa13c6082e40d2aa3035b417b7dfc352d77af3d1b91819bec48f5e7b6b108c15c2d5f18a0016ae29777377db38217aa370cc06535405daac7ff5565773e60bf6dbdc8c53dac20decb869d3ddafe449f95ad53fd7139d5addb50278f6d19204749eb706cc604bc2e93bf6e91530d96a807171a6aced2c1446a26cde9a4e19cb0a236c651fe7da294041"
+        code = f"""module test_std_math_big_pow_bits;
+import std::math::big::BigInt;
+import std::math::big::BigIntError;
+import std::math::big::BigUint;
+
+fn bu_u64(x: &BigUint): u64 {{ return match x.to_u64() {{ ok(v) => v, err(_) => 0, }}; }}
+fn bi_i64(x: &BigInt): i64 {{ return match x.to_i64() {{ ok(v) => v, err(_) => 0, }}; }}
+
+fn main(): i32 {{
+    // 1. pow edge cases.
+    if (!BigUint.zero().pow(0).is_one() || !BigUint.zero().pow(5).is_zero()) {{ return 1; }}
+    if (!BigUint.one().pow(1000).is_one()) {{ return 2; }}
+    let p2_130 = BigUint.from_u64(2).pow(130);
+    if (p2_130.bit_len() != 131 || (p2_130.trailing_zeros() ?? 999) != 130) {{ return 3; }}
+    let m2 = BigInt.from_i64(-2);
+    if (bi_i64(&m2.pow(5)) != -32 || bi_i64(&m2.pow(6)) != 64) {{ return 4; }}
+
+    // 2. 2048-bit RSA mod_pow round-trip (e = 65537 encrypt, 2048-bit d decrypt).
+    let n = match BigUint.parse("{rsa_n}") {{ ok(v) => move v, err(_) => {{ return 5; }} }};
+    let d = match BigUint.parse("{rsa_d}") {{ ok(v) => move v, err(_) => {{ return 6; }} }};
+    let m = match BigUint.parse("{rsa_m}") {{ ok(v) => move v, err(_) => {{ return 7; }} }};
+    let want_c = match BigUint.parse("{rsa_c}") {{ ok(v) => move v, err(_) => {{ return 8; }} }};
+    let e = BigUint.from_u64(65537);
+    if (n.bit_len() != 2048) {{ return 9; }}
+
+    let got_c = match m.mod_pow(&e, &n) {{ ok(v) => move v, err(_) => {{ return 10; }} }};
+    if (!got_c.eq(&want_c)) {{ return 11; }}
+    let got_m = match got_c.mod_pow(&d, &n) {{ ok(v) => move v, err(_) => {{ return 12; }} }};
+    if (!got_m.eq(&m)) {{ return 13; }}
+
+    // mod_pow edge cases + even modulus + BigInt negative base / error paths.
+    match m.mod_pow(&e, &BigUint.zero()) {{
+        ok(_) => {{ return 14; }},
+        err(er) => {{ if (er != .division_by_zero) {{ return 15; }} }},
+    }}
+    let m_mod1 = match m.mod_pow(&e, &BigUint.one()) {{ ok(v) => move v, err(_) => {{ return 16; }} }};
+    if (!m_mod1.is_zero()) {{ return 17; }}
+    let even_mod = (BigUint.one() << 128) + BigUint.from_u64(6);
+    let em_res = match BigUint.from_u64(7).mod_pow(&BigUint.from_u64(50), &even_mod) {{
+        ok(v) => move v,
+        err(_) => {{ return 18; }},
+    }};
+    let em_direct = BigUint.from_u64(7).pow(50) % even_mod.clone();
+    if (!em_res.eq(&em_direct)) {{ return 19; }}
+
+    let bi_mp = match BigInt.from_i64(-2).mod_pow(&BigInt.from_i64(3), &BigInt.from_i64(5)) {{
+        ok(v) => move v,
+        err(_) => {{ return 20; }},
+    }};
+    if (bi_i64(&bi_mp) != 2) {{ return 21; }}
+    match BigInt.from_i64(2).mod_pow(&BigInt.from_i64(-1), &BigInt.from_i64(5)) {{
+        ok(_) => {{ return 22; }},
+        err(er) => {{ if (er != .negative_exponent) {{ return 23; }} }},
+    }}
+    match BigInt.from_i64(2).mod_pow(&BigInt.from_i64(3), &BigInt.from_i64(-5)) {{
+        ok(_) => {{ return 24; }},
+        err(er) => {{ if (er != .negative_value) {{ return 25; }} }},
+    }}
+
+    // 3. Binary GCD & LCM across multi-limb shared factors.
+    let g0 = match BigUint.zero().gcd(&BigUint.from_u64(42)) {{ ok(v) => move v, err(_) => {{ return 26; }} }};
+    if (bu_u64(&g0) != 42) {{ return 27; }}
+    let factor = (BigUint.one() << 130) + BigUint.from_u64(97);
+    let gx = factor.clone() * BigUint.from_u64(1000000007);
+    let gy = factor.clone() * BigUint.from_u64(1000000009);
+    let g_xy = match gx.gcd(&gy) {{ ok(v) => move v, err(_) => {{ return 28; }} }};
+    if (!g_xy.eq(&factor)) {{ return 29; }}
+    let bi_gcd = match BigInt.from_i64(-48).gcd(&BigInt.from_i64(18)) {{
+        ok(v) => move v,
+        err(_) => {{ return 30; }},
+    }};
+    if (bi_i64(&bi_gcd) != 6) {{ return 31; }}
+
+    // 4. Bitwise ops across limb boundaries.
+    if (BigUint.zero().trailing_zeros() != null) {{ return 32; }}
+    var bits_val = BigUint.zero();
+    bits_val.set_bit(130, true);
+    bits_val.set_bit(64, true);
+    bits_val.set_bit(3, true);
+    if (!bits_val.bit(130) || !bits_val.bit(64) || !bits_val.bit(3) || bits_val.bit(65)) {{ return 33; }}
+    if (bits_val.bit_len() != 131 || (bits_val.trailing_zeros() ?? 999) != 3) {{ return 34; }}
+    bits_val.set_bit(130, false);
+    if (bits_val.bit_len() != 65) {{ return 35; }}
+    let sh_r = bits_val.clone() >> 64;
+    if (!sh_r.is_one()) {{ return 36; }}
+
+    // BigInt two's-complement bitwise semantics.
+    let neg7 = BigInt.from_i64(-7);
+    let neg5 = BigInt.from_i64(-5);
+    let pos3 = BigInt.from_i64(3);
+    let neg1 = BigInt.from_i64(-1);
+    if (bi_i64(&(neg7.clone() >> 1)) != -4) {{ return 37; }}
+    if (bi_i64(&(neg1.clone() >> 200)) != -1) {{ return 38; }}
+    if (bi_i64(&(neg5.clone() & pos3.clone())) != 3) {{ return 39; }}
+    if (bi_i64(&(neg5.clone() | pos3.clone())) != -5) {{ return 40; }}
+    if (bi_i64(&(neg1.clone() ^ neg1.clone())) != 0) {{ return 41; }}
+    if (bi_i64(&(~neg1.clone())) != 0 || bi_i64(&(~BigInt.from_i64(5))) != -6) {{ return 42; }}
+    if (!neg5.bit(200)) {{ return 43; }}
+
+    return 0;
+}}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+    def test_std_math_big_bytes_radix_limits_and_linkage(self):
+        """Byte round-trips, radix 2..36, parse/format, invalid/DoS bounds, LLVM IR pay-for-what-you-use, doc-check."""
+        EXE = ".exe" if os.name == "nt" else ""
+        code = r"""module test_std_math_big_bytes_radix;
+import std::fmt;
+import std::io::buffered::ByteWriter;
+import std::math::big::BigInt;
+import std::math::big::BigIntError;
+import std::math::big::BigLimits;
+import std::math::big::BigUint;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+
+fn eq_u8(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) { return false; }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+fn bu_u64(x: &BigUint): u64 { return match x.to_u64() { ok(v) => v, err(_) => 0, }; }
+fn bi_i64(x: &BigInt): i64 { return match x.to_i64() { ok(v) => v, err(_) => 0, }; }
+
+fn main(): i32 {
+    // 1. BigUint be/le bytes + padded round-trips.
+    let empty_u: u8[0] = [];
+    let u_emp = match BigUint.from_be_bytes(&empty_u) { ok(v) => move v, err(_) => { return 1; } };
+    if (!u_emp.is_zero()) { return 2; }
+    let z_be = BigUint.zero().to_be_bytes();
+    if (z_be.len() != 1 || z_be[0] != 0) { return 3; }
+
+    let sample_be: u8[10] = [0x01, 0x23, 0x45, 0x67, 0x89, 0xab, 0xcd, 0xef, 0x11, 0x22];
+    let ub = match BigUint.from_be_bytes(&sample_be) { ok(v) => move v, err(_) => { return 4; } };
+    if (!eq_u8(ub.to_be_bytes().as_slice(), &sample_be)) { return 5; }
+    let ul_bytes = ub.to_le_bytes();
+    let ul = match BigUint.from_le_bytes(ul_bytes.as_slice()) { ok(v) => move v, err(_) => { return 6; } };
+    if (!ul.eq(&ub)) { return 7; }
+    let pad16 = match ub.to_be_bytes_padded(16) { ok(v) => move v, err(_) => { return 8; } };
+    if (pad16.len() != 16 || pad16[0] != 0 || pad16[6] != 0x01 || pad16[15] != 0x22) { return 9; }
+    match ub.to_be_bytes_padded(9) {
+        ok(_) => { return 10; },
+        err(e) => { if (e != .overflow) { return 11; } },
+    }
+
+    // 2. BigInt signed two's-complement bytes round-trips.
+    let signed_vals: i64[8] = [0, 1, 127, 128, -1, -128, -129, -65536];
+    var i: usize = 0;
+    while (i < 8) {
+        let v = BigInt.from_i64(signed_vals[i]);
+        let be = v.to_be_bytes();
+        let le = v.to_le_bytes();
+        let v_be = match BigInt.from_be_bytes(be.as_slice()) { ok(x) => move x, err(_) => { return 12; } };
+        let v_le = match BigInt.from_le_bytes(le.as_slice()) { ok(x) => move x, err(_) => { return 13; } };
+        if (!v_be.eq(&v) || !v_le.eq(&v)) { return 14; }
+        i += 1;
+    }
+    let m65536_be: u8[3] = [0xFF, 0x00, 0x00];
+    let dm65536 = match BigInt.from_be_bytes(&m65536_be) { ok(x) => move x, err(_) => { return 15; } };
+    if (bi_i64(&dm65536) != -65536) { return 16; }
+
+    // 3. Radix 2..=36 round-trips on a multi-limb integer + StringView.parse<T>() + prefixes.
+    let big_dec = "12345678901234567890123456789012345678901234567890";
+    let parsed_u = match big_dec.parse<BigUint>() { ok(v) => move v, err(_) => { return 17; } };
+    if (parsed_u.to_string() != big_dec) { return 18; }
+    var r: u32 = 2;
+    while (r <= 36) {
+        let s = match parsed_u.to_radix_string(r) { ok(v) => move v, err(_) => { return 19; } };
+        let rt = match BigUint.parse_radix(&s, r) { ok(v) => move v, err(_) => { return 20; } };
+        if (!rt.eq(&parsed_u)) { return 21; }
+        let neg_bi = -BigInt.from_biguint(parsed_u.clone());
+        let ns = match neg_bi.to_radix_string(r) { ok(v) => move v, err(_) => { return 22; } };
+        let nrt = match BigInt.parse_radix(&ns, r) { ok(v) => move v, err(_) => { return 23; } };
+        if (!nrt.eq(&neg_bi)) { return 24; }
+        r += 1;
+    }
+
+    // Prefix support (+, -, 0x, 0b, 0o) and streaming write_to.
+    let p_hex = match BigInt.parse("-0xFf") { ok(v) => move v, err(_) => { return 25; } };
+    if (bi_i64(&p_hex) != -255) { return 26; }
+    let p_bin = match BigUint.parse("+0b101010") { ok(v) => move v, err(_) => { return 27; } };
+    if (bu_u64(&p_bin) != 42) { return 28; }
+    let p_oct = match BigInt.parse("0o755") { ok(v) => move v, err(_) => { return 29; } };
+    if (bi_i64(&p_oct) != 493) { return 30; }
+
+    var bw = ByteWriter.new();
+    match p_hex.write_to(&mut bw) { ok() => {}, err(_) => { return 31; } }
+    if (!eq_u8(bw.as_bytes(), "-255".bytes())) { return 32; }
+
+    var fbuf_mem: u8[64] = [0; 64];
+    var fbuf = fmt::Buffer.over(&mut fbuf_mem);
+    match parsed_u.write_radix_to(&mut fbuf, 16) { ok() => {}, err(_) => { return 33; } }
+    if (fbuf.len() == 0) { return 34; }
+
+    // 4. Invalid parse / radix / DoS BigLimits rejections.
+    match BigUint.parse("") { ok(_) => { return 35; }, err(e) => { if (e != .empty) { return 36; } } }
+    match BigInt.parse("-") { ok(_) => { return 37; }, err(e) => { if (e != .invalid_digit) { return 38; } } }
+    match BigInt.parse("0x") { ok(_) => { return 39; }, err(e) => { if (e != .invalid_digit) { return 40; } } }
+    match BigUint.parse("-5") { ok(_) => { return 41; }, err(e) => { if (e != .negative_value) { return 42; } } }
+    match BigUint.parse_radix("12g", 16) { ok(_) => { return 43; }, err(e) => { if (e != .invalid_digit) { return 44; } } }
+    match BigUint.parse_radix("10", 37) { ok(_) => { return 45; }, err(e) => { if (e != .invalid_radix) { return 46; } } }
+    match parsed_u.to_radix_string(1) { ok(_) => { return 47; }, err(e) => { if (e != .invalid_radix) { return 48; } } }
+
+    let bad_lim = BigLimits { max_bits: 0, max_input_bytes: 16 };
+    match BigUint.parse_with_limits("1", bad_lim) {
+        ok(_) => { return 49; },
+        err(e) => { if (e != .invalid_config) { return 50; } },
+    }
+    let lim = BigLimits { max_bits: 128, max_input_bytes: 16 };
+    match BigUint.parse_with_limits("12345678901234567", lim) {
+        ok(_) => { return 51; },
+        err(e) => { if (e != .limit_exceeded) { return 52; } },
+    }
+    match BigUint.from_u64(1).try_shl_with_limits(128, lim) {
+        ok(_) => { return 53; },
+        err(e) => { if (e != .limit_exceeded) { return 54; } },
+    }
+    match BigUint.from_u64(2).try_pow_with_limits(128, lim) {
+        ok(_) => { return 55; },
+        err(e) => { if (e != .limit_exceeded) { return 56; } },
+    }
+    var bit_lim_u = BigUint.zero();
+    match bit_lim_u.try_set_bit_with_limits(128, true, lim) {
+        ok() => { return 57; },
+        err(e) => { if (e != .limit_exceeded) { return 58; } },
+    }
+    let b17: u8[17] = [1; 17];
+    match BigUint.from_be_bytes_with_limits(&b17, lim) {
+        ok(_) => { return 59; },
+        err(e) => { if (e != .limit_exceeded) { return 60; } },
+    }
+    let u65 = BigUint.one() << 64;
+    match u65.try_mul_with_limits(&u65, lim) {
+        ok(_) => { return 61; },
+        err(e) => { if (e != .limit_exceeded) { return 62; } },
+    }
+
+    return 0;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(code, exit_code=0, mode=mode, build_timeout=180, run_timeout=60)
+
+        # Pay-for-what-you-use LLVM IR & zero vendor/OS/crypto linkage check.
+        src = self.fixture(code, name="big_linkage.cx")
+        exe = src.with_name(f"big_linkage{EXE}")
+        res = self.invoke("build", src, "-o", exe, "--release", "--format", "json", "--emit-llvm")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertFalse(notices.exists(), f"std::math::big must not link vendor libs: {notices}")
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(exe)]
+        self.assertTrue(records)
+        ir_text = "".join(slot_ir(path.parent) for path in records)
+        for forbidden in ("EVP_", "SSL_", "bcrypt", "BCrypt", "crux_rt_os_random", "WSAStartup"):
+            self.assertNotIn(forbidden, ir_text, f"unexpected crypto/OS symbol in IR: {forbidden}")
+
+        # Downstream --doc-check and cruxc doc verification.
+        doc_user = self.fixture(
+            "module big_doc_user;\n"
+            "import std::math::big;\n"
+            "import std::math::big::BigInt;\n"
+            "import std::math::big::BigUint;\n"
+            "/// Exercises BigUint and BigInt.\n"
+            "pub fn run(): i32 {\n"
+            "    let a = BigUint.from_u64(7);\n"
+            "    let b = BigInt.from_i64(-3);\n"
+            "    if (a.is_zero() || b.is_zero()) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="big_doc_user.cx",
+        )
+        doc_chk = self.invoke("check", doc_user, "--format", "json", "--doc-check")
+        doc_data = self.envelope(doc_chk)
+        self.assertEqual(doc_chk.returncode, 0, doc_data)
+        big_doc_errors = [
+            d for d in doc_data.get("diagnostics", [])
+            if d.get("severity") == "error" and "math" in d.get("primary_span", {}).get("file", "")
+        ]
+        self.assertEqual(big_doc_errors, [], big_doc_errors)
+        for mod_path in (
+            ROOT / "stdlib" / "std" / "math" / "big.cx",
+            ROOT / "stdlib" / "std" / "math" / "big" / "error.cx",
+            ROOT / "stdlib" / "std" / "math" / "big" / "uint.cx",
+            ROOT / "stdlib" / "std" / "math" / "big" / "int.cx",
+        ):
+            with self.subTest(mod=mod_path.name):
+                out_json = doc_user.with_name(f"{mod_path.name}.doc.json")
+                doc_res = self.invoke("doc", mod_path, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
+
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
 
