@@ -1,0 +1,27 @@
+/// X.509 certificate parsing, chain verification, CSR generation/verification, and
+/// self-signed certificate generation over AWS-LC (`docs/architecture/std-crypto-x509.md`).
+///
+/// Layer: os.
+module std::crypto::x509;
+
+pub import std::crypto::x509::cert::Certificate;
+pub import std::crypto::x509::csr::CertificateRequest;
+pub import std::crypto::x509::csr::Csr;
+pub import std::crypto::x509::csr::CsrParams;
+pub import std::crypto::x509::csr::GeneratedCsr;
+pub import std::crypto::x509::error::DEFAULT_MAX_BUNDLE_CERTS;
+pub import std::crypto::x509::error::DEFAULT_MAX_CHAIN_DEPTH;
+pub import std::crypto::x509::error::DEFAULT_MAX_DER_BYTES;
+pub import std::crypto::x509::error::DEFAULT_MAX_PEM_BYTES;
+pub import std::crypto::x509::error::KeyAlgorithm;
+pub import std::crypto::x509::error::MAX_CHAIN_DEPTH_LIMIT;
+pub import std::crypto::x509::error::X509Error;
+pub import std::crypto::x509::generate::GeneratedCert;
+pub import std::crypto::x509::generate::IssueParams;
+pub import std::crypto::x509::generate::SelfSignedParams;
+pub import std::crypto::x509::generate::generate_dev_cert;
+pub import std::crypto::x509::generate::generate_self_signed;
+pub import std::crypto::x509::generate::sign_csr;
+pub import std::crypto::x509::verify::TrustStore;
+pub import std::crypto::x509::verify::VerifyOptions;
+pub import std::crypto::x509::verify::verify_chain;

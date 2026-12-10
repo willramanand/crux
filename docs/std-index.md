@@ -56,6 +56,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::crypto::sha2` (28 items, `stdlib/std/crypto/sha2.cx`)
 - `std::crypto::sha3` (28 items, `stdlib/std/crypto/sha3.cx`)
 - `std::crypto::x25519` (13 items, `stdlib/std/crypto/x25519.cx`)
+- `std::crypto::x509` (21 items, `stdlib/std/crypto/x509.cx`)
+- `std::crypto::x509::cert` (16 items, `stdlib/std/crypto/x509/cert.cx`)
+- `std::crypto::x509::csr` (18 items, `stdlib/std/crypto/x509/csr.cx`)
+- `std::crypto::x509::error` (11 items, `stdlib/std/crypto/x509/error.cx`)
+- `std::crypto::x509::generate` (16 items, `stdlib/std/crypto/x509/generate.cx`)
+- `std::crypto::x509::verify` (15 items, `stdlib/std/crypto/x509/verify.cx`)
 - `std::diag` (35 items, `stdlib/std/diag.cx`)
 - `std::diag::listener` (8 items, `stdlib/std/diag/listener.cx`)
 - `std::diag::metric` (38 items, `stdlib/std/diag/metric.cx`)
@@ -241,7 +247,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sync::once` (10 items, `stdlib/std/sync/once.cx`)
 - `std::sync::rwlock` (15 items, `stdlib/std/sync/rwlock.cx`)
 - `std::sys::vendor::argon2` (7 items, `stdlib/std/sys/vendor/argon2.cx`)
-- `std::sys::vendor::awslc` (38 items, `stdlib/std/sys/vendor/awslc.cx`)
+- `std::sys::vendor::awslc` (65 items, `stdlib/std/sys/vendor/awslc.cx`)
 - `std::sys::vendor::blake3` (7 items, `stdlib/std/sys/vendor/blake3.cx`)
 - `std::sys::vendor::llhttp` (10 items, `stdlib/std/sys/vendor/llhttp.cx`)
 - `std::sys::vendor::lz4` (25 items, `stdlib/std/sys/vendor/lz4.cx`)
@@ -1652,6 +1658,133 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Secret.generate` | fn | `pub fn Secret.generate(): Secret fails Error` | Generates a fresh X25519 secret seeded exclusively from `std::random::os`. |
 | `Secret.public_key` | fn | `pub fn Secret.public_key(self: &Self): PublicKey` | Derives the corresponding 32-byte X25519 public key. |
 | `Secret.diffie_hellman` | fn | `pub fn Secret.diffie_hellman(self: &Self, peer: &PublicKey): SharedSecret fails Error` | Computes the X25519 shared secret with `peer`. |
+
+## `std::crypto::x509`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Certificate` | re-export | `pub import std::crypto::x509::cert::Certificate` |  |
+| `CertificateRequest` | re-export | `pub import std::crypto::x509::csr::CertificateRequest` |  |
+| `Csr` | re-export | `pub import std::crypto::x509::csr::Csr` |  |
+| `CsrParams` | re-export | `pub import std::crypto::x509::csr::CsrParams` |  |
+| `GeneratedCsr` | re-export | `pub import std::crypto::x509::csr::GeneratedCsr` |  |
+| `DEFAULT_MAX_BUNDLE_CERTS` | re-export | `pub import std::crypto::x509::error::DEFAULT_MAX_BUNDLE_CERTS` |  |
+| `DEFAULT_MAX_CHAIN_DEPTH` | re-export | `pub import std::crypto::x509::error::DEFAULT_MAX_CHAIN_DEPTH` |  |
+| `DEFAULT_MAX_DER_BYTES` | re-export | `pub import std::crypto::x509::error::DEFAULT_MAX_DER_BYTES` |  |
+| `DEFAULT_MAX_PEM_BYTES` | re-export | `pub import std::crypto::x509::error::DEFAULT_MAX_PEM_BYTES` |  |
+| `KeyAlgorithm` | re-export | `pub import std::crypto::x509::error::KeyAlgorithm` |  |
+| `MAX_CHAIN_DEPTH_LIMIT` | re-export | `pub import std::crypto::x509::error::MAX_CHAIN_DEPTH_LIMIT` |  |
+| `X509Error` | re-export | `pub import std::crypto::x509::error::X509Error` |  |
+| `GeneratedCert` | re-export | `pub import std::crypto::x509::generate::GeneratedCert` |  |
+| `IssueParams` | re-export | `pub import std::crypto::x509::generate::IssueParams` |  |
+| `SelfSignedParams` | re-export | `pub import std::crypto::x509::generate::SelfSignedParams` |  |
+| `generate_dev_cert` | re-export | `pub import std::crypto::x509::generate::generate_dev_cert` |  |
+| `generate_self_signed` | re-export | `pub import std::crypto::x509::generate::generate_self_signed` |  |
+| `sign_csr` | re-export | `pub import std::crypto::x509::generate::sign_csr` |  |
+| `TrustStore` | re-export | `pub import std::crypto::x509::verify::TrustStore` |  |
+| `VerifyOptions` | re-export | `pub import std::crypto::x509::verify::VerifyOptions` |  |
+| `verify_chain` | re-export | `pub import std::crypto::x509::verify::verify_chain` |  |
+
+## `std::crypto::x509::cert`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Certificate` | struct | `pub struct Certificate impl unsafe Transfer, unsafe Share` | An immutable parsed X.509 certificate backed by AWS-LC `X509*`. |
+| `Certificate.clone` | fn | `pub fn Certificate.clone(self: &Self): Certificate` | Clones the certificate handle by incrementing AWS-LC's atomic `X509` reference count. |
+| `Certificate.from_der` | fn | `pub fn Certificate.from_der(der: Slice<u8>): Certificate fails X509Error` | Parses a single DER-encoded X.509 certificate. |
+| `Certificate.from_pem` | fn | `pub fn Certificate.from_pem<ref T: Text>(pem_text: T): Certificate fails X509Error` | Parses the first `CERTIFICATE` PEM block in `pem_text` (reusing `std::encoding::pem`). |
+| `Certificate.from_pem_bundle` | fn | `pub fn Certificate.from_pem_bundle<ref T: Text>(pem_text: T): ArrayList<Certificate> fails X509Error` | Parses all `CERTIFICATE` PEM blocks from `pem_text` (up to `DEFAULT_MAX_BUNDLE_CERTS`). |
+| `Certificate.to_der` | fn | `pub fn Certificate.to_der(self: &Self): ArrayList<u8> fails X509Error` | Serializes the certificate as ASN.1 DER bytes. |
+| `Certificate.to_pem` | fn | `pub fn Certificate.to_pem(self: &Self): String fails X509Error` | Serializes the certificate as an RFC 7468 `"CERTIFICATE"` PEM string. |
+| `Certificate.subject_cn` | fn | `pub fn Certificate.subject_cn(self: &Self): String? fails X509Error` | Returns the certificate's Subject Common Name (`CN`), or `null` if absent. |
+| `Certificate.issuer_cn` | fn | `pub fn Certificate.issuer_cn(self: &Self): String? fails X509Error` | Returns the certificate's Issuer Common Name (`CN`), or `null` if absent. |
+| `Certificate.serial_bytes` | fn | `pub fn Certificate.serial_bytes(self: &Self): ArrayList<u8> fails X509Error` | Returns the big-endian certificate serial number bytes. |
+| `Certificate.not_before` | fn | `pub fn Certificate.not_before(self: &Self): SystemTime fails X509Error` | Returns the certificate's `notBefore` validity start as a UTC `SystemTime`. |
+| `Certificate.not_after` | fn | `pub fn Certificate.not_after(self: &Self): SystemTime fails X509Error` | Returns the certificate's `notAfter` validity end as a UTC `SystemTime`. |
+| `Certificate.san_dns_names` | fn | `pub fn Certificate.san_dns_names(self: &Self): ArrayList<String> fails X509Error` | Returns all DNS names in the Subject Alternative Name (`SAN`) extension. |
+| `Certificate.san_ip_addrs` | fn | `pub fn Certificate.san_ip_addrs(self: &Self): ArrayList<IpAddr> fails X509Error` | Returns all IPv4 and IPv6 addresses in the Subject Alternative Name (`SAN`) extension. |
+| `Certificate.is_ca` | fn | `pub fn Certificate.is_ca(self: &Self): bool` | True if the certificate has `BasicConstraints` with `CA:TRUE`. |
+| `Certificate.fingerprint_sha256` | fn | `pub fn Certificate.fingerprint_sha256(self: &Self): u8[32] fails X509Error` | Returns the SHA-256 fingerprint of the certificate's DER encoding. |
+
+## `std::crypto::x509::csr`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Csr` | struct | `pub struct Csr impl unsafe Transfer, unsafe Share` | An immutable PKCS#10 Certificate Signing Request backed by AWS-LC `X509_REQ*`. |
+| `CertificateRequest` | type | `pub type CertificateRequest = Csr` | Alias for `Csr`. |
+| `CsrParams` | struct | `pub struct CsrParams` | Parameters for generating a fresh key pair and PKCS#10 CSR (`Csr.generate`). |
+| `CsrParams.defaults` | fn | `pub fn CsrParams.defaults<ref T: Text>(common_name: T): CsrParams` | Returns default `CsrParams` for `common_name` using ECDSA P-256 and empty SAN lists. |
+| `CsrParams.with_dns` | fn | `pub fn CsrParams.with_dns<ref T: Text>(self: Self, name: T): CsrParams` | Appends a DNS Subject Alternative Name entry. |
+| `CsrParams.with_dns_names` | fn | `pub fn CsrParams.with_dns_names(self: Self, names: Slice<StringView>): CsrParams` | Appends a slice of DNS Subject Alternative Names. |
+| `CsrParams.with_ip` | fn | `pub fn CsrParams.with_ip(self: Self, ip: IpAddr): CsrParams` | Appends an IP Subject Alternative Name entry. |
+| `CsrParams.with_key_algorithm` | fn | `pub fn CsrParams.with_key_algorithm(self: Self, alg: KeyAlgorithm): CsrParams` | Sets the signing key algorithm (`.ecdsa_p256` or `.ed25519`). |
+| `GeneratedCsr` | struct | `pub struct GeneratedCsr` | Output of `Csr.generate`: the parsed `Csr`, RFC 7468 CSR PEM, and PKCS#8 private key PEM. |
+| `Csr.generate` | fn | `pub fn Csr.generate(params: &CsrParams): GeneratedCsr fails X509Error` | Generates a fresh ECDSA P-256 or Ed25519 key pair and signs a PKCS#10 CSR with CN and SANs. |
+| `Csr.from_der` | fn | `pub fn Csr.from_der(der: Slice<u8>): Csr fails X509Error` | Parses a DER-encoded PKCS#10 CSR. |
+| `Csr.from_pem` | fn | `pub fn Csr.from_pem<ref T: Text>(pem_text: T): Csr fails X509Error` | Parses a PEM-encoded PKCS#10 CSR (`CERTIFICATE REQUEST` or `NEW CERTIFICATE REQUEST`). |
+| `Csr.to_der` | fn | `pub fn Csr.to_der(self: &Self): ArrayList<u8> fails X509Error` | Serializes the CSR as ASN.1 DER bytes. |
+| `Csr.to_pem` | fn | `pub fn Csr.to_pem(self: &Self): String fails X509Error` | Serializes the CSR as an RFC 7468 `"CERTIFICATE REQUEST"` PEM string. |
+| `Csr.verify_signature` | fn | `pub fn Csr.verify_signature(self: &Self) fails X509Error` | Verifies the CSR's proof-of-possession signature against its embedded public key. |
+| `Csr.subject_cn` | fn | `pub fn Csr.subject_cn(self: &Self): String? fails X509Error` | Returns the CSR's Subject Common Name (`CN`), or `null` if absent. |
+| `Csr.san_dns_names` | fn | `pub fn Csr.san_dns_names(self: &Self): ArrayList<String> fails X509Error` | Returns all DNS names requested in the CSR's Subject Alternative Name (`SAN`) extension. |
+| `Csr.san_ip_addrs` | fn | `pub fn Csr.san_ip_addrs(self: &Self): ArrayList<IpAddr> fails X509Error` | Returns all IPv4 and IPv6 addresses requested in the CSR's Subject Alternative Name (`SAN`) extension. |
+
+## `std::crypto::x509::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_DER_BYTES:` | const | `pub const DEFAULT_MAX_DER_BYTES: usize = 1048576` | Default maximum DER certificate or CSR input size in bytes (1 MiB). |
+| `DEFAULT_MAX_PEM_BYTES:` | const | `pub const DEFAULT_MAX_PEM_BYTES: usize = 4194304` | Default maximum PEM input or trust bundle size in bytes (4 MiB). |
+| `DEFAULT_MAX_BUNDLE_CERTS:` | const | `pub const DEFAULT_MAX_BUNDLE_CERTS: usize = 1024` | Default maximum number of certificates parsed from a single PEM bundle. |
+| `DEFAULT_MAX_CHAIN_DEPTH:` | const | `pub const DEFAULT_MAX_CHAIN_DEPTH: u32 = 16` | Default maximum certificate chain verification depth (`VerifyOptions.max_depth`). |
+| `MAX_CHAIN_DEPTH_LIMIT:` | const | `pub const MAX_CHAIN_DEPTH_LIMIT: u32 = 64` | Hard upper bound on `VerifyOptions.max_depth` and intermediate slice length. |
+| `X509Error` | enum | `pub enum X509Error impl ops::Eq, fmt::Describe` | Portable error categories for X.509 parsing, verification, CSR, and certificate generation. |
+| `X509Error.eq` | fn | `pub fn X509Error.eq(self: &Self, other: &Self): bool` | Equality check for `X509Error`. |
+| `X509Error.description` | fn | `pub fn X509Error.description(self: &Self): StringView` | Human-readable description of an `X509Error`. |
+| `KeyAlgorithm` | enum | `pub enum KeyAlgorithm impl ops::Eq, fmt::Describe` | Asymmetric signature algorithm supported for CSR and certificate generation. |
+| `KeyAlgorithm.eq` | fn | `pub fn KeyAlgorithm.eq(self: &Self, other: &Self): bool` | Equality check for `KeyAlgorithm`. |
+| `KeyAlgorithm.description` | fn | `pub fn KeyAlgorithm.description(self: &Self): StringView` | Human-readable name of a `KeyAlgorithm`. |
+
+## `std::crypto::x509::generate`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SelfSignedParams` | struct | `pub struct SelfSignedParams` | Parameters for `generate_self_signed`. |
+| `SelfSignedParams.defaults` | fn | `pub fn SelfSignedParams.defaults<ref T: Text>(common_name: T): SelfSignedParams` | Returns default `SelfSignedParams` for an ECDSA P-256 end-entity certificate valid for 365 days. |
+| `SelfSignedParams.with_dns` | fn | `pub fn SelfSignedParams.with_dns<ref T: Text>(self: Self, name: T): SelfSignedParams` | Appends a DNS Subject Alternative Name entry. |
+| `SelfSignedParams.with_dns_names` | fn | `pub fn SelfSignedParams.with_dns_names(self: Self, names: Slice<StringView>): SelfSignedParams` | Appends a slice of DNS Subject Alternative Names. |
+| `SelfSignedParams.with_ip` | fn | `pub fn SelfSignedParams.with_ip(self: Self, ip: IpAddr): SelfSignedParams` | Appends an IP Subject Alternative Name entry. |
+| `SelfSignedParams.with_valid_for` | fn | `pub fn SelfSignedParams.with_valid_for(self: Self, valid_for: Duration): SelfSignedParams` | Sets `valid_for`. |
+| `SelfSignedParams.with_not_before` | fn | `pub fn SelfSignedParams.with_not_before(self: Self, not_before: SystemTime): SelfSignedParams` | Sets an explicit `notBefore` timestamp. |
+| `SelfSignedParams.with_is_ca` | fn | `pub fn SelfSignedParams.with_is_ca(self: Self, is_ca: bool): SelfSignedParams` | Sets whether `BasicConstraints` marks `CA:TRUE`. |
+| `SelfSignedParams.with_key_algorithm` | fn | `pub fn SelfSignedParams.with_key_algorithm(self: Self, alg: KeyAlgorithm): SelfSignedParams` | Sets the signing key algorithm (`.ecdsa_p256` or `.ed25519`). |
+| `GeneratedCert` | struct | `pub struct GeneratedCert` | Output of `generate_self_signed` and `generate_dev_cert`. |
+| `IssueParams` | struct | `pub struct IssueParams` | Parameters for issuing a certificate from a CSR via `sign_csr`. |
+| `IssueParams.leaf` | fn | `pub fn IssueParams.leaf(valid_for: Duration): IssueParams` | Returns `IssueParams` for an end-entity leaf certificate (`CA:FALSE`). |
+| `IssueParams.ca` | fn | `pub fn IssueParams.ca(valid_for: Duration, path_len: u32?): IssueParams` | Returns `IssueParams` for an intermediate or root CA certificate (`CA:TRUE`). |
+| `generate_self_signed` | fn | `pub fn generate_self_signed(params: &SelfSignedParams): GeneratedCert fails X509Error` | Generates a fresh key pair and self-signed X.509v3 certificate according to `params`. |
+| `generate_dev_cert` | fn | `pub fn generate_dev_cert(host: StringView, valid_for: Duration): GeneratedCert fails X509Error` | Convenience one-call helper generating a self-signed ECDSA P-256 leaf certificate for `host` (automatically placing `host` in `ip_addrs` if it parses as an `IpAddr`, otherwise in `dns_names`). |
+| `sign_csr` | fn | `pub fn sign_csr(csr: &Csr, issuer_cert: &Certificate, issuer_key_pem: StringView, params: &IssueParams ): Certificate fails X509Error` | Issues an X.509v3 certificate from `csr` signed by `issuer_cert` and its matching PKCS#8 `issuer_key_pem`. |
+
+## `std::crypto::x509::verify`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TrustStore` | struct | `pub struct TrustStore impl unsafe Transfer, unsafe Share` | A collection of trusted CA or pinned root certificates backed by AWS-LC `X509_STORE*`. |
+| `TrustStore.new` | fn | `pub fn TrustStore.new(): TrustStore fails X509Error` | Creates an empty `TrustStore` with strict chain verification flags enabled. |
+| `TrustStore.add_cert` | fn | `pub fn TrustStore.add_cert(self: &mut Self, cert: &Certificate) fails X509Error` | Adds a trusted root (or pinned) certificate to `self`. |
+| `TrustStore.add_pem_bundle` | fn | `pub fn TrustStore.add_pem_bundle<ref T: Text>(self: &mut Self, pem_text: T): usize fails X509Error` | Parses all `CERTIFICATE` PEM blocks from `pem_text` and adds them to `self`. |
+| `TrustStore.system` | fn | `pub fn TrustStore.system(): TrustStore fails X509Error` | Loads the operating system's trusted root certificates into a new `TrustStore`. |
+| `VerifyOptions` | ref struct | `pub ref struct VerifyOptions` | Parameters controlling X.509 certificate chain verification. |
+| `VerifyOptions.defaults` | fn | `pub fn VerifyOptions.defaults(): VerifyOptions` | Returns default `VerifyOptions` (`allow_self_signed: false`, `max_depth: 16`, current time). |
+| `VerifyOptions.for_host` | fn | `pub fn VerifyOptions.for_host(hostname: StringView): VerifyOptions from hostname` | Returns `VerifyOptions` configured to verify `hostname` against SAN DNS entries. |
+| `VerifyOptions.for_ip` | fn | `pub fn VerifyOptions.for_ip(ip: IpAddr): VerifyOptions` | Returns `VerifyOptions` configured to verify `ip` against SAN IP entries. |
+| `VerifyOptions.with_hostname` | fn | `pub fn VerifyOptions.with_hostname(self: Self, hostname: StringView): VerifyOptions from self, hostname` | Sets `hostname` on `self`. |
+| `VerifyOptions.with_ip` | fn | `pub fn VerifyOptions.with_ip(self: Self, ip: IpAddr): VerifyOptions from self` | Sets `ip` on `self`. |
+| `VerifyOptions.with_time` | fn | `pub fn VerifyOptions.with_time(self: Self, at_time: SystemTime): VerifyOptions from self` | Sets `at_time` on `self`. |
+| `VerifyOptions.with_allow_self_signed` | fn | `pub fn VerifyOptions.with_allow_self_signed(self: Self, allow: bool): VerifyOptions from self` | Sets `allow_self_signed` on `self`. |
+| `VerifyOptions.with_max_depth` | fn | `pub fn VerifyOptions.with_max_depth(self: Self, max_depth: u32): VerifyOptions from self` | Sets `max_depth` on `self`. |
+| `verify_chain` | fn | `pub fn verify_chain(leaf: &Certificate, intermediates: Slice<Certificate>, store: &TrustStore, options: &VerifyOptions ) fails X509Error` | Verifies `leaf` against `store` using `intermediates` and `options`. |
 
 ## `std::diag`
 
@@ -9125,10 +9258,33 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `ossl_ssize_t` | type | `pub type ossl_ssize_t = c_ptrdiff` | Binding of the C type `ossl_ssize_t`. |
+| `ASN1_BOOLEAN` | type | `pub type ASN1_BOOLEAN = c_int` | Binding of the C type `ASN1_BOOLEAN`. |
 | `asn1_string_st` | c struct | `pub c struct asn1_string_st` | Binding of the C type `asn1_string_st`. |
+| `ASN1_BIT_STRING` | type | `pub type ASN1_BIT_STRING = asn1_string_st` | Binding of the C type `ASN1_BIT_STRING`. |
+| `ASN1_BMPSTRING` | type | `pub type ASN1_BMPSTRING = asn1_string_st` | Binding of the C type `ASN1_BMPSTRING`. |
+| `ASN1_ENUMERATED` | type | `pub type ASN1_ENUMERATED = asn1_string_st` | Binding of the C type `ASN1_ENUMERATED`. |
+| `ASN1_GENERALIZEDTIME` | type | `pub type ASN1_GENERALIZEDTIME = asn1_string_st` | Binding of the C type `ASN1_GENERALIZEDTIME`. |
+| `ASN1_GENERALSTRING` | type | `pub type ASN1_GENERALSTRING = asn1_string_st` | Binding of the C type `ASN1_GENERALSTRING`. |
+| `ASN1_IA5STRING` | type | `pub type ASN1_IA5STRING = asn1_string_st` | Binding of the C type `ASN1_IA5STRING`. |
 | `ASN1_INTEGER` | type | `pub type ASN1_INTEGER = asn1_string_st` | Binding of the C type `ASN1_INTEGER`. |
+| `ASN1_OCTET_STRING` | type | `pub type ASN1_OCTET_STRING = asn1_string_st` | Binding of the C type `ASN1_OCTET_STRING`. |
+| `ASN1_PRINTABLESTRING` | type | `pub type ASN1_PRINTABLESTRING = asn1_string_st` | Binding of the C type `ASN1_PRINTABLESTRING`. |
+| `ASN1_STRING` | type | `pub type ASN1_STRING = asn1_string_st` | Binding of the C type `ASN1_STRING`. |
+| `ASN1_T61STRING` | type | `pub type ASN1_T61STRING = asn1_string_st` | Binding of the C type `ASN1_T61STRING`. |
 | `ASN1_TIME` | type | `pub type ASN1_TIME = asn1_string_st` | Binding of the C type `ASN1_TIME`. |
+| `ASN1_UNIVERSALSTRING` | type | `pub type ASN1_UNIVERSALSTRING = asn1_string_st` | Binding of the C type `ASN1_UNIVERSALSTRING`. |
+| `ASN1_UTCTIME` | type | `pub type ASN1_UTCTIME = asn1_string_st` | Binding of the C type `ASN1_UTCTIME`. |
+| `ASN1_UTF8STRING` | type | `pub type ASN1_UTF8STRING = asn1_string_st` | Binding of the C type `ASN1_UTF8STRING`. |
+| `ASN1_VISIBLESTRING` | type | `pub type ASN1_VISIBLESTRING = asn1_string_st` | Binding of the C type `ASN1_VISIBLESTRING`. |
+| `asn1_type_st` | c struct | `pub c struct asn1_type_st` | Binding of the C type `asn1_type_st`. |
+| `ASN1_TYPE` | type | `pub type ASN1_TYPE = asn1_type_st` | Binding of the C type `ASN1_TYPE`. |
+| `BASIC_CONSTRAINTS_st` | c struct | `pub c struct BASIC_CONSTRAINTS_st` | Binding of the C type `BASIC_CONSTRAINTS_st`. |
+| `BASIC_CONSTRAINTS` | type | `pub type BASIC_CONSTRAINTS = BASIC_CONSTRAINTS_st` | Binding of the C type `BASIC_CONSTRAINTS`. |
 | `bignum_st` | c struct | `pub c struct bignum_st` | Binding of the C type `bignum_st`. |
+| `otherName_st` | c struct | `pub c struct otherName_st` | Binding of the C type `otherName_st`. |
+| `EDIPartyName_st` | c struct | `pub c struct EDIPartyName_st` | Binding of the C type `EDIPartyName_st`. |
+| `GENERAL_NAME_st` | c struct | `pub c struct GENERAL_NAME_st` | Binding of the C type `GENERAL_NAME_st`. |
+| `GENERAL_NAME` | type | `pub type GENERAL_NAME = GENERAL_NAME_st` | Binding of the C type `GENERAL_NAME`. |
 | `X509_NAME` | type | `pub type X509_NAME = X509_name_st` | Binding of the C type `X509_NAME`. |
 | `BIGNUM` | type | `pub type BIGNUM = bignum_st` | Binding of the C type `BIGNUM`. |
 | `crypto_ex_data_st` | c struct | `pub c struct crypto_ex_data_st` | Binding of the C type `crypto_ex_data_st`. |
@@ -9162,6 +9318,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `v3_ext_ctx` | c struct | `pub c struct v3_ext_ctx` | Binding of the C type `v3_ext_ctx`. |
 | `X509V3_CTX` | type | `pub type X509V3_CTX = v3_ext_ctx` | Binding of the C type `X509V3_CTX`. |
 | `X509` | type | `pub type X509 = x509_st` | Binding of the C type `X509`. |
+| `ASN1_VALUE` | type | `pub type ASN1_VALUE = ASN1_VALUE_st` | Binding of the C type `ASN1_VALUE`. |
+| `GENERAL_NAMES` | type | `pub type GENERAL_NAMES = stack_st_GENERAL_NAME` | Binding of the C type `GENERAL_NAMES`. |
+| `OTHERNAME` | type | `pub type OTHERNAME = otherName_st` | Binding of the C type `OTHERNAME`. |
+| `EDIPARTYNAME` | type | `pub type EDIPARTYNAME = EDIPartyName_st` | Binding of the C type `EDIPARTYNAME`. |
 
 ## `std::sys::vendor::blake3`
 

@@ -1,0 +1,113 @@
+/// OS root certificate store loading for `std::crypto::x509`.
+///
+/// Layer: os.
+module std::crypto::x509::system_roots;
+
+import std::crypto::x509::sys as xsys;
+import std::string::StringView;
+import std::sys::vendor::awslc as awslc;
+
+@target::os("windows")
+c struct WinCertContext {
+    pub encoding_type: u32;
+    pub cert_encoded: (const u8*)?;
+    pub cert_len: u32;
+    pub cert_info: void*?;
+    pub cert_store: usize;
+}
+
+@target::os("windows")
+extern C fn CertOpenSystemStoreW(h_prov: usize, subsystem: const u16*): usize;
+@target::os("windows")
+extern C fn CertEnumCertificatesInStore(store: usize, prev: WinCertContext*?): WinCertContext*?;
+@target::os("windows")
+extern C fn CertCloseStore(store: usize, flags: u32): c_int;
+
+@target::family("posix")
+fn try_load_ca_file(store: awslc::X509_STORE*, path: StringView): bool {
+    if let cpath = xsys::make_cstr(path) {
+        unsafe {
+            let rc = awslc::X509_STORE_load_locations(
+                store,
+                (&raw cpath[0]).cast<c_char>(),
+                null
+            );
+            awslc::ERR_clear_error();
+            return rc == 1;
+        }
+    }
+    return false;
+}
+
+@target::family("posix")
+fn try_load_ca_dir(store: awslc::X509_STORE*, path: StringView): bool {
+    if let cpath = xsys::make_cstr(path) {
+        unsafe {
+            let rc = awslc::X509_STORE_load_locations(
+                store,
+                null,
+                (&raw cpath[0]).cast<c_char>()
+            );
+            awslc::ERR_clear_error();
+            return rc == 1;
+        }
+    }
+    return false;
+}
+
+/// Populates `store` with the operating system's trusted root certificates.
+pub(std) fn load_into_store(store: awslc::X509_STORE*): bool {
+    @target::os("windows") {
+        var root_name: u16[5] = [82, 79, 79, 84, 0]; // "ROOT\0"
+        unsafe {
+            let h_store = CertOpenSystemStoreW(0, &raw root_name[0]);
+            if (h_store == 0) {
+                return false;
+            }
+            var cur = CertEnumCertificatesInStore(h_store, null);
+            while (cur != null) {
+                if let ctx_p = cur {
+                    if (((*ctx_p).encoding_type & 1) != 0 && (*ctx_p).cert_len > 0) {
+                        if let der_p = (*ctx_p).cert_encoded {
+                            var cursor = der_p;
+                            if let x = awslc::d2i_X509(
+                                null,
+                                (&raw mut cursor).cast<(const u8*)>(),
+                                (*ctx_p).cert_len as c_long // ffi: u32 cert_len fits c_long on Win64
+                            ) {
+                                discard awslc::X509_STORE_add_cert(store, x);
+                                awslc::X509_free(x);
+                            }
+                        }
+                    }
+                }
+                cur = CertEnumCertificatesInStore(h_store, cur);
+            }
+            awslc::ERR_clear_error();
+            discard CertCloseStore(h_store, 0);
+        }
+        return true;
+    }
+    @target::family("posix") {
+        var loaded = false;
+        unsafe {
+            if (awslc::X509_STORE_set_default_paths(store) == 1) {
+                loaded = true;
+            }
+            awslc::ERR_clear_error();
+        }
+        if (try_load_ca_file(store, "/etc/ssl/certs/ca-certificates.crt")) {
+            loaded = true;
+        }
+        if (try_load_ca_file(store, "/etc/pki/tls/certs/ca-bundle.crt")) {
+            loaded = true;
+        }
+        if (try_load_ca_file(store, "/etc/ssl/cert.pem")) {
+            loaded = true;
+        }
+        if (try_load_ca_dir(store, "/etc/ssl/certs")) {
+            loaded = true;
+        }
+        return loaded;
+    }
+}

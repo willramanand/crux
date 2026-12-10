@@ -1,0 +1,427 @@
+/// PKCS#10 Certificate Signing Request (`Csr` / `CertificateRequest`) generation, parsing,
+/// serialization, signature verification, and metadata inspection.
+///
+/// Layer: os.
+module std::crypto::x509::csr;
+
+import std::collection::ArrayList;
+import std::crypto::x509::error::DEFAULT_MAX_DER_BYTES;
+import std::crypto::x509::error::DEFAULT_MAX_PEM_BYTES;
+import std::crypto::x509::error::KeyAlgorithm;
+import std::crypto::x509::error::X509Error;
+import std::crypto::x509::sys as xsys;
+import std::encoding::pem;
+import std::net::addr::IpAddr;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+import std::sys::vendor::awslc as awslc;
+
+/// An immutable PKCS#10 Certificate Signing Request backed by AWS-LC `X509_REQ*`.
+///
+/// Automatically frees its `X509_REQ*` on drop. Safe to send and share across threads.
+pub struct Csr impl unsafe Transfer, unsafe Share {
+    raw: awslc::X509_REQ*?;
+}
+
+/// Alias for `Csr`.
+pub type CertificateRequest = Csr;
+
+drop fn Csr(self: &mut Csr) {
+    unsafe {
+        if let r = self.raw {
+            awslc::X509_REQ_free(r);
+            self.raw = null;
+        }
+    }
+}
+
+/// Returns the underlying borrowed AWS-LC `X509_REQ*` pointer.
+pub(std) fn Csr.as_raw(self: &Self): awslc::X509_REQ*? {
+    return self.raw;
+}
+
+/// Parameters for generating a fresh key pair and PKCS#10 CSR (`Csr.generate`).
+pub struct CsrParams {
+    /// Subject Common Name (`CN`).
+    pub common_name: String;
+    /// DNS Subject Alternative Names.
+    pub dns_names: ArrayList<String>;
+    /// IP Subject Alternative Names.
+    pub ip_addrs: ArrayList<IpAddr>;
+    /// Asymmetric signing algorithm (`.ecdsa_p256` or `.ed25519`).
+    pub key_algorithm: KeyAlgorithm;
+}
+
+/// Returns default `CsrParams` for `common_name` using ECDSA P-256 and empty SAN lists.
+pub fn CsrParams.defaults<ref T: Text>(common_name: T): CsrParams {
+    return CsrParams {
+        common_name: String.from(common_name.view()),
+        dns_names: ArrayList<String>.new(),
+        ip_addrs: ArrayList<IpAddr>.new(),
+        key_algorithm: .ecdsa_p256,
+    };
+}
+
+/// Appends a DNS Subject Alternative Name entry.
+pub fn CsrParams.with_dns<ref T: Text>(self: Self, name: T): CsrParams {
+    var next = move self;
+    next.dns_names.push(String.from(name.view()));
+    return move next;
+}
+
+/// Appends a slice of DNS Subject Alternative Names.
+pub fn CsrParams.with_dns_names(self: Self, names: Slice<StringView>): CsrParams {
+    var next = move self;
+    var i: usize = 0;
+    while (i < names.len()) {
+        next.dns_names.push(String.from(names[i]));
+        i += 1;
+    }
+    return move next;
+}
+
+/// Appends an IP Subject Alternative Name entry.
+pub fn CsrParams.with_ip(self: Self, ip: IpAddr): CsrParams {
+    var next = move self;
+    next.ip_addrs.push(ip);
+    return move next;
+}
+
+/// Sets the signing key algorithm (`.ecdsa_p256` or `.ed25519`).
+pub fn CsrParams.with_key_algorithm(self: Self, alg: KeyAlgorithm): CsrParams {
+    var next = move self;
+    next.key_algorithm = alg;
+    return move next;
+}
+
+/// Output of `Csr.generate`: the parsed `Csr`, RFC 7468 CSR PEM, and PKCS#8 private key PEM.
+pub struct GeneratedCsr {
+    /// Parsed `Csr` handle.
+    pub csr: Csr;
+    /// RFC 7468 `"CERTIFICATE REQUEST"` PEM text.
+    pub csr_pem: String;
+    /// PKCS#8 `"PRIVATE KEY"` PEM text.
+    pub key_pem: String;
+}
+
+/// Generates a fresh ECDSA P-256 or Ed25519 key pair and signs a PKCS#10 CSR with CN and SANs.
+pub fn Csr.generate(params: &CsrParams): GeneratedCsr fails X509Error {
+    let cn_view = params.common_name.view();
+    if (!xsys::validate_cn(cn_view)) {
+        return err(X509Error.invalid_config);
+    }
+    let san_cstr_opt = try xsys::build_san_cstr_strings(
+        params.dns_names.as_slice(),
+        params.ip_addrs.as_slice()
+    );
+    var pkey_guard = match params.key_algorithm {
+        .ecdsa_p256 => try xsys::generate_p256_pkey(),
+        .ed25519 => try xsys::generate_ed25519_pkey(),
+    };
+    unsafe {
+        var req = Csr { raw: awslc::X509_REQ_new() };
+        if (req.raw == null) {
+            awslc::ERR_clear_error();
+            return err(X509Error.out_of_memory);
+        }
+        if let r = req.raw {
+            if let pk = pkey_guard.ptr {
+                if (awslc::X509_REQ_set_version(r, 0) != 1 || awslc::X509_REQ_set_pubkey(r, pk) != 1) {
+                    awslc::ERR_clear_error();
+                    return err(X509Error.invalid_key);
+                }
+                let subj = awslc::X509_REQ_get_subject_name(r.cast_const());
+                var cn_tag: u8[3] = [b'C', b'N', 0];
+                let cn_bytes = cn_view.bytes();
+                if (
+                    subj == null || awslc::X509_NAME_add_entry_by_txt(
+                        subj,
+                        (&raw cn_tag[0]).cast<c_char>(),
+                        xsys::MBSTRING_ASC,
+                        &raw cn_bytes[0],
+                        cn_bytes.len() as awslc::ossl_ssize_t, // ffi: bounded <= 253
+                        -1,
+                        0
+                    ) != 1
+                ) {
+                    awslc::ERR_clear_error();
+                    return err(X509Error.invalid_config);
+                }
+                if let san_z = &san_cstr_opt {
+                    let raw_sk = awslc::OPENSSL_sk_new_null();
+                    var ext_stack = xsys::ExtStackGuard {
+                        ptr: if let s = raw_sk {
+                            s.cast<awslc::stack_st_X509_EXTENSION>()
+                        } else {
+                            null
+                        },
+                    };
+                    if (ext_stack.ptr == null) {
+                        return err(X509Error.out_of_memory);
+                    }
+                    let ext_opt = awslc::X509V3_EXT_conf_nid(
+                        null,
+                        null,
+                        xsys::NID_SUBJECT_ALT_NAME,
+                        (&raw (*san_z)[0]).cast<c_char>()
+                    );
+                    if (ext_opt == null) {
+                        awslc::ERR_clear_error();
+                        return err(X509Error.invalid_config);
+                    }
+                    if let ext = ext_opt {
+                        if let sk = ext_stack.ptr {
+                            if (awslc::OPENSSL_sk_push(
+                                sk.cast<awslc::OPENSSL_STACK>(),
+                                ext.cast<void>()
+                            ) == 0) {
+                                awslc::X509_EXTENSION_free(ext);
+                                return err(X509Error.out_of_memory);
+                            }
+                            if (awslc::X509_REQ_add_extensions(r, sk.cast_const()) != 1) {
+                                awslc::ERR_clear_error();
+                                return err(X509Error.invalid_config);
+                            }
+                        }
+                    }
+                }
+                let md = try xsys::signing_md_for_pkey(pk.cast_const());
+                if (awslc::X509_REQ_sign(r, pk, md) <= 0) {
+                    awslc::ERR_clear_error();
+                    return err(X509Error.bad_signature);
+                }
+                let key_pem = try xsys::export_pkey_pem(pk);
+                let csr_pem = try req.to_pem();
+                return ok(
+                    GeneratedCsr {
+                        csr: move req,
+                        csr_pem: move csr_pem,
+                        key_pem: move key_pem,
+                    }
+                );
+            }
+        }
+    }
+    return err(X509Error.out_of_memory);
+}
+
+/// Parses a DER-encoded PKCS#10 CSR.
+pub fn Csr.from_der(der: Slice<u8>): Csr fails X509Error {
+    if (der.len() == 0) {
+        return err(X509Error.invalid_der);
+    }
+    if (der.len() > DEFAULT_MAX_DER_BYTES) {
+        return err(X509Error.limit_exceeded);
+    }
+    unsafe {
+        awslc::CRYPTO_library_init();
+        awslc::ERR_clear_error();
+        let start: const u8* = &raw der[0];
+        var cur: const u8* = start;
+        let req_opt = awslc::d2i_X509_REQ(
+            null,
+            (&raw mut cur).cast<(const u8*)>(),
+            der.len() as c_long // ffi: bounded by DEFAULT_MAX_DER_BYTES
+        );
+        awslc::ERR_clear_error();
+        if let req = req_opt {
+            if (cur != start.add(der.len())) {
+                awslc::X509_REQ_free(req);
+                return err(X509Error.invalid_der);
+            }
+            return ok(Csr { raw: req });
+        }
+    }
+    return err(X509Error.invalid_der);
+}
+
+fn is_csr_pem_label(label: StringView): bool {
+    return label == "CERTIFICATE REQUEST" || label == "NEW CERTIFICATE REQUEST";
+}
+
+/// Parses a PEM-encoded PKCS#10 CSR (`CERTIFICATE REQUEST` or `NEW CERTIFICATE REQUEST`).
+pub fn Csr.from_pem<ref T: Text>(pem_text: T): Csr fails X509Error {
+    let view = pem_text.view();
+    if (view.byte_len() == 0) {
+        return err(X509Error.invalid_pem);
+    }
+    if (view.byte_len() > DEFAULT_MAX_PEM_BYTES) {
+        return err(X509Error.limit_exceeded);
+    }
+    var it = match pem::iter_with_limits(view, pem::Limits.defaults()) {
+        ok(iter) => move iter,
+        err(e) => {
+            return err(xsys::map_pem_error(e));
+        },
+    };
+    while (true) {
+        match it.next() {
+            ok(maybe_blk) => {
+                if let blk = move maybe_blk {
+                    if (is_csr_pem_label(blk.label.view())) {
+                        return Csr.from_der(blk.data.as_slice());
+                    }
+                } else {
+                    break;
+                }
+            },
+            err(e) => {
+                return err(xsys::map_pem_error(e));
+            },
+        }
+    }
+    return err(X509Error.invalid_pem);
+}
+
+/// Serializes the CSR as ASN.1 DER bytes.
+pub fn Csr.to_der(self: &Self): ArrayList<u8> fails X509Error {
+    unsafe {
+        if let r = self.raw {
+            var raw_ptr: u8*? = null;
+            let n = awslc::i2d_X509_REQ(r, (&raw mut raw_ptr).cast<u8*>());
+            if (n <= 0) {
+                if let p = raw_ptr {
+                    awslc::OPENSSL_free(p.cast<void>());
+                }
+                awslc::ERR_clear_error();
+                return err(X509Error.invalid_der);
+            }
+            if let p = raw_ptr {
+                let len = n as usize; // ffi: checked > 0
+                var out = ArrayList<u8>.new();
+                match out.try_reserve(len) {
+                    ok() => {},
+                    err(_) => {
+                        awslc::OPENSSL_free(p.cast<void>());
+                        return err(X509Error.out_of_memory);
+                    },
+                }
+                var i: usize = 0;
+                while (i < len) {
+                    out.push(*p.add(i));
+                    i += 1;
+                }
+                awslc::OPENSSL_free(p.cast<void>());
+                return ok(move out);
+            }
+        }
+    }
+    return err(X509Error.invalid_der);
+}
+
+/// Serializes the CSR as an RFC 7468 `"CERTIFICATE REQUEST"` PEM string.
+pub fn Csr.to_pem(self: &Self): String fails X509Error {
+    let der = try self.to_der();
+    match pem::encode("CERTIFICATE REQUEST", der.as_slice()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(e) => {
+            return err(xsys::map_pem_error(e));
+        },
+    }
+}
+
+/// Verifies the CSR's proof-of-possession signature against its embedded public key.
+///
+/// Fails `X509Error.bad_signature` if signature verification fails, or `X509Error.invalid_key`
+/// if the embedded public key cannot be decoded.
+pub fn Csr.verify_signature(self: &Self) fails X509Error {
+    unsafe {
+        if let r = self.raw {
+            let pk_opt = awslc::X509_REQ_get0_pubkey(r.cast_const());
+            if let pk = pk_opt {
+                let rc = awslc::X509_REQ_verify(r, pk);
+                awslc::ERR_clear_error();
+                if (rc == 1) {
+                    return ok();
+                }
+                return err(X509Error.bad_signature);
+            }
+            awslc::ERR_clear_error();
+            return err(X509Error.invalid_key);
+        }
+    }
+    return err(X509Error.invalid_der);
+}
+
+/// Returns the CSR's Subject Common Name (`CN`), or `null` if absent.
+pub fn Csr.subject_cn(self: &Self): String? fails X509Error {
+    unsafe {
+        if let r = self.raw {
+            let name = awslc::X509_REQ_get_subject_name(r.cast_const());
+            return xsys::extract_cn_from_name(name);
+        }
+    }
+    return ok(null);
+}
+
+fn collect_csr_sans(
+    req: awslc::X509_REQ*,
+    want_dns: bool,
+    out_dns: &mut ArrayList<String>,
+    want_ips: bool,
+    out_ips: &mut ArrayList<IpAddr>
+) fails X509Error {
+    unsafe {
+        var ext_stack = xsys::ExtStackGuard {
+            ptr: awslc::X509_REQ_get_extensions(req.cast_const()),
+        };
+        awslc::ERR_clear_error();
+        if let sk_typed = ext_stack.ptr {
+            let sk = sk_typed.cast<awslc::OPENSSL_STACK>().cast_const();
+            let count = awslc::OPENSSL_sk_num(sk) as usize;
+            var i: usize = 0;
+            while (i < count) {
+                if let item = awslc::OPENSSL_sk_value(sk, i) {
+                    let ext = item.cast<awslc::X509_EXTENSION>().cast_const();
+                    if let obj = awslc::X509_EXTENSION_get_object(ext) {
+                        if (awslc::OBJ_obj2nid(obj.cast_const()) == xsys::NID_SUBJECT_ALT_NAME) {
+                            let raw_gens = awslc::X509V3_EXT_d2i(ext);
+                            var gens = xsys::GeneralNamesGuard {
+                                ptr: if let rg = raw_gens {
+                                    rg.cast<awslc::GENERAL_NAMES>()
+                                } else {
+                                    null
+                                },
+                            };
+                            awslc::ERR_clear_error();
+                            if let g = gens.ptr {
+                                try xsys::collect_sans_from_gens(
+                                    g,
+                                    want_dns,
+                                    out_dns,
+                                    want_ips,
+                                    out_ips
+                                );
+                            }
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+    }
+    return ok();
+}
+
+/// Returns all DNS names requested in the CSR's Subject Alternative Name (`SAN`) extension.
+pub fn Csr.san_dns_names(self: &Self): ArrayList<String> fails X509Error {
+    var out = ArrayList<String>.new();
+    var dummy_ips = ArrayList<IpAddr>.new();
+    if let r = self.raw {
+        try collect_csr_sans(r, true, &mut out, false, &mut dummy_ips);
+    }
+    return ok(move out);
+}
+
+/// Returns all IPv4 and IPv6 addresses requested in the CSR's Subject Alternative Name (`SAN`) extension.
+pub fn Csr.san_ip_addrs(self: &Self): ArrayList<IpAddr> fails X509Error {
+    var dummy_dns = ArrayList<String>.new();
+    var out = ArrayList<IpAddr>.new();
+    if let r = self.raw {
+        try collect_csr_sans(r, false, &mut dummy_dns, true, &mut out);
+    }
+    return ok(move out);
+}

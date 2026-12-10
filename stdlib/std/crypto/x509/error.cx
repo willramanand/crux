@@ -1,0 +1,127 @@
+/// Error, key-algorithm, and trust-boundary limit types for `std::crypto::x509`.
+///
+/// Layer: core.
+module std::crypto::x509::error;
+
+import std::fmt;
+import std::ops;
+import std::string::StringView;
+
+/// Default maximum DER certificate or CSR input size in bytes (1 MiB).
+pub const DEFAULT_MAX_DER_BYTES: usize = 1048576;
+
+/// Default maximum PEM input or trust bundle size in bytes (4 MiB).
+pub const DEFAULT_MAX_PEM_BYTES: usize = 4194304;
+
+/// Default maximum number of certificates parsed from a single PEM bundle.
+pub const DEFAULT_MAX_BUNDLE_CERTS: usize = 1024;
+
+/// Default maximum certificate chain verification depth (`VerifyOptions.max_depth`).
+pub const DEFAULT_MAX_CHAIN_DEPTH: u32 = 16;
+
+/// Hard upper bound on `VerifyOptions.max_depth` and intermediate slice length.
+pub const MAX_CHAIN_DEPTH_LIMIT: u32 = 64;
+
+/// Portable error categories for X.509 parsing, verification, CSR, and certificate generation.
+pub enum X509Error impl ops::Eq, fmt::Describe {
+    /// DER bytes are empty, truncated, malformed, or contain trailing data.
+    invalid_der,
+    /// PEM text is malformed, encrypted, or contains no matching certificate/CSR block.
+    invalid_pem,
+    /// Private or public key bytes are invalid, encrypted, or do not match the certificate.
+    invalid_key,
+    /// Caller-supplied parameters (hostname, CN, SAN, validity, or depth) are invalid.
+    invalid_config,
+    /// Chain verification failed (for example invalid CA basic constraints or path length exceeded).
+    verification_failed,
+    /// Certificate is expired at the verification timestamp.
+    expired,
+    /// Certificate is not yet valid at the verification timestamp.
+    not_yet_valid,
+    /// Leaf certificate SANs do not match the requested hostname or IP address.
+    hostname_mismatch,
+    /// Certificate chain does not terminate at a trusted root in the trust store.
+    untrusted_root,
+    /// Certificate or CSR signature failed cryptographic verification.
+    bad_signature,
+    /// Cryptographic algorithm, key type, or extension is unsupported.
+    unsupported,
+    /// Input size, bundle count, or chain depth exceeded configured trust-boundary limits.
+    limit_exceeded,
+    /// Memory allocation failed inside the X.509 backend or standard container.
+    out_of_memory,
+    /// System trust store or I/O operation failed.
+    io,
+}
+
+fn x509_err_id(e: X509Error): u32 {
+    return match e {
+        .invalid_der => 0,
+        .invalid_pem => 1,
+        .invalid_key => 2,
+        .invalid_config => 3,
+        .verification_failed => 4,
+        .expired => 5,
+        .not_yet_valid => 6,
+        .hostname_mismatch => 7,
+        .untrusted_root => 8,
+        .bad_signature => 9,
+        .unsupported => 10,
+        .limit_exceeded => 11,
+        .out_of_memory => 12,
+        .io => 13,
+    };
+}
+
+/// Equality check for `X509Error`.
+pub fn X509Error.eq(self: &Self, other: &Self): bool {
+    return x509_err_id(*self) == x509_err_id(*other);
+}
+
+/// Human-readable description of an `X509Error`.
+pub fn X509Error.description(self: &Self): StringView {
+    return match *self {
+        .invalid_der => "invalid DER-encoded X.509 object",
+        .invalid_pem => "invalid PEM-encoded X.509 object",
+        .invalid_key => "invalid or mismatched asymmetric key",
+        .invalid_config => "invalid X.509 parameters or configuration",
+        .verification_failed => "X.509 certificate chain verification failed",
+        .expired => "X.509 certificate has expired",
+        .not_yet_valid => "X.509 certificate is not yet valid",
+        .hostname_mismatch => "X.509 certificate SAN does not match hostname or IP",
+        .untrusted_root => "X.509 certificate chain does not terminate in a trusted root",
+        .bad_signature => "X.509 signature verification failed",
+        .unsupported => "unsupported X.509 key algorithm or feature",
+        .limit_exceeded => "X.509 input or chain limit exceeded",
+        .out_of_memory => "out of memory during X.509 operation",
+        .io => "I/O error while accessing X.509 trust store",
+    };
+}
+
+/// Asymmetric signature algorithm supported for CSR and certificate generation.
+pub enum KeyAlgorithm impl ops::Eq, fmt::Describe {
+    /// ECDSA over NIST P-256 with SHA-256 (`ES256`).
+    ecdsa_p256,
+    /// Pure Ed25519 (RFC 8032 / RFC 8410).
+    ed25519,
+}
+
+fn key_alg_id(a: KeyAlgorithm): u32 {
+    return match a {
+        .ecdsa_p256 => 0,
+        .ed25519 => 1,
+    };
+}
+
+/// Equality check for `KeyAlgorithm`.
+pub fn KeyAlgorithm.eq(self: &Self, other: &Self): bool {
+    return key_alg_id(*self) == key_alg_id(*other);
+}
+
+/// Human-readable name of a `KeyAlgorithm`.
+pub fn KeyAlgorithm.description(self: &Self): StringView {
+    return match *self {
+        .ecdsa_p256 => "ECDSA P-256",
+        .ed25519 => "Ed25519",
+    };
+}

@@ -1,0 +1,647 @@
+/// Internal RAII guards, SAN/CN validation, and AWS-LC helpers for `std::crypto::x509`.
+///
+/// Layer: os.
+module std::crypto::x509::sys;
+
+import std::collection::ArrayList;
+import std::crypto::x509::error::X509Error;
+import std::encoding::pem::PemError;
+import std::net::addr::IpAddr;
+import std::net::addr::Ipv4Addr;
+import std::net::addr::Ipv6Addr;
+import std::random::os as os_rand;
+import std::string::String;
+import std::string::StringView;
+import std::sys::vendor::awslc as awslc;
+
+/// X.509 NID for Common Name.
+pub(std) const NID_COMMON_NAME: c_int = 13;
+/// X.509 NID for Key Usage.
+pub(std) const NID_KEY_USAGE: c_int = 83;
+/// X.509 NID for Subject Alternative Name.
+pub(std) const NID_SUBJECT_ALT_NAME: c_int = 85;
+/// X.509 NID for Basic Constraints.
+pub(std) const NID_BASIC_CONSTRAINTS: c_int = 87;
+/// X.509 NID for Extended Key Usage.
+pub(std) const NID_EXT_KEY_USAGE: c_int = 126;
+/// X.509 NID for NIST P-256 curve.
+pub(std) const NID_X9_62_PRIME256V1: c_int = 415;
+/// X.509 NID / EVP_PKEY type for Ed25519.
+pub(std) const NID_ED25519: c_int = 949;
+/// EVP_PKEY type for EC keys.
+pub(std) const EVP_PKEY_EC: c_int = 408;
+
+/// ASN.1 ASCII string tag flag.
+pub(std) const MBSTRING_ASC: c_int = 4097;
+/// GENERAL_NAME type tag for DNS name.
+pub(std) const GEN_DNS: c_int = 2;
+/// GENERAL_NAME type tag for IP address.
+pub(std) const GEN_IPADD: c_int = 7;
+/// X.509 extension flag indicating `BasicConstraints` `CA:TRUE`.
+pub(std) const EXFLAG_CA: u32 = 0x10;
+
+/// AWS-LC verification success code.
+pub(std) const X509_V_OK: c_int = 0;
+/// AWS-LC verification error: unable to get issuer certificate.
+pub(std) const X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT: c_int = 2;
+/// AWS-LC verification error: unable to decrypt certificate signature.
+pub(std) const X509_V_ERR_UNABLE_TO_DECRYPT_CERT_SIGNATURE: c_int = 4;
+/// AWS-LC verification error: certificate signature failure.
+pub(std) const X509_V_ERR_CERT_SIGNATURE_FAILURE: c_int = 7;
+/// AWS-LC verification error: certificate not yet valid.
+pub(std) const X509_V_ERR_CERT_NOT_YET_VALID: c_int = 9;
+/// AWS-LC verification error: certificate has expired.
+pub(std) const X509_V_ERR_CERT_HAS_EXPIRED: c_int = 10;
+/// AWS-LC verification error: out of memory.
+pub(std) const X509_V_ERR_OUT_OF_MEM: c_int = 17;
+/// AWS-LC verification error: depth zero self-signed certificate.
+pub(std) const X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT: c_int = 18;
+/// AWS-LC verification error: self-signed certificate in chain.
+pub(std) const X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN: c_int = 19;
+/// AWS-LC verification error: unable to get local issuer certificate.
+pub(std) const X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY: c_int = 20;
+/// AWS-LC verification error: unable to verify leaf signature.
+pub(std) const X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE: c_int = 21;
+/// AWS-LC verification error: certificate untrusted.
+pub(std) const X509_V_ERR_CERT_UNTRUSTED: c_int = 27;
+/// AWS-LC verification error: hostname mismatch.
+pub(std) const X509_V_ERR_HOSTNAME_MISMATCH: c_int = 62;
+/// AWS-LC verification error: IP address mismatch.
+pub(std) const X509_V_ERR_IP_ADDRESS_MISMATCH: c_int = 64;
+
+/// Verify flag checking self-signed root signatures.
+pub(std) const X509_V_FLAG_CHECK_SS_SIGNATURE: c_ulong = 0x4000;
+/// Verify flag preferring trust store anchors first.
+pub(std) const X509_V_FLAG_TRUSTED_FIRST: c_ulong = 0x8000;
+/// Verify flag allowing partial chains anchored in the store.
+pub(std) const X509_V_FLAG_PARTIAL_CHAIN: c_ulong = 0x80000;
+/// Host check flag disabling deprecated subject CN fallback.
+pub(std) const X509_CHECK_FLAG_NEVER_CHECK_SUBJECT: c_uint = 0x20;
+
+/// RAII guard for AWS-LC `BIO*`.
+pub(std) struct BioGuard {
+    /// Underlying `BIO*` handle.
+    pub ptr: awslc::BIO*?;
+}
+
+drop fn BioGuard(self: &mut BioGuard) {
+    unsafe {
+        if let p = self.ptr {
+            discard awslc::BIO_free(p);
+            self.ptr = null;
+        }
+    }
+}
+
+/// RAII guard for AWS-LC `EVP_PKEY*`.
+pub(std) struct PkeyGuard {
+    /// Underlying `EVP_PKEY*` handle.
+    pub ptr: awslc::EVP_PKEY*?;
+}
+
+drop fn PkeyGuard(self: &mut PkeyGuard) {
+    unsafe {
+        if let p = self.ptr {
+            awslc::EVP_PKEY_free(p);
+            self.ptr = null;
+        }
+    }
+}
+
+/// RAII guard for AWS-LC `X509_STORE_CTX*`.
+pub(std) struct StoreCtxGuard {
+    /// Underlying `X509_STORE_CTX*` handle.
+    pub ptr: awslc::X509_STORE_CTX*?;
+}
+
+drop fn StoreCtxGuard(self: &mut StoreCtxGuard) {
+    unsafe {
+        if let p = self.ptr {
+            awslc::X509_STORE_CTX_free(p);
+            self.ptr = null;
+        }
+    }
+}
+
+/// RAII guard for AWS-LC `OPENSSL_STACK*` (shallow free).
+pub(std) struct StackGuard {
+    /// Underlying `OPENSSL_STACK*` handle.
+    pub ptr: awslc::OPENSSL_STACK*?;
+}
+
+drop fn StackGuard(self: &mut StackGuard) {
+    unsafe {
+        if let p = self.ptr {
+            awslc::OPENSSL_sk_free(p);
+            self.ptr = null;
+        }
+    }
+}
+
+/// RAII guard for AWS-LC `X509_EXTENSION*`.
+pub(std) struct ExtGuard {
+    /// Underlying `X509_EXTENSION*` handle.
+    pub ptr: awslc::X509_EXTENSION*?;
+}
+
+drop fn ExtGuard(self: &mut ExtGuard) {
+    unsafe {
+        if let p = self.ptr {
+            awslc::X509_EXTENSION_free(p);
+            self.ptr = null;
+        }
+    }
+}
+
+/// RAII guard freeing all `X509_EXTENSION*` elements and the stack itself.
+pub(std) struct ExtStackGuard {
+    /// Underlying `stack_st_X509_EXTENSION*` handle.
+    pub ptr: awslc::stack_st_X509_EXTENSION*?;
+}
+
+drop fn ExtStackGuard(self: &mut ExtStackGuard) {
+    unsafe {
+        if let p = self.ptr {
+            let sk = p.cast<awslc::OPENSSL_STACK>();
+            let n = awslc::OPENSSL_sk_num(sk.cast_const()) as usize;
+            var i: usize = 0;
+            while (i < n) {
+                if let item = awslc::OPENSSL_sk_value(sk.cast_const(), i) {
+                    awslc::X509_EXTENSION_free(item.cast<awslc::X509_EXTENSION>());
+                }
+                i += 1;
+            }
+            awslc::OPENSSL_sk_free(sk);
+            self.ptr = null;
+        }
+    }
+}
+
+/// RAII guard for AWS-LC `GENERAL_NAMES*`.
+pub(std) struct GeneralNamesGuard {
+    /// Underlying `GENERAL_NAMES*` handle.
+    pub ptr: awslc::GENERAL_NAMES*?;
+}
+
+drop fn GeneralNamesGuard(self: &mut GeneralNamesGuard) {
+    unsafe {
+        if let p = self.ptr {
+            awslc::GENERAL_NAMES_free(p);
+            self.ptr = null;
+        }
+    }
+}
+
+/// Password callback rejecting encrypted PEM inputs without blocking.
+pub(std) extern C fn reject_pem_password(
+    _buf: c_char*?,
+    _size: c_int,
+    _rwflag: c_int,
+    _u: void*?
+): c_int {
+    return -1;
+}
+
+/// Maps `std::encoding::pem::PemError` to `X509Error`.
+pub(std) fn map_pem_error(e: PemError): X509Error {
+    return match e {
+        .input_too_large => .limit_exceeded,
+        .block_too_large => .limit_exceeded,
+        .too_many_blocks => .limit_exceeded,
+        .alloc_failed => .out_of_memory,
+        _ => .invalid_pem,
+    };
+}
+
+/// Appends raw bytes onto an `ArrayList<u8>`.
+pub(std) fn append_bytes(dst: &mut ArrayList<u8>, src: Slice<u8>) {
+    var i: usize = 0;
+    while (i < src.len()) {
+        dst.push(src[i]);
+        i += 1;
+    }
+}
+
+/// Builds a NUL-terminated copy of `text`, returning `null` if `text` contains embedded NULs.
+pub(std) fn make_cstr(text: StringView): ArrayList<u8>? {
+    let raw = text.bytes();
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] == 0) {
+            return null;
+        }
+        i += 1;
+    }
+    var out = ArrayList<u8>.new();
+    out.reserve(raw.len() + 1);
+    append_bytes(&mut out, raw);
+    out.push(0);
+    return move out;
+}
+
+/// Validates Common Name length (`1..=253`) and absence of NUL bytes.
+pub(std) fn validate_cn(cn: StringView): bool {
+    let raw = cn.bytes();
+    if (raw.len() == 0 || raw.len() > 253) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] == 0) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Validates DNS SAN syntax and blocks OpenSSL extension-string injection characters.
+pub(std) fn is_valid_dns_san(name: StringView): bool {
+    let raw = name.bytes();
+    if (raw.len() == 0 || raw.len() > 253) {
+        return false;
+    }
+    // Reject leading/trailing dots and consecutive dots; allow wildcard only as exact leftmost label `*.`.
+    if (raw[0] == b'.' || raw[raw.len() - 1] == b'.') {
+        return false;
+    }
+    var i: usize = 0;
+    var label_idx: usize = 0;
+    var label_len: usize = 0;
+    while (i < raw.len()) {
+        let ch = raw[i];
+        if (ch == b'.') {
+            if (label_len == 0) {
+                return false;
+            }
+            label_idx += 1;
+            label_len = 0;
+            i += 1;
+            continue;
+        }
+        if (ch == b'*') {
+            if (label_idx != 0 || label_len != 0) {
+                return false;
+            }
+            if (i + 1 >= raw.len() || raw[i + 1] != b'.') {
+                return false;
+            }
+            label_len += 1;
+            i += 1;
+            continue;
+        }
+        let ok_ch = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'-' || ch == b'_';
+        if (!ok_ch) {
+            return false;
+        }
+        label_len += 1;
+        i += 1;
+    }
+    return label_len > 0;
+}
+
+/// Formats validated DNS and IP SANs into a NUL-terminated OpenSSL `subjectAltName` value string.
+pub(std) fn build_san_cstr_strings(dns_names: Slice<String>, ip_addrs: Slice<IpAddr>): ArrayList<u8>? fails X509Error {
+    if (dns_names.len() == 0 && ip_addrs.len() == 0) {
+        return ok(null);
+    }
+    var san = ArrayList<u8>.new();
+    var first = true;
+    var i: usize = 0;
+    while (i < dns_names.len()) {
+        let entry = dns_names[i].view();
+        if (!is_valid_dns_san(entry)) {
+            return err(X509Error.invalid_config);
+        }
+        if (!first) {
+            san.push(b',');
+        }
+        first = false;
+        append_bytes(&mut san, "DNS:".bytes());
+        append_bytes(&mut san, entry.bytes());
+        i += 1;
+    }
+    var j: usize = 0;
+    while (j < ip_addrs.len()) {
+        let ip = ip_addrs[j];
+        let canon = match ip {
+            .v4 { addr } => addr.to_string(),
+            .v6 { addr } => addr.to_string(),
+        };
+        if (!first) {
+            san.push(b',');
+        }
+        first = false;
+        append_bytes(&mut san, "IP:".bytes());
+        append_bytes(&mut san, canon.view().bytes());
+        j += 1;
+    }
+    san.push(0);
+    return ok(move san);
+}
+
+/// Extracts the Common Name (`NID_commonName`) UTF-8 string from an `X509_NAME*`.
+pub(std) fn extract_cn_from_name(name: awslc::X509_NAME*?): String? fails X509Error {
+    if (name == null) {
+        return ok(null);
+    }
+    unsafe {
+        if let nm = name {
+            let idx = awslc::X509_NAME_get_index_by_NID(
+                nm.cast_const(),
+                NID_COMMON_NAME,
+                -1
+            );
+            if (idx < 0) {
+                return ok(null);
+            }
+            let entry_opt = awslc::X509_NAME_get_entry(nm.cast_const(), idx);
+            let data_opt = if let entry = entry_opt {
+                awslc::X509_NAME_ENTRY_get_data(entry.cast_const())
+            } else {
+                null
+            };
+            if let data = data_opt {
+                var utf8_ptr: c_uchar*? = null;
+                let len = awslc::ASN1_STRING_to_UTF8(
+                    (&raw mut utf8_ptr).cast<c_uchar*>(),
+                    data.cast_const()
+                );
+                if (len < 0 || utf8_ptr == null) {
+                    if let p = utf8_ptr {
+                        awslc::OPENSSL_free(p.cast<void>());
+                    }
+                    awslc::ERR_clear_error();
+                    return err(X509Error.invalid_der);
+                }
+                if let p = utf8_ptr {
+                    var bytes = ArrayList<u8>.new();
+                    let n = len as usize; // ffi: checked non-negative above
+                    bytes.reserve(n);
+                    var i: usize = 0;
+                    while (i < n) {
+                        bytes.push(*p.add(i));
+                        i += 1;
+                    }
+                    awslc::OPENSSL_free(p.cast<void>());
+                    match String.from_utf8(move bytes) {
+                        ok(s) => {
+                            return ok(move s);
+                        },
+                        err(_) => {
+                            return err(X509Error.invalid_der);
+                        },
+                    }
+                }
+            }
+        }
+    }
+    return ok(null);
+}
+
+/// Collects DNS names and IP addresses from a decoded `GENERAL_NAMES*` list.
+pub(std) fn collect_sans_from_gens(
+    gens: awslc::GENERAL_NAMES*,
+    want_dns: bool,
+    out_dns: &mut ArrayList<String>,
+    want_ips: bool,
+    out_ips: &mut ArrayList<IpAddr>
+) fails X509Error {
+    unsafe {
+        let sk = gens.cast<awslc::OPENSSL_STACK>().cast_const();
+        let count = awslc::OPENSSL_sk_num(sk) as usize;
+        var i: usize = 0;
+        while (i < count) {
+            if let item = awslc::OPENSSL_sk_value(sk, i) {
+                let gn = item.cast<awslc::GENERAL_NAME>().cast_const();
+                var gtype: c_int = -1;
+                let val_opt = awslc::GENERAL_NAME_get0_value(gn, &raw mut gtype);
+                if let val = val_opt {
+                    if (gtype == GEN_DNS && want_dns) {
+                        let astr = val.cast<awslc::ASN1_STRING>().cast_const();
+                        let dptr = awslc::ASN1_STRING_get0_data(astr);
+                        let dlen = awslc::ASN1_STRING_length(astr);
+                        if (dptr != null && dlen > 0) {
+                            if let p = dptr {
+                                let n = dlen as usize; // ffi: checked > 0
+                                var buf = ArrayList<u8>.new();
+                                buf.reserve(n);
+                                var k: usize = 0;
+                                while (k < n) {
+                                    let b = *p.add(k);
+                                    if (b == 0) {
+                                        return err(X509Error.invalid_der);
+                                    }
+                                    buf.push(b);
+                                    k += 1;
+                                }
+                                match String.from_utf8(move buf) {
+                                    ok(s) => {
+                                        out_dns.push(move s);
+                                    },
+                                    err(_) => {
+                                        return err(X509Error.invalid_der);
+                                    },
+                                }
+                            }
+                        }
+                    } else if (gtype == GEN_IPADD && want_ips) {
+                        let astr = val.cast<awslc::ASN1_STRING>().cast_const();
+                        let dptr = awslc::ASN1_STRING_get0_data(astr);
+                        let dlen = awslc::ASN1_STRING_length(astr);
+                        if let p = dptr {
+                            if (dlen == 4) {
+                                out_ips.push(
+                                    IpAddr.v4 {
+                                        addr: Ipv4Addr.new(
+                                            *p,
+                                            *p.add(1),
+                                            *p.add(2),
+                                            *p.add(3)
+                                        ),
+                                    }
+                                );
+                            } else if (dlen == 16) {
+                                var octs: u8[16] = [0; 16];
+                                var k: usize = 0;
+                                while (k < 16) {
+                                    octs[k] = *p.add(k);
+                                    k += 1;
+                                }
+                                out_ips.push(
+                                    IpAddr.v6 { addr: Ipv6Addr.from_octets(octs) }
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            i += 1;
+        }
+    }
+    return ok();
+}
+
+/// Copies a memory BIO's contents into a `String`, optionally scrubbing the BIO buffer with `OPENSSL_cleanse`.
+pub(std) fn export_mem_bio_string(bio: &mut BioGuard, cleanse: bool): String fails X509Error {
+    unsafe {
+        if let b = bio.ptr {
+            var ptr: (const u8*)? = null;
+            var len: c_size = 0;
+            let rc = awslc::BIO_mem_contents(
+                b.cast_const(),
+                (&raw mut ptr).cast<(const u8*)>(),
+                &raw mut len
+            );
+            if (rc != 1 || ptr == null) {
+                return err(X509Error.out_of_memory);
+            }
+            if let p = ptr {
+                let n = len as usize;
+                var bytes = ArrayList<u8>.new();
+                bytes.reserve(n);
+                var i: usize = 0;
+                while (i < n) {
+                    bytes.push(*p.add(i));
+                    i += 1;
+                }
+                if (cleanse && n > 0) {
+                    awslc::OPENSSL_cleanse(p.cast_mut().cast<void>(), len);
+                }
+                match String.from_utf8(move bytes) {
+                    ok(s) => {
+                        return ok(move s);
+                    },
+                    err(_) => {
+                        return err(X509Error.invalid_pem);
+                    },
+                }
+            }
+        }
+    }
+    return err(X509Error.out_of_memory);
+}
+
+/// Generates a fresh ECDSA P-256 key pair wrapped in `PkeyGuard`.
+pub(std) fn generate_p256_pkey(): PkeyGuard fails X509Error {
+    unsafe {
+        awslc::CRYPTO_library_init();
+        let ec_opt = awslc::EC_KEY_new_by_curve_name(NID_X9_62_PRIME256V1);
+        if (ec_opt == null) {
+            awslc::ERR_clear_error();
+            return err(X509Error.out_of_memory);
+        }
+        if let ec = ec_opt {
+            if (awslc::EC_KEY_generate_key(ec) != 1) {
+                awslc::EC_KEY_free(ec);
+                awslc::ERR_clear_error();
+                return err(X509Error.invalid_key);
+            }
+            let pkey_opt = awslc::EVP_PKEY_new();
+            if (pkey_opt == null) {
+                awslc::EC_KEY_free(ec);
+                awslc::ERR_clear_error();
+                return err(X509Error.out_of_memory);
+            }
+            if (awslc::EVP_PKEY_assign_EC_KEY(pkey_opt, ec) != 1) {
+                awslc::EC_KEY_free(ec);
+                awslc::EVP_PKEY_free(pkey_opt);
+                awslc::ERR_clear_error();
+                return err(X509Error.invalid_key);
+            }
+            return ok(PkeyGuard { ptr: pkey_opt });
+        }
+    }
+    return err(X509Error.out_of_memory);
+}
+
+/// Generates a fresh Ed25519 key pair seeded from `std::random::os` and cleanses the seed buffer.
+pub(std) fn generate_ed25519_pkey(): PkeyGuard fails X509Error {
+    var seed: u8[32] = [0; 32];
+    os_rand::fill(&mut seed[..]);
+    unsafe {
+        awslc::CRYPTO_library_init();
+        let pkey_opt = awslc::EVP_PKEY_new_raw_private_key(
+            NID_ED25519,
+            null,
+            &raw seed[0],
+            32
+        );
+        awslc::OPENSSL_cleanse((&raw mut seed[0]).cast<void>(), 32);
+        if (pkey_opt == null) {
+            awslc::ERR_clear_error();
+            return err(X509Error.out_of_memory);
+        }
+        return ok(PkeyGuard { ptr: pkey_opt });
+    }
+}
+
+/// Selects the AWS-LC signing digest for `pkey` (`null` for Ed25519, `EVP_sha256()` for ECDSA/RSA).
+pub(std) fn signing_md_for_pkey(pkey: (const awslc::EVP_PKEY*)?): (const awslc::EVP_MD*)? fails X509Error {
+    unsafe {
+        let kid = awslc::EVP_PKEY_id(pkey);
+        if (kid == NID_ED25519) {
+            return ok(null);
+        }
+        if (kid == EVP_PKEY_EC) {
+            return ok(awslc::EVP_sha256());
+        }
+        return ok(awslc::EVP_sha256());
+    }
+}
+
+/// Exports `pkey` as an unencrypted PKCS#8 PEM string, cleansing temporary BIO memory.
+pub(std) fn export_pkey_pem(pkey: awslc::EVP_PKEY*): String fails X509Error {
+    unsafe {
+        var bio = BioGuard { ptr: awslc::BIO_new(awslc::BIO_s_mem()) };
+        if (bio.ptr == null) {
+            return err(X509Error.out_of_memory);
+        }
+        if let b = bio.ptr {
+            if (awslc::PEM_write_bio_PrivateKey(
+                b,
+                pkey,
+                null,
+                null,
+                0,
+                reject_pem_password,
+                null
+            ) != 1) {
+                awslc::ERR_clear_error();
+                return err(X509Error.invalid_key);
+            }
+        }
+        return export_mem_bio_string(&mut bio, true);
+    }
+}
+
+/// Assigns a fresh 128-bit positive CSPRNG serial number to `cert`.
+pub(std) fn set_random_serial(cert: awslc::X509*): bool {
+    var serial_bytes: u8[16] = [0; 16];
+    os_rand::fill(&mut serial_bytes[..]);
+    serial_bytes[0] = (serial_bytes[0] & 0x7F) | 0x40;
+    unsafe {
+        if let bn = awslc::BN_bin2bn(&raw serial_bytes[0], 16, null) {
+            let s = awslc::X509_get_serialNumber(cert);
+            let res = awslc::BN_to_ASN1_INTEGER(bn.cast_const(), s);
+            awslc::BN_free(bn);
+            return res != null;
+        }
+        return false;
+    }
+}
+
+/// Builds and attaches an X.509v3 extension by NID to `cert`.
+pub(std) fn add_x509_ext_nid(
+    cert: awslc::X509*,
+    nid: c_int,
+    val_cstr: (const c_char*)?
+): bool {
+    unsafe {
+        var ext = ExtGuard { ptr: awslc::X509V3_EXT_conf_nid(null, null, nid, val_cstr) };
+        if let e = ext.ptr {
+            return awslc::X509_add_ext(cert, e.cast_const(), -1) == 1;
+        }
+        return false;
+    }
+}

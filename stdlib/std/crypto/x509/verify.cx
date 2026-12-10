@@ -1,0 +1,367 @@
+/// Certificate trust store and X.509 chain verification (`TrustStore`, `VerifyOptions`, `verify_chain`).
+///
+/// Layer: os.
+module std::crypto::x509::verify;
+
+import std::collection::ArrayList;
+import std::crypto::x509::cert::Certificate;
+import std::crypto::x509::error::DEFAULT_MAX_CHAIN_DEPTH;
+import std::crypto::x509::error::DEFAULT_MAX_PEM_BYTES;
+import std::crypto::x509::error::MAX_CHAIN_DEPTH_LIMIT;
+import std::crypto::x509::error::X509Error;
+import std::crypto::x509::sys as xsys;
+import std::crypto::x509::system_roots;
+import std::net::addr::IpAddr;
+import std::string::StringView;
+import std::string::view::Text;
+import std::sys::vendor::awslc as awslc;
+import std::time::SystemTime;
+
+/// A collection of trusted CA or pinned root certificates backed by AWS-LC `X509_STORE*`.
+///
+/// Automatically frees its `X509_STORE*` on drop. Safe to send and share across threads.
+pub struct TrustStore impl unsafe Transfer, unsafe Share {
+    store: awslc::X509_STORE*?;
+}
+
+drop fn TrustStore(self: &mut TrustStore) {
+    unsafe {
+        if let s = self.store {
+            awslc::X509_STORE_free(s);
+            self.store = null;
+        }
+    }
+}
+
+/// Creates an empty `TrustStore` with strict chain verification flags enabled.
+pub fn TrustStore.new(): TrustStore fails X509Error {
+    unsafe {
+        awslc::CRYPTO_library_init();
+        awslc::ERR_clear_error();
+        let s_opt = awslc::X509_STORE_new();
+        if let s = s_opt {
+            discard awslc::X509_STORE_set_flags(
+                s,
+                xsys::X509_V_FLAG_PARTIAL_CHAIN | xsys::X509_V_FLAG_TRUSTED_FIRST
+            );
+            return ok(TrustStore { store: s });
+        }
+        awslc::ERR_clear_error();
+    }
+    return err(X509Error.out_of_memory);
+}
+
+/// Adds a trusted root (or pinned) certificate to `self`.
+pub fn TrustStore.add_cert(self: &mut Self, cert: &Certificate) fails X509Error {
+    unsafe {
+        if let s = self.store {
+            if let x = cert.as_raw() {
+                let rc = awslc::X509_STORE_add_cert(s, x);
+                if (rc == 1) {
+                    return ok();
+                }
+                let err_code = awslc::ERR_get_error();
+                awslc::ERR_clear_error();
+                // BoringSSL/AWS-LC X509_R_CERT_ALREADY_IN_HASH_TABLE = 105.
+                if ((err_code & 0xFFF) == 105) {
+                    return ok();
+                }
+                return err(X509Error.verification_failed);
+            }
+        }
+    }
+    return err(X509Error.invalid_config);
+}
+
+/// Parses all `CERTIFICATE` PEM blocks from `pem_text` and adds them to `self`.
+/// Returns the number of certificates parsed and added.
+pub fn TrustStore.add_pem_bundle<ref T: Text>(self: &mut Self, pem_text: T): usize fails X509Error {
+    let view = pem_text.view();
+    if (view.byte_len() > DEFAULT_MAX_PEM_BYTES) {
+        return err(X509Error.limit_exceeded);
+    }
+    let certs = try Certificate.from_pem_bundle(view);
+    var i: usize = 0;
+    while (i < certs.len()) {
+        try self.add_cert(&certs[i]);
+        i += 1;
+    }
+    return ok(certs.len());
+}
+
+/// Loads the operating system's trusted root certificates into a new `TrustStore`.
+pub fn TrustStore.system(): TrustStore fails X509Error {
+    var store = try TrustStore.new();
+    if let s = store.store {
+        if (!system_roots::load_into_store(s)) {
+            return err(X509Error.io);
+        }
+    }
+    return ok(move store);
+}
+
+/// Parameters controlling X.509 certificate chain verification.
+pub ref struct VerifyOptions {
+    /// Expected DNS hostname to match against SubjectAltName DNS entries (`null` skips DNS check).
+    pub hostname: StringView?;
+    /// Expected IP address to match against SubjectAltName IP entries (`null` skips IP check).
+    pub ip: IpAddr?;
+    /// Timestamp at which validity (`notBefore`..=`notAfter`) is evaluated (`null` uses current wall time).
+    pub at_time: SystemTime?;
+    /// Whether an untrusted self-signed leaf certificate is accepted (default `false`).
+    pub allow_self_signed: bool;
+    /// Maximum intermediate chain depth (default `DEFAULT_MAX_CHAIN_DEPTH` = 16, max `64`).
+    pub max_depth: u32;
+}
+
+/// Returns default `VerifyOptions` (`allow_self_signed: false`, `max_depth: 16`, current time).
+pub fn VerifyOptions.defaults(): VerifyOptions {
+    return VerifyOptions {
+        hostname: null,
+        ip: null,
+        at_time: null,
+        allow_self_signed: false,
+        max_depth: DEFAULT_MAX_CHAIN_DEPTH,
+    };
+}
+
+/// Returns `VerifyOptions` configured to verify `hostname` against SAN DNS entries.
+pub fn VerifyOptions.for_host(hostname: StringView): VerifyOptions from hostname {
+    return VerifyOptions {
+        hostname: hostname,
+        ip: null,
+        at_time: null,
+        allow_self_signed: false,
+        max_depth: DEFAULT_MAX_CHAIN_DEPTH,
+    };
+}
+
+/// Returns `VerifyOptions` configured to verify `ip` against SAN IP entries.
+pub fn VerifyOptions.for_ip(ip: IpAddr): VerifyOptions {
+    return VerifyOptions {
+        hostname: null,
+        ip: ip,
+        at_time: null,
+        allow_self_signed: false,
+        max_depth: DEFAULT_MAX_CHAIN_DEPTH,
+    };
+}
+
+/// Sets `hostname` on `self`.
+pub fn VerifyOptions.with_hostname(self: Self, hostname: StringView): VerifyOptions from self, hostname {
+    var next = self;
+    next.hostname = hostname;
+    return next;
+}
+
+/// Sets `ip` on `self`.
+pub fn VerifyOptions.with_ip(self: Self, ip: IpAddr): VerifyOptions from self {
+    var next = self;
+    next.ip = ip;
+    return next;
+}
+
+/// Sets `at_time` on `self`.
+pub fn VerifyOptions.with_time(self: Self, at_time: SystemTime): VerifyOptions from self {
+    var next = self;
+    next.at_time = at_time;
+    return next;
+}
+
+/// Sets `allow_self_signed` on `self`.
+pub fn VerifyOptions.with_allow_self_signed(self: Self, allow: bool): VerifyOptions from self {
+    var next = self;
+    next.allow_self_signed = allow;
+    return next;
+}
+
+/// Sets `max_depth` on `self`.
+pub fn VerifyOptions.with_max_depth(self: Self, max_depth: u32): VerifyOptions from self {
+    var next = self;
+    next.max_depth = max_depth;
+    return next;
+}
+
+fn map_verify_error(code: c_int): X509Error {
+    if (code == xsys::X509_V_ERR_CERT_HAS_EXPIRED) {
+        return .expired;
+    }
+    if (code == xsys::X509_V_ERR_CERT_NOT_YET_VALID) {
+        return .not_yet_valid;
+    }
+    if (code == xsys::X509_V_ERR_HOSTNAME_MISMATCH || code == xsys::X509_V_ERR_IP_ADDRESS_MISMATCH) {
+        return .hostname_mismatch;
+    }
+    if (code == xsys::X509_V_ERR_CERT_SIGNATURE_FAILURE || code == xsys::X509_V_ERR_UNABLE_TO_DECRYPT_CERT_SIGNATURE) {
+        return .bad_signature;
+    }
+    if (code == xsys::X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT || code == xsys::X509_V_ERR_SELF_SIGNED_CERT_IN_CHAIN || code == xsys::X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT || code == xsys::X509_V_ERR_UNABLE_TO_GET_ISSUER_CERT_LOCALLY || code == xsys::X509_V_ERR_UNABLE_TO_VERIFY_LEAF_SIGNATURE || code == xsys::X509_V_ERR_CERT_UNTRUSTED) {
+        return .untrusted_root;
+    }
+    if (code == xsys::X509_V_ERR_OUT_OF_MEM) {
+        return .out_of_memory;
+    }
+    return .verification_failed;
+}
+
+fn configure_verify_param(
+    param: awslc::X509_VERIFY_PARAM*,
+    options: &VerifyOptions,
+    host_cstr: Slice<u8>
+) fails X509Error {
+    unsafe {
+        awslc::X509_VERIFY_PARAM_set_depth(param, options.max_depth as c_int); // ffi: bounded 1..=64
+        discard awslc::X509_VERIFY_PARAM_set_flags(param, xsys::X509_V_FLAG_CHECK_SS_SIGNATURE);
+        if let t = options.at_time {
+            awslc::X509_VERIFY_PARAM_set_time_posix(param, t.unix_secs());
+        }
+        if (host_cstr.len() > 1) {
+            // Enforce RFC 6125 SAN-only matching; never fall back to Subject CN.
+            awslc::X509_VERIFY_PARAM_set_hostflags(
+                param,
+                xsys::X509_CHECK_FLAG_NEVER_CHECK_SUBJECT
+            );
+            if (awslc::X509_VERIFY_PARAM_set1_host(
+                param,
+                (&raw host_cstr[0]).cast<c_char>(),
+                host_cstr.len() - 1
+            ) != 1) {
+                awslc::ERR_clear_error();
+                return err(X509Error.invalid_config);
+            }
+        }
+        if let ip = options.ip {
+            match ip {
+                .v4 { addr } => {
+                    let octs = addr.octets();
+                    if (awslc::X509_VERIFY_PARAM_set1_ip(param, &raw octs[0], 4) != 1) {
+                        awslc::ERR_clear_error();
+                        return err(X509Error.invalid_config);
+                    }
+                },
+                .v6 { addr } => {
+                    let octs = addr.octets();
+                    if (awslc::X509_VERIFY_PARAM_set1_ip(param, &raw octs[0], 16) != 1) {
+                        awslc::ERR_clear_error();
+                        return err(X509Error.invalid_config);
+                    }
+                },
+            }
+        }
+    }
+    return ok();
+}
+
+fn run_store_ctx_verify(
+    leaf: &Certificate,
+    intermediates: Slice<Certificate>,
+    store: &TrustStore,
+    options: &VerifyOptions,
+    host_cstr: Slice<u8>
+): c_int fails X509Error {
+    unsafe {
+        var sk_guard = xsys::StackGuard { ptr: awslc::OPENSSL_sk_new_null() };
+        if (sk_guard.ptr == null) {
+            return err(X509Error.out_of_memory);
+        }
+        if let sk = sk_guard.ptr {
+            var i: usize = 0;
+            while (i < intermediates.len()) {
+                if let ix = intermediates[i].as_raw() {
+                    if (awslc::OPENSSL_sk_push(sk, ix.cast<void>()) == 0) {
+                        return err(X509Error.out_of_memory);
+                    }
+                }
+                i += 1;
+            }
+        }
+        var ctx_guard = xsys::StoreCtxGuard { ptr: awslc::X509_STORE_CTX_new() };
+        if (ctx_guard.ptr == null) {
+            return err(X509Error.out_of_memory);
+        }
+        if let ctx = ctx_guard.ptr {
+            let x_chain: awslc::stack_st_X509*? = if let sk = sk_guard.ptr {
+                sk.cast<awslc::stack_st_X509>()
+            } else {
+                null
+            };
+            if (awslc::X509_STORE_CTX_init(ctx, store.store, leaf.as_raw(), x_chain) != 1) {
+                awslc::ERR_clear_error();
+                return err(X509Error.verification_failed);
+            }
+            if let param = awslc::X509_STORE_CTX_get0_param(ctx) {
+                try configure_verify_param(param, options, host_cstr);
+            }
+            let rc = awslc::X509_verify_cert(ctx);
+            if (rc == 1) {
+                awslc::ERR_clear_error();
+                return ok(xsys::X509_V_OK);
+            }
+            let err_code = awslc::X509_STORE_CTX_get_error(ctx);
+            awslc::ERR_clear_error();
+            return ok(err_code);
+        }
+    }
+    return err(X509Error.out_of_memory);
+}
+
+/// Verifies `leaf` against `store` using `intermediates` and `options`.
+///
+/// Enforces cryptographic signatures, BasicConstraints (`CA:TRUE` on issuers), chain depth,
+/// validity timestamps (`notBefore`..=`notAfter`), and optional SAN hostname/IP matching.
+/// Untrusted self-signed certificates fail with `X509Error.untrusted_root` unless
+/// `options.allow_self_signed` is `true` (in which case signature, expiry, and SAN checks still run).
+pub fn verify_chain(
+    leaf: &Certificate,
+    intermediates: Slice<Certificate>,
+    store: &TrustStore,
+    options: &VerifyOptions
+) fails X509Error {
+    if (options.max_depth == 0) {
+        return err(X509Error.invalid_config);
+    }
+    if (options.max_depth > MAX_CHAIN_DEPTH_LIMIT) {
+        return err(X509Error.limit_exceeded);
+    }
+    if (intermediates.len() > (MAX_CHAIN_DEPTH_LIMIT as usize)) {
+        return err(X509Error.limit_exceeded);
+    }
+    var host_cstr = ArrayList<u8>.new();
+    if let h = options.hostname {
+        if (h.byte_len() == 0 || h.byte_len() > 253) {
+            return err(X509Error.invalid_config);
+        }
+        if let hz = xsys::make_cstr(h) {
+            host_cstr = move hz;
+        } else {
+            return err(X509Error.invalid_config);
+        }
+    }
+    let code = try run_store_ctx_verify(
+        leaf,
+        intermediates,
+        store,
+        options,
+        host_cstr.as_slice()
+    );
+    if (code == xsys::X509_V_OK) {
+        return ok();
+    }
+    if (options.allow_self_signed && code == xsys::X509_V_ERR_DEPTH_ZERO_SELF_SIGNED_CERT) {
+        var temp_store = try TrustStore.new();
+        try temp_store.add_cert(leaf);
+        let empty_inter: Certificate[0] = [];
+        let ss_code = try run_store_ctx_verify(
+            leaf,
+            &empty_inter[..],
+            &temp_store,
+            options,
+            host_cstr.as_slice()
+        );
+        if (ss_code == xsys::X509_V_OK) {
+            return ok();
+        }
+        return err(map_verify_error(ss_code));
+    }
+    return err(map_verify_error(code));
+}

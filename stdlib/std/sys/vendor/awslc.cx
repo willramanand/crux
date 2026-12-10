@@ -6,6 +6,12 @@ module std::sys::vendor::awslc;
 /// Binding of the C type `ossl_ssize_t`.
 pub type ossl_ssize_t = c_ptrdiff;
 
+/// Binding of the C type `ASN1_BOOLEAN`.
+pub type ASN1_BOOLEAN = c_int;
+
+/// Binding of the C type `ASN1_OBJECT`.
+pub c opaque ASN1_OBJECT;
+
 /// Binding of the C type `asn1_string_st`.
 pub c struct asn1_string_st {
     /// C field `length`.
@@ -18,11 +24,127 @@ pub c struct asn1_string_st {
     pub flags: c_long;
 }
 
+/// Binding of the C type `ASN1_BIT_STRING`.
+pub type ASN1_BIT_STRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_BMPSTRING`.
+pub type ASN1_BMPSTRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_ENUMERATED`.
+pub type ASN1_ENUMERATED = asn1_string_st;
+
+/// Binding of the C type `ASN1_GENERALIZEDTIME`.
+pub type ASN1_GENERALIZEDTIME = asn1_string_st;
+
+/// Binding of the C type `ASN1_GENERALSTRING`.
+pub type ASN1_GENERALSTRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_IA5STRING`.
+pub type ASN1_IA5STRING = asn1_string_st;
+
 /// Binding of the C type `ASN1_INTEGER`.
 pub type ASN1_INTEGER = asn1_string_st;
 
+/// Binding of the C type `ASN1_OCTET_STRING`.
+pub type ASN1_OCTET_STRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_PRINTABLESTRING`.
+pub type ASN1_PRINTABLESTRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_STRING`.
+pub type ASN1_STRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_T61STRING`.
+pub type ASN1_T61STRING = asn1_string_st;
+
 /// Binding of the C type `ASN1_TIME`.
 pub type ASN1_TIME = asn1_string_st;
+
+/// Binding of the C type `ASN1_UNIVERSALSTRING`.
+pub type ASN1_UNIVERSALSTRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_UTCTIME`.
+pub type ASN1_UTCTIME = asn1_string_st;
+
+/// Binding of the C type `ASN1_UTF8STRING`.
+pub type ASN1_UTF8STRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_VISIBLESTRING`.
+pub type ASN1_VISIBLESTRING = asn1_string_st;
+
+/// Binding of the C type `ASN1_VALUE_st`.
+pub c opaque ASN1_VALUE_st;
+
+/// Binding of the C type `asn1_type_st_value`.
+pub c union asn1_type_st_value {
+    /// C field `ptr`.
+    pub ptr: c_char*?;
+    /// C field `boolean`.
+    pub boolean: ASN1_BOOLEAN;
+    /// C field `asn1_string`.
+    pub asn1_string: ASN1_STRING*?;
+    /// C field `object`.
+    pub object: ASN1_OBJECT*?;
+    /// C field `integer`.
+    pub integer: ASN1_INTEGER*?;
+    /// C field `enumerated`.
+    pub enumerated: ASN1_ENUMERATED*?;
+    /// C field `bit_string`.
+    pub bit_string: ASN1_BIT_STRING*?;
+    /// C field `octet_string`.
+    pub octet_string: ASN1_OCTET_STRING*?;
+    /// C field `printablestring`.
+    pub printablestring: ASN1_PRINTABLESTRING*?;
+    /// C field `t61string`.
+    pub t61string: ASN1_T61STRING*?;
+    /// C field `ia5string`.
+    pub ia5string: ASN1_IA5STRING*?;
+    /// C field `generalstring`.
+    pub generalstring: ASN1_GENERALSTRING*?;
+    /// C field `bmpstring`.
+    pub bmpstring: ASN1_BMPSTRING*?;
+    /// C field `universalstring`.
+    pub universalstring: ASN1_UNIVERSALSTRING*?;
+    /// C field `utctime`.
+    pub utctime: ASN1_UTCTIME*?;
+    /// C field `generalizedtime`.
+    pub generalizedtime: ASN1_GENERALIZEDTIME*?;
+    /// C field `visiblestring`.
+    pub visiblestring: ASN1_VISIBLESTRING*?;
+    /// C field `utf8string`.
+    pub utf8string: ASN1_UTF8STRING*?;
+    /// C field `set`.
+    pub set: ASN1_STRING*?;
+    /// C field `sequence`.
+    pub sequence: ASN1_STRING*?;
+    /// C field `asn1_value`.
+    pub asn1_value: ASN1_VALUE_st*?;
+}
+
+/// Binding of the C type `asn1_type_st`.
+pub c struct asn1_type_st {
+    /// C field `type_`.
+    pub type_: c_int;
+    /// C field `value`.
+    pub value: asn1_type_st_value;
+}
+
+/// Binding of the C type `ASN1_TYPE`.
+pub type ASN1_TYPE = asn1_type_st;
+
+/// Binding of the C type `stack_st_GENERAL_NAME`.
+pub c opaque stack_st_GENERAL_NAME;
+
+/// Binding of the C type `BASIC_CONSTRAINTS_st`.
+pub c struct BASIC_CONSTRAINTS_st {
+    /// C field `ca`.
+    pub ca: ASN1_BOOLEAN;
+    /// C field `pathlen`.
+    pub pathlen: ASN1_INTEGER*?;
+}
+
+/// Binding of the C type `BASIC_CONSTRAINTS`.
+pub type BASIC_CONSTRAINTS = BASIC_CONSTRAINTS_st;
 
 /// Binding of the C type `X509_name_st`.
 pub c opaque X509_name_st;
@@ -41,6 +163,65 @@ pub c struct bignum_st {
     pub flags: c_int;
 }
 
+/// Binding of the C type `otherName_st`.
+pub c struct otherName_st {
+    /// C field `type_id`.
+    pub type_id: ASN1_OBJECT*?;
+    /// C field `value`.
+    pub value: ASN1_TYPE*?;
+}
+
+/// Binding of the C type `EDIPartyName_st`.
+pub c struct EDIPartyName_st {
+    /// C field `nameAssigner`.
+    pub nameAssigner: ASN1_STRING*?;
+    /// C field `partyName`.
+    pub partyName: ASN1_STRING*?;
+}
+
+/// Binding of the C type `GENERAL_NAME_st_d`.
+pub c union GENERAL_NAME_st_d {
+    /// C field `ptr`.
+    pub ptr: c_char*?;
+    /// C field `otherName`.
+    pub otherName: otherName_st*?;
+    /// C field `rfc822Name`.
+    pub rfc822Name: ASN1_IA5STRING*?;
+    /// C field `dNSName`.
+    pub dNSName: ASN1_IA5STRING*?;
+    /// C field `x400Address`.
+    pub x400Address: ASN1_STRING*?;
+    /// C field `directoryName`.
+    pub directoryName: X509_name_st*?;
+    /// C field `ediPartyName`.
+    pub ediPartyName: EDIPartyName_st*?;
+    /// C field `uniformResourceIdentifier`.
+    pub uniformResourceIdentifier: ASN1_IA5STRING*?;
+    /// C field `iPAddress`.
+    pub iPAddress: ASN1_OCTET_STRING*?;
+    /// C field `registeredID`.
+    pub registeredID: ASN1_OBJECT*?;
+    /// C field `ip`.
+    pub ip: ASN1_OCTET_STRING*?;
+    /// C field `dirn`.
+    pub dirn: X509_name_st*?;
+    /// C field `ia5`.
+    pub ia5: ASN1_IA5STRING*?;
+    /// C field `rid`.
+    pub rid: ASN1_OBJECT*?;
+}
+
+/// Binding of the C type `GENERAL_NAME_st`.
+pub c struct GENERAL_NAME_st {
+    /// C field `type_`.
+    pub type_: c_int;
+    /// C field `d`.
+    pub d: GENERAL_NAME_st_d;
+}
+
+/// Binding of the C type `GENERAL_NAME`.
+pub type GENERAL_NAME = GENERAL_NAME_st;
+
 /// Binding of the C type `X509_VERIFY_PARAM`.
 pub c opaque X509_VERIFY_PARAM;
 
@@ -58,6 +239,9 @@ pub c opaque evp_pkey_st;
 
 /// Binding of the C type `evp_cipher_st`.
 pub c opaque evp_cipher_st;
+
+/// Binding of the C type `X509_NAME_ENTRY`.
+pub c opaque X509_NAME_ENTRY;
 
 /// Binding of the C type `X509_NAME`.
 pub type X509_NAME = X509_name_st;
@@ -844,6 +1028,10 @@ pub extern C fn EVP_AEAD_CTX_open(
     ad_len: c_size
 ): c_int;
 
+/// Binding of the C function `OBJ_obj2nid`.
+@link::name("crux_aws_lc_5_12_OBJ_obj2nid")
+pub extern C fn OBJ_obj2nid(obj: (const ASN1_OBJECT*)?): c_int;
+
 /// Binding of the C function `OBJ_find_sigid_algs`.
 @link::name("crux_aws_lc_5_12_OBJ_find_sigid_algs")
 pub extern C fn OBJ_find_sigid_algs(
@@ -866,6 +1054,10 @@ pub extern C fn OPENSSL_sk_num(sk: (const OPENSSL_STACK*)?): c_size;
 /// Binding of the C function `OPENSSL_sk_value`.
 @link::name("crux_aws_lc_5_12_OPENSSL_sk_value")
 pub extern C fn OPENSSL_sk_value(sk: (const OPENSSL_STACK*)?, i: c_size): void*?;
+
+/// Binding of the C function `OPENSSL_sk_free`.
+@link::name("crux_aws_lc_5_12_OPENSSL_sk_free")
+pub extern C fn OPENSSL_sk_free(sk: OPENSSL_STACK*?);
 
 /// Binding of the C function `OPENSSL_sk_push`.
 @link::name("crux_aws_lc_5_12_OPENSSL_sk_push")
@@ -919,6 +1111,21 @@ pub extern C fn BN_free(bn: BIGNUM*?);
 @link::name("crux_aws_lc_5_12_BN_bin2bn")
 pub extern C fn BN_bin2bn(in: (const u8*)?, len: c_size, ret: BIGNUM*?): BIGNUM*?;
 
+/// Binding of the C type `ASN1_VALUE`.
+pub type ASN1_VALUE = ASN1_VALUE_st;
+
+/// Binding of the C function `ASN1_STRING_get0_data`.
+@link::name("crux_aws_lc_5_12_ASN1_STRING_get0_data")
+pub extern C fn ASN1_STRING_get0_data(str: (const ASN1_STRING*)?): (const c_uchar*)?;
+
+/// Binding of the C function `ASN1_STRING_length`.
+@link::name("crux_aws_lc_5_12_ASN1_STRING_length")
+pub extern C fn ASN1_STRING_length(str: (const ASN1_STRING*)?): c_int;
+
+/// Binding of the C function `ASN1_STRING_to_UTF8`.
+@link::name("crux_aws_lc_5_12_ASN1_STRING_to_UTF8")
+pub extern C fn ASN1_STRING_to_UTF8(out: c_uchar**?, in: (const ASN1_STRING*)?): c_int;
+
 /// Binding of the C function `BN_to_ASN1_INTEGER`.
 @link::name("crux_aws_lc_5_12_BN_to_ASN1_INTEGER")
 pub extern C fn BN_to_ASN1_INTEGER(bn: (const BIGNUM*)?, ai: ASN1_INTEGER*?): ASN1_INTEGER*?;
@@ -926,6 +1133,14 @@ pub extern C fn BN_to_ASN1_INTEGER(bn: (const BIGNUM*)?, ai: ASN1_INTEGER*?): AS
 /// Binding of the C function `ASN1_INTEGER_to_BN`.
 @link::name("crux_aws_lc_5_12_ASN1_INTEGER_to_BN")
 pub extern C fn ASN1_INTEGER_to_BN(ai: (const ASN1_INTEGER*)?, bn: BIGNUM*?): BIGNUM*?;
+
+/// Binding of the C function `ASN1_TIME_set_posix`.
+@link::name("crux_aws_lc_5_12_ASN1_TIME_set_posix")
+pub extern C fn ASN1_TIME_set_posix(s: ASN1_TIME*?, posix_time: i64): ASN1_TIME*?;
+
+/// Binding of the C function `ASN1_TIME_to_posix`.
+@link::name("crux_aws_lc_5_12_ASN1_TIME_to_posix")
+pub extern C fn ASN1_TIME_to_posix(t: (const ASN1_TIME*)?, out: i64*?): c_int;
 
 /// Binding of the C function `EVP_PKEY_new`.
 @link::name("crux_aws_lc_5_12_EVP_PKEY_new")
@@ -954,6 +1169,15 @@ pub extern C fn EVP_PKEY_assign_EC_KEY(pkey: EVP_PKEY*?, key: EC_KEY*?): c_int;
 /// Binding of the C function `EVP_PKEY_get0_EC_KEY`.
 @link::name("crux_aws_lc_5_12_EVP_PKEY_get0_EC_KEY")
 pub extern C fn EVP_PKEY_get0_EC_KEY(pkey: (const EVP_PKEY*)?): EC_KEY*?;
+
+/// Binding of the C function `EVP_PKEY_new_raw_private_key`.
+@link::name("crux_aws_lc_5_12_EVP_PKEY_new_raw_private_key")
+pub extern C fn EVP_PKEY_new_raw_private_key(
+    type_: c_int,
+    unused: ENGINE*?,
+    in: (const u8*)?,
+    len: c_size
+): EVP_PKEY*?;
 
 /// Binding of the C function `EVP_DigestVerifyInit`.
 @link::name("crux_aws_lc_5_12_EVP_DigestVerifyInit")
@@ -1181,6 +1405,26 @@ pub extern C fn d2i_X509(out: X509**?, inp: (const u8*)*?, len: c_long): X509*?;
 @link::name("crux_aws_lc_5_12_i2d_X509")
 pub extern C fn i2d_X509(x509: X509*?, outp: u8**?): c_int;
 
+/// Binding of the C function `X509_get_version`.
+@link::name("crux_aws_lc_5_12_X509_get_version")
+pub extern C fn X509_get_version(x509: (const X509*)?): c_long;
+
+/// Binding of the C function `X509_get0_serialNumber`.
+@link::name("crux_aws_lc_5_12_X509_get0_serialNumber")
+pub extern C fn X509_get0_serialNumber(x509: (const X509*)?): (const ASN1_INTEGER*)?;
+
+/// Binding of the C function `X509_get0_notBefore`.
+@link::name("crux_aws_lc_5_12_X509_get0_notBefore")
+pub extern C fn X509_get0_notBefore(x509: (const X509*)?): (const ASN1_TIME*)?;
+
+/// Binding of the C function `X509_get0_notAfter`.
+@link::name("crux_aws_lc_5_12_X509_get0_notAfter")
+pub extern C fn X509_get0_notAfter(x509: (const X509*)?): (const ASN1_TIME*)?;
+
+/// Binding of the C function `X509_get_issuer_name`.
+@link::name("crux_aws_lc_5_12_X509_get_issuer_name")
+pub extern C fn X509_get_issuer_name(x509: (const X509*)?): X509_NAME*?;
+
 /// Binding of the C function `X509_get_subject_name`.
 @link::name("crux_aws_lc_5_12_X509_get_subject_name")
 pub extern C fn X509_get_subject_name(x509: (const X509*)?): X509_NAME*?;
@@ -1196,6 +1440,16 @@ pub extern C fn X509_get_pubkey(x509: (const X509*)?): EVP_PKEY*?;
 /// Binding of the C function `X509_check_private_key`.
 @link::name("crux_aws_lc_5_12_X509_check_private_key")
 pub extern C fn X509_check_private_key(x509: (const X509*)?, pkey: (const EVP_PKEY*)?): c_int;
+
+/// Binding of the C function `X509_get_extension_flags`.
+@link::name("crux_aws_lc_5_12_X509_get_extension_flags")
+pub extern C fn X509_get_extension_flags(x509: X509*?): u32;
+
+/// Binding of the C type `GENERAL_NAMES`.
+pub type GENERAL_NAMES = stack_st_GENERAL_NAME;
+
+/// Binding of the C type `stack_st_X509_EXTENSION`.
+pub c opaque stack_st_X509_EXTENSION;
 
 /// Binding of the C function `X509_get_ext_by_NID`.
 @link::name("crux_aws_lc_5_12_X509_get_ext_by_NID")
@@ -1242,6 +1496,10 @@ pub extern C fn X509_getm_notAfter(x: X509*?): ASN1_TIME*?;
 @link::name("crux_aws_lc_5_12_X509_set_issuer_name")
 pub extern C fn X509_set_issuer_name(x509: X509*?, name: X509_NAME*?): c_int;
 
+/// Binding of the C function `X509_set_subject_name`.
+@link::name("crux_aws_lc_5_12_X509_set_subject_name")
+pub extern C fn X509_set_subject_name(x509: X509*?, name: X509_NAME*?): c_int;
+
 /// Binding of the C function `X509_set_pubkey`.
 @link::name("crux_aws_lc_5_12_X509_set_pubkey")
 pub extern C fn X509_set_pubkey(x509: X509*?, pkey: EVP_PKEY*?): c_int;
@@ -1253,6 +1511,69 @@ pub extern C fn X509_add_ext(x: X509*?, ex: (const X509_EXTENSION*)?, loc: c_int
 /// Binding of the C function `X509_sign`.
 @link::name("crux_aws_lc_5_12_X509_sign")
 pub extern C fn X509_sign(x509: X509*?, pkey: EVP_PKEY*?, md: (const EVP_MD*)?): c_int;
+
+/// Binding of the C function `X509_REQ_free`.
+@link::name("crux_aws_lc_5_12_X509_REQ_free")
+pub extern C fn X509_REQ_free(req: X509_REQ*?);
+
+/// Binding of the C function `d2i_X509_REQ`.
+@link::name("crux_aws_lc_5_12_d2i_X509_REQ")
+pub extern C fn d2i_X509_REQ(out: X509_REQ**?, inp: (const u8*)*?, len: c_long): X509_REQ*?;
+
+/// Binding of the C function `i2d_X509_REQ`.
+@link::name("crux_aws_lc_5_12_i2d_X509_REQ")
+pub extern C fn i2d_X509_REQ(req: X509_REQ*?, outp: u8**?): c_int;
+
+/// Binding of the C function `X509_REQ_get_subject_name`.
+@link::name("crux_aws_lc_5_12_X509_REQ_get_subject_name")
+pub extern C fn X509_REQ_get_subject_name(req: (const X509_REQ*)?): X509_NAME*?;
+
+/// Binding of the C function `X509_REQ_get0_pubkey`.
+@link::name("crux_aws_lc_5_12_X509_REQ_get0_pubkey")
+pub extern C fn X509_REQ_get0_pubkey(req: (const X509_REQ*)?): EVP_PKEY*?;
+
+/// Binding of the C function `X509_REQ_get_extensions`.
+@link::name("crux_aws_lc_5_12_X509_REQ_get_extensions")
+pub extern C fn X509_REQ_get_extensions(req: (const X509_REQ*)?): stack_st_X509_EXTENSION*?;
+
+/// Binding of the C function `X509_REQ_verify`.
+@link::name("crux_aws_lc_5_12_X509_REQ_verify")
+pub extern C fn X509_REQ_verify(req: X509_REQ*?, pkey: EVP_PKEY*?): c_int;
+
+/// Binding of the C function `X509_REQ_new`.
+@link::name("crux_aws_lc_5_12_X509_REQ_new")
+pub extern C fn X509_REQ_new(): X509_REQ*?;
+
+/// Binding of the C function `X509_REQ_set_version`.
+@link::name("crux_aws_lc_5_12_X509_REQ_set_version")
+pub extern C fn X509_REQ_set_version(req: X509_REQ*?, version: c_long): c_int;
+
+/// Binding of the C function `X509_REQ_set_pubkey`.
+@link::name("crux_aws_lc_5_12_X509_REQ_set_pubkey")
+pub extern C fn X509_REQ_set_pubkey(req: X509_REQ*?, pkey: EVP_PKEY*?): c_int;
+
+/// Binding of the C function `X509_REQ_add_extensions`.
+@link::name("crux_aws_lc_5_12_X509_REQ_add_extensions")
+pub extern C fn X509_REQ_add_extensions(
+    req: X509_REQ*?,
+    exts: (const stack_st_X509_EXTENSION*)?
+): c_int;
+
+/// Binding of the C function `X509_REQ_sign`.
+@link::name("crux_aws_lc_5_12_X509_REQ_sign")
+pub extern C fn X509_REQ_sign(req: X509_REQ*?, pkey: EVP_PKEY*?, md: (const EVP_MD*)?): c_int;
+
+/// Binding of the C function `X509_NAME_get_index_by_NID`.
+@link::name("crux_aws_lc_5_12_X509_NAME_get_index_by_NID")
+pub extern C fn X509_NAME_get_index_by_NID(
+    name: (const X509_NAME*)?,
+    nid: c_int,
+    lastpos: c_int
+): c_int;
+
+/// Binding of the C function `X509_NAME_get_entry`.
+@link::name("crux_aws_lc_5_12_X509_NAME_get_entry")
+pub extern C fn X509_NAME_get_entry(name: (const X509_NAME*)?, loc: c_int): X509_NAME_ENTRY*?;
 
 /// Binding of the C function `X509_NAME_add_entry_by_txt`.
 @link::name("crux_aws_lc_5_12_X509_NAME_add_entry_by_txt")
@@ -1266,9 +1587,47 @@ pub extern C fn X509_NAME_add_entry_by_txt(
     set: c_int
 ): c_int;
 
+/// Binding of the C function `X509_NAME_ENTRY_get_data`.
+@link::name("crux_aws_lc_5_12_X509_NAME_ENTRY_get_data")
+pub extern C fn X509_NAME_ENTRY_get_data(entry: (const X509_NAME_ENTRY*)?): ASN1_STRING*?;
+
 /// Binding of the C function `X509_EXTENSION_free`.
 @link::name("crux_aws_lc_5_12_X509_EXTENSION_free")
 pub extern C fn X509_EXTENSION_free(ex: X509_EXTENSION*?);
+
+/// Binding of the C function `X509_EXTENSION_get_object`.
+@link::name("crux_aws_lc_5_12_X509_EXTENSION_get_object")
+pub extern C fn X509_EXTENSION_get_object(ex: (const X509_EXTENSION*)?): ASN1_OBJECT*?;
+
+/// Binding of the C function `X509V3_EXT_d2i`.
+@link::name("crux_aws_lc_5_12_X509V3_EXT_d2i")
+pub extern C fn X509V3_EXT_d2i(ext: (const X509_EXTENSION*)?): void*?;
+
+/// Binding of the C type `OTHERNAME`.
+pub type OTHERNAME = otherName_st;
+
+/// Binding of the C type `EDIPARTYNAME`.
+pub type EDIPARTYNAME = EDIPartyName_st;
+
+/// Binding of the C function `GENERAL_NAMES_free`.
+@link::name("crux_aws_lc_5_12_GENERAL_NAMES_free")
+pub extern C fn GENERAL_NAMES_free(gens: GENERAL_NAMES*?);
+
+/// Binding of the C function `GENERAL_NAME_get0_value`.
+@link::name("crux_aws_lc_5_12_GENERAL_NAME_get0_value")
+pub extern C fn GENERAL_NAME_get0_value(gen: (const GENERAL_NAME*)?, out_type: c_int*?): void*?;
+
+/// Binding of the C function `X509_STORE_new`.
+@link::name("crux_aws_lc_5_12_X509_STORE_new")
+pub extern C fn X509_STORE_new(): X509_STORE*?;
+
+/// Binding of the C function `X509_STORE_up_ref`.
+@link::name("crux_aws_lc_5_12_X509_STORE_up_ref")
+pub extern C fn X509_STORE_up_ref(store: X509_STORE*?): c_int;
+
+/// Binding of the C function `X509_STORE_free`.
+@link::name("crux_aws_lc_5_12_X509_STORE_free")
+pub extern C fn X509_STORE_free(store: X509_STORE*?);
 
 /// Binding of the C function `X509_STORE_add_cert`.
 @link::name("crux_aws_lc_5_12_X509_STORE_add_cert")
@@ -1278,9 +1637,50 @@ pub extern C fn X509_STORE_add_cert(store: X509_STORE*?, x509: X509*?): c_int;
 @link::name("crux_aws_lc_5_12_X509_STORE_set_flags")
 pub extern C fn X509_STORE_set_flags(store: X509_STORE*?, flags: c_ulong): c_int;
 
+/// Binding of the C function `X509_STORE_CTX_new`.
+@link::name("crux_aws_lc_5_12_X509_STORE_CTX_new")
+pub extern C fn X509_STORE_CTX_new(): X509_STORE_CTX*?;
+
+/// Binding of the C function `X509_STORE_CTX_free`.
+@link::name("crux_aws_lc_5_12_X509_STORE_CTX_free")
+pub extern C fn X509_STORE_CTX_free(ctx: X509_STORE_CTX*?);
+
+/// Binding of the C function `X509_STORE_CTX_init`.
+@link::name("crux_aws_lc_5_12_X509_STORE_CTX_init")
+pub extern C fn X509_STORE_CTX_init(
+    ctx: X509_STORE_CTX*?,
+    store: X509_STORE*?,
+    x509: X509*?,
+    chain: stack_st_X509*?
+): c_int;
+
+/// Binding of the C function `X509_verify_cert`.
+@link::name("crux_aws_lc_5_12_X509_verify_cert")
+pub extern C fn X509_verify_cert(ctx: X509_STORE_CTX*?): c_int;
+
+/// Binding of the C function `X509_STORE_CTX_get_error`.
+@link::name("crux_aws_lc_5_12_X509_STORE_CTX_get_error")
+pub extern C fn X509_STORE_CTX_get_error(ctx: X509_STORE_CTX*?): c_int;
+
 /// Binding of the C function `X509_verify_cert_error_string`.
 @link::name("crux_aws_lc_5_12_X509_verify_cert_error_string")
 pub extern C fn X509_verify_cert_error_string(err: c_long): (const c_char*)?;
+
+/// Binding of the C function `X509_STORE_CTX_get0_param`.
+@link::name("crux_aws_lc_5_12_X509_STORE_CTX_get0_param")
+pub extern C fn X509_STORE_CTX_get0_param(ctx: X509_STORE_CTX*?): X509_VERIFY_PARAM*?;
+
+/// Binding of the C function `X509_VERIFY_PARAM_set_flags`.
+@link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set_flags")
+pub extern C fn X509_VERIFY_PARAM_set_flags(param: X509_VERIFY_PARAM*?, flags: c_ulong): c_int;
+
+/// Binding of the C function `X509_VERIFY_PARAM_set_depth`.
+@link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set_depth")
+pub extern C fn X509_VERIFY_PARAM_set_depth(param: X509_VERIFY_PARAM*?, depth: c_int);
+
+/// Binding of the C function `X509_VERIFY_PARAM_set_time_posix`.
+@link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set_time_posix")
+pub extern C fn X509_VERIFY_PARAM_set_time_posix(param: X509_VERIFY_PARAM*?, t: i64);
 
 /// Binding of the C function `X509_VERIFY_PARAM_set1_host`.
 @link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set1_host")
@@ -1294,12 +1694,32 @@ pub extern C fn X509_VERIFY_PARAM_set1_host(
 @link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set_hostflags")
 pub extern C fn X509_VERIFY_PARAM_set_hostflags(param: X509_VERIFY_PARAM*?, flags: c_uint);
 
+/// Binding of the C function `X509_VERIFY_PARAM_set1_ip`.
+@link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set1_ip")
+pub extern C fn X509_VERIFY_PARAM_set1_ip(
+    param: X509_VERIFY_PARAM*?,
+    ip: (const u8*)?,
+    ip_len: c_size
+): c_int;
+
 /// Binding of the C function `X509_VERIFY_PARAM_set1_ip_asc`.
 @link::name("crux_aws_lc_5_12_X509_VERIFY_PARAM_set1_ip_asc")
 pub extern C fn X509_VERIFY_PARAM_set1_ip_asc(
     param: X509_VERIFY_PARAM*?,
     ipasc: (const c_char*)?
 ): c_int;
+
+/// Binding of the C function `X509_STORE_load_locations`.
+@link::name("crux_aws_lc_5_12_X509_STORE_load_locations")
+pub extern C fn X509_STORE_load_locations(
+    store: X509_STORE*?,
+    file: (const c_char*)?,
+    dir: (const c_char*)?
+): c_int;
+
+/// Binding of the C function `X509_STORE_set_default_paths`.
+@link::name("crux_aws_lc_5_12_X509_STORE_set_default_paths")
+pub extern C fn X509_STORE_set_default_paths(store: X509_STORE*?): c_int;
 
 /// Binding of the C function `X509_digest`.
 @link::name("crux_aws_lc_5_12_X509_digest")
@@ -1314,6 +1734,10 @@ pub extern C fn X509_digest(
 @link::name("crux_aws_lc_5_12_X509_gmtime_adj")
 pub extern C fn X509_gmtime_adj(s: ASN1_TIME*?, offset_sec: c_long): ASN1_TIME*?;
 
+/// Binding of the C function `X509_check_ca`.
+@link::name("crux_aws_lc_5_12_X509_check_ca")
+pub extern C fn X509_check_ca(x509: X509*?): c_int;
+
 /// Binding of the C function `X509V3_EXT_conf_nid`.
 @link::name("crux_aws_lc_5_12_X509V3_EXT_conf_nid")
 pub extern C fn X509V3_EXT_conf_nid(
@@ -1327,6 +1751,10 @@ pub extern C fn X509V3_EXT_conf_nid(
 @link::name("crux_aws_lc_5_12_X509_get_serialNumber")
 pub extern C fn X509_get_serialNumber(x509: X509*?): ASN1_INTEGER*?;
 
+/// Binding of the C function `BASIC_CONSTRAINTS_free`.
+@link::name("crux_aws_lc_5_12_BASIC_CONSTRAINTS_free")
+pub extern C fn BASIC_CONSTRAINTS_free(bcons: BASIC_CONSTRAINTS*?);
+
 /// Binding of the C function `PEM_read_bio_X509`.
 @link::name("crux_aws_lc_5_12_PEM_read_bio_X509")
 pub extern C fn PEM_read_bio_X509(
@@ -1339,6 +1767,19 @@ pub extern C fn PEM_read_bio_X509(
 /// Binding of the C function `PEM_write_bio_X509`.
 @link::name("crux_aws_lc_5_12_PEM_write_bio_X509")
 pub extern C fn PEM_write_bio_X509(bp: BIO*?, x: X509*?): c_int;
+
+/// Binding of the C function `PEM_read_bio_X509_REQ`.
+@link::name("crux_aws_lc_5_12_PEM_read_bio_X509_REQ")
+pub extern C fn PEM_read_bio_X509_REQ(
+    bp: BIO*?,
+    x: X509_REQ**?,
+    cb: (extern C fn(c_char*?, c_int, c_int, void*?): c_int)?,
+    u: void*?
+): X509_REQ*?;
+
+/// Binding of the C function `PEM_write_bio_X509_REQ`.
+@link::name("crux_aws_lc_5_12_PEM_write_bio_X509_REQ")
+pub extern C fn PEM_write_bio_X509_REQ(bp: BIO*?, x: X509_REQ*?): c_int;
 
 /// Binding of the C function `PEM_read_bio_PrivateKey`.
 @link::name("crux_aws_lc_5_12_PEM_read_bio_PrivateKey")

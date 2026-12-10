@@ -1,0 +1,393 @@
+/// X.509 certificate RAII wrapper, DER/PEM parsing and encoding, and metadata inspection.
+///
+/// Layer: os.
+module std::crypto::x509::cert;
+
+import std::collection::ArrayList;
+import std::crypto::x509::error::DEFAULT_MAX_BUNDLE_CERTS;
+import std::crypto::x509::error::DEFAULT_MAX_DER_BYTES;
+import std::crypto::x509::error::DEFAULT_MAX_PEM_BYTES;
+import std::crypto::x509::error::X509Error;
+import std::crypto::x509::sys as xsys;
+import std::encoding::pem;
+import std::net::addr::IpAddr;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+import std::sys::vendor::awslc as awslc;
+import std::time::SystemTime;
+
+/// An immutable parsed X.509 certificate backed by AWS-LC `X509*`.
+///
+/// Automatically frees its underlying `X509*` on drop and increments its atomic reference count
+/// on `clone()`. Safe to send and share across threads.
+pub struct Certificate impl unsafe Transfer, unsafe Share {
+    raw: awslc::X509*?;
+}
+
+drop fn Certificate(self: &mut Certificate) {
+    unsafe {
+        if let x = self.raw {
+            awslc::X509_free(x);
+            self.raw = null;
+        }
+    }
+}
+
+/// Wraps an owned AWS-LC `X509*` handle and warms its cached extension flags.
+pub(std) fn Certificate.from_raw(raw: awslc::X509*): Certificate {
+    unsafe {
+        // Warm cached extension flags before this Certificate can be shared across threads.
+        discard awslc::X509_get_extension_flags(raw);
+    }
+    return Certificate { raw: raw };
+}
+
+/// Returns the underlying borrowed AWS-LC `X509*` pointer.
+pub(std) fn Certificate.as_raw(self: &Self): awslc::X509*? {
+    return self.raw;
+}
+
+/// Clones the certificate handle by incrementing AWS-LC's atomic `X509` reference count.
+pub fn Certificate.clone(self: &Self): Certificate {
+    unsafe {
+        if let x = self.raw {
+            assert(awslc::X509_up_ref(x) == 1, "X509_up_ref failed");
+            return Certificate { raw: x };
+        }
+    }
+    return Certificate { raw: null };
+}
+
+/// Parses a single DER-encoded X.509 certificate.
+///
+/// Rejects empty inputs (`invalid_der`), inputs exceeding `DEFAULT_MAX_DER_BYTES`
+/// (`limit_exceeded`), and inputs with trailing bytes after the ASN.1 `SEQUENCE` (`invalid_der`).
+pub fn Certificate.from_der(der: Slice<u8>): Certificate fails X509Error {
+    if (der.len() == 0) {
+        return err(X509Error.invalid_der);
+    }
+    if (der.len() > DEFAULT_MAX_DER_BYTES) {
+        return err(X509Error.limit_exceeded);
+    }
+    unsafe {
+        awslc::CRYPTO_library_init();
+        awslc::ERR_clear_error();
+        let start: const u8* = &raw der[0];
+        var cur: const u8* = start;
+        let x509_opt = awslc::d2i_X509(
+            null,
+            (&raw mut cur).cast<(const u8*)>(),
+            der.len() as c_long // ffi: bounded by DEFAULT_MAX_DER_BYTES
+        );
+        awslc::ERR_clear_error();
+        if let x509 = x509_opt {
+            if (cur != start.add(der.len())) {
+                awslc::X509_free(x509);
+                return err(X509Error.invalid_der);
+            }
+            return ok(Certificate.from_raw(x509));
+        }
+        return err(X509Error.invalid_der);
+    }
+}
+
+fn is_cert_pem_label(label: StringView): bool {
+    return label == "CERTIFICATE" || label == "X509 CERTIFICATE";
+}
+
+/// Parses the first `CERTIFICATE` PEM block in `pem_text` (reusing `std::encoding::pem`).
+pub fn Certificate.from_pem<ref T: Text>(pem_text: T): Certificate fails X509Error {
+    let view = pem_text.view();
+    if (view.byte_len() == 0) {
+        return err(X509Error.invalid_pem);
+    }
+    if (view.byte_len() > DEFAULT_MAX_PEM_BYTES) {
+        return err(X509Error.limit_exceeded);
+    }
+    var it = match pem::iter_with_limits(view, pem::Limits.defaults()) {
+        ok(iter) => move iter,
+        err(e) => {
+            return err(xsys::map_pem_error(e));
+        },
+    };
+    while (true) {
+        match it.next() {
+            ok(maybe_blk) => {
+                if let blk = move maybe_blk {
+                    if (is_cert_pem_label(blk.label.view())) {
+                        return Certificate.from_der(blk.data.as_slice());
+                    }
+                } else {
+                    break;
+                }
+            },
+            err(e) => {
+                return err(xsys::map_pem_error(e));
+            },
+        }
+    }
+    return err(X509Error.invalid_pem);
+}
+
+/// Parses all `CERTIFICATE` PEM blocks from `pem_text` (up to `DEFAULT_MAX_BUNDLE_CERTS`).
+pub fn Certificate.from_pem_bundle<ref T: Text>(pem_text: T): ArrayList<Certificate> fails X509Error {
+    let view = pem_text.view();
+    if (view.byte_len() == 0) {
+        return err(X509Error.invalid_pem);
+    }
+    if (view.byte_len() > DEFAULT_MAX_PEM_BYTES) {
+        return err(X509Error.limit_exceeded);
+    }
+    var it = match pem::iter_with_limits(view, pem::Limits.defaults()) {
+        ok(iter) => move iter,
+        err(e) => {
+            return err(xsys::map_pem_error(e));
+        },
+    };
+    var certs = ArrayList<Certificate>.new();
+    while (true) {
+        match it.next() {
+            ok(maybe_blk) => {
+                if let blk = move maybe_blk {
+                    if (is_cert_pem_label(blk.label.view())) {
+                        if (certs.len() >= DEFAULT_MAX_BUNDLE_CERTS) {
+                            return err(X509Error.limit_exceeded);
+                        }
+                        let cert = try Certificate.from_der(blk.data.as_slice());
+                        match certs.try_push(move cert) {
+                            ok() => {},
+                            err(_) => {
+                                return err(X509Error.out_of_memory);
+                            },
+                        }
+                    }
+                } else {
+                    break;
+                }
+            },
+            err(e) => {
+                return err(xsys::map_pem_error(e));
+            },
+        }
+    }
+    if (certs.len() == 0) {
+        return err(X509Error.invalid_pem);
+    }
+    return ok(move certs);
+}
+
+/// Serializes the certificate as ASN.1 DER bytes.
+pub fn Certificate.to_der(self: &Self): ArrayList<u8> fails X509Error {
+    unsafe {
+        if let x = self.raw {
+            var raw_ptr: u8*? = null;
+            let n = awslc::i2d_X509(x, (&raw mut raw_ptr).cast<u8*>());
+            if (n <= 0) {
+                if let p = raw_ptr {
+                    awslc::OPENSSL_free(p.cast<void>());
+                }
+                awslc::ERR_clear_error();
+                return err(X509Error.invalid_der);
+            }
+            if let p = raw_ptr {
+                let len = n as usize; // ffi: checked > 0
+                var out = ArrayList<u8>.new();
+                match out.try_reserve(len) {
+                    ok() => {},
+                    err(_) => {
+                        awslc::OPENSSL_free(p.cast<void>());
+                        return err(X509Error.out_of_memory);
+                    },
+                }
+                var i: usize = 0;
+                while (i < len) {
+                    out.push(*p.add(i));
+                    i += 1;
+                }
+                awslc::OPENSSL_free(p.cast<void>());
+                return ok(move out);
+            }
+        }
+    }
+    return err(X509Error.invalid_der);
+}
+
+/// Serializes the certificate as an RFC 7468 `"CERTIFICATE"` PEM string.
+pub fn Certificate.to_pem(self: &Self): String fails X509Error {
+    let der = try self.to_der();
+    match pem::encode("CERTIFICATE", der.as_slice()) {
+        ok(s) => {
+            return ok(move s);
+        },
+        err(e) => {
+            return err(xsys::map_pem_error(e));
+        },
+    }
+}
+
+/// Returns the certificate's Subject Common Name (`CN`), or `null` if absent.
+pub fn Certificate.subject_cn(self: &Self): String? fails X509Error {
+    unsafe {
+        if let x = self.raw {
+            let name = awslc::X509_get_subject_name(x.cast_const());
+            return xsys::extract_cn_from_name(name);
+        }
+    }
+    return ok(null);
+}
+
+/// Returns the certificate's Issuer Common Name (`CN`), or `null` if absent.
+pub fn Certificate.issuer_cn(self: &Self): String? fails X509Error {
+    unsafe {
+        if let x = self.raw {
+            let name = awslc::X509_get_issuer_name(x.cast_const());
+            return xsys::extract_cn_from_name(name);
+        }
+    }
+    return ok(null);
+}
+
+/// Returns the big-endian certificate serial number bytes.
+pub fn Certificate.serial_bytes(self: &Self): ArrayList<u8> fails X509Error {
+    unsafe {
+        if let x = self.raw {
+            if let sn = awslc::X509_get0_serialNumber(x.cast_const()) {
+                let dptr = awslc::ASN1_STRING_get0_data(sn);
+                let dlen = awslc::ASN1_STRING_length(sn);
+                var out = ArrayList<u8>.new();
+                if (dptr == null || dlen <= 0) {
+                    out.push(0);
+                    return ok(move out);
+                }
+                if let p = dptr {
+                    let n = dlen as usize; // ffi: checked > 0
+                    match out.try_reserve(n) {
+                        ok() => {},
+                        err(_) => {
+                            return err(X509Error.out_of_memory);
+                        },
+                    }
+                    var i: usize = 0;
+                    while (i < n) {
+                        out.push(*p.add(i));
+                        i += 1;
+                    }
+                    return ok(move out);
+                }
+            }
+        }
+    }
+    return err(X509Error.invalid_der);
+}
+
+/// Returns the certificate's `notBefore` validity start as a UTC `SystemTime`.
+pub fn Certificate.not_before(self: &Self): SystemTime fails X509Error {
+    unsafe {
+        if let x = self.raw {
+            if let t = awslc::X509_get0_notBefore(x.cast_const()) {
+                var secs: i64 = 0;
+                if (awslc::ASN1_TIME_to_posix(t, &raw mut secs) == 1) {
+                    return ok(SystemTime.from_unix_secs(secs, 0));
+                }
+            }
+        }
+        awslc::ERR_clear_error();
+    }
+    return err(X509Error.invalid_der);
+}
+
+/// Returns the certificate's `notAfter` validity end as a UTC `SystemTime`.
+pub fn Certificate.not_after(self: &Self): SystemTime fails X509Error {
+    unsafe {
+        if let x = self.raw {
+            if let t = awslc::X509_get0_notAfter(x.cast_const()) {
+                var secs: i64 = 0;
+                if (awslc::ASN1_TIME_to_posix(t, &raw mut secs) == 1) {
+                    return ok(SystemTime.from_unix_secs(secs, 0));
+                }
+            }
+        }
+        awslc::ERR_clear_error();
+    }
+    return err(X509Error.invalid_der);
+}
+
+/// Returns all DNS names in the Subject Alternative Name (`SAN`) extension.
+pub fn Certificate.san_dns_names(self: &Self): ArrayList<String> fails X509Error {
+    var out = ArrayList<String>.new();
+    var dummy_ips = ArrayList<IpAddr>.new();
+    unsafe {
+        if let x = self.raw {
+            let raw_gens = awslc::X509_get_ext_d2i(
+                x.cast_const(),
+                xsys::NID_SUBJECT_ALT_NAME,
+                null,
+                null
+            );
+            var gens = xsys::GeneralNamesGuard {
+                ptr: if let rg = raw_gens { rg.cast<awslc::GENERAL_NAMES>() } else { null },
+            };
+            awslc::ERR_clear_error();
+            if let g = gens.ptr {
+                try xsys::collect_sans_from_gens(g, true, &mut out, false, &mut dummy_ips);
+            }
+        }
+    }
+    return ok(move out);
+}
+
+/// Returns all IPv4 and IPv6 addresses in the Subject Alternative Name (`SAN`) extension.
+pub fn Certificate.san_ip_addrs(self: &Self): ArrayList<IpAddr> fails X509Error {
+    var dummy_dns = ArrayList<String>.new();
+    var out = ArrayList<IpAddr>.new();
+    unsafe {
+        if let x = self.raw {
+            let raw_gens = awslc::X509_get_ext_d2i(
+                x.cast_const(),
+                xsys::NID_SUBJECT_ALT_NAME,
+                null,
+                null
+            );
+            var gens = xsys::GeneralNamesGuard {
+                ptr: if let rg = raw_gens { rg.cast<awslc::GENERAL_NAMES>() } else { null },
+            };
+            awslc::ERR_clear_error();
+            if let g = gens.ptr {
+                try xsys::collect_sans_from_gens(g, false, &mut dummy_dns, true, &mut out);
+            }
+        }
+    }
+    return ok(move out);
+}
+
+/// True if the certificate has `BasicConstraints` with `CA:TRUE`.
+pub fn Certificate.is_ca(self: &Self): bool {
+    unsafe {
+        if let x = self.raw {
+            let flags = awslc::X509_get_extension_flags(x);
+            return (flags & xsys::EXFLAG_CA) != 0;
+        }
+    }
+    return false;
+}
+
+/// Returns the SHA-256 fingerprint of the certificate's DER encoding.
+pub fn Certificate.fingerprint_sha256(self: &Self): u8[32] fails X509Error {
+    var digest: u8[32] = [0; 32];
+    unsafe {
+        if let x = self.raw {
+            var out_len: c_uint = 0;
+            if (awslc::X509_digest(
+                x.cast_const(),
+                awslc::EVP_sha256(),
+                &raw mut digest[0],
+                &raw mut out_len
+            ) == 1 && out_len == 32) {
+                return ok(digest);
+            }
+            awslc::ERR_clear_error();
+        }
+    }
+    return err(X509Error.invalid_der);
+}
