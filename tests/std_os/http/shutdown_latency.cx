@@ -1,5 +1,5 @@
-// Plain & TLS idle server shutdown latency (< 5 ms median x 20), zero/minimal idle wakeups,
-// and Exchange.context() propagation on server cancel (std-context Step 3.1).
+// Plain, TLS & HTTP/3 idle server shutdown latency (< 5 ms / < 10 ms median), zero/minimal idle
+// wakeups, Exchange.context() propagation, and deadline-drain spin checks (std-context Step 3.1-3.2).
 // Returns a bitmask of failed cases (0 = all pass).
 module http_shutdown_latency;
 
@@ -9,8 +9,9 @@ import std::context::{CancelSource, Context};
 import std::env;
 import std::fs;
 import std::http;
+import std::http::h3;
 import std::io;
-import std::net::{addr, tcp, tls, wait};
+import std::net::{addr, quic, tcp, tls, wait};
 import std::process;
 import std::string::{String, StringView};
 import std::sync;
@@ -855,6 +856,311 @@ fn check_tls_handshake_deadline_detail(): i32 {
     return 0;
 }
 
+fn new_h3_noop_server(workers: usize): sync::AtomicShared<http::Server> {
+    var limits = http::ServerLimits.default();
+    limits.workers = workers;
+    limits.read_timeout = Duration.from_secs(2);
+    limits.idle_timeout = Duration.from_secs(2);
+    let srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard move ex;
+            return http::Response.text(200, "ok");
+        }
+    ).with_limits(limits);
+    return sync::AtomicShared.new(move srv);
+}
+
+fn check_h3_shutdown_mode(workers: usize, runs: usize, bit: i32): i32 {
+    let hosts: StringView[1] = ["localhost"];
+    var samples = ArrayList<u64>.new();
+    var run: usize = 0;
+    while (run < runs) {
+        run += 1;
+        let ident = match quic::Identity.self_signed(
+            &hosts[..],
+            Duration.from_secs(3600)
+        ) {
+            ok(i) => move i,
+            err(_) => {
+                return bit;
+            },
+        };
+        let scfg = match h3::server_config(move ident) {
+            ok(c) => move c,
+            err(_) => {
+                return bit;
+            },
+        };
+        var ep = match quic::Endpoint.server(
+            addr::SocketAddr.v4(127, 0, 0, 1, 0),
+            move scfg
+        ) {
+            ok(e) => move e,
+            err(_) => {
+                return bit;
+            },
+        };
+        let shared = new_h3_noop_server(workers);
+        let src = CancelSource.new();
+        let ss = shared.clone();
+        let sctx = src.context();
+        let h_srv = thread::start(
+            fn [move ss, move ep, move sctx](): bool {
+                var srv_ep = move ep;
+                return match h3::serve_endpoint_with_drain(
+                    &ss,
+                    &mut srv_ep,
+                    &sctx,
+                    Duration.from_secs(2)
+                ) {
+                    ok(d) => d,
+                    err(_) => false,
+                };
+            }
+        );
+        // Let demux / shards / poller settle into idle OS waits.
+        thread::sleep(Duration.from_millis(20));
+        let t0 = Instant.now();
+        src.cancel();
+        let drained = (move h_srv).join();
+        let us = t0.elapsed().as_micros();
+        if (!drained) {
+            return bit;
+        }
+        samples.push(us);
+    }
+    sort_u64(&mut samples);
+    let median_us = samples[samples.len() / 2];
+    if (median_us > scaled_ms(10) * 1000) {
+        return bit;
+    }
+    return 0;
+}
+
+// Bit 512: Idle HTTP/3 server shutdown latency (sharded + pooled, 10 runs each, median < 10 ms scaled).
+fn check_h3_shutdown_latency(): i32 {
+    if (check_h3_shutdown_mode(4, 10, 512) != 0) {
+        return 512;
+    }
+    if (check_h3_shutdown_mode(1, 10, 512) != 0) {
+        return 512;
+    }
+    return 0;
+}
+
+fn check_h3_idle_zero_mode(workers: usize): i32 {
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return 1024;
+        },
+    };
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => {
+            return 1024;
+        },
+    };
+    var ep = match quic::Endpoint.server(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        move scfg
+    ) {
+        ok(e) => move e,
+        err(_) => {
+            return 1024;
+        },
+    };
+    let shared = new_h3_noop_server(workers);
+    let src = CancelSource.new();
+    let ss = shared.clone();
+    let sctx = src.context();
+    let h_srv = thread::start(
+        fn [move ss, move ep, move sctx](): bool {
+            var srv_ep = move ep;
+            return match h3::serve_endpoint_with_drain(
+                &ss,
+                &mut srv_ep,
+                &sctx,
+                Duration.from_secs(2)
+            ) {
+                ok(d) => d,
+                err(_) => false,
+            };
+        }
+    );
+    thread::sleep(Duration.from_millis(50));
+    var st_before_opt: String? = null;
+    @target::os("linux") {
+        st_before_opt = match fs::read_to_string("/proc/self/status") {
+            ok(s) => move s,
+            err(_) => null,
+        };
+    }
+    let cpu_before = process::cpu_time().as_micros();
+    thread::sleep(Duration.from_millis(600));
+    let cpu_after = process::cpu_time().as_micros();
+    var st_after_opt: String? = null;
+    @target::os("linux") {
+        st_after_opt = match fs::read_to_string("/proc/self/status") {
+            ok(s) => move s,
+            err(_) => null,
+        };
+    }
+    src.cancel();
+    if (!(move h_srv).join()) {
+        return 1024;
+    }
+    if (cpu_after >= cpu_before) {
+        let delta_us = cpu_after - cpu_before;
+        if (delta_us > scaled_ms(10) * 1000) {
+            return 1024;
+        }
+    }
+    @target::os("linux") {
+        if let sb = &st_before_opt {
+            if let sa = &st_after_opt {
+                if let vb = parse_proc_status_u64(sb.view(), "voluntary_ctxt_switches") {
+                    if let va = parse_proc_status_u64(sa.view(), "voluntary_ctxt_switches") {
+                        if (va > vb + 5) {
+                            return 1024;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+// Bit 1024: Idle HTTP/3 servers (sharded + pooled) spend minimal CPU / zero timer wakeups.
+fn check_h3_idle_zero_wakeups(): i32 {
+    if (check_h3_idle_zero_mode(4) != 0) {
+        return 1024;
+    }
+    if (check_h3_idle_zero_mode(1) != 0) {
+        return 1024;
+    }
+    return 0;
+}
+
+// Bit 2048: Graceful h3 drain after an expired Context.timeout with an active request must not
+// busy-spin demux or pump_with_limit.
+fn check_h3_deadline_drain_no_spin(): i32 {
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => {
+            return 2048;
+        },
+    };
+    let pin = ident.cert_hash();
+    let scfg = match h3::server_config(move ident) {
+        ok(c) => move c,
+        err(_) => {
+            return 2048;
+        },
+    };
+    var ep = match quic::Endpoint.server(
+        addr::SocketAddr.v4(127, 0, 0, 1, 0),
+        move scfg
+    ) {
+        ok(e) => move e,
+        err(_) => {
+            return 2048;
+        },
+    };
+    let port = match ep.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 2048;
+        },
+    };
+    var limits = http::ServerLimits.default();
+    limits.workers = 4;
+    let entered = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let ent = entered.clone();
+    let srv = http::Server.new(
+        fn [move ent](ex: &mut http::Exchange): http::Response {
+            discard move ex;
+            ent.get().store(true);
+            thread::sleep(Duration.from_millis(350));
+            return http::Response.text(200, "slow-ok");
+        }
+    ).with_limits(limits);
+    let shared = sync::AtomicShared.new(move srv);
+    let ss = shared.clone();
+    let sctx = Context.timeout(Duration.from_millis(80));
+    let h_srv = thread::start(
+        fn [move ss, move ep, move sctx](): bool {
+            var srv_ep = move ep;
+            return match h3::serve_endpoint_with_drain(
+                &ss,
+                &mut srv_ep,
+                &sctx,
+                Duration.from_millis(250)
+            ) {
+                ok(d) => d,
+                err(_) => false,
+            };
+        }
+    );
+    var client = match h3::H3Client.connect(
+        addr::SocketAddr.v4(127, 0, 0, 1, port),
+        "localhost",
+        quic::Trust.pinned_one(pin)
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            discard (move h_srv).join();
+            return 2048;
+        },
+    };
+    let req = match http::Request.new(.get, "/slow") {
+        ok(r) => move r,
+        err(_) => {
+            client.close();
+            discard (move h_srv).join();
+            return 2048;
+        },
+    };
+    let sid = match client.start_request(&req) {
+        ok(s) => s,
+        err(_) => {
+            client.close();
+            discard (move h_srv).join();
+            return 2048;
+        },
+    };
+    discard client.endpoint().pump(Duration.from_millis(20));
+    let t_wait = Instant.now();
+    while (!entered.get().load() && t_wait.elapsed().as_millis() < 2000) {
+        discard client.endpoint().pump(Duration.from_millis(10));
+    }
+    if (!entered.get().load()) {
+        client.close();
+        discard (move h_srv).join();
+        return 2048;
+    }
+    // Wait until the 80 ms context deadline has passed so drain is active.
+    thread::sleep(Duration.from_millis(90));
+    let cpu_before = process::cpu_time().as_micros();
+    let drained = (move h_srv).join();
+    let cpu_after = process::cpu_time().as_micros();
+    discard sid;
+    client.close();
+    if (drained) {
+        return 2048;
+    }
+    if (cpu_after >= cpu_before) {
+        let delta_us = cpu_after - cpu_before;
+        if (delta_us > scaled_ms(40) * 1000) {
+            return 2048;
+        }
+    }
+    return 0;
+}
+
 fn main(): i32 {
     var bad: i32 = 0;
     bad = bad | check_plain_shutdown_latency();
@@ -866,5 +1172,8 @@ fn main(): i32 {
     bad = bad | check_stalled_tls_handshake_cancel();
     bad = bad | check_connected_h2_cancel();
     bad = bad | check_tls_handshake_deadline_detail();
+    bad = bad | check_h3_shutdown_latency();
+    bad = bad | check_h3_idle_zero_wakeups();
+    bad = bad | check_h3_deadline_drain_no_spin();
     return bad;
 }

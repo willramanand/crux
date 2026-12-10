@@ -65395,7 +65395,7 @@ fn main(): i32 {
         self.run_std_os_http_program("h1_shards.cx")
 
     def test_http_shutdown_latency(self):
-        """Idle plain & TLS Server shutdown latency < 5 ms median x 20, zero/minimal idle wakeups, Exchange.context() cancel (std-context 3.1)."""
+        """Idle plain, TLS & HTTP/3 Server shutdown latency (< 5 ms / < 10 ms median), zero/minimal idle wakeups, Exchange.context() cancel, and deadline drain spin checks (std-context 3.1-3.2)."""
         self.run_std_os_http_program("shutdown_latency.cx")
 
     def test_http3_shards(self):
