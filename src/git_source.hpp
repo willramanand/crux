@@ -13,8 +13,8 @@ struct GitSource {
 };
 // Whether a missing checkout may be fetched now: `crux fetch` / build without `--offline`.
 enum class GitFetch { allowed, offline, unprepared };
-// https://, ssh:// or file:// URLs only, at most 2048 bytes of printable ASCII without spaces,
-// no leading '-' (never read as a git option).
+// https://, ssh://, file://, or SCP-style user@host:path URLs only, at most 2048 bytes of
+// printable ASCII without spaces, backslash, brackets, or leading '-' (never read as a git option).
 bool valid_git_url(std::string_view url);
 // A full commit hash: 40 (SHA-1) or 64 (SHA-256) lower-case hex digits; branch and tag names are
 // refused so the lock always pins content.
@@ -63,11 +63,15 @@ std::vector<GitTagRef> git_list_tags(const std::string& url, GitFetch fetch);
 // fetching and caching the checkout if short and not yet cached.
 std::string git_resolve_short_rev(const std::string& url, const std::string& rev_spec,
                                   GitFetch fetch);
-// Selects the highest semver tag from `tags` matching `req` (using `<package>-vX.Y.Z` /
-// `<package>-X.Y.Z` when `package` is set and any such tag exists, else `vX.Y.Z` / `X.Y.Z`).
+// Selects the highest semver tag from `tags` matching `reqs` (using `<package>-vX.Y.Z` /
+// `<package>-X.Y.Z` when `package` is set and any such tag exists; or `<subdir_basename>-vX.Y.Z` /
+// `<subdir_basename>-X.Y.Z` when `subdir` basename is set and matches `reqs`; else bare `vX.Y.Z` /
+// `X.Y.Z`).
 std::optional<GitTagRef> select_semver_tag(const std::vector<GitTagRef>& tags,
                                            const std::vector<std::string>& reqs,
-                                           std::string_view package = {});
+                                           std::string_view package = {},
+                                           std::string_view subdir = {});
+std::string_view git_subdir_basename(std::string_view subdir);
 // Returns true if `tag` is a semver tag (for `package` if non-empty) matching all `reqs`.
 bool tag_matches_semver_reqs(std::string_view tag, const std::vector<std::string>& reqs,
                              std::string_view package = {}, bool has_pkg_prefixed_tags = false);

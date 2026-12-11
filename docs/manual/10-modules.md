@@ -258,8 +258,9 @@ list is in chapter 13.
 
 ## Packages
 
-A `crux` project (chapter 2) can depend on another package. The dependency is named in `crux.toml` and
-imported by its alias like a module; its entry file's `pub` items are what the importer sees:
+A `clynx` project (chapter 2) uses `clynx.toml` and `clynx.lock` (legacy `crux` / `crux.toml` / `crux.lock`
+projects remain supported). A project can depend on another package; dependencies are declared in
+`clynx.toml` and imported by alias like a module, exposing the entry file's `pub` items:
 
 ```text
 # vortex-packer/crux.toml
@@ -285,55 +286,73 @@ fn main(): i32 {
 ```
 
 The block above is not run here because it needs the second package: the full example is
-`examples/packages/` (`crux run --manifest-path examples/packages/vortex-packer/crux.toml --offline`).
-`crux fetch` writes `crux.lock` and `--locked` refuses to change it.
+`examples/packages/` (`clynx run --manifest-path examples/packages/vortex-packer/crux.toml --offline`).
+`clynx fetch` writes the lockfile (`clynx.lock` or `crux.lock`) and `--locked` refuses to change it.
 
-A dependency can also come from git, pinned by a commit hash, tag, branch, or semver requirement:
+A dependency can also come from git, selected by commit hash, tag, branch, or SemVer requirement:
 
 ```toml
 [dependencies]
 rhift = { git = "https://example.com/rhift.git", rev = "0123456789abcdef0123456789abcdef01234567" }
-weft = { git = "https://example.com/clynx-packages.git", tag = "weft-v0.1.0", package = "weft" }
+weft = { git = "git@github.com:org/clynx-packages.git", tag = "weft-v0.1.0", package = "weft" }
 kit = { git = "https://example.com/kit.git", version = "^1.2" }
-bleed = { git = "https://example.com/bleed.git", branch = "main", subdir = "packages/bleed" }
+bleed = { git = "ssh://git@example.com/org/bleed.git", branch = "main", subdir = "packages/bleed" }
 ```
 
-- **Ref selectors (exactly one required with `git`)**:
-  - `rev`: a full 40- or 64-digit lower-case commit hash, or a short 7..63-digit lower-case prefix.
-  - `tag`: an exact git tag name.
-  - `branch`: a git branch name.
-  - `version`: a SemVer requirement (such as `"^1.2"`, `"~1.2.3"`, `">=1.0, <2.0"`, or `"=1.2.3"`),
-    picking the highest matching semver tag (`vX.Y.Z` / `X.Y.Z`, or `<pkg>-vX.Y.Z` when `package`
-    is set). If multiple packages in the graph require the same git package, they must agree on one
-    compatible version or the build fails naming both requirers.
+- **Ref selectors (mutually exclusive: exactly one required with `git`)**:
+  - `rev`: a full 40- or 64-digit lower-case commit hash, or a short 7..63-digit lower-case hex
+    prefix (ambiguous commit prefixes fail with an explicit ambiguous-prefix diagnostic rather than
+    silently resolving a ref).
+  - `tag`: an exact git tag name (`refs/tags/<tag>`; annotated tags are peeled to their target
+    commit OID).
+  - `branch`: a git branch name (`refs/heads/<branch>`).
+  - `version`: a SemVer 2.0.0 requirement (`^`, `~`, `>=`, `<=`, `>`, `<`, `=`, exact `X.Y.Z`, `*`,
+    comma-separated AND, and explicit pre-release comparators), picking the highest matching tag.
+    With `package = "<pkg>"`, `<pkg>-vX.Y.Z` / `<pkg>-X.Y.Z` tags take priority when present; with
+    `subdir = ".../<name>"`, `<name>-vX.Y.Z` / `<name>-X.Y.Z` tags match first and fall back cleanly
+    to bare `vX.Y.Z` / `X.Y.Z` tags. If multiple packages in the graph depend on the same git
+    target, compatible constraints resolve to a single shared commit and incompatible constraints
+    fail with `PKG0001` naming both requirers.
 - **Monorepo selectors (at most one optional)**:
-  - `subdir`: a safe package-relative subdirectory inside the repository.
+  - `subdir`: a safe package-relative subdirectory inside the repository checkout (`/`-separated, no
+    `..`, `\`, `:`, or symlink escapes).
   - `package`: locates the workspace member or nested package inside the repository whose
     `[package].name` matches (fails `PKG0001` if missing or ambiguous).
 
-The manifest keeps your human selector (`tag`, `branch`, `version`, or short `rev`), while `crux.lock`
-always pins the resolved full commit hash and the BLAKE3 checksum of its files (plus `subdir` when
-nested). `crux fetch` (or the first build) checks the commit out into a shared cache (`CRUX_HOME`,
-else your user cache directory); later plain builds reuse the locked commit and never re-resolve a
-branch on their own.
+The manifest keeps your human selector (`tag`, `branch`, `version`, or short `rev`), while the
+lockfile always pins the resolved full commit OID and the BLAKE3 checksum of its checkout tree (plus
+`subdir` when nested). `clynx fetch` (or the first plain build) checks the commit out into a shared
+cache (`CLYNX_HOME` / `CRUX_HOME`, else your user cache directory); subsequent plain builds (`build`,
+`run`, `test`, `check`) reuse the locked commit and **never** silently re-resolve `branch`, `tag`,
+`version`, or short `rev`.
 
-- `--locked`: builds offline/online against the pinned lock and refuses (`PKG0007`) if the lock is
-  missing or stale, a cached checkout's checksum drifted, or (when online) a `tag` selector moved to
-  a different commit upstream.
-- `--offline`: works against the warm cache with no network; an empty cache or uncached ref
-  resolution is `PKG0002`.
-- Security: only `https://`, `ssh://` and `file://` URLs are accepted; selector values are bounded
-  printable ASCII (no leading `-`, no `..`, no control characters); no git hooks, filters, or
-  submodules run; and git runs without your system or global git config and never prompts (reach
-  private repositories over `ssh://`).
+- `--locked`: verifies against the pinned lock and refuses (`PKG0007`) if the lock is missing or
+  stale, a cached checkout's checksum drifted, or (when online) a `tag` selector (or
+  `version`-selected tag) moved upstream or vanished.
+- `--offline`: resolves strictly from the warm cache and lockfile with zero network calls; a cold
+  cache or uncached ref resolution is `PKG0002`.
+- Security: accepts `https://`, `ssh://`, `file://`, and SCP-style `user@host:path` private SSH
+  URLs (brackets, backslashes, leading `-` in host/user/path, and `..` traversal are rejected).
+  Manifests loaded from non-`file://` remote git checkouts cannot declare `file://` git
+  dependencies, `protocol.file.allow` is enabled only for direct `file://` URLs (`never` for
+  remote URLs), `--` separates options from URLs, selector strings are strictly validated, and git
+  runs without system/global config, hooks, filters, submodules, or terminal prompts (private SSH
+  uses your configured SSH agent/keys).
 
-`crux add <alias> --git URL [--rev HASH | --tag TAG | --branch BRANCH | --version REQ] [--subdir DIR | --package PKG]`
-writes the dependency to `crux.toml` and resolves `crux.lock`. `crux update [ALIAS]` re-resolves
-`branch`, `tag`, `version`, and short `rev` selectors from the remote (refusing `--offline` when
-network resolution is needed), warns if an existing tag moved to a different commit, and refuses
-(`PKG0007`) if a cached checkout no longer matches the checksum pinned for the same commit.
+```text
+clynx add <alias> --git <url> (--rev <hash> | --tag <tag> | --branch <branch> | --version <req>) [--subdir <dir> | --package <pkg>]
+clynx update [alias]
+```
 
-Several packages in one repository share one lock through a workspace: the root `crux.toml` lists
+`clynx add` updates `[dependencies]` in `clynx.toml` cleanly while preserving comments and formatting
+elsewhere in the file (rejecting `[dependencies.<alias>]` subtables or dotted keys with `PKG0001`),
+then resolves and updates the lockfile (`--locked` still permits an identical no-op `add` and
+refuses changes). `clynx update [alias]` re-resolves `branch`, `tag`, `version`, and short `rev`
+selectors from the remote (refusing `--offline` when remote lookup is needed), emits a clear warning
+if a previously locked `tag` moved to a different commit SHA, and fails `PKG0007` if an unchanged
+commit's cached checksum drifted.
+
+Several packages in one repository share one lock through a workspace: the root `clynx.toml` lists
 them (it may also hold a `[package]` of its own).
 
 ```toml
@@ -341,7 +360,7 @@ them (it may also hold a `[package]` of its own).
 members = ["engine", "tools/packer"]
 ```
 
-`crux fetch` at the root writes one `crux.lock` there for every member; `crux build` inside a member
+`clynx fetch` at the root writes one lockfile there for every member; `clynx build` inside a member
 uses that lock and builds only that member and what it depends on.
 
 Not yet: module re-exports (`pub import a::b;`), glob imports, import

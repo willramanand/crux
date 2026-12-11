@@ -1171,8 +1171,16 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                 spec.url = required(*requirement, "git");
                 if (!valid_git_url(spec.url)) {
                     fail("PKG0001", "[dependencies] " + alias +
-                                        " git URL must use https://, ssh:// or file://, <= 2048 "
-                                        "bytes of printable ASCII without spaces or leading '-'");
+                                        " git URL must use https://, ssh://, file://, or "
+                                        "user@host:path, <= 2048 bytes of safe printable ASCII "
+                                        "without spaces, '\\', brackets, or leading '-'");
+                }
+                if (const auto here = git_location(root);
+                    here && !here->source->url.starts_with("file://") &&
+                    spec.url.starts_with("file://")) {
+                    fail("PKG0001", "[dependencies] " + alias +
+                                        " inside a remote git package cannot depend on a file:// "
+                                        "repository");
                 }
                 int ref_count = 0;
                 if (requirement->contains("rev")) {
@@ -1255,7 +1263,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
                         chosen.rev = git_resolve_branch(spec.url, spec.branch, git_fetch);
                     } else {
                         const auto tags = git_list_tags(spec.url, git_fetch);
-                        const auto picked = select_semver_tag(tags, {spec.version}, spec.package);
+                        const auto picked =
+                            select_semver_tag(tags, {spec.version}, spec.package, spec.subdir);
                         if (!picked) {
                             fail("PKG0002", "no tag in " + spec.url +
                                                 " matches version requirement '" + spec.version +
@@ -1934,9 +1943,13 @@ Graph fresh_graph(
         if (pinned_by) {
             std::vector<std::string> version_reqs;
             std::string pkg_name;
+            std::string subdir_name;
             for (const auto& c : group.constraints) {
                 if (pkg_name.empty() && !c.spec.package.empty()) {
                     pkg_name = c.spec.package;
+                }
+                if (subdir_name.empty() && !c.spec.subdir.empty()) {
+                    subdir_name = std::string(git_subdir_basename(c.spec.subdir));
                 }
                 if (!c.spec.version.empty()) {
                     version_reqs.push_back(c.spec.version);
@@ -1944,18 +1957,30 @@ Graph fresh_graph(
             }
             std::string version_tag;
             if (!version_reqs.empty()) {
-                const bool fixed_pkg_only =
-                    !fixed_tag.empty() && !pkg_name.empty() &&
-                    has_package_semver_tags(repo_cache.list_tags(url), pkg_name);
+                const auto& tags = repo_cache.list_tags(url);
+                std::string effective_pkg = pkg_name;
+                bool use_pkg_only = !pkg_name.empty() && has_package_semver_tags(tags, pkg_name);
+                if (pkg_name.empty() && !subdir_name.empty()) {
+                    const bool sub_match =
+                        (!fixed_tag.empty() &&
+                         tag_matches_semver_reqs(fixed_tag, version_reqs, subdir_name, true)) ||
+                        std::any_of(tags.begin(), tags.end(), [&](const GitTagRef& item) {
+                            return tag_matches_semver_reqs(item.tag, version_reqs, subdir_name,
+                                                           true);
+                        });
+                    if (sub_match) {
+                        effective_pkg = subdir_name;
+                        use_pkg_only = true;
+                    }
+                }
                 if (!fixed_tag.empty() &&
-                    tag_matches_semver_reqs(fixed_tag, version_reqs, pkg_name, fixed_pkg_only)) {
+                    tag_matches_semver_reqs(fixed_tag, version_reqs, effective_pkg, use_pkg_only)) {
                     version_tag = fixed_tag;
                 } else {
-                    const auto& tags = repo_cache.list_tags(url);
-                    const bool pkg_only = has_package_semver_tags(tags, pkg_name);
                     for (const auto& item : tags) {
                         if (item.rev == fixed_rev &&
-                            tag_matches_semver_reqs(item.tag, version_reqs, pkg_name, pkg_only)) {
+                            tag_matches_semver_reqs(item.tag, version_reqs, effective_pkg,
+                                                    use_pkg_only)) {
                             version_tag = item.tag;
                             break;
                         }
@@ -1968,12 +1993,12 @@ Graph fresh_graph(
                             }
                             const bool ok =
                                 (!fixed_tag.empty() &&
-                                 tag_matches_semver_reqs(fixed_tag, {c.spec.version}, pkg_name,
-                                                         pkg_only)) ||
+                                 tag_matches_semver_reqs(fixed_tag, {c.spec.version}, effective_pkg,
+                                                         use_pkg_only)) ||
                                 std::any_of(tags.begin(), tags.end(), [&](const GitTagRef& item) {
                                     return item.rev == fixed_rev &&
                                            tag_matches_semver_reqs(item.tag, {c.spec.version},
-                                                                   pkg_name, pkg_only);
+                                                                   effective_pkg, use_pkg_only);
                                 });
                             if (!ok) {
                                 bad = &c;
@@ -2004,14 +2029,18 @@ Graph fresh_graph(
         // Only version constraints in this group.
         std::vector<std::string> reqs;
         std::string pkg_name;
+        std::string subdir_hint;
         for (const auto& c : group.constraints) {
             reqs.push_back(c.spec.version);
             if (pkg_name.empty() && !c.spec.package.empty()) {
                 pkg_name = c.spec.package;
             }
+            if (subdir_hint.empty() && !c.spec.subdir.empty()) {
+                subdir_hint = c.spec.subdir;
+            }
         }
         const auto& tags = repo_cache.list_tags(url);
-        const auto picked = select_semver_tag(tags, reqs, pkg_name);
+        const auto picked = select_semver_tag(tags, reqs, pkg_name, subdir_hint);
         if (!picked) {
             if (group.constraints.size() == 1) {
                 fail("PKG0002", "no tag in " + url + " matches version requirement '" + reqs[0] +
@@ -2021,16 +2050,17 @@ Graph fresh_graph(
             for (size_t i = 1; i < group.constraints.size(); ++i) {
                 std::vector<std::string> prefix(reqs.begin(),
                                                 reqs.begin() + static_cast<std::ptrdiff_t>(i));
-                if (select_semver_tag(tags, prefix, pkg_name).has_value() &&
+                if (select_semver_tag(tags, prefix, pkg_name, subdir_hint).has_value() &&
                     !select_semver_tag(
                          tags,
                          std::vector<std::string>(
                              reqs.begin(), reqs.begin() + static_cast<std::ptrdiff_t>(i + 1)),
-                         pkg_name)
+                         pkg_name, subdir_hint)
                          .has_value()) {
                     size_t conflict_idx = 0;
                     for (size_t j = 0; j < i; ++j) {
-                        if (!select_semver_tag(tags, {reqs[j], reqs[i]}, pkg_name).has_value()) {
+                        if (!select_semver_tag(tags, {reqs[j], reqs[i]}, pkg_name, subdir_hint)
+                                 .has_value()) {
                             conflict_idx = j;
                             break;
                         }
@@ -2063,10 +2093,20 @@ Graph fresh_graph(
             return std::find(pin.branches.begin(), pin.branches.end(), spec.branch) !=
                    pin.branches.end();
         }
-        const std::string& pkg_hint = spec.package.empty() ? pin.name : spec.package;
-        const bool pkg_only = !spec.package.empty() && has_package_semver_tags(pin.tags, pkg_hint);
+        if (!spec.package.empty()) {
+            const bool pkg_only = has_package_semver_tags(pin.tags, spec.package);
+            return std::any_of(pin.tags.begin(), pin.tags.end(), [&](const std::string& t) {
+                return tag_matches_semver_reqs(t, {spec.version}, spec.package, pkg_only);
+            });
+        }
+        const auto sub_base = git_subdir_basename(spec.subdir);
+        if (!sub_base.empty() && std::any_of(pin.tags.begin(), pin.tags.end(), [&](const std::string& t) {
+                return tag_matches_semver_reqs(t, {spec.version}, sub_base, true);
+            })) {
+            return true;
+        }
         return std::any_of(pin.tags.begin(), pin.tags.end(), [&](const std::string& t) {
-            return tag_matches_semver_reqs(t, {spec.version}, pkg_hint, pkg_only);
+            return tag_matches_semver_reqs(t, {spec.version}, pin.name, false);
         });
     };
     const auto try_kept_pin = [&](GroupState& group) -> bool {
@@ -2075,6 +2115,7 @@ Graph fresh_graph(
         }
         std::vector<std::string> version_reqs;
         std::string pkg_hint = group.kept_pin->name;
+        std::string subdir_hint;
         bool has_pkg_selector = false;
         for (const auto& c : group.constraints) {
             if (!matches_kept_pin(*group.kept_pin, c.spec)) {
@@ -2084,6 +2125,9 @@ Graph fresh_graph(
             if (!c.spec.package.empty()) {
                 pkg_hint = c.spec.package;
                 has_pkg_selector = true;
+            }
+            if (subdir_hint.empty() && !c.spec.subdir.empty()) {
+                subdir_hint = std::string(git_subdir_basename(c.spec.subdir));
             }
             if (!c.spec.version.empty()) {
                 version_reqs.push_back(c.spec.version);
@@ -2100,10 +2144,20 @@ Graph fresh_graph(
                     }
                 }
             } else {
-                for (const auto& t : group.kept_pin->tags) {
-                    if (tag_matches_semver_reqs(t, version_reqs, "", false)) {
-                        version_tag = t;
-                        break;
+                if (!subdir_hint.empty()) {
+                    for (const auto& t : group.kept_pin->tags) {
+                        if (tag_matches_semver_reqs(t, version_reqs, subdir_hint, true)) {
+                            version_tag = t;
+                            break;
+                        }
+                    }
+                }
+                if (version_tag.empty()) {
+                    for (const auto& t : group.kept_pin->tags) {
+                        if (tag_matches_semver_reqs(t, version_reqs, "", false)) {
+                            version_tag = t;
+                            break;
+                        }
                     }
                 }
                 if (version_tag.empty()) {
@@ -2887,10 +2941,21 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
                         }
                     }
                 } else {
-                    for (const auto& t : target.git_tags) {
-                        if (tag_matches_semver_reqs(t, {spec.version}, "", false)) {
-                            matched_version_tag = t;
-                            break;
+                    const auto sub_base = git_subdir_basename(spec.subdir);
+                    if (!sub_base.empty()) {
+                        for (const auto& t : target.git_tags) {
+                            if (tag_matches_semver_reqs(t, {spec.version}, sub_base, true)) {
+                                matched_version_tag = t;
+                                break;
+                            }
+                        }
+                    }
+                    if (matched_version_tag.empty()) {
+                        for (const auto& t : target.git_tags) {
+                            if (tag_matches_semver_reqs(t, {spec.version}, "", false)) {
+                                matched_version_tag = t;
+                                break;
+                            }
                         }
                     }
                     if (matched_version_tag.empty()) {
@@ -2970,11 +3035,26 @@ std::optional<Graph> locked_selection(const fs::path& root, const toml::table& d
             if (tag_matches_semver_reqs(dep.resolved_tag, {dep.version}, pkg_hint, use_pkg)) {
                 continue;
             }
+            const auto sub_base = git_subdir_basename(dep.subdir);
+            if (!use_pkg && !sub_base.empty() &&
+                tag_matches_semver_reqs(dep.resolved_tag, {dep.version}, sub_base, true)) {
+                continue;
+            }
             std::string matched_tag;
-            for (const auto& t : target_entry.git_tags) {
-                if (tag_matches_semver_reqs(t, {dep.version}, pkg_hint, use_pkg)) {
-                    matched_tag = t;
-                    break;
+            if (!use_pkg && !sub_base.empty()) {
+                for (const auto& t : target_entry.git_tags) {
+                    if (tag_matches_semver_reqs(t, {dep.version}, sub_base, true)) {
+                        matched_tag = t;
+                        break;
+                    }
+                }
+            }
+            if (matched_tag.empty()) {
+                for (const auto& t : target_entry.git_tags) {
+                    if (tag_matches_semver_reqs(t, {dep.version}, pkg_hint, use_pkg)) {
+                        matched_tag = t;
+                        break;
+                    }
                 }
             }
             if (matched_tag.empty()) {
@@ -5357,6 +5437,361 @@ void record_link_library_lock(const fs::path& root, const Graph& graph, const st
         write_metadata(lock, text(updated)); // unchanged rows: the lock file is not rewritten
     }
 }
+std::string toml_basic_string(std::string_view text) {
+    std::string out = "\"";
+    for (char ch : text) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (ch == '\\') {
+            out += "\\\\";
+        } else if (ch == '"') {
+            out += "\\\"";
+        } else if (ch == '\b') {
+            out += "\\b";
+        } else if (ch == '\f') {
+            out += "\\f";
+        } else if (ch == '\n') {
+            out += "\\n";
+        } else if (ch == '\r') {
+            out += "\\r";
+        } else if (ch == '\t') {
+            out += "\\t";
+        } else if (c < 0x20 || c == 0x7f) {
+            static constexpr char hex[] = "0123456789ABCDEF";
+            out += "\\u00";
+            out.push_back(hex[(c >> 4) & 0xf]);
+            out.push_back(hex[c & 0xf]);
+        } else {
+            out.push_back(ch);
+        }
+    }
+    out.push_back('"');
+    return out;
+}
+std::string format_inline_dependency(const toml::table& entry) {
+    std::string out = "{ ";
+    bool first = true;
+    const auto append_str = [&](std::string_view key) {
+        if (const auto val = entry[key].value<std::string>()) {
+            if (!first) {
+                out += ", ";
+            }
+            first = false;
+            out += std::string(key) + " = " + toml_basic_string(*val);
+        }
+    };
+    if (entry.contains("path")) {
+        append_str("path");
+    } else {
+        append_str("git");
+        append_str("rev");
+        append_str("tag");
+        append_str("branch");
+        append_str("version");
+        append_str("subdir");
+        append_str("package");
+    }
+    out += " }";
+    return out;
+}
+std::string update_manifest_dependency(const fs::path& manifest_path, const std::string& alias,
+                                       const toml::table& entry) {
+    const auto raw_read = read_bounded(manifest_path, metadata_size_limit());
+    if (raw_read.status != BoundedRead::Ok) {
+        fail("PKG0002", "cannot read package manifest: " + manifest_path.string());
+    }
+    const std::string& raw = raw_read.text;
+    const auto skip_inline_ws = [&](size_t pos) {
+        while (pos < raw.size() && (raw[pos] == ' ' || raw[pos] == '\t')) {
+            ++pos;
+        }
+        return pos;
+    };
+    const auto line_end_from = [&](size_t pos) {
+        while (pos < raw.size() && raw[pos] != '\n' && raw[pos] != '\r') {
+            ++pos;
+        }
+        return pos;
+    };
+    const auto skip_line_break = [&](size_t pos) {
+        if (pos < raw.size() && raw[pos] == '\r') {
+            ++pos;
+        }
+        if (pos < raw.size() && raw[pos] == '\n') {
+            ++pos;
+        }
+        return pos;
+    };
+    const auto skip_ws_and_comments = [&](size_t pos) {
+        while (pos < raw.size()) {
+            const char c = raw[pos];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+                ++pos;
+            } else if (c == '#') {
+                pos = skip_line_break(line_end_from(pos));
+            } else {
+                break;
+            }
+        }
+        return pos;
+    };
+    const auto skip_string = [&](size_t pos) {
+        if (pos + 2 < raw.size() && raw.compare(pos, 3, "\"\"\"") == 0) {
+            pos += 3;
+            while (pos < raw.size()) {
+                if (raw[pos] == '\\' && pos + 1 < raw.size()) {
+                    pos += 2;
+                    continue;
+                }
+                if (raw.compare(pos, 3, "\"\"\"") == 0) {
+                    pos += 3;
+                    for (int extra = 0; extra < 2 && pos < raw.size() && raw[pos] == '"';
+                         ++extra, ++pos) {
+                    }
+                    return pos;
+                }
+                ++pos;
+            }
+            return raw.size();
+        }
+        if (pos + 2 < raw.size() && raw.compare(pos, 3, "'''") == 0) {
+            pos += 3;
+            const auto close = raw.find("'''", pos);
+            if (close == std::string::npos) {
+                return raw.size();
+            }
+            pos = close + 3;
+            for (int extra = 0; extra < 2 && pos < raw.size() && raw[pos] == '\'';
+                 ++extra, ++pos) {
+            }
+            return pos;
+        }
+        const char quote = raw[pos++];
+        while (pos < raw.size()) {
+            if (quote == '"' && raw[pos] == '\\' && pos + 1 < raw.size()) {
+                pos += 2;
+                continue;
+            }
+            if (raw[pos] == quote) {
+                return pos + 1;
+            }
+            ++pos;
+        }
+        return raw.size();
+    };
+    const auto parse_key_part = [&](size_t& pos) -> std::optional<std::string> {
+        pos = skip_inline_ws(pos);
+        if (pos >= raw.size()) {
+            return std::nullopt;
+        }
+        if (raw[pos] == '"') {
+            std::string key;
+            ++pos;
+            while (pos < raw.size() && raw[pos] != '"') {
+                if (raw[pos] == '\\' && pos + 1 < raw.size()) {
+                    const char esc = raw[++pos];
+                    if (esc == 'n') {
+                        key.push_back('\n');
+                    } else if (esc == 'r') {
+                        key.push_back('\r');
+                    } else if (esc == 't') {
+                        key.push_back('\t');
+                    } else {
+                        key.push_back(esc);
+                    }
+                    ++pos;
+                } else {
+                    key.push_back(raw[pos++]);
+                }
+            }
+            if (pos >= raw.size() || raw[pos] != '"') {
+                return std::nullopt;
+            }
+            ++pos;
+            return key;
+        }
+        if (raw[pos] == '\'') {
+            ++pos;
+            const auto close = raw.find('\'', pos);
+            if (close == std::string::npos) {
+                return std::nullopt;
+            }
+            std::string key = raw.substr(pos, close - pos);
+            pos = close + 1;
+            return key;
+        }
+        const size_t start = pos;
+        while (pos < raw.size()) {
+            const char c = raw[pos];
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                c == '_' || c == '-') {
+                ++pos;
+            } else {
+                break;
+            }
+        }
+        if (pos == start) {
+            return std::nullopt;
+        }
+        return raw.substr(start, pos - start);
+    };
+    const auto parse_dotted_key = [&](size_t& pos,
+                                      char stop_char) -> std::optional<std::vector<std::string>> {
+        std::vector<std::string> parts;
+        for (;;) {
+            auto part = parse_key_part(pos);
+            if (!part) {
+                return std::nullopt;
+            }
+            parts.push_back(std::move(*part));
+            pos = skip_inline_ws(pos);
+            if (pos < raw.size() && raw[pos] == '.') {
+                ++pos;
+                continue;
+            }
+            if (pos < raw.size() && raw[pos] == stop_char) {
+                return parts;
+            }
+            return std::nullopt;
+        }
+    };
+
+    bool at_root = true;
+    bool in_deps = false;
+    bool found_deps = false;
+    size_t last_dep_line_end = 0;
+    std::optional<std::pair<size_t, size_t>> matched_span;
+
+    for (size_t pos = skip_ws_and_comments(0); pos < raw.size(); pos = skip_ws_and_comments(pos)) {
+        if (raw[pos] == '[') {
+            at_root = false;
+            const bool is_array = pos + 1 < raw.size() && raw[pos + 1] == '[';
+            size_t k = pos + (is_array ? 2 : 1);
+            const auto parts = parse_dotted_key(k, ']');
+            const size_t line_end = line_end_from(k);
+            const size_t after_nl = skip_line_break(line_end);
+            if (!is_array && parts && parts->size() == 1 && (*parts)[0] == "dependencies") {
+                in_deps = true;
+                found_deps = true;
+                last_dep_line_end = line_end;
+            } else {
+                if (parts && parts->size() >= 2 && (*parts)[0] == "dependencies" &&
+                    (*parts)[1] == alias) {
+                    fail("PKG0001", "cannot update [dependencies." + alias +
+                                        "] subtable; use an inline table under [dependencies]");
+                }
+                in_deps = false;
+            }
+            pos = after_nl;
+            continue;
+        }
+
+        const size_t stmt_start = pos;
+        size_t k = pos;
+        const auto parts = parse_dotted_key(k, '=');
+        if (!parts) {
+            pos = skip_line_break(line_end_from(pos));
+            continue;
+        }
+        ++k; // skip '='
+        k = skip_inline_ws(k);
+        int brace_depth = 0;
+        int bracket_depth = 0;
+        size_t value_end = k;
+        while (k < raw.size()) {
+            const char c = raw[k];
+            if (c == '"' || c == '\'') {
+                k = skip_string(k);
+                value_end = k;
+                continue;
+            }
+            if (c == '{') {
+                ++brace_depth;
+                ++k;
+                value_end = k;
+                continue;
+            }
+            if (c == '}' && brace_depth > 0) {
+                --brace_depth;
+                ++k;
+                value_end = k;
+                continue;
+            }
+            if (c == '[') {
+                ++bracket_depth;
+                ++k;
+                value_end = k;
+                continue;
+            }
+            if (c == ']' && bracket_depth > 0) {
+                --bracket_depth;
+                ++k;
+                value_end = k;
+                continue;
+            }
+            if (c == '#') {
+                if (brace_depth > 0 || bracket_depth > 0) {
+                    k = skip_line_break(line_end_from(k));
+                    continue;
+                }
+                break;
+            }
+            if (c == '\r' || c == '\n') {
+                if (brace_depth > 0 || bracket_depth > 0) {
+                    ++k;
+                    continue;
+                }
+                break;
+            }
+            ++k;
+            if (c != ' ' && c != '\t') {
+                value_end = k;
+            }
+        }
+        const size_t line_end = line_end_from(k);
+        const size_t after_nl = skip_line_break(line_end);
+        if (at_root && parts->size() >= 2 && (*parts)[0] == "dependencies" &&
+            (*parts)[1] == alias) {
+            fail("PKG0001", "cannot update dotted key dependencies." + alias +
+                                "; use an inline table under [dependencies]");
+        }
+        if (in_deps) {
+            last_dep_line_end = line_end;
+            if ((*parts)[0] == alias) {
+                if (parts->size() > 1) {
+                    fail("PKG0001", "cannot update dotted dependency key " + alias +
+                                        ".*; use an inline table under [dependencies]");
+                }
+                matched_span = {stmt_start, value_end};
+            }
+        }
+        pos = after_nl;
+    }
+
+    const std::string nl = raw.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    const std::string formatted = alias + " = " + format_inline_dependency(entry);
+    std::string updated;
+    if (matched_span) {
+        updated = raw.substr(0, matched_span->first) + formatted + raw.substr(matched_span->second);
+    } else if (found_deps) {
+        updated = raw.substr(0, last_dep_line_end) + nl + formatted +
+                  raw.substr(last_dep_line_end);
+    } else {
+        updated = raw;
+        if (!updated.empty() && updated.back() != '\n') {
+            updated += nl;
+        }
+        if (!updated.empty() && !updated.ends_with("\n\n") && !updated.ends_with("\r\n\r\n")) {
+            updated += nl;
+        }
+        updated += "[dependencies]" + nl + formatted + nl;
+    }
+    try {
+        (void)toml::parse(updated);
+    } catch (const toml::parse_error&) {
+        fail("PKG0001", "cannot update manifest dependencies without corrupting TOML structure");
+    }
+    return updated;
+}
 void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
                     bool locked, bool offline, const fs::path& logical_root) {
     if (!valid_alias(alias)) {
@@ -5390,7 +5825,8 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
     if (from_git) {
         // Untrusted URL / selectors: the same checks as a manifest row, before anything is written.
         if (!valid_git_url(source.git)) {
-            fail("PKG0001", "add --git takes an https://, ssh:// or file:// URL (<= 2048 bytes)");
+            fail("PKG0001", "add --git takes an https://, ssh://, file://, or user@host:path "
+                            "URL (<= 2048 bytes)");
         }
         entry = toml::table{{"git", source.git}};
         if (!source.rev.empty()) {
@@ -5487,14 +5923,14 @@ void add_dependency(const fs::path& root, const std::string& alias, const AddSou
     if (existing_lock) {
         kept_pins = extract_lock_pins(*existing_lock, scope.root, scope.logical_root, root, alias);
     }
-    dependencies->insert_or_assign(alias, std::move(entry));
+    const auto manifest_text = update_manifest_dependency(manifest_path, alias, entry);
+    dependencies->insert_or_assign(alias, entry);
     git_fetch = offline ? GitFetch::offline : GitFetch::allowed;
     auto candidate = fresh_graph(scope.root, &manifest, scope.members, root, scope.logical_root,
                                  scope.logical_members, existing_lock ? &kept_pins : nullptr);
     writable_metadata(manifest_path);
     writable_metadata(lock);
     // Check both sizes before writing either, so a refusal leaves the pair consistent.
-    const auto manifest_text = text(manifest);
     auto fresh_lock = locked_graph(candidate);
     if (existing_lock) {
         fresh_lock = with_c_import_rows(std::move(fresh_lock), *existing_lock);

@@ -177,7 +177,7 @@ void require_clean_config_git(const Scratch& where) {
     checked.emplace(program, true);
 }
 ProcessOutput run_git(const Scratch& where, const std::vector<std::string>& arguments,
-                      size_t output_limit = git_output_limit) {
+                      bool allow_file_protocol = false, size_t output_limit = git_output_limit) {
     std::vector<std::string> command = {git_program(),
                                         "--git-dir=" + where.repository.string(),
                                         "--work-tree=" + where.tree.string(),
@@ -208,7 +208,8 @@ ProcessOutput run_git(const Scratch& where, const std::vector<std::string>& argu
                                         "-c",
                                         "protocol.ssh.allow=always",
                                         "-c",
-                                        "protocol.file.allow=always",
+                                        allow_file_protocol ? "protocol.file.allow=always"
+                                                            : "protocol.file.allow=never",
                                         "-c",
                                         "advice.detachedHead=false",
                                         "-c",
@@ -257,11 +258,12 @@ void fetch_into(const fs::path& scratch, const std::string& url, const std::stri
     if (made) {
         fail("PKG0002", "cannot create the git checkout directory " + tree.string());
     }
-    if (auto init = run_git(where, {"init", "-q"}); init.exit_code != 0) {
+    const bool allow_file = url.starts_with("file://");
+    if (auto init = run_git(where, {"init", "-q"}, allow_file); init.exit_code != 0) {
         failed("init", init);
     }
     const auto in_tree = [&](const std::vector<std::string>& arguments) {
-        return run_git(where, arguments);
+        return run_git(where, arguments, allow_file);
     };
     if (auto shallow = in_tree({"fetch", "-q", "--depth", "1", "--no-tags", "--", url, rev});
         shallow.exit_code != 0) {
@@ -280,6 +282,58 @@ void fetch_into(const fs::path& scratch, const std::string& url, const std::stri
     }
     // The git directory sits beside the tree and no `.git` link is written into it.
 }
+bool is_ssh_user_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '.' || c == '_' || c == '-';
+}
+bool is_ssh_host_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+           c == '.' || c == '-';
+}
+bool valid_ssh_host(std::string_view host) {
+    return !host.empty() && host.front() != '-' && host.front() != '.' && host.back() != '.' &&
+           host.find("..") == std::string_view::npos &&
+           std::all_of(host.begin(), host.end(), is_ssh_host_char);
+}
+bool valid_ssh_user(std::string_view user) {
+    return !user.empty() && user.front() != '-' &&
+           std::all_of(user.begin(), user.end(), is_ssh_user_char);
+}
+bool valid_ssh_authority(std::string_view authority) {
+    if (authority.empty() || authority.find('[') != std::string_view::npos ||
+        authority.find(']') != std::string_view::npos) {
+        return false;
+    }
+    std::string_view hostport = authority;
+    if (const auto at = authority.find('@'); at != std::string_view::npos) {
+        if (authority.find('@', at + 1) != std::string_view::npos) {
+            return false;
+        }
+        if (!valid_ssh_user(authority.substr(0, at))) {
+            return false;
+        }
+        hostport = authority.substr(at + 1);
+    }
+    if (const auto colon = hostport.find(':'); colon != std::string_view::npos) {
+        if (hostport.find(':', colon + 1) != std::string_view::npos) {
+            return false;
+        }
+        const auto port = hostport.substr(colon + 1);
+        if (port.empty() || port.size() > 5 || port.front() == '0' ||
+            !std::all_of(port.begin(), port.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+            return false;
+        }
+        unsigned port_num = 0;
+        for (char c : port) {
+            port_num = port_num * 10 + static_cast<unsigned>(c - '0');
+        }
+        if (port_num == 0 || port_num > 65535) {
+            return false;
+        }
+        hostport = hostport.substr(0, colon);
+    }
+    return valid_ssh_host(hostport);
+}
 } // namespace
 
 bool valid_git_url(std::string_view url) {
@@ -288,16 +342,61 @@ bool valid_git_url(std::string_view url) {
     }
     if (std::any_of(url.begin(), url.end(), [](char c) {
             const auto byte = static_cast<unsigned char>(c);
-            return byte <= 0x20 || byte >= 0x7f; // printable ASCII only
+            return byte <= 0x20 || byte >= 0x7f || c == '\\'; // safe printable ASCII, no '\'
         })) {
         return false;
     }
-    for (const std::string_view scheme : {"https://", "ssh://", "file://"}) {
-        if (url.starts_with(scheme) && url.size() > scheme.size()) {
-            return true;
-        }
+    if (url.starts_with("file://")) {
+        return url.size() > 7;
     }
-    return false;
+    if (url.starts_with("https://")) {
+        const auto rest = url.substr(8);
+        if (rest.empty()) {
+            return false;
+        }
+        const auto end_auth = rest.find_first_of("/?#");
+        const auto authority =
+            end_auth == std::string_view::npos ? rest : rest.substr(0, end_auth);
+        if (authority.empty() || authority.front() == '-') {
+            return false;
+        }
+        if (const auto at = authority.rfind('@'); at != std::string_view::npos) {
+            const auto user = authority.substr(0, at);
+            const auto hostport = authority.substr(at + 1);
+            if (user.empty() || user.front() == '-' || hostport.empty() ||
+                hostport.front() == '-') {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (url.starts_with("ssh://")) {
+        const auto rest = url.substr(6);
+        const auto slash = rest.find('/');
+        if (slash == std::string_view::npos || slash == 0 || slash + 1 >= rest.size()) {
+            return false;
+        }
+        return valid_ssh_authority(rest.substr(0, slash));
+    }
+    if (url.find("://") != std::string_view::npos || url.find('[') != std::string_view::npos ||
+        url.find(']') != std::string_view::npos) {
+        return false;
+    }
+    // SCP-style private SSH URL: <user>@<host>:<repo_path>
+    const auto at = url.find('@');
+    const auto colon = url.find(':');
+    if (at == std::string_view::npos || colon == std::string_view::npos || colon <= at + 1 ||
+        url.find('@', at + 1) != std::string_view::npos ||
+        url.find(':', colon + 1) != std::string_view::npos) {
+        return false;
+    }
+    const auto user = url.substr(0, at);
+    const auto host = url.substr(at + 1, colon - (at + 1));
+    const auto path = url.substr(colon + 1);
+    if (!valid_ssh_user(user) || !valid_ssh_host(host)) {
+        return false;
+    }
+    return !path.empty() && path.front() != '-' && path.find("..") == std::string_view::npos;
 }
 bool valid_git_rev(std::string_view rev) {
     return (rev.size() == 40 || rev.size() == 64) && lower_hex(rev);
@@ -430,9 +529,10 @@ std::string cache_key(const std::string& url, const std::string& rev) {
 }
 void check_source(const std::string& url, const std::string& rev) {
     if (!valid_git_url(url)) {
-        fail("PKG0001", "git dependency URLs use https://, ssh:// or file://, at most " +
+        fail("PKG0001", "git dependency URLs use https://, ssh://, file://, or user@host:path, "
+                        "at most " +
                             std::to_string(max_git_url) +
-                            " bytes without spaces or control characters");
+                            " bytes without spaces, '\\', brackets, or control characters");
     }
     if (!valid_git_rev(rev)) {
         fail("PKG0001", "git dependency rev must be a full 40- or 64-digit lower-case commit hash "
@@ -773,7 +873,8 @@ struct ScratchDir {
         path.clear();
     }
 };
-Scratch create_git_scratch(const fs::path& cache, const std::string& prefix) {
+Scratch create_git_scratch(const fs::path& cache, const std::string& prefix,
+                           bool allow_file_protocol = false) {
     std::error_code error;
     fs::create_directories(cache, error);
     const auto scratch_root = cache / (prefix + temporary_suffix());
@@ -785,7 +886,7 @@ Scratch create_git_scratch(const fs::path& cache, const std::string& prefix) {
         fail("PKG0002", "cannot create the git scratch directory " + where.tree.string());
     }
     require_clean_config_git(where);
-    if (auto init = run_git(where, {"init", "-q"}); init.exit_code != 0) {
+    if (auto init = run_git(where, {"init", "-q"}, allow_file_protocol); init.exit_code != 0) {
         fail("PKG0002", "git dependency init failed (exit " + std::to_string(init.exit_code) +
                             "): " + shown(init.err));
     }
@@ -794,9 +895,10 @@ Scratch create_git_scratch(const fs::path& cache, const std::string& prefix) {
 }
 void check_fetch_allowed(const std::string& url, GitFetch fetch) {
     if (!valid_git_url(url)) {
-        fail("PKG0001", "git dependency URLs use https://, ssh:// or file://, at most " +
+        fail("PKG0001", "git dependency URLs use https://, ssh://, file://, or user@host:path, "
+                        "at most " +
                             std::to_string(max_git_url) +
-                            " bytes without spaces or control characters");
+                            " bytes without spaces, '\\', brackets, or control characters");
     }
     if (fetch == GitFetch::offline) {
         fail("PKG0002",
@@ -989,28 +1091,47 @@ bool tag_matches_semver_reqs(std::string_view tag, const std::vector<std::string
         return semver_req_matches(parsed->first, req);
     });
 }
+std::string_view git_subdir_basename(std::string_view subdir) {
+    while (!subdir.empty() && subdir.back() == '/') {
+        subdir.remove_suffix(1);
+    }
+    const auto slash = subdir.rfind('/');
+    return slash == std::string_view::npos ? subdir : subdir.substr(slash + 1);
+}
 std::optional<GitTagRef> select_semver_tag(const std::vector<GitTagRef>& tags,
                                            const std::vector<std::string>& reqs,
-                                           std::string_view package) {
-    const bool pkg_only = has_package_semver_tags(tags, package);
-    std::optional<std::pair<SemVer, GitTagRef>> best;
-    for (const auto& item : tags) {
-        const auto parsed = parse_tag_version(item.tag, package);
-        if (!parsed || (pkg_only && !parsed->second)) {
-            continue;
+                                           std::string_view package, std::string_view subdir) {
+    const auto pick_with = [&](std::string_view pkg_prefix, bool only_prefixed) {
+        std::optional<std::pair<SemVer, GitTagRef>> best;
+        for (const auto& item : tags) {
+            const auto parsed = parse_tag_version(item.tag, pkg_prefix);
+            if (!parsed || (only_prefixed && !parsed->second)) {
+                continue;
+            }
+            const bool ok = std::all_of(reqs.begin(), reqs.end(), [&](const std::string& req) {
+                return semver_req_matches(parsed->first, req);
+            });
+            if (!ok) {
+                continue;
+            }
+            if (!best || best->first < parsed->first ||
+                (best->first == parsed->first && best->second.tag < item.tag)) {
+                best = {parsed->first, item};
+            }
         }
-        const bool ok = std::all_of(reqs.begin(), reqs.end(), [&](const std::string& req) {
-            return semver_req_matches(parsed->first, req);
-        });
-        if (!ok) {
-            continue;
-        }
-        if (!best || best->first < parsed->first ||
-            (best->first == parsed->first && best->second.tag < item.tag)) {
-            best = {parsed->first, item};
+        return best ? std::optional<GitTagRef>(best->second) : std::nullopt;
+    };
+    if (!package.empty()) {
+        const bool pkg_only = has_package_semver_tags(tags, package);
+        return pick_with(package, pkg_only);
+    }
+    const auto sub_base = git_subdir_basename(subdir);
+    if (!sub_base.empty()) {
+        if (auto prefixed = pick_with(sub_base, true)) {
+            return prefixed;
         }
     }
-    return best ? std::optional<GitTagRef>(best->second) : std::nullopt;
+    return pick_with("", false);
 }
 
 std::string git_resolve_tag(const std::string& url, const std::string& tag, GitFetch fetch) {
@@ -1019,12 +1140,13 @@ std::string git_resolve_tag(const std::string& url, const std::string& tag, GitF
                         "without spaces, '..', or leading '-'");
     }
     check_fetch_allowed(url, fetch);
+    const bool allow_file = url.starts_with("file://");
     const auto cache = open_git_cache();
-    const auto where = create_git_scratch(cache, "ls-");
+    const auto where = create_git_scratch(cache, "ls-", allow_file);
     const ScratchDir cleanup{where.repository.parent_path()};
     const std::string ref = "refs/tags/" + tag;
-    const auto out =
-        run_git(where, {"ls-remote", "--tags", "--", url, ref, ref + "^{}"}, git_ls_remote_limit);
+    const auto out = run_git(where, {"ls-remote", "--tags", "--", url, ref, ref + "^{}"},
+                             url.starts_with("file://"), git_ls_remote_limit);
     if (out.exit_code != 0 || out.truncated) {
         fail("PKG0002", "git ls-remote failed for " + url + ": " + shown(out.err));
     }
@@ -1048,11 +1170,13 @@ std::string git_resolve_branch(const std::string& url, const std::string& branch
                         "without spaces, '..', or leading '-'");
     }
     check_fetch_allowed(url, fetch);
+    const bool allow_file = url.starts_with("file://");
     const auto cache = open_git_cache();
-    const auto where = create_git_scratch(cache, "ls-");
+    const auto where = create_git_scratch(cache, "ls-", allow_file);
     const ScratchDir cleanup{where.repository.parent_path()};
     const std::string ref = "refs/heads/" + branch;
-    const auto out = run_git(where, {"ls-remote", "--heads", "--", url, ref}, git_ls_remote_limit);
+    const auto out = run_git(where, {"ls-remote", "--heads", "--", url, ref},
+                             url.starts_with("file://"), git_ls_remote_limit);
     if (out.exit_code != 0 || out.truncated) {
         fail("PKG0002", "git ls-remote failed for " + url + ": " + shown(out.err));
     }
@@ -1065,10 +1189,12 @@ std::string git_resolve_branch(const std::string& url, const std::string& branch
 }
 std::vector<GitTagRef> git_list_tags(const std::string& url, GitFetch fetch) {
     check_fetch_allowed(url, fetch);
+    const bool allow_file = url.starts_with("file://");
     const auto cache = open_git_cache();
-    const auto where = create_git_scratch(cache, "ls-");
+    const auto where = create_git_scratch(cache, "ls-", allow_file);
     const ScratchDir cleanup{where.repository.parent_path()};
-    const auto out = run_git(where, {"ls-remote", "--tags", "--", url}, git_ls_remote_limit);
+    const auto out = run_git(where, {"ls-remote", "--tags", "--", url},
+                             url.starts_with("file://"), git_ls_remote_limit);
     if (out.exit_code != 0 || out.truncated) {
         fail("PKG0002", "git ls-remote failed for " + url + ": " + shown(out.err));
     }
@@ -1106,9 +1232,10 @@ std::vector<GitTagRef> git_list_tags(const std::string& url, GitFetch fetch) {
 std::string git_resolve_short_rev(const std::string& url, const std::string& rev_spec,
                                   GitFetch fetch) {
     if (!valid_git_url(url)) {
-        fail("PKG0001", "git dependency URLs use https://, ssh:// or file://, at most " +
+        fail("PKG0001", "git dependency URLs use https://, ssh://, file://, or user@host:path, "
+                        "at most " +
                             std::to_string(max_git_url) +
-                            " bytes without spaces or control characters");
+                            " bytes without spaces, '\\', brackets, or control characters");
     }
     if (!valid_git_rev_spec(rev_spec)) {
         fail("PKG0001", "git dependency rev must be a 7- to 64-digit lower-case hex commit hash");
@@ -1117,30 +1244,63 @@ std::string git_resolve_short_rev(const std::string& url, const std::string& rev
         return rev_spec;
     }
     check_fetch_allowed(url, fetch);
+    const bool allow_file = url.starts_with("file://");
     const auto cache = open_git_cache();
-    const auto where = create_git_scratch(cache, "rev-");
+    const auto where = create_git_scratch(cache, "rev-", allow_file);
     const ScratchDir cleanup{where.repository.parent_path()};
-    if (auto fetched =
-            run_git(where, {"fetch", "-q", "--no-tags", "--", url, "+refs/*:refs/fetched/*"});
+    if (auto fetched = run_git(
+            where, {"fetch", "-q", "--no-tags", "--", url, "+refs/*:refs/fetched/*"}, allow_file);
         fetched.exit_code != 0) {
         fail("PKG0002", "git dependency fetch failed (exit " + std::to_string(fetched.exit_code) +
                             "): " + shown(fetched.err));
     }
-    auto resolved = run_git(where, {"rev-parse", "--verify", "-q", rev_spec + "^{commit}", "--"});
-    while (!resolved.out.empty() && (resolved.out.back() == '\n' || resolved.out.back() == '\r')) {
-        resolved.out.pop_back();
+    const auto disambig =
+        run_git(where, {"rev-parse", "--disambiguate=" + rev_spec}, allow_file, git_ls_remote_limit);
+    if (disambig.exit_code != 0 || disambig.truncated) {
+        fail("PKG0002",
+             "git dependency short rev lookup failed for " + url + ": " + shown(disambig.err));
     }
-    if (resolved.exit_code != 0 || !valid_git_rev(resolved.out) ||
-        !resolved.out.starts_with(rev_spec)) {
+    std::vector<std::string> commits;
+    for (size_t start = 0; start < disambig.out.size();) {
+        auto end = disambig.out.find('\n', start);
+        if (end == std::string_view::npos) {
+            end = disambig.out.size();
+        }
+        auto line = disambig.out.substr(start, end - start);
+        while (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        start = end + 1;
+        if (!valid_git_rev(line) || !line.starts_with(rev_spec)) {
+            continue;
+        }
+        auto kind = run_git(where, {"cat-file", "-t", "--", line}, allow_file);
+        while (!kind.out.empty() && (kind.out.back() == '\n' || kind.out.back() == '\r')) {
+            kind.out.pop_back();
+        }
+        if (kind.exit_code == 0 && kind.out == "commit") {
+            commits.push_back(std::move(line));
+            if (commits.size() >= 3) {
+                break;
+            }
+        }
+    }
+    if (commits.empty()) {
         fail("PKG0002",
              "git dependency short rev could not be resolved in " + url + ": " + rev_spec);
     }
-    const std::string full_rev = resolved.out;
+    if (commits.size() > 1) {
+        fail("PKG0002", "ambiguous git dependency short rev '" + rev_spec + "' in " + url +
+                            " (matches multiple commits: " + commits[0].substr(0, 12) + ", " +
+                            commits[1].substr(0, 12) + (commits.size() > 2 ? ", ..." : "") + ")");
+    }
+    const std::string full_rev = commits[0];
     const auto key = cache_key(url, full_rev);
     auto directory = cache / key;
     std::error_code error;
     if (!fs::is_directory(directory, error)) {
-        if (auto checkout = run_git(where, {"checkout", "-q", "--detach", full_rev, "--"});
+        if (auto checkout =
+                run_git(where, {"checkout", "-q", "--detach", full_rev, "--"}, allow_file);
             checkout.exit_code != 0) {
             fail("PKG0002", "git dependency checkout failed (exit " +
                                 std::to_string(checkout.exit_code) + "): " + shown(checkout.err));
