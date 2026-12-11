@@ -17,6 +17,8 @@ pub import std::time::clock::Clock;
 pub import std::time::clock::ManualClock;
 pub import std::time::clock::SystemClock;
 pub import std::time::duration::Duration;
+pub import std::time::duration::DurationParseError;
+pub import std::time::duration::MAX_DURATION_TEXT;
 pub import std::time::instant::Instant;
 pub import std::time::system::DateTime;
 pub import std::time::system::SystemTime;

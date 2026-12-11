@@ -3,7 +3,9 @@
 /// Layer: core.
 module std::time::duration;
 
+import std::fmt;
 import std::ops as ops;
+import std::string::view::StringView;
 
 const NANOS_PER_SEC: u64 = 1000000000;
 const NANOS_PER_MILLI: u32 = 1000000;
@@ -198,4 +200,212 @@ pub fn Duration.sub(self: Duration, rhs: Duration): Duration {
     }
     assert(false, "underflow when subtracting durations");
     return Duration.from_secs(0);
+}
+
+// ---------------------------------------------------------------- parsing
+
+/// Longest text (in bytes) `Duration.parse` accepts; longer input fails `too_long` before any
+/// scanning, so untrusted input (config values, headers) costs bounded work.
+pub const MAX_DURATION_TEXT: usize = 128;
+
+/// Fraction digits kept per component: 19 digits are below `u64::MAX`, finer than a nanosecond
+/// for every unit; later digits are checked to be digits and then ignored (truncation).
+const MAX_FRACTION_DIGITS: usize = 19;
+
+/// Why `Duration.parse` rejected its input.
+///
+/// Users import it through `std::time::DurationParseError`.
+pub enum DurationParseError impl ops::Eq, fmt::Describe {
+    /// The text was empty (or only a sign).
+    empty,
+    /// The text was longer than `MAX_DURATION_TEXT` bytes.
+    too_long,
+    /// The text started with `-`: a `Duration` is never negative.
+    negative,
+    /// A component had no digits (e.g. `"s"`, `".s"`, `"1m.s"`).
+    invalid_format,
+    /// A number was not followed by a unit (e.g. `"10"`, `"1m30"`, `"1.5.5s"`); only `"0"` may
+    /// omit it.
+    missing_unit,
+    /// A unit was not one of `ns`, `us`, `µs`, `μs`, `ms`, `s`, `m`, `h` (also: spaces, `"1 s"`).
+    unknown_unit,
+    /// The total exceeds the largest `Duration` (`u64::MAX` seconds + 999999999 ns).
+    overflow,
+}
+
+fn DurationParseError.code(self: &Self): u8 {
+    return match *self {
+        .empty => 0,
+        .too_long => 1,
+        .negative => 2,
+        .invalid_format => 3,
+        .missing_unit => 4,
+        .unknown_unit => 5,
+        .overflow => 6,
+    };
+}
+
+/// Equality check between two `DurationParseError` values.
+pub fn DurationParseError.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// Human-readable error message for `fmt::Describe`.
+pub fn DurationParseError.description(self: &Self): StringView {
+    return match *self {
+        .empty => "empty duration",
+        .too_long => "duration text too long",
+        .negative => "negative duration",
+        .invalid_format => "invalid duration format",
+        .missing_unit => "missing unit in duration",
+        .unknown_unit => "unknown unit in duration",
+        .overflow => "duration out of range",
+    };
+}
+
+fn is_ascii_digit(c: u8): bool {
+    return c >= b'0' && c <= b'9';
+}
+
+/// True when `bytes[start..end]` equals `unit`.
+fn unit_is(bytes: Slice<u8>, start: usize, end: usize, unit: StringView): bool {
+    let u = unit.bytes();
+    if (end - start != u.len()) {
+        return false;
+    }
+    var k: usize = 0;
+    while (k < u.len()) {
+        if (bytes[start + k] != u[k]) {
+            return false;
+        }
+        k += 1;
+    }
+    return true;
+}
+
+/// Nanoseconds per `unit` (`bytes[start..end]`), or `0` for an unknown unit.
+fn unit_nanos(bytes: Slice<u8>, start: usize, end: usize): u64 {
+    if (unit_is(bytes, start, end, "ns")) {
+        return 1;
+    }
+    // `us`, `µs` (U+00B5 MICRO SIGN) and `μs` (U+03BC GREEK SMALL LETTER MU).
+    let micro_sign = unit_is(bytes, start, end, "\u{B5}s");
+    let greek_mu = unit_is(bytes, start, end, "\u{3BC}s");
+    if (unit_is(bytes, start, end, "us") || micro_sign || greek_mu) {
+        return 1000;
+    }
+    if (unit_is(bytes, start, end, "ms")) {
+        return 1000000;
+    }
+    if (unit_is(bytes, start, end, "s")) {
+        return NANOS_PER_SEC;
+    }
+    if (unit_is(bytes, start, end, "m")) {
+        return 60 * NANOS_PER_SEC;
+    }
+    if (unit_is(bytes, start, end, "h")) {
+        return 3600 * NANOS_PER_SEC;
+    }
+    return 0;
+}
+
+/// Parses a Go-style duration: one or more `<number><unit>` components summed, e.g. `"2h"`,
+/// `"1m30s"`, `"1.5s"`, `"250ms"`, `"1h15m30.5s"`. A number is decimal digits with an optional
+/// fraction (`"1.5"`, `".5"`, `"1."`); units are `ns`, `us` (also `µs` U+00B5 and `μs` U+03BC),
+/// `ms`, `s`, `m`, `h` (no days: they are not a fixed length in civil time). An optional leading
+/// `+` is accepted; `"0"` alone needs no unit. No spaces. Fractions finer than a nanosecond are
+/// truncated. Exact: the sum is computed in integer nanoseconds, never through `f64`.
+///
+/// @fails empty on `""` or a lone sign.
+/// @fails too_long when `text` exceeds `MAX_DURATION_TEXT` bytes.
+/// @fails negative on a leading `-` (`Duration` is unsigned).
+/// @fails invalid_format when a component has no digits.
+/// @fails missing_unit when a number has no unit (`"10"`, `"1m30"`).
+/// @fails unknown_unit on any other unit (`"5d"`, `"5sec"`).
+/// @fails overflow when the total exceeds the largest `Duration`.
+pub fn Duration.parse(text: StringView): Duration fails DurationParseError {
+    let b = text.bytes();
+    let n = b.len();
+    if (n > MAX_DURATION_TEXT) {
+        return err(.too_long);
+    }
+    var i: usize = 0;
+    if (n > 0 && b[0] == b'+') {
+        i = 1;
+    } else if (n > 0 && b[0] == b'-') {
+        return err(.negative);
+    }
+    if (i == n) {
+        return err(.empty);
+    }
+    if (n - i == 1 && b[i] == b'0') {
+        return ok(Duration.from_secs(0));
+    }
+    let ns_per_sec = NANOS_PER_SEC as u128;
+    let max_total = (U64_MAX as u128) * ns_per_sec + (ns_per_sec - 1);
+    let ten = 10 as u128;
+    var total: u128 = 0;
+    while (i < n) {
+        // Whole part. `whole` stops growing past `max_total` (still scanning digits), so it
+        // never overflows u128 and an oversized number reports `overflow`.
+        var whole: u128 = 0;
+        var whole_digits: usize = 0;
+        var too_big = false;
+        while (i < n && is_ascii_digit(b[i])) {
+            if (!too_big) {
+                whole = whole * ten + ((b[i] - b'0') as u128);
+                if (whole > max_total) {
+                    too_big = true;
+                }
+            }
+            whole_digits += 1;
+            i += 1;
+        }
+        // Fraction part: keep MAX_FRACTION_DIGITS digits, ignore (truncate) the rest.
+        var frac: u128 = 0;
+        var scale: u128 = 1;
+        var frac_digits: usize = 0;
+        if (i < n && b[i] == b'.') {
+            i += 1;
+            while (i < n && is_ascii_digit(b[i])) {
+                if (frac_digits < MAX_FRACTION_DIGITS) {
+                    frac = frac * ten + ((b[i] - b'0') as u128);
+                    scale = scale * ten;
+                }
+                frac_digits += 1;
+                i += 1;
+            }
+        }
+        if (whole_digits == 0 && frac_digits == 0) {
+            return err(.invalid_format);
+        }
+        // Unit: every byte up to the next digit or '.'.
+        let unit_start = i;
+        while (i < n && b[i] != b'.' && !is_ascii_digit(b[i])) {
+            i += 1;
+        }
+        if (unit_start == i) {
+            return err(.missing_unit);
+        }
+        let unit = unit_nanos(b, unit_start, i);
+        if (unit == 0) {
+            return err(.unknown_unit);
+        }
+        if (too_big) {
+            return err(.overflow);
+        }
+        let unit128 = unit as u128;
+        if (whole > max_total / unit128) {
+            return err(.overflow);
+        }
+        // frac < 10^19 and unit <= 3.6e12, so the product fits u128.
+        let part = whole * unit128 + (frac * unit128) / scale;
+        if (part > max_total - total) {
+            return err(.overflow);
+        }
+        total = total + part;
+    }
+    return ok(
+        Duration { secs: (total / ns_per_sec) as u64, nanos: (total % ns_per_sec) as u32 }
+    );
 }

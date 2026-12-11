@@ -41467,6 +41467,104 @@ fn main(): i32 {
                 checked = self.invoke("check", src, "--target", target, "--format", "json")
                 self.assertEqual(checked.returncode, 0, self.envelope(checked))
 
+    def test_std_time_duration_parse(self):
+        """Duration.parse: Go-style units / compounds / fractions, exact u128 sum, overflow at the
+        largest Duration, garbage, sign rule, and the MAX_DURATION_TEXT input bound."""
+        # Raw string: the program spells a `\u{3BC}` escape.
+        program = textwrap.dedent(r"""
+            module main;
+            import std::string::String;
+            import std::string::StringView;
+            import std::time::{Duration, DurationParseError, MAX_DURATION_TEXT};
+
+            fn ok_is(text: StringView, secs: u64, nanos: u32): bool {
+                return match Duration.parse(text) {
+                    ok(d) => d.as_secs() == secs && d.subsec_nanos() == nanos,
+                    err(_) => false,
+                };
+            }
+
+            fn err_is(text: StringView, expected: DurationParseError): bool {
+                return match Duration.parse(text) {
+                    ok(_) => false,
+                    err(e) => e == expected,
+                };
+            }
+
+            fn main(): i32 {
+                // Units and Go-style compounds.
+                if (!ok_is("2h", 7200, 0)) { return 1; }
+                if (!ok_is("1m30s", 90, 0)) { return 2; }
+                if (!ok_is("1.5s", 1, 500000000)) { return 3; }
+                if (!ok_is("250ms", 0, 250000000)) { return 4; }
+                if (!ok_is("10us", 0, 10000)) { return 5; }
+                if (!ok_is("10µs", 0, 10000)) { return 6; }
+                if (!ok_is("10\u{3BC}s", 0, 10000)) { return 7; }
+                if (!ok_is("7ns", 0, 7)) { return 8; }
+                if (!ok_is("1h15m30.5s", 4530, 500000000)) { return 9; }
+                if (!ok_is(".5s", 0, 500000000)) { return 10; }
+                if (!ok_is("1.s", 1, 0)) { return 11; }
+                if (!ok_is("0", 0, 0)) { return 12; }
+                if (!ok_is("+0", 0, 0)) { return 13; }
+                if (!ok_is("+5s", 5, 0)) { return 14; }
+                if (!ok_is("0s", 0, 0)) { return 15; }
+                if (!ok_is("1.5h", 5400, 0)) { return 16; }
+                if (!ok_is("0.000000001s", 0, 1)) { return 17; }
+                // Sub-nanosecond digits truncate (also past MAX_FRACTION_DIGITS).
+                if (!ok_is("1.9ns", 0, 1)) { return 18; }
+                if (!ok_is("1.1234567891234567891234s", 1, 123456789)) { return 19; }
+                if (!ok_is("1s1s", 2, 0)) { return 20; }
+                if (!ok_is("000000000000000000000000000000000000000001s", 1, 0)) { return 21; }
+                // Largest Duration exactly, then one nanosecond past it.
+                if (!ok_is("18446744073709551615.999999999s", 18446744073709551615, 999999999)) { return 22; }
+                if (!err_is("18446744073709551615.999999999s1ns", .overflow)) { return 23; }
+                if (!err_is("18446744073709551616s", .overflow)) { return 24; }
+                if (!err_is("5124095576030432h", .overflow)) { return 25; }
+                if (!err_is("99999999999999999999999999999999999999999999999h", .overflow)) { return 26; }
+                if (!ok_is("5124095576030431h", 18446744073709551600, 0)) { return 27; }
+                if (!err_is("5124095576030431h16s", .overflow)) { return 28; }
+                // Garbage.
+                if (!err_is("", .empty)) { return 30; }
+                if (!err_is("+", .empty)) { return 31; }
+                if (!err_is("-5s", .negative)) { return 32; }
+                if (!err_is("-0", .negative)) { return 33; }
+                if (!err_is("10", .missing_unit)) { return 34; }
+                if (!err_is("1m30", .missing_unit)) { return 35; }
+                if (!err_is("1.5.5s", .missing_unit)) { return 36; }
+                if (!err_is("s", .invalid_format)) { return 37; }
+                if (!err_is(".s", .invalid_format)) { return 38; }
+                if (!err_is(".", .invalid_format)) { return 39; }
+                if (!err_is("5d", .unknown_unit)) { return 40; }
+                if (!err_is("5sec", .unknown_unit)) { return 41; }
+                if (!err_is("1 s", .unknown_unit)) { return 42; }
+                if (!err_is(" 1s", .invalid_format)) { return 43; }
+                if (!err_is("1S", .unknown_unit)) { return 44; }
+                if (!err_is("1e3s", .unknown_unit)) { return 45; }
+                if (!err_is("00", .missing_unit)) { return 46; }
+                // Length bound: MAX_DURATION_TEXT accepted, one more byte rejected before scanning.
+                var at_max = String.new();
+                while (at_max.len() < MAX_DURATION_TEXT - 1) { at_max.push_str("0"); }
+                at_max.push_str("s");
+                if (!ok_is(at_max.view(), 0, 0)) { return 50; }
+                var over = String.new();
+                over.push_str("0");
+                over.push_str(at_max.view());
+                if (!err_is(over.view(), .too_long)) { return 51; }
+                // Describe text.
+                let e: DurationParseError = .overflow;
+                if (e.description() != "duration out of range") { return 60; }
+                return 0;
+            }
+            """).lstrip("\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=0, mode=mode)
+        src = self.fixture(program)
+        for target in ("windows-x64", "linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                checked = self.invoke("check", src, "--target", target, "--format", "json")
+                self.assertEqual(checked.returncode, 0, self.envelope(checked))
+
     def test_std_time_clock_and_civil(self):
         # V30 Clock/SystemClock/ManualClock (deterministic & thread-safe) + V8 civil types & DateTime bridges.
         program = textwrap.dedent("""\

@@ -284,10 +284,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::term::tty` (22 items, `stdlib/std/term/tty.cx`)
 - `std::test` (4 items, `stdlib/std/test.cx`)
 - `std::thread` (23 items, `stdlib/std/thread.cx`)
-- `std::time` (19 items, `stdlib/std/time.cx`)
+- `std::time` (21 items, `stdlib/std/time.cx`)
 - `std::time::civil` (104 items, `stdlib/std/time/civil.cx`)
 - `std::time::clock` (17 items, `stdlib/std/time/clock.cx`)
-- `std::time::duration` (21 items, `stdlib/std/time/duration.cx`)
+- `std::time::duration` (26 items, `stdlib/std/time/duration.cx`)
 - `std::time::instant` (8 items, `stdlib/std/time/instant.cx`)
 - `std::time::system` (50 items, `stdlib/std/time/system.cx`)
 - `std::time::zone` (11 items, `stdlib/std/time/zone.cx`)
@@ -10224,6 +10224,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ManualClock` | re-export | `pub import std::time::clock::ManualClock` |  |
 | `SystemClock` | re-export | `pub import std::time::clock::SystemClock` |  |
 | `Duration` | re-export | `pub import std::time::duration::Duration` |  |
+| `DurationParseError` | re-export | `pub import std::time::duration::DurationParseError` |  |
+| `MAX_DURATION_TEXT` | re-export | `pub import std::time::duration::MAX_DURATION_TEXT` |  |
 | `Instant` | re-export | `pub import std::time::instant::Instant` |  |
 | `DateTime` | re-export | `pub import std::time::system::DateTime` |  |
 | `SystemTime` | re-export | `pub import std::time::system::SystemTime` |  |
@@ -10388,6 +10390,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Duration.compare` | fn | `pub fn Duration.compare(self: &Self, other: &Self): ops::Ordering` | Ordering comparison between two durations. |
 | `Duration.add` | fn | `pub fn Duration.add(self: Duration, rhs: Duration): Duration` | Adds two durations (`self + rhs`), panicking on overflow. |
 | `Duration.sub` | fn | `pub fn Duration.sub(self: Duration, rhs: Duration): Duration` | Subtracts `rhs` from `self` (`self - rhs`), panicking on underflow. |
+| `MAX_DURATION_TEXT:` | const | `pub const MAX_DURATION_TEXT: usize = 128` | Longest text (in bytes) `Duration.parse` accepts; longer input fails `too_long` before any scanning, so untrusted input (config values, headers) costs bounded work. |
+| `DurationParseError` | enum | `pub enum DurationParseError impl ops::Eq, fmt::Describe` | Why `Duration.parse` rejected its input. |
+| `DurationParseError.eq` | fn | `pub fn DurationParseError.eq(self: &Self, other: &Self): bool` | Equality check between two `DurationParseError` values. |
+| `DurationParseError.description` | fn | `pub fn DurationParseError.description(self: &Self): StringView` | Human-readable error message for `fmt::Describe`. |
+| `Duration.parse` | fn | `pub fn Duration.parse(text: StringView): Duration fails DurationParseError` | Parses a Go-style duration: one or more `<number><unit>` components summed, e.g. |
 
 ## `std::time::instant`
 
