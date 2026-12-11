@@ -1,0 +1,1023 @@
+/// RFC 5322 / RFC 2045-2047 MIME message builder, address/attachment validation,
+/// and strict `Bcc` header omission (`docs/architecture/std-net-smtp.md`).
+///
+/// Layer: os.
+module std::net::smtp::mime;
+
+import std::collection::ArrayList;
+import std::net::smtp::error::MAX_ATTACHMENT_BYTES;
+import std::net::smtp::error::MAX_HEADER_BYTES;
+import std::net::smtp::error::MAX_MESSAGE_BYTES;
+import std::net::smtp::error::MAX_RECIPIENTS;
+import std::net::smtp::error::SmtpError;
+import std::net::smtp::protocol::email_domain;
+import std::net::smtp::protocol::encode_base64_wrapped;
+import std::net::smtp::protocol::encode_quoted_printable;
+import std::net::smtp::protocol::has_ctl_or_nul;
+import std::net::smtp::protocol::has_header_ctl;
+import std::net::smtp::protocol::has_non_ascii;
+import std::net::smtp::protocol::push_bytes;
+import std::net::smtp::protocol::push_filename_param;
+import std::net::smtp::protocol::push_rfc2047_text;
+import std::net::smtp::protocol::push_rfc5322_mailbox;
+import std::net::smtp::protocol::push_str;
+import std::net::smtp::protocol::validate_addr_spec;
+import std::net::smtp::protocol::validate_content_id;
+import std::net::smtp::protocol::validate_display_name;
+import std::net::smtp::protocol::validate_filename;
+import std::net::smtp::protocol::validate_header_name;
+import std::net::smtp::protocol::validate_header_value;
+import std::net::smtp::protocol::validate_media_type;
+import std::net::smtp::protocol::validate_message_id;
+import std::ops;
+import std::ops::Eq;
+import std::random::os as os_rng;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+import std::time::SystemTime;
+
+const HEX_LOWER: StringView = "0123456789abcdef";
+
+/// Validated RFC 5322 email mailbox (`email` plus optional display `name`).
+pub struct Address impl Eq {
+    /// Optional human-readable display name (RFC 2047 or quoted-string escaped when serialized).
+    pub name: String?;
+    /// Validated `local@domain` email address.
+    pub email: String;
+}
+
+/// Equality check for `Address` (`name` and `email`).
+pub fn Address.Eq.eq(self: &Self, other: &Self): bool {
+    if (self.email.view() != other.email.view()) {
+        return false;
+    }
+    if let a = &self.name {
+        if let b = &other.name {
+            return (*a).view() == (*b).view();
+        }
+        return false;
+    }
+    return other.name == null;
+}
+
+/// Constructs an `Address` with no display name after strict `local@domain` validation.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if `email` is malformed or contains CTL/CRLF/NUL bytes.
+pub fn Address.new<ref T: Text>(email: T): Self fails SmtpError {
+    let ev = email.view();
+    try validate_addr_spec(ev);
+    return ok(Address { name: null, email: String.from(ev) });
+}
+
+/// Constructs an `Address` with a validated display `name` and `email`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if either `name` or `email` fails validation.
+pub fn Address.with_name<ref N: Text, ref E: Text>(name: N, email: E): Self fails SmtpError {
+    let nv = name.view();
+    let ev = email.view();
+    try validate_display_name(nv);
+    try validate_addr_spec(ev);
+    let stored_name: String? = if (nv.byte_len() == 0) { null } else { String.from(nv) };
+    return ok(Address { name: move stored_name, email: String.from(ev) });
+}
+
+fn trim_ascii_ws(s: StringView): StringView {
+    let b = s.bytes();
+    var start: usize = 0;
+    while (start < b.len() && (b[start] == b' ' || b[start] == b'\t')) {
+        start += 1;
+    }
+    var end = b.len();
+    while (end > start && (b[end - 1] == b' ' || b[end - 1] == b'\t')) {
+        end -= 1;
+    }
+    return s.slice(start, end);
+}
+
+fn unquote_display_name(raw_name: StringView): String fails SmtpError {
+    let b = raw_name.bytes();
+    if (b.len() >= 2 && b[0] == b'"' && b[b.len() - 1] == b'"') {
+        var out = ArrayList<u8>.with_capacity(b.len());
+        var i: usize = 1;
+        let last = b.len() - 1;
+        while (i < last) {
+            let ch = b[i];
+            if (ch == b'\\') {
+                if (i + 1 >= last) {
+                    return err(SmtpError.with_detail(.invalid_message, "dangling escape in quoted display name"));
+                }
+                out.push(b[i + 1]);
+                i += 2;
+            } else {
+                if (ch == b'"') {
+                    return err(SmtpError.with_detail(.invalid_message, "unescaped quote in display name"));
+                }
+                out.push(ch);
+                i += 1;
+            }
+        }
+        return match String.from_utf8(move out) {
+            ok(s) => ok(move s),
+            err(_) => err(SmtpError.with_detail(.invalid_message, "invalid UTF-8 in display name")),
+        };
+    }
+    return ok(String.from(raw_name));
+}
+
+/// Parses `"user@example.com"` or `"Display Name <user@example.com>"` into a validated `Address`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if the address or display name is invalid.
+pub fn Address.parse<ref T: Text>(raw: T): Self fails SmtpError {
+    let s = trim_ascii_ws(raw.view());
+    if (has_ctl_or_nul(s)) {
+        return err(SmtpError.with_detail(.invalid_message, "address contains forbidden control bytes"));
+    }
+    let b = s.bytes();
+    if (b.len() == 0) {
+        return err(SmtpError.with_detail(.invalid_message, "empty email address"));
+    }
+    if (b[b.len() - 1] == b'>') {
+        var lt_idx: usize = b.len();
+        var i: usize = 0;
+        while (i < b.len()) {
+            if (b[i] == b'<') {
+                lt_idx = i;
+            }
+            i += 1;
+        }
+        if (lt_idx >= b.len() - 1) {
+            return err(SmtpError.with_detail(.invalid_message, "malformed angle brackets in address"));
+        }
+        let email_part = trim_ascii_ws(s.slice(lt_idx + 1, b.len() - 1));
+        try validate_addr_spec(email_part);
+        let name_part = trim_ascii_ws(s.slice(0, lt_idx));
+        if (name_part.byte_len() == 0) {
+            return ok(Address { name: null, email: String.from(email_part) });
+        }
+        let unquoted = try unquote_display_name(name_part);
+        try validate_display_name(unquoted.view());
+        return ok(Address { name: move unquoted, email: String.from(email_part) });
+    }
+    try validate_addr_spec(s);
+    return ok(Address { name: null, email: String.from(s) });
+}
+
+/// Re-validates public `Address` fields before message building or envelope emission.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if `email` or `name` violates validation rules.
+pub fn Address.validate(self: &Self) fails SmtpError {
+    try validate_addr_spec(self.email.view());
+    if let n = &self.name {
+        try validate_display_name((*n).view());
+    }
+    return ok();
+}
+
+/// File or inline MIME attachment.
+pub struct Attachment {
+    /// Attachment filename (validated against CTLs, quotes, and path separators).
+    pub filename: String;
+    /// RFC 2045 `"type/subtype"` MIME type (no `;` or parameter injection).
+    pub content_type: String;
+    /// Optional `Content-ID` (without `<` / `>`) for `inline` parts inside `multipart/related`.
+    pub content_id: String?;
+    /// `true` emits `Content-Disposition: inline`; `false` emits `attachment`.
+    pub inline_disposition: bool;
+    /// Raw attachment payload bytes.
+    pub data: ArrayList<u8>;
+}
+
+/// Creates an attachment (`Content-Disposition: attachment`) after validating type, filename, and size.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` or `.limit_exceeded`.
+pub fn Attachment.new<ref F: Text, ref C: Text>(
+    filename: F,
+    content_type: C,
+    data: Slice<u8>
+): Self fails SmtpError {
+    if (data.len() > MAX_ATTACHMENT_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "attachment exceeds MAX_ATTACHMENT_BYTES"));
+    }
+    let fv = filename.view();
+    let cv = content_type.view();
+    try validate_filename(fv);
+    try validate_media_type(cv);
+    var buf = ArrayList<u8>.with_capacity(data.len());
+    push_bytes(&mut buf, data);
+    return ok(
+        Attachment {
+            filename: String.from(fv),
+            content_type: String.from(cv),
+            content_id: null,
+            inline_disposition: false,
+            data: move buf,
+        }
+    );
+}
+
+/// Creates an inline attachment (`Content-Disposition: inline; Content-ID: <id>`) for `multipart/related`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` or `.limit_exceeded`.
+pub fn Attachment.new_inline<ref F: Text, ref C: Text, ref I: Text>(
+    filename: F,
+    content_type: C,
+    content_id: I,
+    data: Slice<u8>
+): Self fails SmtpError {
+    if (data.len() > MAX_ATTACHMENT_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "inline attachment exceeds MAX_ATTACHMENT_BYTES"));
+    }
+    let fv = filename.view();
+    let cv = content_type.view();
+    let iv = content_id.view();
+    try validate_filename(fv);
+    try validate_media_type(cv);
+    try validate_content_id(iv);
+    var buf = ArrayList<u8>.with_capacity(data.len());
+    push_bytes(&mut buf, data);
+    return ok(
+        Attachment {
+            filename: String.from(fv),
+            content_type: String.from(cv),
+            content_id: String.from(iv),
+            inline_disposition: true,
+            data: move buf,
+        }
+    );
+}
+
+/// Re-validates public `Attachment` fields before serialization.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` or `.limit_exceeded`.
+pub fn Attachment.validate(self: &Self) fails SmtpError {
+    if (self.data.len() > MAX_ATTACHMENT_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "attachment exceeds MAX_ATTACHMENT_BYTES"));
+    }
+    try validate_filename(self.filename.view());
+    try validate_media_type(self.content_type.view());
+    if let cid = &self.content_id {
+        try validate_content_id((*cid).view());
+    }
+    return ok();
+}
+
+struct HeaderEntry {
+    pub name: String;
+    pub value: String;
+}
+
+/// Fluent consuming builder for validated RFC 5322 / MIME `Message` payloads.
+pub struct MessageBuilder {
+    from_addr: Address?;
+    sender_addr: Address?;
+    to_addrs: ArrayList<Address>;
+    cc_addrs: ArrayList<Address>;
+    bcc_addrs: ArrayList<Address>;
+    reply_to_addrs: ArrayList<Address>;
+    subject_str: String?;
+    text_body: String?;
+    html_body: String?;
+    attachments: ArrayList<Attachment>;
+    extra_headers: ArrayList<HeaderEntry>;
+    header_err: SmtpError?;
+    date_val: SystemTime?;
+    msg_id_val: String?;
+}
+
+/// Returns a fresh `MessageBuilder`.
+pub fn Message.builder(): MessageBuilder {
+    return MessageBuilder {
+        from_addr: null,
+        sender_addr: null,
+        to_addrs: ArrayList<Address>.new(),
+        cc_addrs: ArrayList<Address>.new(),
+        bcc_addrs: ArrayList<Address>.new(),
+        reply_to_addrs: ArrayList<Address>.new(),
+        subject_str: null,
+        text_body: null,
+        html_body: null,
+        attachments: ArrayList<Attachment>.new(),
+        extra_headers: ArrayList<HeaderEntry>.new(),
+        header_err: null,
+        date_val: null,
+        msg_id_val: null,
+    };
+}
+
+/// Sets the `From` mailbox (also default `MAIL FROM` sender unless overridden via `.sender`).
+pub fn MessageBuilder.from(self: Self, addr: Address): Self {
+    var next = move self;
+    next.from_addr = move addr;
+    return move next;
+}
+
+/// Sets an explicit `Sender` mailbox (overriding SMTP `MAIL FROM` while keeping `From`).
+pub fn MessageBuilder.sender(self: Self, addr: Address): Self {
+    var next = move self;
+    next.sender_addr = move addr;
+    return move next;
+}
+
+/// Appends a `To` recipient (serialized in `To:` header and `RCPT TO` envelope).
+pub fn MessageBuilder.to(self: Self, addr: Address): Self {
+    var next = move self;
+    next.to_addrs.push(move addr);
+    return move next;
+}
+
+/// Appends a `Cc` recipient (serialized in `Cc:` header and `RCPT TO` envelope).
+pub fn MessageBuilder.cc(self: Self, addr: Address): Self {
+    var next = move self;
+    next.cc_addrs.push(move addr);
+    return move next;
+}
+
+/// Appends a `Bcc` recipient (`RCPT TO` envelope ONLY; strictly omitted from message headers).
+pub fn MessageBuilder.bcc(self: Self, addr: Address): Self {
+    var next = move self;
+    next.bcc_addrs.push(move addr);
+    return move next;
+}
+
+/// Appends a `Reply-To` mailbox.
+pub fn MessageBuilder.reply_to(self: Self, addr: Address): Self {
+    var next = move self;
+    next.reply_to_addrs.push(move addr);
+    return move next;
+}
+
+/// Sets the `Subject` header (RFC 2047 UTF-8 Base64 encoded automatically when non-ASCII).
+pub fn MessageBuilder.subject<ref T: Text>(self: Self, subject: T): Self {
+    var next = move self;
+    next.subject_str = String.from(subject.view());
+    return move next;
+}
+
+/// Sets the plain-text (`text/plain; charset=utf-8`) body.
+pub fn MessageBuilder.text<ref T: Text>(self: Self, body: T): Self {
+    var next = move self;
+    next.text_body = String.from(body.view());
+    return move next;
+}
+
+/// Sets the HTML (`text/html; charset=utf-8`) body.
+pub fn MessageBuilder.html<ref T: Text>(self: Self, body: T): Self {
+    var next = move self;
+    next.html_body = String.from(body.view());
+    return move next;
+}
+
+/// Appends an `Attachment` (regular or inline CID).
+pub fn MessageBuilder.attach(self: Self, att: Attachment): Self {
+    var next = move self;
+    next.attachments.push(move att);
+    return move next;
+}
+
+/// Appends a custom RFC 5322 header (validated for name tokens, reserved names, and CRLF/CTL injection).
+pub fn MessageBuilder.header<ref N: Text, ref V: Text>(self: Self, name: N, value: V): Self {
+    var next = move self;
+    if (next.header_err == null) {
+        let nv = name.view();
+        let vv = value.view();
+        match validate_header_name(nv) {
+            ok() => {
+                match validate_header_value(vv) {
+                    ok() => {
+                        next.extra_headers.push(
+                            HeaderEntry {
+                                name: String.from(nv),
+                                value: String.from(vv),
+                            }
+                        );
+                    },
+                    err(e) => {
+                        next.header_err = move e;
+                    },
+                }
+            },
+            err(e) => {
+                next.header_err = move e;
+            },
+        }
+    }
+    return move next;
+}
+
+/// Sets an explicit `Date` header timestamp (defaults to `SystemTime.now()`).
+pub fn MessageBuilder.date(self: Self, ts: SystemTime): Self {
+    var next = move self;
+    next.date_val = ts;
+    return move next;
+}
+
+/// Sets an explicit `Message-ID` (defaults to an `OsRng`-generated `<hex.ts@domain>` ID).
+pub fn MessageBuilder.message_id<ref T: Text>(self: Self, id: T): Self {
+    var next = move self;
+    next.msg_id_val = String.from(id.view());
+    return move next;
+}
+
+/// Validated, serialized email message ready for SMTP submission.
+pub struct Message {
+    env_from: String;
+    env_recipients: ArrayList<String>;
+    raw_payload: ArrayList<u8>;
+    req_8bit: bool;
+    req_smtputf8: bool;
+}
+
+/// Returns the SMTP `MAIL FROM` envelope address.
+pub fn Message.envelope_from(self: &Self): StringView from self {
+    return self.env_from.view();
+}
+
+/// Returns the SMTP `RCPT TO` envelope recipient list (`To` + `Cc` + `Bcc`).
+pub fn Message.envelope_recipients(self: &Self): Slice<String> from self {
+    return self.env_recipients.as_slice();
+}
+
+/// Returns the complete serialized RFC 5322 + MIME message bytes (without `Bcc` headers).
+pub fn Message.raw_bytes(self: &Self): Slice<u8> from self {
+    return self.raw_payload.as_slice();
+}
+
+/// Returns `true` if `raw_bytes()` contains any 8-bit byte (`>= 0x80`).
+pub fn Message.needs_8bitmime(self: &Self): bool {
+    return self.req_8bit;
+}
+
+/// Returns `true` if envelope addresses contain non-ASCII UTF-8 requiring `SMTPUTF8`.
+pub fn Message.needs_smtputf8(self: &Self): bool {
+    return self.req_smtputf8;
+}
+
+fn push_2digits(out: &mut ArrayList<u8>, v: u8) {
+    out.push(((v / 10) % 10) + b'0');
+    out.push((v % 10) + b'0');
+}
+
+fn push_4digits(out: &mut ArrayList<u8>, y: i32) {
+    var v = if (y < 0) { 0 } else { y };
+    let d0 = ((v / 1000) % 10) as u8;
+    let d1 = ((v / 100) % 10) as u8;
+    let d2 = ((v / 10) % 10) as u8;
+    let d3 = (v % 10) as u8;
+    out.push(d0 + b'0');
+    out.push(d1 + b'0');
+    out.push(d2 + b'0');
+    out.push(d3 + b'0');
+}
+
+fn weekday_abbr(w: i64): StringView {
+    return match w {
+        0 => "Sun",
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        _ => "Sat",
+    };
+}
+
+fn month_abbr(m: u8): StringView {
+    return match m {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    };
+}
+
+fn push_rfc5322_date(out: &mut ArrayList<u8>, unix_secs: i64) {
+    let days = if (unix_secs >= 0) {
+        unix_secs / 86400
+    } else {
+        (unix_secs - 86399) / 86400
+    };
+    let rem = unix_secs - days * 86400;
+    let hour = (rem / 3600) as u8;
+    let minute = ((rem % 3600) / 60) as u8;
+    let second = (rem % 60) as u8;
+    let wday = ((days + 4) % 7 + 7) % 7;
+
+    let z = days + (719468 as i64);
+    let era = (if (z >= (0 as i64)) { z } else { z - (146096 as i64) }) / (146097 as i64);
+    let doe = z - era * 146097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    var year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u8;
+    let month = (if (mp < 10) { mp + 3 } else { mp - 9 }) as u8;
+    if (month <= 2) {
+        year += 1;
+    }
+
+    push_str(out, weekday_abbr(wday));
+    push_str(out, ", ");
+    if (day >= 10) {
+        push_2digits(out, day);
+    } else {
+        out.push(day + b'0');
+    }
+    out.push(b' ');
+    push_str(out, month_abbr(month));
+    out.push(b' ');
+    push_4digits(out, year as i32);
+    out.push(b' ');
+    push_2digits(out, hour);
+    out.push(b':');
+    push_2digits(out, minute);
+    out.push(b':');
+    push_2digits(out, second);
+    push_str(out, " +0000");
+}
+
+fn push_u64_decimal(out: &mut ArrayList<u8>, val: u64) {
+    if (val == 0) {
+        out.push(b'0');
+        return;
+    }
+    var tmp: u8[24] = [0; 24];
+    var len: usize = 0;
+    var n = val;
+    while (n > 0) {
+        tmp[len] = ((n % 10) as u8) + b'0';
+        n = n / 10;
+        len += 1;
+    }
+    while (len > 0) {
+        len -= 1;
+        out.push(tmp[len]);
+    }
+}
+
+fn random_hex(out: &mut ArrayList<u8>, byte_count: usize) fails SmtpError {
+    var buf = ArrayList<u8>.with_capacity(byte_count);
+    var k: usize = 0;
+    while (k < byte_count) {
+        buf.push(0);
+        k += 1;
+    }
+    if (!os_rng::try_fill(buf.as_mut_slice())) {
+        return err(SmtpError.with_detail(.io, "OS CSPRNG unavailable for MIME generation"));
+    }
+    let hex = HEX_LOWER.bytes();
+    var i: usize = 0;
+    while (i < byte_count) {
+        let v = buf[i];
+        out.push(hex[((v >> 4) & 0x0F) as usize]);
+        out.push(hex[(v & 0x0F) as usize]);
+        i += 1;
+    }
+    return ok();
+}
+
+fn generate_message_id(domain: StringView, secs: i64): String fails SmtpError {
+    var out = ArrayList<u8>.with_capacity(64);
+    out.push(b'<');
+    try random_hex(&mut out, 16);
+    out.push(b'.');
+    let u = if (secs < 0) { 0 as u64 } else { secs as u64 };
+    push_u64_decimal(&mut out, u);
+    out.push(b'@');
+    push_str(&mut out, domain);
+    out.push(b'>');
+    return match String.from_utf8(move out) {
+        ok(s) => ok(move s),
+        err(_) => err(SmtpError.with_detail(.invalid_message, "invalid UTF-8 in generated Message-ID")),
+    };
+}
+
+fn slice_contains(haystack: Slice<u8>, needle: Slice<u8>): bool {
+    if (needle.len() == 0) {
+        return false;
+    }
+    if (needle.len() > haystack.len()) {
+        return false;
+    }
+    let limit = haystack.len() - needle.len();
+    var i: usize = 0;
+    while (i <= limit) {
+        var j: usize = 0;
+        var match_ok = true;
+        while (j < needle.len()) {
+            if (haystack[i + j] != needle[j]) {
+                match_ok = false;
+                break;
+            }
+            j += 1;
+        }
+        if (match_ok) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn choose_safe_boundary(tag: StringView, parts: Slice<MimePart>): String fails SmtpError {
+    var attempt: usize = 0;
+    while (attempt < 4) {
+        var b = ArrayList<u8>.with_capacity(40);
+        push_str(&mut b, "=_");
+        push_str(&mut b, tag);
+        out_sep(&mut b);
+        try random_hex(&mut b, 12);
+        let candidate = b.as_slice();
+        var collision = false;
+        var pi: usize = 0;
+        while (pi < parts.len()) {
+            if (slice_contains(parts[pi].payload.as_slice(), candidate)) {
+                collision = true;
+                break;
+            }
+            pi += 1;
+        }
+        if (!collision) {
+            return match String.from_utf8(move b) {
+                ok(s) => ok(move s),
+                err(_) => err(SmtpError.with_detail(.invalid_message, "invalid boundary")),
+            };
+        }
+        attempt += 1;
+    }
+    return err(SmtpError.with_detail(.invalid_message, "MIME boundary collision retry limit reached"));
+}
+
+fn out_sep(b: &mut ArrayList<u8>) {
+    b.push(b'_');
+}
+
+struct MimePart {
+    pub headers: ArrayList<u8>;
+    pub payload: ArrayList<u8>;
+}
+
+fn build_text_part(subtype: StringView, body: StringView): MimePart {
+    var hdr = ArrayList<u8>.with_capacity(128);
+    push_str(&mut hdr, "Content-Type: text/");
+    push_str(&mut hdr, subtype);
+    push_str(&mut hdr, "; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n");
+
+    var body_out = ArrayList<u8>.with_capacity(body.byte_len() + body.byte_len() / 8 + 16);
+    encode_quoted_printable(&mut body_out, body.bytes());
+    return MimePart { headers: move hdr, payload: move body_out };
+}
+
+fn build_attachment_part(att: &Attachment): MimePart {
+    var hdr = ArrayList<u8>.with_capacity(256);
+    push_str(&mut hdr, "Content-Type: ");
+    push_str(&mut hdr, att.content_type.view());
+    push_str(&mut hdr, "\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: ");
+    if (att.inline_disposition) {
+        push_str(&mut hdr, "inline");
+    } else {
+        push_str(&mut hdr, "attachment");
+    }
+    push_filename_param(&mut hdr, att.filename.view());
+    push_str(&mut hdr, "\r\n");
+    if let cid = &att.content_id {
+        push_str(&mut hdr, "Content-ID: <");
+        push_str(&mut hdr, (*cid).view());
+        push_str(&mut hdr, ">\r\n");
+    }
+
+    let b64_est = ((att.data.len() + 2) / 3) * 4;
+    var payload = ArrayList<u8>.with_capacity(b64_est + (b64_est / 76) * 2 + 8);
+    encode_base64_wrapped(&mut payload, att.data.as_slice());
+    return MimePart { headers: move hdr, payload: move payload };
+}
+
+fn wrap_multipart(subtype: StringView, tag: StringView, children: ArrayList<MimePart>): MimePart fails SmtpError {
+    let boundary = try choose_safe_boundary(tag, children.as_slice());
+    let b_view = boundary.view();
+
+    var hdr = ArrayList<u8>.with_capacity(96);
+    push_str(&mut hdr, "Content-Type: multipart/");
+    push_str(&mut hdr, subtype);
+    push_str(&mut hdr, "; boundary=\"");
+    push_str(&mut hdr, b_view);
+    push_str(&mut hdr, "\"\r\n");
+
+    var est: usize = 64;
+    var i: usize = 0;
+    while (i < children.len()) {
+        est += children[i].headers.len() + children[i].payload.len() + b_view.byte_len() + 16;
+        i += 1;
+    }
+    var payload = ArrayList<u8>.with_capacity(est);
+    var j: usize = 0;
+    while (j < children.len()) {
+        push_str(&mut payload, "--");
+        push_str(&mut payload, b_view);
+        push_str(&mut payload, "\r\n");
+        push_bytes(&mut payload, children[j].headers.as_slice());
+        push_str(&mut payload, "\r\n");
+        push_bytes(&mut payload, children[j].payload.as_slice());
+        let plen = payload.len();
+        if (plen < 2 || payload[plen - 2] != b'\r' || payload[plen - 1] != b'\n') {
+            push_str(&mut payload, "\r\n");
+        }
+        j += 1;
+    }
+    push_str(&mut payload, "--");
+    push_str(&mut payload, b_view);
+    push_str(&mut payload, "--\r\n");
+    return ok(MimePart { headers: move hdr, payload: move payload });
+}
+
+fn push_address_list_header(out: &mut ArrayList<u8>, label: StringView, addrs: &ArrayList<Address>) {
+    if (addrs.is_empty()) {
+        return;
+    }
+    push_str(out, label);
+    push_str(out, ": ");
+    var i: usize = 0;
+    while (i < addrs.len()) {
+        if (i > 0) {
+            push_str(out, ",\r\n ");
+        }
+        let name_v: StringView? = if let n = &addrs[i].name { (*n).view() } else { null };
+        push_rfc5322_mailbox(out, name_v, addrs[i].email.view());
+        i += 1;
+    }
+    push_str(out, "\r\n");
+}
+
+fn push_subject_header(out: &mut ArrayList<u8>, subject: StringView) {
+    push_str(out, "Subject: ");
+    if (has_non_ascii(subject.bytes())) {
+        push_rfc2047_text(out, 9, subject);
+    } else {
+        push_str(out, subject);
+    }
+    push_str(out, "\r\n");
+}
+
+/// Validates every field, builds RFC 5322 headers (`Bcc` omitted) + MIME payload, and returns `Message`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` or `.limit_exceeded`.
+pub fn MessageBuilder.build(self: Self): Message fails SmtpError {
+    if let err_val = move self.header_err {
+        return err(move err_val);
+    }
+    var from_addr = if let a = move self.from_addr {
+        move a
+    } else {
+        return err(SmtpError.with_detail(.invalid_message, "Message missing From address"));
+    };
+    try from_addr.validate();
+
+    var env_from = String.from(from_addr.email.view());
+    if let s = &self.sender_addr {
+        try (*s).validate();
+        env_from = String.from((*s).email.view());
+    }
+
+    let total_rcpts = self.to_addrs.len() + self.cc_addrs.len() + self.bcc_addrs.len();
+    if (total_rcpts == 0) {
+        return err(SmtpError.with_detail(.invalid_message, "Message requires at least one recipient (To/Cc/Bcc)"));
+    }
+    if (total_rcpts > MAX_RECIPIENTS) {
+        return err(SmtpError.with_detail(.limit_exceeded, "Message recipients exceed MAX_RECIPIENTS"));
+    }
+
+    var env_recipients = ArrayList<String>.with_capacity(total_rcpts);
+    var req_smtputf8 = has_non_ascii(env_from.view().bytes()) || has_non_ascii(from_addr.email.view().bytes());
+
+    var ti: usize = 0;
+    while (ti < self.to_addrs.len()) {
+        try self.to_addrs[ti].validate();
+        let ev = self.to_addrs[ti].email.view();
+        if (has_non_ascii(ev.bytes())) {
+            req_smtputf8 = true;
+        }
+        env_recipients.push(String.from(ev));
+        ti += 1;
+    }
+    var ci: usize = 0;
+    while (ci < self.cc_addrs.len()) {
+        try self.cc_addrs[ci].validate();
+        let ev = self.cc_addrs[ci].email.view();
+        if (has_non_ascii(ev.bytes())) {
+            req_smtputf8 = true;
+        }
+        env_recipients.push(String.from(ev));
+        ci += 1;
+    }
+    var bi: usize = 0;
+    while (bi < self.bcc_addrs.len()) {
+        try self.bcc_addrs[bi].validate();
+        let ev = self.bcc_addrs[bi].email.view();
+        if (has_non_ascii(ev.bytes())) {
+            req_smtputf8 = true;
+        }
+        env_recipients.push(String.from(ev));
+        bi += 1;
+    }
+    var ri: usize = 0;
+    while (ri < self.reply_to_addrs.len()) {
+        try self.reply_to_addrs[ri].validate();
+        if (has_non_ascii(self.reply_to_addrs[ri].email.view().bytes())) {
+            req_smtputf8 = true;
+        }
+        ri += 1;
+    }
+
+    if let subj = &self.subject_str {
+        if (has_header_ctl((*subj).view())) {
+            return err(SmtpError.with_detail(.invalid_message, "Subject contains forbidden control or CRLF bytes"));
+        }
+    }
+
+    if (self.text_body == null && self.html_body == null && self.attachments.is_empty()) {
+        return err(SmtpError.with_detail(.invalid_message, "Message requires text, html, or attachment content"));
+    }
+
+    var hi: usize = 0;
+    while (hi < self.extra_headers.len()) {
+        try validate_header_name(self.extra_headers[hi].name.view());
+        try validate_header_value(self.extra_headers[hi].value.view());
+        if (has_non_ascii(self.extra_headers[hi].value.view().bytes())) {
+            req_smtputf8 = true;
+        }
+        hi += 1;
+    }
+
+    var inline_parts = ArrayList<MimePart>.new();
+    var regular_parts = ArrayList<MimePart>.new();
+    var ai: usize = 0;
+    while (ai < self.attachments.len()) {
+        try self.attachments[ai].validate();
+        var part = build_attachment_part(&self.attachments[ai]);
+        if (self.attachments[ai].inline_disposition) {
+            inline_parts.push(move part);
+        } else {
+            regular_parts.push(move part);
+        }
+        ai += 1;
+    }
+
+    var body_root: MimePart? = null;
+    if let tb = &self.text_body {
+        if let hb = &self.html_body {
+            var alt_kids = ArrayList<MimePart>.with_capacity(2);
+            alt_kids.push(build_text_part("plain", (*tb).view()));
+            alt_kids.push(build_text_part("html", (*hb).view()));
+            body_root = try wrap_multipart("alternative", "alt", move alt_kids);
+        } else {
+            body_root = build_text_part("plain", (*tb).view());
+        }
+    } else if let hb = &self.html_body {
+        body_root = build_text_part("html", (*hb).view());
+    }
+
+    var content_root: MimePart? = null;
+    if (!inline_parts.is_empty()) {
+        var rel_kids = ArrayList<MimePart>.with_capacity(1 + inline_parts.len());
+        if let br = move body_root {
+            rel_kids.push(move br);
+        }
+        // Preserve insertion order by moving inline_parts forward.
+        var k: usize = 0;
+        let in_len = inline_parts.len();
+        var rev = ArrayList<MimePart>.with_capacity(in_len);
+        while (k < in_len) {
+            if let item = inline_parts.pop() {
+                rev.push(move item);
+            }
+            k += 1;
+        }
+        while (!rev.is_empty()) {
+            if let item = rev.pop() {
+                rel_kids.push(move item);
+            }
+        }
+        content_root = try wrap_multipart("related", "rel", move rel_kids);
+    } else {
+        content_root = move body_root;
+    }
+
+    var root_part: MimePart? = null;
+    if (!regular_parts.is_empty()) {
+        var mix_kids = ArrayList<MimePart>.with_capacity(1 + regular_parts.len());
+        if let cr = move content_root {
+            mix_kids.push(move cr);
+        }
+        let reg_len = regular_parts.len();
+        var k2: usize = 0;
+        var rev2 = ArrayList<MimePart>.with_capacity(reg_len);
+        while (k2 < reg_len) {
+            if let item = regular_parts.pop() {
+                rev2.push(move item);
+            }
+            k2 += 1;
+        }
+        while (!rev2.is_empty()) {
+            if let item = rev2.pop() {
+                mix_kids.push(move item);
+            }
+        }
+        root_part = try wrap_multipart("mixed", "mix", move mix_kids);
+    } else {
+        root_part = move content_root;
+    }
+
+    var final_part = if let rp = move root_part {
+        move rp
+    } else {
+        return err(SmtpError.with_detail(.invalid_message, "Message produced empty MIME tree"));
+    };
+
+    let ts = if let d = self.date_val { d } else { SystemTime.now() };
+
+    var msg_id = String.new();
+    if let custom_id = &self.msg_id_val {
+        let cid_v = (*custom_id).view();
+        try validate_message_id(cid_v);
+        if (cid_v.bytes()[0] == b'<') {
+            msg_id = String.from(cid_v);
+        } else {
+            msg_id.reserve(cid_v.byte_len() + 2);
+            msg_id.push('<');
+            msg_id.push_str(cid_v);
+            msg_id.push('>');
+        }
+    } else {
+        msg_id = try generate_message_id(email_domain(from_addr.email.view()), ts.unix_secs());
+    }
+
+    var hdrs = ArrayList<u8>.with_capacity(512);
+    push_str(&mut hdrs, "From: ");
+    let from_name_v: StringView? = if let n = &from_addr.name { (*n).view() } else { null };
+    push_rfc5322_mailbox(&mut hdrs, from_name_v, from_addr.email.view());
+    push_str(&mut hdrs, "\r\n");
+    if let sa = &self.sender_addr {
+        push_str(&mut hdrs, "Sender: ");
+        let sa_name_v: StringView? = if let n = &(*sa).name { (*n).view() } else { null };
+        push_rfc5322_mailbox(&mut hdrs, sa_name_v, (*sa).email.view());
+        push_str(&mut hdrs, "\r\n");
+    }
+    push_address_list_header(&mut hdrs, "To", &self.to_addrs);
+    push_address_list_header(&mut hdrs, "Cc", &self.cc_addrs);
+    // Security invariant: NEVER serialize `self.bcc_addrs` into RFC 5322 headers.
+    push_address_list_header(&mut hdrs, "Reply-To", &self.reply_to_addrs);
+    if let subj = &self.subject_str {
+        push_subject_header(&mut hdrs, (*subj).view());
+    }
+    push_str(&mut hdrs, "Date: ");
+    push_rfc5322_date(&mut hdrs, ts.unix_secs());
+    push_str(&mut hdrs, "\r\nMessage-ID: ");
+    push_str(&mut hdrs, msg_id.view());
+    push_str(&mut hdrs, "\r\nMIME-Version: 1.0\r\n");
+
+    var hj: usize = 0;
+    while (hj < self.extra_headers.len()) {
+        push_str(&mut hdrs, self.extra_headers[hj].name.view());
+        push_str(&mut hdrs, ": ");
+        push_str(&mut hdrs, self.extra_headers[hj].value.view());
+        push_str(&mut hdrs, "\r\n");
+        hj += 1;
+    }
+    if (has_non_ascii(hdrs.as_slice())) {
+        req_smtputf8 = true;
+    }
+
+    push_bytes(&mut hdrs, final_part.headers.as_slice());
+    if (hdrs.len() > MAX_HEADER_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "serialized headers exceeded MAX_HEADER_BYTES"));
+    }
+
+    let total_len = hdrs.len() + 2 + final_part.payload.len();
+    if (total_len > MAX_MESSAGE_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "serialized message exceeded MAX_MESSAGE_BYTES"));
+    }
+
+    var raw = ArrayList<u8>.with_capacity(total_len);
+    push_bytes(&mut raw, hdrs.as_slice());
+    push_str(&mut raw, "\r\n");
+    push_bytes(&mut raw, final_part.payload.as_slice());
+    let req_8bit = has_non_ascii(raw.as_slice());
+
+    return ok(
+        Message {
+            env_from: move env_from,
+            env_recipients: move env_recipients,
+            raw_payload: move raw,
+            req_8bit: req_8bit,
+            req_smtputf8: req_smtputf8,
+        }
+    );
+}

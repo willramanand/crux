@@ -1458,7 +1458,7 @@ drop fn ClientContext(self: &mut ClientContext) {
 }
 
 fn build_client_context(
-    config: ClientConfig,
+    config: &ClientConfig,
     client_identity: &Identity?
 ): ClientContext fails TlsError {
     let min_v = proto_version_id(config.min_version);
@@ -1583,7 +1583,14 @@ fn build_client_context(
 ///
 /// @fails Returns `TlsError` if trust store loading, ALPN encoding, or SSL_CTX setup fails.
 pub fn ClientContext.new(config: ClientConfig): Self fails TlsError {
-    return build_client_context(move config, null);
+    return build_client_context(&config, null);
+}
+
+/// Builds a reusable `ClientContext` from a borrowed `ClientConfig` for sibling `std` clients.
+///
+/// @fails Returns `TlsError` if trust store loading, ALPN encoding, or SSL_CTX setup fails.
+pub(std) fn ClientContext.from_config_ref(config: &ClientConfig): Self fails TlsError {
+    return build_client_context(config, null);
 }
 
 /// Builds a `ClientContext` for `std::sql` native drivers with optional peer verification
@@ -1596,12 +1603,11 @@ pub(std) fn ClientContext.new_sql(
     client_identity: &Identity?
 ): Self fails TlsError {
     if (!verify_peer) {
-        return build_client_context(
-            ClientConfig.new(move trust).without_cert_verify(),
-            client_identity
-        );
+        let cfg = ClientConfig.new(move trust).without_cert_verify();
+        return build_client_context(&cfg, client_identity);
     }
-    return build_client_context(ClientConfig.new(move trust), client_identity);
+    let cfg = ClientConfig.new(move trust);
+    return build_client_context(&cfg, client_identity);
 }
 
 /// Wraps `stream` in TLS and performs a client handshake verifying `server_name` (hostname SNI or IP SAN).

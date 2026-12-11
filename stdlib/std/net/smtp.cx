@@ -1,0 +1,44 @@
+/// Cancellable pure-Clynx SMTP/SMTPS client (`RFC 5321`, `RFC 3207` STARTTLS,
+/// `RFC 4954` AUTH, `RFC 6152` 8BITMIME, `RFC 6531` SMTPUTF8, `RFC 1870` SIZE) and
+/// RFC 5322 / 2045-2047 MIME message builder (`docs/architecture/std-net-smtp.md`).
+///
+/// Layer: os.
+module std::net::smtp;
+
+pub import std::net::smtp::auth::AuthMechanism;
+pub import std::net::smtp::auth::Credentials;
+pub import std::net::smtp::auth::hmac_md5;
+pub import std::net::smtp::client::SmtpClient;
+pub import std::net::smtp::client::SmtpConfig;
+pub import std::net::smtp::client::TlsMode;
+pub import std::net::smtp::client::send;
+pub import std::net::smtp::error::DEFAULT_COMMAND_TIMEOUT_SECS;
+pub import std::net::smtp::error::DEFAULT_CONNECT_TIMEOUT_SECS;
+pub import std::net::smtp::error::DEFAULT_DATA_TIMEOUT_SECS;
+pub import std::net::smtp::error::DEFAULT_SMTPS_PORT;
+pub import std::net::smtp::error::DEFAULT_SMTP_PORT;
+pub import std::net::smtp::error::DEFAULT_SUBMISSION_PORT;
+pub import std::net::smtp::error::MAX_ADDRESS_BYTES;
+pub import std::net::smtp::error::MAX_ATTACHMENT_BYTES;
+pub import std::net::smtp::error::MAX_AUTH_ROUNDS;
+pub import std::net::smtp::error::MAX_COMMAND_LINE_BYTES;
+pub import std::net::smtp::error::MAX_HEADER_BYTES;
+pub import std::net::smtp::error::MAX_MESSAGE_BYTES;
+pub import std::net::smtp::error::MAX_RECIPIENTS;
+pub import std::net::smtp::error::MAX_REPLY_LINES;
+pub import std::net::smtp::error::MAX_REPLY_LINE_BYTES;
+pub import std::net::smtp::error::SmtpError;
+pub import std::net::smtp::error::SmtpErrorKind;
+pub import std::net::smtp::mime::Address;
+pub import std::net::smtp::mime::Attachment;
+pub import std::net::smtp::mime::Message;
+pub import std::net::smtp::mime::MessageBuilder;
+pub import std::net::smtp::protocol::DotStuffer;
+pub import std::net::smtp::protocol::ReplyLine;
+pub import std::net::smtp::protocol::ServerCapabilities;
+pub import std::net::smtp::protocol::SmtpReply;
+pub import std::net::smtp::protocol::dot_stuff;
+pub import std::net::smtp::protocol::dot_stuffed_wire_len;
+pub import std::net::smtp::protocol::parse_ehlo_capabilities;
+pub import std::net::smtp::protocol::parse_reply_line;
+pub import std::net::smtp::protocol::parse_reply_lines;

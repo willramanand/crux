@@ -1,0 +1,1229 @@
+/// Cancellable SMTP/SMTPS client state machine, STARTTLS upgrade (CVE-2011-0411 hardened),
+/// AUTH driver, streaming DATA dot-stuffing, and connection poisoning
+/// (`docs/architecture/std-net-smtp.md`).
+///
+/// Layer: os.
+module std::net::smtp::client;
+
+import std::collection::ArrayList;
+import std::context::Context;
+import std::io;
+import std::memory;
+import std::memory::cleansing;
+import std::net::smtp::auth::AuthMechanism;
+import std::net::smtp::auth::Credentials;
+import std::net::smtp::auth::build_auth_plain_line;
+import std::net::smtp::auth::build_auth_xoauth2_line;
+import std::net::smtp::auth::build_base64_step_line;
+import std::net::smtp::auth::build_cram_md5_response_line;
+import std::net::smtp::auth::select_auth_mechanism;
+import std::net::smtp::error::DEFAULT_COMMAND_TIMEOUT_SECS;
+import std::net::smtp::error::DEFAULT_CONNECT_TIMEOUT_SECS;
+import std::net::smtp::error::DEFAULT_DATA_TIMEOUT_SECS;
+import std::net::smtp::error::DEFAULT_SMTPS_PORT;
+import std::net::smtp::error::DEFAULT_SUBMISSION_PORT;
+import std::net::smtp::error::MAX_AUTH_ROUNDS;
+import std::net::smtp::error::MAX_MESSAGE_BYTES;
+import std::net::smtp::error::MAX_REPLY_LINE_BYTES;
+import std::net::smtp::error::SmtpError;
+import std::net::smtp::error::SmtpErrorKind;
+import std::net::smtp::mime::Message;
+import std::net::smtp::protocol::DotStuffer;
+import std::net::smtp::protocol::ReplyAccumulator;
+import std::net::smtp::protocol::ServerCapabilities;
+import std::net::smtp::protocol::SmtpReply;
+import std::net::smtp::protocol::check_command_line_len;
+import std::net::smtp::protocol::dot_stuffed_wire_len;
+import std::net::smtp::protocol::has_ctl_or_nul;
+import std::net::smtp::protocol::parse_ehlo_capabilities;
+import std::net::smtp::protocol::push_bytes;
+import std::net::smtp::protocol::push_str;
+import std::net::smtp::protocol::validate_addr_spec;
+import std::net::smtp::protocol::validate_ehlo_domain;
+import std::net::tcp::TcpStream;
+import std::net::tls;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+import std::time::Duration;
+
+const RX_BUF_CAP: usize = 4096;
+const DATA_CHUNK_BYTES: usize = 16384;
+
+/// TLS negotiation policy for SMTP connections.
+pub enum TlsMode: u8 impl Eq {
+    /// Immediate TLS from byte 0 (SMTPS, default for port `465`).
+    implicit = 0,
+    /// Plaintext greeting + `EHLO`, MUST upgrade via `STARTTLS` before `AUTH`/`MAIL` (default for port `587`/`25`).
+    starttls_required,
+    /// Upgrade via `STARTTLS` if advertised, else continue plaintext (explicit opt-in only).
+    starttls_opportunistic,
+    /// No TLS encryption (explicit opt-in only, for loopback/local relays).
+    plaintext,
+}
+
+fn tls_mode_id(m: TlsMode): u8 {
+    return match m {
+        .implicit => 0,
+        .starttls_required => 1,
+        .starttls_opportunistic => 2,
+        .plaintext => 3,
+    };
+}
+
+/// Equality check for `TlsMode`.
+pub fn TlsMode.Eq.eq(self: &Self, other: &Self): bool {
+    return tls_mode_id(*self) == tls_mode_id(*other);
+}
+
+/// Configuration for `SmtpClient.connect` and `smtp::send`.
+pub struct SmtpConfig {
+    /// Target server hostname or IP string (used by `smtp::send`).
+    pub host: String;
+    /// Target TCP port (`465` defaults to `.implicit`, all other ports default to `.starttls_required`).
+    pub port: u16;
+    /// Client domain sent in `EHLO` / `HELO` (`null` defaults to `"localhost"`).
+    pub ehlo_domain: String?;
+    /// TLS verification and optional mTLS identity configuration (`std::net::tls::ClientConfig`).
+    pub tls: tls::ClientConfig;
+    /// Explicit TLS mode override (`null` selects `.implicit` on `465`, `.starttls_required` otherwise).
+    pub tls_mode: TlsMode?;
+    /// Optional SASL credentials for `AUTH`.
+    pub credentials: Credentials?;
+    /// Allow `AUTH` over unencrypted connections (default `false` for credential safety).
+    pub allow_insecure_auth: bool;
+    /// Allow `HELO` fallback if `EHLO` returns `500`/`502` and TLS is not required (default `true`).
+    pub allow_helo_fallback: bool;
+    /// Timeout for TCP dial and TLS handshake (default `10s`).
+    pub connect_timeout: Duration;
+    /// Timeout for SMTP commands and replies (default `30s`).
+    pub command_timeout: Duration;
+    /// Timeout for `DATA` body streaming and final `250` reply (default `120s`).
+    pub data_timeout: Duration;
+}
+
+/// Returns default `SmtpConfig` (port `587`, `starttls_required`, OS TLS roots, `allow_insecure_auth = false`).
+pub fn SmtpConfig.default(): Self {
+    return SmtpConfig {
+        host: String.new(),
+        port: DEFAULT_SUBMISSION_PORT,
+        ehlo_domain: null,
+        tls: tls::ClientConfig.system(),
+        tls_mode: null,
+        credentials: null,
+        allow_insecure_auth: false,
+        allow_helo_fallback: true,
+        connect_timeout: Duration.from_secs(DEFAULT_CONNECT_TIMEOUT_SECS),
+        command_timeout: Duration.from_secs(DEFAULT_COMMAND_TIMEOUT_SECS),
+        data_timeout: Duration.from_secs(DEFAULT_DATA_TIMEOUT_SECS),
+    };
+}
+
+/// Creates an `SmtpConfig` for `host:port` with smart TLS default (`465` -> `.implicit`, else `.starttls_required`).
+pub fn SmtpConfig.new<ref T: Text>(host: T, port: u16): Self {
+    var cfg = SmtpConfig.default();
+    cfg.host = String.from(host.view());
+    cfg.port = port;
+    cfg.tls_mode = if (port == DEFAULT_SMTPS_PORT) { TlsMode.implicit } else { TlsMode.starttls_required };
+    return move cfg;
+}
+
+/// Configures TLS client policy and `TlsMode` (consuming builder).
+pub fn SmtpConfig.with_tls(self: Self, tls_cfg: tls::ClientConfig, mode: TlsMode): Self {
+    var next = move self;
+    next.tls = move tls_cfg;
+    next.tls_mode = mode;
+    return move next;
+}
+
+/// Configures SASL authentication credentials (consuming builder).
+pub fn SmtpConfig.with_credentials(self: Self, creds: Credentials): Self {
+    var next = move self;
+    next.credentials = move creds;
+    return move next;
+}
+
+/// Controls whether `AUTH` is allowed on unencrypted sockets (consuming builder; default `false`).
+pub fn SmtpConfig.with_allow_insecure_auth(self: Self, allow: bool): Self {
+    var next = move self;
+    next.allow_insecure_auth = allow;
+    return move next;
+}
+
+/// Controls whether `HELO` fallback is permitted when `EHLO` returns `500`/`502` (consuming builder).
+pub fn SmtpConfig.with_allow_helo_fallback(self: Self, allow: bool): Self {
+    var next = move self;
+    next.allow_helo_fallback = allow;
+    return move next;
+}
+
+/// Validates and sets the client `EHLO` / `HELO` domain (consuming builder).
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if `domain` contains whitespace or control bytes.
+pub fn SmtpConfig.with_ehlo_domain<ref T: Text>(self: Self, domain: T): Self fails SmtpError {
+    let dv = domain.view();
+    try validate_ehlo_domain(dv);
+    var next = move self;
+    next.ehlo_domain = String.from(dv);
+    return ok(move next);
+}
+
+/// Validates and sets phase timeouts (`connect`, `command`, `data`; all must be `> 0`).
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if any timeout is zero or negative.
+pub fn SmtpConfig.with_timeouts(
+    self: Self,
+    connect: Duration,
+    command: Duration,
+    data: Duration
+): Self fails SmtpError {
+    let z = Duration.from_nanos(0);
+    if (connect <= z || command <= z || data <= z) {
+        return err(SmtpError.with_detail(.invalid_message, "SMTP timeouts must be > 0"));
+    }
+    var next = move self;
+    next.connect_timeout = connect;
+    next.command_timeout = command;
+    next.data_timeout = data;
+    return ok(move next);
+}
+
+fn check_ctx(ctx: &Context) fails SmtpError {
+    if let r = ctx.reason() {
+        return err(SmtpError.from_reason(r));
+    }
+    return ok();
+}
+
+fn effective_tls_mode(cfg: &SmtpConfig, port: u16): TlsMode {
+    if let m = cfg.tls_mode {
+        return m;
+    }
+    if (port == DEFAULT_SMTPS_PORT) {
+        return .implicit;
+    }
+    return .starttls_required;
+}
+
+fn validate_host_and_config(host: StringView, port: u16, cfg: &SmtpConfig) fails SmtpError {
+    if (host.byte_len() == 0 || has_ctl_or_nul(host)) {
+        return err(SmtpError.with_detail(.invalid_message, "invalid or empty SMTP host"));
+    }
+    let hb = host.bytes();
+    var hi: usize = 0;
+    while (hi < hb.len()) {
+        if (hb[hi] <= 0x20 || hb[hi] == 0x7F) {
+            return err(SmtpError.with_detail(.invalid_message, "SMTP host contains whitespace or control bytes"));
+        }
+        hi += 1;
+    }
+    if (port == 0) {
+        return err(SmtpError.with_detail(.invalid_message, "SMTP port must be > 0"));
+    }
+    let z = Duration.from_nanos(0);
+    if (cfg.connect_timeout <= z || cfg.command_timeout <= z || cfg.data_timeout <= z) {
+        return err(SmtpError.with_detail(.invalid_message, "SMTP timeouts must be > 0"));
+    }
+    if let dom = &cfg.ehlo_domain {
+        try validate_ehlo_domain((*dom).view());
+    }
+    if let creds = &cfg.credentials {
+        try (*creds).validate();
+    }
+    return ok();
+}
+
+enum SmtpStream {
+    tcp { pub s: TcpStream },
+    tls { pub s: tls::TlsStream<TcpStream> },
+}
+
+fn tls_err_to_smtp(e: tls::TlsError): SmtpError {
+    if let ik = e.io_kind {
+        match ik {
+            .cancelled => {
+                return SmtpError {
+                    kind: .cancelled,
+                    reply_code: null,
+                    enhanced_code: null,
+                    io_error: io::Error { kind: .cancelled, code: 0 },
+                    detail: move e.detail,
+                };
+            },
+            .timed_out => {
+                return SmtpError {
+                    kind: .timed_out,
+                    reply_code: null,
+                    enhanced_code: null,
+                    io_error: io::Error { kind: .timed_out, code: 0 },
+                    detail: move e.detail,
+                };
+            },
+            _ => {
+                return SmtpError {
+                    kind: .tls,
+                    reply_code: null,
+                    enhanced_code: null,
+                    io_error: io::Error { kind: ik, code: 0 },
+                    detail: move e.detail,
+                };
+            },
+        }
+    }
+    return SmtpError {
+        kind: .tls,
+        reply_code: null,
+        enhanced_code: null,
+        io_error: null,
+        detail: move e.detail,
+    };
+}
+
+fn stream_set_context(st: &mut SmtpStream, ctx: &Context) fails SmtpError {
+    let res = match st {
+        .tcp { s } => (*s).set_context(ctx),
+        .tls { s } => (*s).get_mut().set_context(ctx),
+    };
+    match res {
+        ok() => { return ok(); },
+        err(e) => { return err(SmtpError.from_io(e)); },
+    }
+}
+
+fn stream_clear_context(st: &mut SmtpStream) {
+    match st {
+        .tcp { s } => { (*s).clear_context(); },
+        .tls { s } => { (*s).get_mut().clear_context(); },
+    }
+}
+
+fn stream_read(st: &mut SmtpStream, buf: SliceMut<u8>): usize fails io::Error {
+    return match st {
+        .tcp { s } => (*s).read(buf),
+        .tls { s } => (*s).read(buf),
+    };
+}
+
+fn stream_write(st: &mut SmtpStream, data: Slice<u8>): usize fails io::Error {
+    return match st {
+        .tcp { s } => (*s).write(data),
+        .tls { s } => (*s).write(data),
+    };
+}
+
+fn stream_flush(st: &mut SmtpStream) fails io::Error {
+    match st {
+        .tls { s } => { return (*s).flush(); },
+        .tcp { s: _ } => { return ok(); },
+    }
+}
+
+fn is_poisoning_error(k: SmtpErrorKind): bool {
+    return match k {
+        .io => true,
+        .cancelled => true,
+        .timed_out => true,
+        .tls => true,
+        .protocol => true,
+        .limit_exceeded => true,
+        .closed => true,
+        _ => false,
+    };
+}
+
+fn reply_to_error(reply: &SmtpReply, force_auth_kind: bool): SmtpError {
+    let summary = reply.summary();
+    var enh: String? = null;
+    if let e = &reply.enhanced_code {
+        enh = String.from((*e).view());
+    }
+    if (force_auth_kind || reply.code == 535 || reply.code == 534 || reply.code == 538) {
+        return SmtpError.reply(.auth_failed, reply.code, move enh, summary);
+    }
+    if (reply.code >= 400 && reply.code < 500) {
+        return SmtpError.reply(.transient_reply, reply.code, move enh, summary);
+    }
+    return SmtpError.reply(.permanent_reply, reply.code, move enh, summary);
+}
+
+fn format_u64_into(out: &mut ArrayList<u8>, v: u64) {
+    if (v == 0) {
+        out.push(b'0');
+        return;
+    }
+    var tmp: u8[24] = [0; 24];
+    var len: usize = 0;
+    var n = v;
+    while (n > 0) {
+        tmp[len] = ((n % 10) as u8) + b'0';
+        n = n / 10;
+        len += 1;
+    }
+    while (len > 0) {
+        len -= 1;
+        out.push(tmp[len]);
+    }
+}
+
+struct SmtpConn {
+    stream: SmtpStream?;
+    rx_buf: ArrayList<u8>;
+    rx_pos: usize;
+    rx_len: usize;
+    caps: ServerCapabilities;
+    is_tls_active: bool;
+    is_auth_active: bool;
+    closed: bool;
+    poisoned: bool;
+    ehlo_domain: String;
+    allow_insecure_auth: bool;
+    command_timeout: Duration;
+    data_timeout: Duration;
+}
+
+/// Blocking, `Context`-cancellable SMTP/SMTPS client connection.
+pub struct SmtpClient {
+    conn: SmtpConn;
+}
+
+drop fn SmtpClient(self: &mut SmtpClient) {
+    self.conn.closed = true;
+    self.conn.stream = null;
+}
+
+/// Returns `true` if TLS is currently active on this connection.
+pub fn SmtpClient.is_tls(self: &Self): bool {
+    return self.conn.is_tls_active;
+}
+
+/// Returns `true` if SMTP authentication succeeded on this connection.
+pub fn SmtpClient.is_authenticated(self: &Self): bool {
+    return self.conn.is_auth_active;
+}
+
+/// Returns `true` if the client has been closed (`quit`) or poisoned by an I/O/protocol/cancel failure.
+pub fn SmtpClient.is_closed(self: &Self): bool {
+    return self.conn.is_closed();
+}
+
+/// Returns the server's advertised `SIZE` limit in bytes if specified and non-zero.
+pub fn SmtpClient.server_max_size(self: &Self): u64? {
+    if (self.conn.caps.has_size && self.conn.caps.max_size > 0) {
+        return self.conn.caps.max_size;
+    }
+    return null;
+}
+
+fn SmtpConn.is_closed(self: &Self): bool {
+    return self.closed || self.poisoned || self.stream == null;
+}
+
+fn SmtpConn.poison_and_close(self: &mut Self) {
+    self.poisoned = true;
+    self.closed = true;
+    self.stream = null;
+    self.rx_pos = 0;
+    self.rx_len = 0;
+}
+
+fn SmtpConn.ensure_open(self: &Self) fails SmtpError {
+    if (self.is_closed()) {
+        return err(SmtpError.of(.closed));
+    }
+    return ok();
+}
+
+fn SmtpConn.write_bytes_ctx(
+    self: &mut Self,
+    op_ctx: &Context,
+    data: Slice<u8>
+) fails SmtpError {
+    try self.ensure_open();
+    try check_ctx(op_ctx);
+    var st_opt = memory::replace(&mut self.stream, null);
+    var st = if let s = move st_opt { move s } else {
+        return err(SmtpError.of(.closed));
+    };
+    match stream_set_context(&mut st, op_ctx) {
+        ok() => {},
+        err(e) => {
+            self.stream = move st;
+            self.poison_and_close();
+            return err(move e);
+        },
+    }
+    var sent: usize = 0;
+    while (sent < data.len()) {
+        match stream_write(&mut st, data[sent..]) {
+            ok(n) => {
+                if (n == 0) {
+                    stream_clear_context(&mut st);
+                    self.stream = move st;
+                    self.poison_and_close();
+                    return err(SmtpError.with_detail(.io, "SMTP socket accepted 0 bytes"));
+                }
+                sent += n;
+            },
+            err(e) => {
+                stream_clear_context(&mut st);
+                self.stream = move st;
+                self.poison_and_close();
+                if let r = op_ctx.reason() {
+                    return err(SmtpError.from_reason(r));
+                }
+                return err(SmtpError.from_io(e));
+            },
+        }
+    }
+    match stream_flush(&mut st) {
+        ok() => {},
+        err(e) => {
+            stream_clear_context(&mut st);
+            self.stream = move st;
+            self.poison_and_close();
+            if let r = op_ctx.reason() {
+                return err(SmtpError.from_reason(r));
+            }
+            return err(SmtpError.from_io(e));
+        },
+    }
+    stream_clear_context(&mut st);
+    self.stream = move st;
+    return ok();
+}
+
+fn SmtpConn.write_bytes_timeout(
+    self: &mut Self,
+    ctx: &Context,
+    timeout: Duration,
+    data: Slice<u8>
+) fails SmtpError {
+    let op_ctx = ctx.with_timeout(timeout);
+    return self.write_bytes_ctx(&op_ctx, data);
+}
+
+fn SmtpConn.read_crlf_line(
+    self: &mut Self,
+    op_ctx: &Context
+): String fails SmtpError {
+    try self.ensure_open();
+    var line = ArrayList<u8>.with_capacity(128);
+    var st_opt = memory::replace(&mut self.stream, null);
+    var st = if let s = move st_opt { move s } else {
+        return err(SmtpError.of(.closed));
+    };
+    match stream_set_context(&mut st, op_ctx) {
+        ok() => {},
+        err(e) => {
+            self.stream = move st;
+            self.poison_and_close();
+            return err(move e);
+        },
+    }
+
+    while (true) {
+        if (self.rx_pos < self.rx_len) {
+            var found_lf = false;
+            while (self.rx_pos < self.rx_len) {
+                let b = self.rx_buf[self.rx_pos];
+                self.rx_pos += 1;
+                if (b == b'\n') {
+                    found_lf = true;
+                    break;
+                }
+                if (line.len() >= MAX_REPLY_LINE_BYTES + 1) {
+                    stream_clear_context(&mut st);
+                    self.stream = move st;
+                    self.poison_and_close();
+                    return err(SmtpError.with_detail(.limit_exceeded, "SMTP reply line exceeded MAX_REPLY_LINE_BYTES"));
+                }
+                line.push(b);
+            }
+            if (found_lf) {
+                if (line.len() == 0 || line[line.len() - 1] != b'\r') {
+                    stream_clear_context(&mut st);
+                    self.stream = move st;
+                    self.poison_and_close();
+                    return err(SmtpError.with_detail(.protocol, "SMTP reply line missing CRLF terminator"));
+                }
+                discard line.pop();
+                if (line.len() > MAX_REPLY_LINE_BYTES) {
+                    stream_clear_context(&mut st);
+                    self.stream = move st;
+                    self.poison_and_close();
+                    return err(SmtpError.with_detail(.limit_exceeded, "SMTP reply line exceeded MAX_REPLY_LINE_BYTES"));
+                }
+                stream_clear_context(&mut st);
+                self.stream = move st;
+                return match String.from_utf8(move line) {
+                    ok(s) => ok(move s),
+                    err(_) => {
+                        self.poison_and_close();
+                        return err(SmtpError.with_detail(.protocol, "invalid UTF-8 in SMTP reply"));
+                    },
+                };
+            }
+        }
+        self.rx_pos = 0;
+        self.rx_len = 0;
+        match stream_read(&mut st, self.rx_buf.as_mut_slice()) {
+            ok(n) => {
+                if (n == 0) {
+                    stream_clear_context(&mut st);
+                    self.stream = move st;
+                    self.poison_and_close();
+                    if let r = op_ctx.reason() {
+                        return err(SmtpError.from_reason(r));
+                    }
+                    return err(SmtpError.from_io(io::Error { kind: .unexpected_eof, code: 0 }));
+                }
+                self.rx_len = n;
+            },
+            err(e) => {
+                stream_clear_context(&mut st);
+                self.stream = move st;
+                self.poison_and_close();
+                if let r = op_ctx.reason() {
+                    return err(SmtpError.from_reason(r));
+                }
+                return err(SmtpError.from_io(e));
+            },
+        }
+    }
+}
+
+fn SmtpConn.read_reply_ctx(
+    self: &mut Self,
+    op_ctx: &Context
+): SmtpReply fails SmtpError {
+    try check_ctx(op_ctx);
+    var acc = ReplyAccumulator.new();
+    while (true) {
+        let line = try self.read_crlf_line(op_ctx);
+        match acc.push_line(line.view()) {
+            ok(done) => {
+                if (done) {
+                    return (move acc).finish();
+                }
+            },
+            err(e) => {
+                if (is_poisoning_error(e.kind)) {
+                    self.poison_and_close();
+                }
+                return err(move e);
+            },
+        }
+    }
+}
+
+fn SmtpConn.read_reply_timeout(
+    self: &mut Self,
+    ctx: &Context,
+    timeout: Duration
+): SmtpReply fails SmtpError {
+    let op_ctx = ctx.with_timeout(timeout);
+    return self.read_reply_ctx(&op_ctx);
+}
+
+fn SmtpConn.read_reply(self: &mut Self, ctx: &Context): SmtpReply fails SmtpError {
+    let t = self.command_timeout;
+    return self.read_reply_timeout(ctx, t);
+}
+
+fn SmtpConn.cmd(self: &mut Self, ctx: &Context, line: Slice<u8>): SmtpReply fails SmtpError {
+    try check_command_line_len(line.len());
+    let t = self.command_timeout;
+    try self.write_bytes_timeout(ctx, t, line);
+    return self.read_reply(ctx);
+}
+
+fn SmtpConn.send_ehlo(
+    self: &mut Self,
+    ctx: &Context,
+    allow_helo_fallback: bool
+) fails SmtpError {
+    var ehlo_cmd = ArrayList<u8>.with_capacity(self.ehlo_domain.view().byte_len() + 8);
+    push_str(&mut ehlo_cmd, "EHLO ");
+    push_str(&mut ehlo_cmd, self.ehlo_domain.view());
+    push_str(&mut ehlo_cmd, "\r\n");
+
+    let reply = try self.cmd(ctx, ehlo_cmd.as_slice());
+    if (reply.code == 250) {
+        self.caps = parse_ehlo_capabilities(&reply);
+        return ok();
+    }
+    if ((reply.code == 500 || reply.code == 502) && allow_helo_fallback) {
+        var helo_cmd = ArrayList<u8>.with_capacity(self.ehlo_domain.view().byte_len() + 8);
+        push_str(&mut helo_cmd, "HELO ");
+        push_str(&mut helo_cmd, self.ehlo_domain.view());
+        push_str(&mut helo_cmd, "\r\n");
+        let hreply = try self.cmd(ctx, helo_cmd.as_slice());
+        if (hreply.code != 250) {
+            return err(reply_to_error(&hreply, false));
+        }
+        self.caps = ServerCapabilities.empty();
+        return ok();
+    }
+    return err(reply_to_error(&reply, false));
+}
+
+fn SmtpConn.abort_auth_exchange(self: &mut Self, ctx: &Context) {
+    let t = self.command_timeout;
+    match self.write_bytes_timeout(ctx, t, "*\r\n".bytes()) {
+        ok() => {
+            discard self.read_reply(ctx);
+        },
+        err(_) => {
+            self.poison_and_close();
+        },
+    }
+}
+
+fn SmtpConn.run_auth(self: &mut Self, ctx: &Context, creds: &Credentials) fails SmtpError {
+    if (!self.is_tls_active && !self.allow_insecure_auth) {
+        return err(
+            SmtpError.with_detail(
+                .auth_failed,
+                "refusing SMTP AUTH over plaintext connection (set allow_insecure_auth to override)"
+            )
+        );
+    }
+    let mech = try select_auth_mechanism(creds, &self.caps);
+    let t = self.command_timeout;
+
+    match mech {
+        .plain => {
+            var cmd_buf = try build_auth_plain_line(creds);
+            let w_res = self.write_bytes_timeout(ctx, t, cmd_buf.as_slice());
+            cleansing::secure_zero(cmd_buf.as_mut_slice());
+            try move w_res;
+            let reply = try self.read_reply(ctx);
+            if (reply.code == 235) {
+                self.is_auth_active = true;
+                return ok();
+            }
+            if (reply.code == 334) {
+                self.abort_auth_exchange(ctx);
+                return err(SmtpError.with_detail(.auth_failed, "unexpected challenge during AUTH PLAIN"));
+            }
+            return err(reply_to_error(&reply, true));
+        },
+        .xoauth2 => {
+            var cmd_buf = try build_auth_xoauth2_line(creds);
+            let w_res = self.write_bytes_timeout(ctx, t, cmd_buf.as_slice());
+            cleansing::secure_zero(cmd_buf.as_mut_slice());
+            try move w_res;
+            var round: usize = 0;
+            while (round < MAX_AUTH_ROUNDS) {
+                let reply = try self.read_reply(ctx);
+                if (reply.code == 235) {
+                    self.is_auth_active = true;
+                    return ok();
+                }
+                if (reply.code == 334) {
+                    // XOAUTH2 sends 334 <base64-error-json> expecting an empty CRLF to finalize with 535.
+                    try self.write_bytes_timeout(ctx, t, "\r\n".bytes());
+                    let final_reply = try self.read_reply(ctx);
+                    if (final_reply.code == 334) {
+                        self.abort_auth_exchange(ctx);
+                        return err(SmtpError.with_detail(.auth_failed, "unexpected repeated XOAUTH2 334 challenge"));
+                    }
+                    return err(reply_to_error(&final_reply, true));
+                }
+                return err(reply_to_error(&reply, true));
+            }
+            self.abort_auth_exchange(ctx);
+            return err(SmtpError.with_detail(.auth_failed, "AUTH XOAUTH2 exceeded MAX_AUTH_ROUNDS"));
+        },
+        .login => {
+            let init_reply = try self.cmd(ctx, "AUTH LOGIN\r\n".bytes());
+            if (init_reply.code != 334) {
+                return err(reply_to_error(&init_reply, true));
+            }
+            var round: usize = 1;
+            var sent_user = false;
+            var sent_pass = false;
+            while (round < MAX_AUTH_ROUNDS) {
+                if (!sent_user) {
+                    var uline = try build_base64_step_line(creds.user_bytes());
+                    let wr = self.write_bytes_timeout(ctx, t, uline.as_slice());
+                    cleansing::secure_zero(uline.as_mut_slice());
+                    try move wr;
+                    sent_user = true;
+                } else if (!sent_pass) {
+                    var pline = try build_base64_step_line(creds.secret_slice());
+                    let wr = self.write_bytes_timeout(ctx, t, pline.as_slice());
+                    cleansing::secure_zero(pline.as_mut_slice());
+                    try move wr;
+                    sent_pass = true;
+                } else {
+                    self.abort_auth_exchange(ctx);
+                    return err(SmtpError.with_detail(.auth_failed, "unexpected extra challenge during AUTH LOGIN"));
+                }
+                let r = try self.read_reply(ctx);
+                if (r.code == 235 && sent_pass) {
+                    self.is_auth_active = true;
+                    return ok();
+                }
+                if (r.code == 334) {
+                    round += 1;
+                    continue;
+                }
+                return err(reply_to_error(&r, true));
+            }
+            self.abort_auth_exchange(ctx);
+            return err(SmtpError.with_detail(.auth_failed, "AUTH LOGIN exceeded MAX_AUTH_ROUNDS"));
+        },
+        .cram_md5 => {
+            let chal_reply = try self.cmd(ctx, "AUTH CRAM-MD5\r\n".bytes());
+            if (chal_reply.code != 334) {
+                return err(reply_to_error(&chal_reply, true));
+            }
+            var resp_line = match build_cram_md5_response_line(creds, chal_reply.summary()) {
+                ok(l) => move l,
+                err(e) => {
+                    self.abort_auth_exchange(ctx);
+                    return err(move e);
+                },
+            };
+            let wr = self.write_bytes_timeout(ctx, t, resp_line.as_slice());
+            cleansing::secure_zero(resp_line.as_mut_slice());
+            try move wr;
+            let final_reply = try self.read_reply(ctx);
+            if (final_reply.code == 235) {
+                self.is_auth_active = true;
+                return ok();
+            }
+            if (final_reply.code == 334) {
+                self.abort_auth_exchange(ctx);
+                return err(SmtpError.with_detail(.auth_failed, "unexpected challenge after CRAM-MD5 response"));
+            }
+            return err(reply_to_error(&final_reply, true));
+        },
+        .auto => { return err(SmtpError.with_detail(.auth_failed, "internal mechanism selection failure")); },
+    }
+}
+
+fn upgrade_tcp_to_tls(
+    ctx: &Context,
+    connect_timeout: Duration,
+    host: StringView,
+    tls_ctx: &tls::ClientContext,
+    tcp: TcpStream
+): tls::TlsStream<TcpStream> fails SmtpError {
+    var sock = move tcp;
+    let op_ctx = ctx.with_timeout(connect_timeout);
+    try check_ctx(&op_ctx);
+    match sock.set_context(&op_ctx) {
+        ok() => {},
+        err(e) => { return err(SmtpError.from_io(e)); },
+    }
+    match tls_ctx.connect(host, move sock) {
+        ok(tls_s) => {
+            var tls_stream = move tls_s;
+            tls_stream.get_mut().clear_context();
+            return ok(move tls_stream);
+        },
+        err(e) => {
+            if let r = op_ctx.reason() {
+                return err(SmtpError.from_reason(r));
+            }
+            return err(tls_err_to_smtp(move e));
+        },
+    }
+}
+
+/// Connects to an SMTP server at `host:port`, performs greeting, `EHLO`, TLS/STARTTLS, and `AUTH`.
+///
+/// @fails Returns `SmtpError` on invalid config, cancellation, timeout, TLS/STARTTLS security violation, or server rejection.
+pub fn SmtpClient.connect<ref T: Text>(
+    ctx: &Context,
+    host: T,
+    port: u16,
+    cfg: &SmtpConfig
+): Self fails SmtpError {
+    let hv = host.view();
+    try validate_host_and_config(hv, port, cfg);
+    try check_ctx(ctx);
+
+    let tls_mode = effective_tls_mode(cfg, port);
+    var tls_ctx: tls::ClientContext? = null;
+    if (tls_mode != .plaintext) {
+        match tls::ClientContext.from_config_ref(&cfg.tls) {
+            ok(tc) => { tls_ctx = move tc; },
+            err(e) => { return err(tls_err_to_smtp(move e)); },
+        }
+    }
+
+    let dial_ctx = ctx.with_timeout(cfg.connect_timeout);
+    try check_ctx(&dial_ctx);
+    var tcp = match TcpStream.connect_host(&dial_ctx, hv, port) {
+        ok(s) => move s,
+        err(e) => { return err(SmtpError.from_io(e)); },
+    };
+
+    let ehlo_dom = if let d = &cfg.ehlo_domain {
+        String.from((*d).view())
+    } else {
+        String.from("localhost")
+    };
+
+    var rx_buf = ArrayList<u8>.with_capacity(RX_BUF_CAP);
+    var zi: usize = 0;
+    while (zi < RX_BUF_CAP) {
+        rx_buf.push(0);
+        zi += 1;
+    }
+
+    var init_stream: SmtpStream? = null;
+    var active_tls = false;
+    if (tls_mode == .implicit) {
+        let tc = if let c = &tls_ctx { c } else { return err(SmtpError.of(.tls)); };
+        let tls_s = try upgrade_tcp_to_tls(ctx, cfg.connect_timeout, hv, tc, move tcp);
+        init_stream = SmtpStream.tls { s: move tls_s };
+        active_tls = true;
+    } else {
+        init_stream = SmtpStream.tcp { s: move tcp };
+    }
+
+    var client = SmtpConn {
+        stream: move init_stream,
+        rx_buf: move rx_buf,
+        rx_pos: 0,
+        rx_len: 0,
+        caps: ServerCapabilities.empty(),
+        is_tls_active: active_tls,
+        is_auth_active: false,
+        closed: false,
+        poisoned: false,
+        ehlo_domain: move ehlo_dom,
+        allow_insecure_auth: cfg.allow_insecure_auth,
+        command_timeout: cfg.command_timeout,
+        data_timeout: cfg.data_timeout,
+    };
+
+    // 1. Read 220 server greeting.
+    let greeting = try client.read_reply(ctx);
+    if (greeting.code != 220) {
+        client.poison_and_close();
+        return err(reply_to_error(&greeting, false));
+    }
+
+    // 2. Initial EHLO (HELO fallback disallowed when STARTTLS is required).
+    let allow_helo_initial = cfg.allow_helo_fallback && (tls_mode != .starttls_required);
+    try client.send_ehlo(ctx, allow_helo_initial);
+
+    // 3. STARTTLS negotiation (RFC 3207 + CVE-2011-0411 mitigation).
+    var do_starttls = false;
+    if (tls_mode == .starttls_required) {
+        if (!client.caps.starttls) {
+            client.poison_and_close();
+            return err(SmtpError.with_detail(.tls, "server does not advertise required STARTTLS"));
+        }
+        do_starttls = true;
+    } else if (tls_mode == .starttls_opportunistic) {
+        do_starttls = client.caps.starttls;
+    }
+
+    if (do_starttls) {
+        let st_reply = try client.cmd(ctx, "STARTTLS\r\n".bytes());
+        if (st_reply.code != 220) {
+            client.poison_and_close();
+            if (tls_mode == .starttls_required) {
+                return err(SmtpError.with_detail(.tls, "STARTTLS command rejected by server"));
+            }
+            return err(reply_to_error(&st_reply, false));
+        }
+        // CVE-2011-0411: reject ANY unread trailing plaintext bytes in reader buffer BEFORE TLS handshake.
+        if (client.rx_pos < client.rx_len) {
+            client.poison_and_close();
+            return err(
+                SmtpError.with_detail(
+                    .tls,
+                    "unexpected buffered bytes after STARTTLS 220 reply (CVE-2011-0411)"
+                )
+            );
+        }
+        // Discard ALL pre-STARTTLS capabilities before upgrading transport.
+        client.caps = ServerCapabilities.empty();
+
+        var raw_tcp: TcpStream? = null;
+        if let st_val = memory::replace(&mut client.stream, null) {
+            match move st_val {
+                .tcp { s } => {
+                    // Also verify socket has no pipelined plaintext queued before ClientHello is sent.
+                    match s.read_ready() {
+                        ok(ready) => {
+                            if (ready) {
+                                var peek_b: u8[1] = [0; 1];
+                                match s.peek(&mut peek_b[..]) {
+                                    ok(pn) => {
+                                        if (pn > 0) {
+                                            client.poison_and_close();
+                                            return err(
+                                                SmtpError.with_detail(
+                                                    .tls,
+                                                    "unexpected pipelined socket bytes before STARTTLS handshake (CVE-2011-0411)"
+                                                )
+                                            );
+                                        }
+                                    },
+                                    err(_) => {},
+                                }
+                            }
+                        },
+                        err(_) => {},
+                    }
+                    raw_tcp = move s;
+                },
+                .tls { s: _ } => {
+                    client.poison_and_close();
+                    return err(SmtpError.of(.tls));
+                },
+            }
+        } else {
+            client.poison_and_close();
+            return err(SmtpError.of(.tls));
+        }
+        let tc = if let c = &tls_ctx { c } else {
+            client.poison_and_close();
+            return err(SmtpError.of(.tls));
+        };
+        let upgraded = if let t = move raw_tcp {
+            try upgrade_tcp_to_tls(ctx, cfg.connect_timeout, hv, tc, move t)
+        } else {
+            return err(SmtpError.of(.tls));
+        };
+        client.stream = SmtpStream.tls { s: move upgraded };
+        client.rx_pos = 0;
+        client.rx_len = 0;
+        client.is_tls_active = true;
+
+        // Re-issue EHLO over encrypted channel to obtain trusted post-STARTTLS capabilities.
+        try client.send_ehlo(ctx, false);
+    }
+
+    // 4. Optional SASL AUTH.
+    if let creds = &cfg.credentials {
+        try client.run_auth(ctx, creds);
+    }
+
+    return ok(SmtpClient { conn: move client });
+}
+
+/// Sends a validated `Message` over this `SmtpClient` session (`MAIL FROM`, `RCPT TO`, dot-stuffed `DATA`).
+///
+/// Any cancellation, timeout, transport error, or mid-`DATA` failure permanently poisons/closes this client.
+///
+/// @fails Returns `SmtpError` on invalid/oversized message, cancellation, timeout, transport failure, or server rejection.
+pub fn SmtpClient.send(self: &mut Self, ctx: &Context, msg: &Message) fails SmtpError {
+    return self.conn.send(ctx, msg);
+}
+
+fn SmtpConn.send(self: &mut Self, ctx: &Context, msg: &Message) fails SmtpError {
+    try self.ensure_open();
+    try check_ctx(ctx);
+
+    let env_from = msg.envelope_from();
+    try validate_addr_spec(env_from);
+    let rcpts = msg.envelope_recipients();
+    if (rcpts.len() == 0) {
+        return err(SmtpError.with_detail(.invalid_message, "Message has zero envelope recipients"));
+    }
+    var ri: usize = 0;
+    while (ri < rcpts.len()) {
+        try validate_addr_spec(rcpts[ri].view());
+        ri += 1;
+    }
+
+    let raw = msg.raw_bytes();
+    if (raw.len() > MAX_MESSAGE_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "Message exceeds MAX_MESSAGE_BYTES"));
+    }
+    if (msg.needs_smtputf8() && !self.caps.smtputf8) {
+        return err(SmtpError.with_detail(.invalid_message, "message requires SMTPUTF8 which server does not support"));
+    }
+
+    // Check RFC 1870 SIZE against post-dot-stuffing wire byte length.
+    let wire_len = dot_stuffed_wire_len(raw);
+    if (self.caps.has_size && self.caps.max_size > 0 && (wire_len as u64) > self.caps.max_size) {
+        return err(SmtpError.with_detail(.invalid_message, "dot-stuffed message exceeds server SIZE limit"));
+    }
+
+    // 1. MAIL FROM:<env_from> [SIZE=...] [BODY=8BITMIME] [SMTPUTF8]
+    var mail_cmd = ArrayList<u8>.with_capacity(64 + env_from.byte_len());
+    push_str(&mut mail_cmd, "MAIL FROM:<");
+    push_str(&mut mail_cmd, env_from);
+    push_str(&mut mail_cmd, ">");
+    if (self.caps.has_size) {
+        push_str(&mut mail_cmd, " SIZE=");
+        format_u64_into(&mut mail_cmd, wire_len as u64);
+    }
+    if (msg.needs_8bitmime() && self.caps.eight_bit_mime) {
+        push_str(&mut mail_cmd, " BODY=8BITMIME");
+    }
+    if (msg.needs_smtputf8()) {
+        push_str(&mut mail_cmd, " SMTPUTF8");
+    }
+    push_str(&mut mail_cmd, "\r\n");
+
+    let mail_reply = try self.cmd(ctx, mail_cmd.as_slice());
+    if (mail_reply.code != 250) {
+        return err(reply_to_error(&mail_reply, false));
+    }
+
+    // 2. RCPT TO:<rcpt> for all To/Cc/Bcc recipients.
+    var r_idx: usize = 0;
+    while (r_idx < rcpts.len()) {
+        let rcpt_v = rcpts[r_idx].view();
+        var rcpt_cmd = ArrayList<u8>.with_capacity(16 + rcpt_v.byte_len());
+        push_str(&mut rcpt_cmd, "RCPT TO:<");
+        push_str(&mut rcpt_cmd, rcpt_v);
+        push_str(&mut rcpt_cmd, ">\r\n");
+        let r_reply = try self.cmd(ctx, rcpt_cmd.as_slice());
+        if (r_reply.code != 250 && r_reply.code != 251) {
+            discard self.rset(ctx);
+            return err(reply_to_error(&r_reply, false));
+        }
+        r_idx += 1;
+    }
+
+    // 3. DATA
+    let data_reply = try self.cmd(ctx, "DATA\r\n".bytes());
+    if (data_reply.code != 354) {
+        discard self.rset(ctx);
+        return err(reply_to_error(&data_reply, false));
+    }
+
+    // 4. Stream message body with chunked RFC 5321 §4.5.2 DotStuffer under ONE data_timeout budget.
+    //    NEVER send ".\r\n" if streaming fails/cancels mid-DATA: poison & close instead.
+    let data_ctx = ctx.with_timeout(self.data_timeout);
+    match check_ctx(&data_ctx) {
+        ok() => {},
+        err(e) => {
+            self.poison_and_close();
+            return err(move e);
+        },
+    }
+    var stuffer = DotStuffer.new();
+    var wire_chunk = ArrayList<u8>.with_capacity(DATA_CHUNK_BYTES + 256);
+    var pos: usize = 0;
+    while (pos < raw.len()) {
+        var end = pos + DATA_CHUNK_BYTES;
+        if (end > raw.len()) {
+            end = raw.len();
+        }
+        wire_chunk.clear();
+        stuffer.push_chunk(&mut wire_chunk, raw[pos..end]);
+        if (!wire_chunk.is_empty()) {
+            match self.write_bytes_ctx(&data_ctx, wire_chunk.as_slice()) {
+                ok() => {},
+                err(e) => {
+                    self.poison_and_close();
+                    return err(move e);
+                },
+            }
+        }
+        pos = end;
+    }
+    wire_chunk.clear();
+    stuffer.finish(&mut wire_chunk);
+    match self.write_bytes_ctx(&data_ctx, wire_chunk.as_slice()) {
+        ok() => {},
+        err(e) => {
+            self.poison_and_close();
+            return err(move e);
+        },
+    }
+
+    let done_reply = match self.read_reply_ctx(&data_ctx) {
+        ok(r) => move r,
+        err(e) => {
+            self.poison_and_close();
+            return err(move e);
+        },
+    };
+    if (done_reply.code != 250) {
+        return err(reply_to_error(&done_reply, false));
+    }
+    return ok();
+}
+
+/// Sends `NOOP` to verify liveness of the SMTP session.
+///
+/// @fails Returns `SmtpError` on cancellation, timeout, closed/poisoned session, or server rejection.
+pub fn SmtpClient.noop(self: &mut Self, ctx: &Context) fails SmtpError {
+    return self.conn.noop(ctx);
+}
+
+fn SmtpConn.noop(self: &mut Self, ctx: &Context) fails SmtpError {
+    try self.ensure_open();
+    try check_ctx(ctx);
+    let reply = try self.cmd(ctx, "NOOP\r\n".bytes());
+    if (reply.code != 250) {
+        return err(reply_to_error(&reply, false));
+    }
+    return ok();
+}
+
+/// Sends `RSET` to reset the current mail transaction state.
+///
+/// @fails Returns `SmtpError` on cancellation, timeout, closed/poisoned session, or server rejection.
+pub fn SmtpClient.rset(self: &mut Self, ctx: &Context) fails SmtpError {
+    return self.conn.rset(ctx);
+}
+
+fn SmtpConn.rset(self: &mut Self, ctx: &Context) fails SmtpError {
+    try self.ensure_open();
+    try check_ctx(ctx);
+    let reply = try self.cmd(ctx, "RSET\r\n".bytes());
+    if (reply.code != 250) {
+        return err(reply_to_error(&reply, false));
+    }
+    return ok();
+}
+
+/// Sends `QUIT`, waits for `221` (if session not poisoned/closed), and closes the connection.
+///
+/// @fails Returns `SmtpErrorKind.closed` if already closed/poisoned, or `SmtpError` on transport/reply error;
+/// always closes the underlying socket.
+pub fn SmtpClient.quit(self: &mut Self, ctx: &Context) fails SmtpError {
+    return self.conn.quit(ctx);
+}
+
+fn SmtpConn.quit(self: &mut Self, ctx: &Context) fails SmtpError {
+    try self.ensure_open();
+    try check_ctx(ctx);
+    let res = self.cmd(ctx, "QUIT\r\n".bytes());
+    self.closed = true;
+    self.stream = null;
+    match move res {
+        ok(reply) => {
+            if (reply.code != 221) {
+                return err(reply_to_error(&reply, false));
+            }
+            return ok();
+        },
+        err(e) => { return err(move e); },
+    }
+}
+
+/// Convenience one-shot helper: connects to `cfg.host:cfg.port`, sends `msg`, and issues `QUIT`.
+///
+/// @fails Returns `SmtpError` if dial, TLS/STARTTLS, AUTH, or `send` fails.
+pub fn send(ctx: &Context, cfg: &SmtpConfig, msg: &Message) fails SmtpError {
+    var client = try SmtpClient.connect(ctx, cfg.host.view(), cfg.port, cfg);
+    match client.send(ctx, msg) {
+        ok() => {
+            discard client.quit(ctx);
+            return ok();
+        },
+        err(e) => {
+            if (!client.is_closed()) {
+                discard client.quit(ctx);
+            }
+            return err(move e);
+        },
+    }
+}

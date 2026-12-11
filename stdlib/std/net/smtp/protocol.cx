@@ -1,0 +1,1008 @@
+/// Pure RFC 5321 / 5322 / 2045-2047 wire codecs, reply/capability parser,
+/// validation helpers, and streaming `DotStuffer` (`docs/architecture/std-net-smtp.md`).
+///
+/// Pure Crux: zero socket, TLS, clock, or RNG dependencies.
+/// Layer: coll.
+module std::net::smtp::protocol;
+
+import std::collection::ArrayList;
+import std::encoding::base64;
+import std::net::smtp::error::MAX_ADDRESS_BYTES;
+import std::net::smtp::error::MAX_COMMAND_LINE_BYTES;
+import std::net::smtp::error::MAX_REPLY_LINES;
+import std::net::smtp::error::MAX_REPLY_LINE_BYTES;
+import std::net::smtp::error::SmtpError;
+import std::net::smtp::error::SmtpErrorKind;
+import std::string::String;
+import std::string::StringView;
+import std::string::ascii;
+
+const HEX_UPPER: StringView = "0123456789ABCDEF";
+const BASE64_WRAP_COLS: usize = 76;
+const QP_MAX_LINE_COLS: usize = 76;
+const RFC2047_MAX_RAW_CHUNK: usize = 36;
+
+/// Appends raw byte slice `bytes` onto `out`.
+pub(std) fn push_bytes(out: &mut ArrayList<u8>, bytes: Slice<u8>) {
+    if (bytes.len() == 0) {
+        return;
+    }
+    let old_len = out.len();
+    out.reserve(bytes.len());
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        out.push(bytes[i]);
+        i += 1;
+    }
+    discard old_len;
+}
+
+/// Appends `s` bytes onto `out`.
+pub(std) fn push_str(out: &mut ArrayList<u8>, s: StringView) {
+    push_bytes(out, s.bytes());
+}
+
+/// Returns `true` if `bytes` contains any byte >= `0x80`.
+pub(std) fn has_non_ascii(bytes: Slice<u8>): bool {
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        if (bytes[i] >= 0x80) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Returns `true` if `s` contains NUL (`0x00`) or any ASCII control byte (`< 0x20` or `0x7F`).
+pub(std) fn has_ctl_or_nul(s: StringView): bool {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] < 0x20 || b[i] == 0x7F) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Returns `true` if `s` contains disallowed control bytes for header values (allows HTAB `0x09`, rejects CR/LF/NUL/other CTL).
+pub(std) fn has_header_ctl(s: StringView): bool {
+    let b = s.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if ((ch < 0x20 && ch != b'\t') || ch == 0x7F) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Returns `true` if `b` is a valid RFC 2045 MIME `token` byte.
+pub(std) fn is_rfc2045_token_byte(b: u8): bool {
+    if (b <= 0x20 || b >= 0x7F) {
+        return false;
+    }
+    // Disallow tspecials: ( ) < > @ , ; : \ " / [ ] ? =
+    if (
+        b == b'(' || b == b')' || b == b'<' || b == b'>' || b == b'@' ||
+        b == b',' || b == b';' || b == b':' || b == b'\\' || b == b'"' ||
+        b == b'/' || b == b'[' || b == b']' || b == b'?' || b == b'='
+    ) {
+        return false;
+    }
+    return true;
+}
+
+/// Returns `true` if `s` is a non-empty RFC 2045 `token`.
+pub(std) fn is_rfc2045_token(s: StringView): bool {
+    let b = s.bytes();
+    if (b.len() == 0) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (!is_rfc2045_token_byte(b[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Validates `"type/subtype"` per RFC 2045 with zero parameters, `;`, whitespace, or CTLs.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if malformed.
+pub(std) fn validate_media_type(s: StringView) fails SmtpError {
+    let b = s.bytes();
+    if (b.len() == 0 || b.len() > 255) {
+        return err(SmtpError.with_detail(.invalid_message, "attachment content_type empty or too long"));
+    }
+    var slash_idx: usize = b.len();
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == b'/') {
+            if (slash_idx != b.len()) {
+                return err(SmtpError.with_detail(.invalid_message, "attachment content_type must contain exactly one '/'"));
+            }
+            slash_idx = i;
+        }
+        i += 1;
+    }
+    if (slash_idx == 0 || slash_idx >= b.len() - 1) {
+        return err(SmtpError.with_detail(.invalid_message, "attachment content_type must be 'type/subtype'"));
+    }
+    let major = s.slice(0, slash_idx);
+    let minor = s.slice(slash_idx + 1, b.len());
+    if (!is_rfc2045_token(major) || !is_rfc2045_token(minor)) {
+        return err(SmtpError.with_detail(.invalid_message, "invalid RFC 2045 media type token"));
+    }
+    return ok();
+}
+
+/// Validates an attachment filename: non-empty, `<= 255` bytes, no CTL/NUL/`\`/`/`/`"`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if empty, too long, or contains forbidden characters.
+pub(std) fn validate_filename(s: StringView) fails SmtpError {
+    let b = s.bytes();
+    if (b.len() == 0 || b.len() > 255) {
+        return err(SmtpError.with_detail(.invalid_message, "attachment filename empty or > 255 bytes"));
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch < 0x20 || ch == 0x7F || ch == b'\\' || ch == b'/' || ch == b'"') {
+            return err(SmtpError.with_detail(.invalid_message, "invalid character in attachment filename"));
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+/// Validates a MIME `Content-ID` value (without enclosing `<` / `>`): non-empty, printable ASCII, contains `@`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if malformed.
+pub(std) fn validate_content_id(s: StringView) fails SmtpError {
+    let b = s.bytes();
+    if (b.len() == 0 || b.len() > 255) {
+        return err(SmtpError.with_detail(.invalid_message, "Content-ID empty or > 255 bytes"));
+    }
+    var at_idx: usize = b.len();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch <= 0x20 || ch >= 0x7F || ch == b'<' || ch == b'>' || ch == b'"' || ch == b'\\') {
+            return err(SmtpError.with_detail(.invalid_message, "invalid character in Content-ID"));
+        }
+        if (ch == b'@') {
+            if (at_idx != b.len()) {
+                return err(SmtpError.with_detail(.invalid_message, "Content-ID cannot contain multiple '@'"));
+            }
+            at_idx = i;
+        }
+        i += 1;
+    }
+    if (at_idx == 0 || at_idx >= b.len() - 1) {
+        return err(SmtpError.with_detail(.invalid_message, "Content-ID must have local@domain form"));
+    }
+    return ok();
+}
+
+/// Returns `true` if header `name` collides with a reserved RFC 5322 / MIME structural header.
+pub(std) fn is_reserved_header_name(name: StringView): bool {
+    return name.eq_ignore_ascii_case("from") ||
+        name.eq_ignore_ascii_case("sender") ||
+        name.eq_ignore_ascii_case("to") ||
+        name.eq_ignore_ascii_case("cc") ||
+        name.eq_ignore_ascii_case("bcc") ||
+        name.eq_ignore_ascii_case("reply-to") ||
+        name.eq_ignore_ascii_case("subject") ||
+        name.eq_ignore_ascii_case("date") ||
+        name.eq_ignore_ascii_case("message-id") ||
+        name.eq_ignore_ascii_case("mime-version") ||
+        name.eq_ignore_ascii_case("content-type") ||
+        name.eq_ignore_ascii_case("content-transfer-encoding") ||
+        name.eq_ignore_ascii_case("content-disposition") ||
+        name.eq_ignore_ascii_case("content-id");
+}
+
+/// Validates a custom RFC 5322 header field name (non-empty printable ASCII without `:`, not reserved).
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if empty, invalid syntax, or reserved.
+pub(std) fn validate_header_name(name: StringView) fails SmtpError {
+    let b = name.bytes();
+    if (b.len() == 0 || b.len() > 128) {
+        return err(SmtpError.with_detail(.invalid_message, "header name empty or too long"));
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch < 33 || ch > 126 || ch == b':') {
+            return err(SmtpError.with_detail(.invalid_message, "invalid character in header name"));
+        }
+        i += 1;
+    }
+    if (is_reserved_header_name(name)) {
+        return err(SmtpError.with_detail(.invalid_message, "reserved structural header cannot be set via header()"));
+    }
+    return ok();
+}
+
+/// Validates a custom header value (disallows CR, LF, NUL, and non-HTAB ASCII controls).
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if forbidden control or CRLF bytes are present.
+pub(std) fn validate_header_value(value: StringView) fails SmtpError {
+    if (has_header_ctl(value)) {
+        return err(SmtpError.with_detail(.invalid_message, "header value contains forbidden control or CRLF bytes"));
+    }
+    return ok();
+}
+
+/// Validates a `Message-ID` token (bare `"id@host"` or bracketed `"<id@host>"`) with no CTL/CRLF/NUL.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if malformed.
+pub(std) fn validate_message_id(id: StringView) fails SmtpError {
+    let b = id.bytes();
+    if (b.len() < 3 || b.len() > 255) {
+        return err(SmtpError.with_detail(.invalid_message, "Message-ID empty or invalid length"));
+    }
+    var start: usize = 0;
+    var end: usize = b.len();
+    if (b[0] == b'<' || b[b.len() - 1] == b'>') {
+        if (b[0] != b'<' || b[b.len() - 1] != b'>' || b.len() < 5) {
+            return err(SmtpError.with_detail(.invalid_message, "malformed brackets in Message-ID"));
+        }
+        start = 1;
+        end = b.len() - 1;
+    }
+    var at_count: usize = 0;
+    var at_pos: usize = start;
+    var i: usize = start;
+    while (i < end) {
+        let ch = b[i];
+        if (ch <= 0x20 || ch >= 0x7F || ch == b'<' || ch == b'>') {
+            return err(SmtpError.with_detail(.invalid_message, "invalid character in Message-ID"));
+        }
+        if (ch == b'@') {
+            at_count += 1;
+            at_pos = i;
+        }
+        i += 1;
+    }
+    if (at_count != 1 || at_pos == start || at_pos >= end - 1) {
+        return err(SmtpError.with_detail(.invalid_message, "Message-ID must contain local@domain"));
+    }
+    return ok();
+}
+
+/// Validates an `EHLO` / `HELO` domain argument: non-empty printable ASCII without whitespace or `<`/`>`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if malformed.
+pub(std) fn validate_ehlo_domain(domain: StringView) fails SmtpError {
+    let b = domain.bytes();
+    if (b.len() == 0 || b.len() > 255) {
+        return err(SmtpError.with_detail(.invalid_message, "EHLO domain empty or > 255 bytes"));
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch <= 0x20 || ch >= 0x7F || ch == b'<' || ch == b'>') {
+            return err(SmtpError.with_detail(.invalid_message, "invalid character in EHLO domain"));
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+/// Validates an RFC 5321/5322 `local@domain` email address (no CTL/NUL/whitespace/`<`/`>`/`,`).
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if malformed or exceeds length limits.
+pub(std) fn validate_addr_spec(email: StringView) fails SmtpError {
+    let b = email.bytes();
+    if (b.len() < 3 || b.len() > MAX_ADDRESS_BYTES) {
+        return err(SmtpError.with_detail(.invalid_message, "email address empty or exceeds 320 bytes"));
+    }
+    var at_idx: usize = b.len();
+    var i: usize = 0;
+    while (i < b.len()) {
+        let ch = b[i];
+        if (ch <= 0x20 || ch == 0x7F || ch == b'<' || ch == b'>' || ch == b',' || ch == b'"' || ch == b'\\') {
+            return err(SmtpError.with_detail(.invalid_message, "invalid character in email address"));
+        }
+        if (ch == b'@') {
+            if (at_idx != b.len()) {
+                return err(SmtpError.with_detail(.invalid_message, "email address must contain a single '@'"));
+            }
+            at_idx = i;
+        }
+        i += 1;
+    }
+    if (at_idx == 0 || at_idx > 64 || at_idx >= b.len() - 1) {
+        return err(SmtpError.with_detail(.invalid_message, "invalid local-part or domain in email address"));
+    }
+    let domain_len = b.len() - at_idx - 1;
+    if (domain_len > 255) {
+        return err(SmtpError.with_detail(.invalid_message, "email domain exceeds 255 bytes"));
+    }
+    if (b[at_idx + 1] == b'.' || b[b.len() - 1] == b'.') {
+        return err(SmtpError.with_detail(.invalid_message, "email domain cannot start or end with '.'"));
+    }
+    return ok();
+}
+
+/// Validates a mailbox display name (disallows CR, LF, NUL, and all ASCII CTLs).
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if control bytes or NUL are present.
+pub(std) fn validate_display_name(name: StringView) fails SmtpError {
+    if (has_ctl_or_nul(name)) {
+        return err(SmtpError.with_detail(.invalid_message, "display name contains forbidden control bytes"));
+    }
+    return ok();
+}
+
+/// Extracts the domain portion after `@` from a validated `local@domain` email address.
+pub(std) fn email_domain(email: StringView): StringView {
+    let b = email.bytes();
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == b'@') {
+            return email.slice(i + 1, b.len());
+        }
+        i += 1;
+    }
+    return "localhost";
+}
+
+/// Encodes UTF-8 `text` as one or more RFC 2047 `=?UTF-8?B?...?=` encoded-words on UTF-8 boundaries.
+pub(std) fn push_rfc2047_text(out: &mut ArrayList<u8>, first_line_used: usize, text: StringView) {
+    let bytes = text.bytes();
+    if (bytes.len() == 0) {
+        return;
+    }
+    var pos: usize = 0;
+    var first_word = true;
+    while (pos < bytes.len()) {
+        var end = pos + RFC2047_MAX_RAW_CHUNK;
+        if (end >= bytes.len()) {
+            end = bytes.len();
+        } else {
+            // Back up off UTF-8 continuation bytes (10xxxxxx) so every encoded-word holds valid UTF-8.
+            while (end > pos && (bytes[end] & 0xC0) == 0x80) {
+                end -= 1;
+            }
+            if (end == pos) {
+                end = pos + 1;
+                while (end < bytes.len() && (bytes[end] & 0xC0) == 0x80) {
+                    end += 1;
+                }
+            }
+        }
+        if (!first_word) {
+            push_str(out, "\r\n ");
+        } else if (first_line_used > 16 && (first_line_used + ((end - pos) * 4) / 3 + 16) > 76) {
+            push_str(out, "\r\n ");
+        }
+        push_str(out, "=?UTF-8?B?");
+        let enc = base64::encode(bytes[pos..end]);
+        push_str(out, enc.view());
+        push_str(out, "?=");
+        first_word = false;
+        pos = end;
+    }
+}
+
+/// Formats an RFC 5322 mailbox (`addr` or `"Escaped Name" <addr>` / `=?UTF-8?B?...?= <addr>`).
+pub(std) fn push_rfc5322_mailbox(out: &mut ArrayList<u8>, name: StringView?, email: StringView) {
+    if let nv = name {
+        if (nv.byte_len() > 0) {
+            if (has_non_ascii(nv.bytes())) {
+                push_rfc2047_text(out, 6, nv);
+            } else {
+                out.push(b'"');
+                let nb = nv.bytes();
+                var i: usize = 0;
+                while (i < nb.len()) {
+                    let ch = nb[i];
+                    if (ch == b'"' || ch == b'\\') {
+                        out.push(b'\\');
+                    }
+                    out.push(ch);
+                    i += 1;
+                }
+                out.push(b'"');
+            }
+            push_str(out, " <");
+            push_str(out, email);
+            out.push(b'>');
+            return;
+        }
+    }
+    push_str(out, email);
+}
+
+/// Appends RFC 2231 / quoted `filename` parameters to `Content-Disposition`.
+pub(std) fn push_filename_param(out: &mut ArrayList<u8>, filename: StringView) {
+    let b = filename.bytes();
+    if (!has_non_ascii(b)) {
+        push_str(out, "; filename=\"");
+        push_bytes(out, b);
+        out.push(b'"');
+        return;
+    }
+    // Emit an ASCII fallback filename plus RFC 5987/2231 UTF-8 filename* parameter.
+    push_str(out, "; filename=\"");
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] >= 0x20 && b[i] < 0x7F && b[i] != b'"' && b[i] != b'\\') {
+            out.push(b[i]);
+        } else {
+            out.push(b'_');
+        }
+        i += 1;
+    }
+    push_str(out, "\"; filename*=UTF-8''");
+    let hex = HEX_UPPER.bytes();
+    var j: usize = 0;
+    while (j < b.len()) {
+        let ch = b[j];
+        let attr_char = (ch >= b'A' && ch <= b'Z') ||
+            (ch >= b'a' && ch <= b'z') ||
+            (ch >= b'0' && ch <= b'9') ||
+            ch == b'-' || ch == b'.' || ch == b'_' || ch == b'~';
+        if (attr_char) {
+            out.push(ch);
+        } else {
+            out.push(b'%');
+            out.push(hex[((ch >> 4) & 0x0F) as usize]);
+            out.push(hex[(ch & 0x0F) as usize]);
+        }
+        j += 1;
+    }
+}
+
+fn push_qp_hex(out: &mut ArrayList<u8>, byte_val: u8) {
+    let hex = HEX_UPPER.bytes();
+    out.push(b'=');
+    out.push(hex[((byte_val >> 4) & 0x0F) as usize]);
+    out.push(hex[(byte_val & 0x0F) as usize]);
+}
+
+/// Encodes `input` using RFC 2045 Quoted-Printable with CRLF normalization, 76-char soft wraps,
+/// trailing whitespace escaping, and line-leading `'.'` escaping (`=2E`).
+pub(std) fn encode_quoted_printable(out: &mut ArrayList<u8>, input: Slice<u8>) {
+    var col: usize = 0;
+    var i: usize = 0;
+    while (i < input.len()) {
+        let ch = input[i];
+        if (ch == b'\r' || ch == b'\n') {
+            out.push(b'\r');
+            out.push(b'\n');
+            col = 0;
+            if (ch == b'\r' && i + 1 < input.len() && input[i + 1] == b'\n') {
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        let next_is_eol = (i + 1 == input.len()) || (input[i + 1] == b'\r') || (input[i + 1] == b'\n');
+        var encode_hex = false;
+        if (ch == b'=') {
+            encode_hex = true;
+        } else if (ch == b' ' || ch == b'\t') {
+            if (next_is_eol) {
+                encode_hex = true;
+            }
+        } else if (ch < 0x20 || ch >= 0x7F) {
+            encode_hex = true;
+        }
+        // Always check room (1 char reserved for soft wrap `=` at col <= 76).
+        let need: usize = if (encode_hex || (col == 0 && ch == b'.')) { 3 } else { 1 };
+        if (col + need >= QP_MAX_LINE_COLS) {
+            out.push(b'=');
+            out.push(b'\r');
+            out.push(b'\n');
+            col = 0;
+        }
+        if (encode_hex || (col == 0 && ch == b'.')) {
+            push_qp_hex(out, ch);
+            col += 3;
+        } else {
+            out.push(ch);
+            col += 1;
+        }
+        i += 1;
+    }
+}
+
+/// Encodes `input` as Base64 wrapped every 76 characters with `\r\n`.
+pub(std) fn encode_base64_wrapped(out: &mut ArrayList<u8>, input: Slice<u8>) {
+    if (input.len() == 0) {
+        return;
+    }
+    let b64 = base64::encode(input);
+    let b = b64.view().bytes();
+    var pos: usize = 0;
+    while (pos < b.len()) {
+        var end = pos + BASE64_WRAP_COLS;
+        if (end > b.len()) {
+            end = b.len();
+        }
+        push_bytes(out, b[pos..end]);
+        push_str(out, "\r\n");
+        pos = end;
+    }
+}
+
+/// Streaming RFC 5321 §4.5.2 DATA encoder: normalizes CR/LF to `\r\n`, doubles line-leading `.`
+/// across arbitrary chunk boundaries, and appends the `<CRLF>.<CRLF>` terminator cleanly.
+pub struct DotStuffer {
+    line_start: bool;
+    prev_cr: bool;
+    wrote_any: bool;
+}
+
+/// Creates a fresh `DotStuffer` ready at byte 0 (`line_start = true`).
+pub fn DotStuffer.new(): Self {
+    return DotStuffer {
+        line_start: true,
+        prev_cr: false,
+        wrote_any: false,
+    };
+}
+
+/// Appends `chunk` to `out` with CRLF normalization and RFC 5321 §4.5.2 leading-dot stuffing.
+pub fn DotStuffer.push_chunk(self: &mut Self, out: &mut ArrayList<u8>, chunk: Slice<u8>) {
+    if (chunk.len() == 0) {
+        return;
+    }
+    out.reserve(chunk.len() + 16);
+    var i: usize = 0;
+    while (i < chunk.len()) {
+        let ch = chunk[i];
+        if (ch == b'\n') {
+            if (self.prev_cr) {
+                self.prev_cr = false;
+            } else {
+                out.push(b'\r');
+                out.push(b'\n');
+                self.line_start = true;
+                self.wrote_any = true;
+            }
+        } else if (ch == b'\r') {
+            out.push(b'\r');
+            out.push(b'\n');
+            self.line_start = true;
+            self.prev_cr = true;
+            self.wrote_any = true;
+        } else {
+            self.prev_cr = false;
+            if (self.line_start && ch == b'.') {
+                out.push(b'.');
+                out.push(b'.');
+            } else {
+                out.push(ch);
+            }
+            self.line_start = false;
+            self.wrote_any = true;
+        }
+        i += 1;
+    }
+}
+
+/// Emits the SMTP DATA end-of-mail marker (`.<CRLF>` when empty or at line start, otherwise `<CRLF>.<CRLF>`).
+pub fn DotStuffer.finish(self: &mut Self, out: &mut ArrayList<u8>) {
+    self.prev_cr = false;
+    if (!self.wrote_any || self.line_start) {
+        push_str(out, ".\r\n");
+    } else {
+        push_str(out, "\r\n.\r\n");
+    }
+    self.line_start = true;
+}
+
+/// One-shot pure `DotStuffer` transform for tests and benchmarks.
+pub fn dot_stuff(raw: Slice<u8>): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(raw.len() + 16);
+    var st = DotStuffer.new();
+    st.push_chunk(&mut out, raw);
+    st.finish(&mut out);
+    return move out;
+}
+
+/// Computes the exact post-dot-stuffing wire byte length of `raw` (RFC 1870 `SIZE` accuracy)
+/// with zero heap allocation.
+pub fn dot_stuffed_wire_len(raw: Slice<u8>): usize {
+    var total: usize = 0;
+    var line_start = true;
+    var prev_cr = false;
+    var wrote_any = false;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let ch = raw[i];
+        if (ch == b'\n') {
+            if (prev_cr) {
+                prev_cr = false;
+            } else {
+                total += 2;
+                line_start = true;
+                wrote_any = true;
+            }
+        } else if (ch == b'\r') {
+            total += 2;
+            line_start = true;
+            prev_cr = true;
+            wrote_any = true;
+        } else {
+            prev_cr = false;
+            if (line_start && ch == b'.') {
+                total += 2;
+            } else {
+                total += 1;
+            }
+            line_start = false;
+            wrote_any = true;
+        }
+        i += 1;
+    }
+    if (!wrote_any || line_start) {
+        total += 3;
+    } else {
+        total += 5;
+    }
+    return total;
+}
+
+/// Parsed single SMTP reply line (`XYZ text`, `XYZ-text`, or bare `XYZ`).
+pub struct ReplyLine {
+    /// 3-digit SMTP reply code (`100..=599`).
+    pub code: u16;
+    /// `true` for final line (`XYZ ...` or bare `XYZ`), `false` for continuation (`XYZ-...`).
+    pub is_last: bool;
+    /// Reply text after the 4th delimiter byte (empty on bare `XYZ`).
+    pub text: String;
+}
+
+/// Parses one CRLF-stripped SMTP wire reply line per RFC 5321 §4.2.1 (`XYZ`, `XYZ text`, `XYZ-text`).
+///
+/// @fails Returns `SmtpErrorKind.protocol` if malformed, non-digit code, bad separator, or embedded CR/LF/NUL.
+pub fn parse_reply_line(line: StringView): ReplyLine fails SmtpError {
+    let b = line.bytes();
+    if (b.len() > MAX_REPLY_LINE_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "SMTP reply line exceeded MAX_REPLY_LINE_BYTES"));
+    }
+    if (b.len() < 3) {
+        return err(SmtpError.with_detail(.protocol, "SMTP reply line shorter than 3 bytes"));
+    }
+    if (has_ctl_or_nul(line)) {
+        // Allow optional HTAB in server reply text, reject CR/LF/NUL/other CTLs
+        var ci: usize = 0;
+        while (ci < b.len()) {
+            let ch = b[ci];
+            if ((ch < 0x20 && ch != b'\t') || ch == 0x7F) {
+                return err(SmtpError.with_detail(.protocol, "SMTP reply line contains forbidden control bytes"));
+            }
+            ci += 1;
+        }
+    }
+    if (!ascii::is_digit(b[0]) || !ascii::is_digit(b[1]) || !ascii::is_digit(b[2])) {
+        return err(SmtpError.with_detail(.protocol, "SMTP reply line missing 3-digit status code"));
+    }
+    let code = ((b[0] - b'0') as u16) * 100 + ((b[1] - b'0') as u16) * 10 + ((b[2] - b'0') as u16);
+    if (code < 100 || code > 599) {
+        return err(SmtpError.with_detail(.protocol, "SMTP reply status code outside valid 100..=599 range"));
+    }
+    if (b.len() == 3) {
+        return ok(ReplyLine { code: code, is_last: true, text: String.new() });
+    }
+    let sep = b[3];
+    if (sep != b' ' && sep != b'-') {
+        return err(SmtpError.with_detail(.protocol, "SMTP reply line code must be followed by ' ', '-', or CRLF"));
+    }
+    let is_last = sep == b' ';
+    let text = String.from(line.slice(4, b.len()));
+    return ok(ReplyLine { code: code, is_last: is_last, text: move text });
+}
+
+/// Parsed multi-line SMTP server reply.
+pub struct SmtpReply {
+    /// Shared 3-digit reply code across all lines.
+    pub code: u16;
+    /// Optional RFC 3463 enhanced status code (`X.Y.Z`) parsed from reply text.
+    pub enhanced_code: String?;
+    /// Text payload of each reply line in wire order.
+    pub lines: ArrayList<String>;
+}
+
+/// Returns the concatenated or final line text summary for error reporting.
+pub fn SmtpReply.summary(self: &Self): StringView from self {
+    if (self.lines.is_empty()) {
+        return "";
+    }
+    return self.lines[self.lines.len() - 1].view();
+}
+
+/// Extracts optional RFC 3463 enhanced status code (`2/4/5.Y.Z`) at the start of `text`.
+pub(std) fn extract_enhanced_code(reply_code: u16, text: StringView): String? {
+    let class_digit = reply_code / 100;
+    if (class_digit != 2 && class_digit != 4 && class_digit != 5) {
+        return null;
+    }
+    let b = text.bytes();
+    if (b.len() < 5) {
+        return null;
+    }
+    let expected_first = (class_digit as u8) + b'0';
+    if (b[0] != expected_first || b[1] != b'.') {
+        return null;
+    }
+    var i: usize = 2;
+    var sec_digits: usize = 0;
+    while (i < b.len() && ascii::is_digit(b[i]) && sec_digits < 3) {
+        i += 1;
+        sec_digits += 1;
+    }
+    if (sec_digits == 0 || i >= b.len() || b[i] != b'.') {
+        return null;
+    }
+    i += 1;
+    var sub_digits: usize = 0;
+    while (i < b.len() && ascii::is_digit(b[i]) && sub_digits < 3) {
+        i += 1;
+        sub_digits += 1;
+    }
+    if (sub_digits == 0) {
+        return null;
+    }
+    if (i < b.len() && b[i] != b' ' && b[i] != b'\t') {
+        return null;
+    }
+    return String.from(text.slice(0, i));
+}
+
+/// Incremental multi-line SMTP reply accumulator enforcing code uniformity and line-count caps.
+pub(std) struct ReplyAccumulator {
+    has_first: bool;
+    code: u16;
+    finished: bool;
+    enhanced_code: String?;
+    lines: ArrayList<String>;
+}
+
+/// Creates an empty incremental SMTP reply accumulator.
+pub(std) fn ReplyAccumulator.new(): Self {
+    return ReplyAccumulator {
+        has_first: false,
+        code: 0,
+        finished: false,
+        enhanced_code: null,
+        lines: ArrayList<String>.new(),
+    };
+}
+
+/// Feeds one CRLF-stripped reply line; returns `true` when the final line completes the reply.
+///
+/// @fails Returns `SmtpError` on malformed reply syntax, code mismatch, or reply line count limits.
+pub(std) fn ReplyAccumulator.push_line(self: &mut Self, raw_line: StringView): bool fails SmtpError {
+    if (self.finished) {
+        return err(SmtpError.with_detail(.protocol, "unexpected line after completed SMTP reply"));
+    }
+    if (self.lines.len() >= MAX_REPLY_LINES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "SMTP reply exceeded MAX_REPLY_LINES"));
+    }
+    var parsed = try parse_reply_line(raw_line);
+    if (!self.has_first) {
+        self.has_first = true;
+        self.code = parsed.code;
+    } else if (parsed.code != self.code) {
+        return err(SmtpError.with_detail(.protocol, "SMTP multi-line reply code mismatch"));
+    }
+    if (self.enhanced_code == null) {
+        self.enhanced_code = extract_enhanced_code(parsed.code, parsed.text.view());
+    }
+    let done = parsed.is_last;
+    self.lines.push(move parsed.text);
+    self.finished = done;
+    return ok(done);
+}
+
+/// Finalizes the accumulated lines into a validated `SmtpReply`.
+///
+/// @fails Returns `SmtpErrorKind.protocol` if no complete final reply line was seen.
+pub(std) fn ReplyAccumulator.finish(self: Self): SmtpReply fails SmtpError {
+    if (!self.finished || !self.has_first) {
+        return err(SmtpError.with_detail(.protocol, "incomplete SMTP multi-line reply"));
+    }
+    return ok(
+        SmtpReply {
+            code: self.code,
+            enhanced_code: move self.enhanced_code,
+            lines: move self.lines,
+        }
+    );
+}
+
+/// Parses a slice of CRLF-stripped reply lines into a complete `SmtpReply`.
+///
+/// @fails Returns `SmtpError` on malformed lines, mismatched codes, incomplete reply, or DoS limits.
+pub fn parse_reply_lines(lines: Slice<StringView>): SmtpReply fails SmtpError {
+    var acc = ReplyAccumulator.new();
+    var i: usize = 0;
+    while (i < lines.len()) {
+        let done = try acc.push_line(lines[i]);
+        if (done && i + 1 < lines.len()) {
+            return err(SmtpError.with_detail(.protocol, "trailing lines after final SMTP reply line"));
+        }
+        i += 1;
+    }
+    return (move acc).finish();
+}
+
+/// ESMTP capabilities advertised in an `EHLO` response (discarded on STARTTLS upgrade).
+pub struct ServerCapabilities {
+    /// Server advertised `STARTTLS` (RFC 3207).
+    pub starttls: bool;
+    /// Server advertised `8BITMIME` (RFC 6152).
+    pub eight_bit_mime: bool;
+    /// Server advertised `PIPELINING` (RFC 2920).
+    pub pipelining: bool;
+    /// Server advertised `SMTPUTF8` (RFC 6531).
+    pub smtputf8: bool;
+    /// Server advertised `SIZE`.
+    pub has_size: bool;
+    /// Maximum message size in bytes from `SIZE <N>` (`0` when unlimited / unspecified).
+    pub max_size: u64;
+    /// Server advertised `AUTH ... PLAIN`.
+    pub auth_plain: bool;
+    /// Server advertised `AUTH ... LOGIN`.
+    pub auth_login: bool;
+    /// Server advertised `AUTH ... CRAM-MD5`.
+    pub auth_cram_md5: bool;
+    /// Server advertised `AUTH ... XOAUTH2`.
+    pub auth_xoauth2: bool;
+}
+
+/// Returns empty default `ServerCapabilities`.
+pub fn ServerCapabilities.empty(): Self {
+    return ServerCapabilities {
+        starttls: false,
+        eight_bit_mime: false,
+        pipelining: false,
+        smtputf8: false,
+        has_size: false,
+        max_size: 0,
+        auth_plain: false,
+        auth_login: false,
+        auth_cram_md5: false,
+        auth_xoauth2: false,
+    };
+}
+
+fn parse_u64_ascii(s: StringView): u64? {
+    let b = s.bytes();
+    if (b.len() == 0) {
+        return null;
+    }
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (!ascii::is_digit(b[i])) {
+            return null;
+        }
+        let d = (b[i] - b'0') as u64;
+        if (acc > (18446744073709551615 - d) / 10) {
+            return null;
+        }
+        acc = acc * 10 + d;
+        i += 1;
+    }
+    return acc;
+}
+
+fn apply_auth_token(caps: &mut ServerCapabilities, tok: StringView) {
+    if (tok.eq_ignore_ascii_case("PLAIN")) {
+        caps.auth_plain = true;
+    } else if (tok.eq_ignore_ascii_case("LOGIN")) {
+        caps.auth_login = true;
+    } else if (tok.eq_ignore_ascii_case("CRAM-MD5")) {
+        caps.auth_cram_md5 = true;
+    } else if (tok.eq_ignore_ascii_case("XOAUTH2")) {
+        caps.auth_xoauth2 = true;
+    }
+}
+
+fn parse_ehlo_line(caps: &mut ServerCapabilities, line: StringView) {
+    let b = line.bytes();
+    var pos: usize = 0;
+    while (pos < b.len() && (b[pos] == b' ' || b[pos] == b'\t')) {
+        pos += 1;
+    }
+    if (pos >= b.len()) {
+        return;
+    }
+    var kw_end = pos;
+    while (kw_end < b.len() && b[kw_end] != b' ' && b[kw_end] != b'\t' && b[kw_end] != b'=') {
+        kw_end += 1;
+    }
+    let kw = line.slice(pos, kw_end);
+    if (kw.eq_ignore_ascii_case("STARTTLS")) {
+        caps.starttls = true;
+        return;
+    }
+    if (kw.eq_ignore_ascii_case("8BITMIME")) {
+        caps.eight_bit_mime = true;
+        return;
+    }
+    if (kw.eq_ignore_ascii_case("PIPELINING")) {
+        caps.pipelining = true;
+        return;
+    }
+    if (kw.eq_ignore_ascii_case("SMTPUTF8")) {
+        caps.smtputf8 = true;
+        return;
+    }
+    if (kw.eq_ignore_ascii_case("SIZE")) {
+        caps.has_size = true;
+        var p = kw_end;
+        while (p < b.len() && (b[p] == b' ' || b[p] == b'\t')) {
+            p += 1;
+        }
+        var end = p;
+        while (end < b.len() && b[end] != b' ' && b[end] != b'\t') {
+            end += 1;
+        }
+        if (end > p) {
+            if let sz = parse_u64_ascii(line.slice(p, end)) {
+                caps.max_size = sz;
+            }
+        }
+        return;
+    }
+    if (kw.eq_ignore_ascii_case("AUTH")) {
+        var p = kw_end;
+        if (p < b.len() && b[p] == b'=') {
+            p += 1;
+        }
+        while (p < b.len()) {
+            while (p < b.len() && (b[p] == b' ' || b[p] == b'\t')) {
+                p += 1;
+            }
+            if (p >= b.len()) {
+                break;
+            }
+            var end = p;
+            while (end < b.len() && b[end] != b' ' && b[end] != b'\t') {
+                end += 1;
+            }
+            apply_auth_token(caps, line.slice(p, end));
+            p = end;
+        }
+    }
+}
+
+/// Parses ESMTP capabilities from an `EHLO` `250` reply (skipping greeting line index `0`).
+pub fn parse_ehlo_capabilities(reply: &SmtpReply): ServerCapabilities {
+    var caps = ServerCapabilities.empty();
+    if (reply.code != 250 || reply.lines.len() <= 1) {
+        return caps;
+    }
+    var i: usize = 1;
+    while (i < reply.lines.len()) {
+        parse_ehlo_line(&mut caps, reply.lines[i].view());
+        i += 1;
+    }
+    return caps;
+}
+
+/// Validates an outbound SMTP command line length (`<= MAX_COMMAND_LINE_BYTES`, RFC 5321).
+///
+/// @fails Returns `SmtpErrorKind.limit_exceeded` if `len` exceeds `MAX_COMMAND_LINE_BYTES`.
+pub(std) fn check_command_line_len(len: usize) fails SmtpError {
+    if (len > MAX_COMMAND_LINE_BYTES) {
+        return err(SmtpError.with_detail(.limit_exceeded, "SMTP command line exceeded MAX_COMMAND_LINE_BYTES"));
+    }
+    return ok();
+}

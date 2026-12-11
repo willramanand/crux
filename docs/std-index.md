@@ -169,6 +169,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::quic::engine` (33 items, `stdlib/std/net/quic/engine.cx`)
 - `std::net::quic::error` (25 items, `stdlib/std/net/quic/error.cx`)
 - `std::net::quic::tls` (18 items, `stdlib/std/net/quic/tls.cx`)
+- `std::net::smtp` (37 items, `stdlib/std/net/smtp.cx`)
+- `std::net::smtp::auth` (9 items, `stdlib/std/net/smtp/auth.cx`)
+- `std::net::smtp::client` (22 items, `stdlib/std/net/smtp/client.cx`)
+- `std::net::smtp::error` (25 items, `stdlib/std/net/smtp/error.cx`)
+- `std::net::smtp::mime` (32 items, `stdlib/std/net/smtp/mime.cx`)
+- `std::net::smtp::protocol` (14 items, `stdlib/std/net/smtp/protocol.cx`)
 - `std::net::tcp` (40 items, `stdlib/std/net/tcp.cx`)
 - `std::net::tls` (80 items, `stdlib/std/net/tls.cx`)
 - `std::net::udp` (25 items, `stdlib/std/net/udp.cx`)
@@ -6193,6 +6199,175 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServerConfig.new` | fn | `pub fn ServerConfig.new(identity: Identity, alpn: Slice<StringView>): Self fails Error` | Builds a `ServerConfig` with default `TransportLimits` and unspecified bind address. |
 | `ClientConfig` | struct | `pub struct ClientConfig` | QUIC client configuration. |
 | `ClientConfig.new` | fn | `pub fn ClientConfig.new(trust: Trust, alpn: Slice<StringView>): Self fails Error` | Builds a `ClientConfig` with default `TransportLimits` and unspecified local address. |
+
+## `std::net::smtp`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AuthMechanism` | re-export | `pub import std::net::smtp::auth::AuthMechanism` |  |
+| `Credentials` | re-export | `pub import std::net::smtp::auth::Credentials` |  |
+| `hmac_md5` | re-export | `pub import std::net::smtp::auth::hmac_md5` |  |
+| `SmtpClient` | re-export | `pub import std::net::smtp::client::SmtpClient` |  |
+| `SmtpConfig` | re-export | `pub import std::net::smtp::client::SmtpConfig` |  |
+| `TlsMode` | re-export | `pub import std::net::smtp::client::TlsMode` |  |
+| `send` | re-export | `pub import std::net::smtp::client::send` |  |
+| `DEFAULT_COMMAND_TIMEOUT_SECS` | re-export | `pub import std::net::smtp::error::DEFAULT_COMMAND_TIMEOUT_SECS` |  |
+| `DEFAULT_CONNECT_TIMEOUT_SECS` | re-export | `pub import std::net::smtp::error::DEFAULT_CONNECT_TIMEOUT_SECS` |  |
+| `DEFAULT_DATA_TIMEOUT_SECS` | re-export | `pub import std::net::smtp::error::DEFAULT_DATA_TIMEOUT_SECS` |  |
+| `DEFAULT_SMTPS_PORT` | re-export | `pub import std::net::smtp::error::DEFAULT_SMTPS_PORT` |  |
+| `DEFAULT_SMTP_PORT` | re-export | `pub import std::net::smtp::error::DEFAULT_SMTP_PORT` |  |
+| `DEFAULT_SUBMISSION_PORT` | re-export | `pub import std::net::smtp::error::DEFAULT_SUBMISSION_PORT` |  |
+| `MAX_ADDRESS_BYTES` | re-export | `pub import std::net::smtp::error::MAX_ADDRESS_BYTES` |  |
+| `MAX_ATTACHMENT_BYTES` | re-export | `pub import std::net::smtp::error::MAX_ATTACHMENT_BYTES` |  |
+| `MAX_AUTH_ROUNDS` | re-export | `pub import std::net::smtp::error::MAX_AUTH_ROUNDS` |  |
+| `MAX_COMMAND_LINE_BYTES` | re-export | `pub import std::net::smtp::error::MAX_COMMAND_LINE_BYTES` |  |
+| `MAX_HEADER_BYTES` | re-export | `pub import std::net::smtp::error::MAX_HEADER_BYTES` |  |
+| `MAX_MESSAGE_BYTES` | re-export | `pub import std::net::smtp::error::MAX_MESSAGE_BYTES` |  |
+| `MAX_RECIPIENTS` | re-export | `pub import std::net::smtp::error::MAX_RECIPIENTS` |  |
+| `MAX_REPLY_LINES` | re-export | `pub import std::net::smtp::error::MAX_REPLY_LINES` |  |
+| `MAX_REPLY_LINE_BYTES` | re-export | `pub import std::net::smtp::error::MAX_REPLY_LINE_BYTES` |  |
+| `SmtpError` | re-export | `pub import std::net::smtp::error::SmtpError` |  |
+| `SmtpErrorKind` | re-export | `pub import std::net::smtp::error::SmtpErrorKind` |  |
+| `Address` | re-export | `pub import std::net::smtp::mime::Address` |  |
+| `Attachment` | re-export | `pub import std::net::smtp::mime::Attachment` |  |
+| `Message` | re-export | `pub import std::net::smtp::mime::Message` |  |
+| `MessageBuilder` | re-export | `pub import std::net::smtp::mime::MessageBuilder` |  |
+| `DotStuffer` | re-export | `pub import std::net::smtp::protocol::DotStuffer` |  |
+| `ReplyLine` | re-export | `pub import std::net::smtp::protocol::ReplyLine` |  |
+| `ServerCapabilities` | re-export | `pub import std::net::smtp::protocol::ServerCapabilities` |  |
+| `SmtpReply` | re-export | `pub import std::net::smtp::protocol::SmtpReply` |  |
+| `dot_stuff` | re-export | `pub import std::net::smtp::protocol::dot_stuff` |  |
+| `dot_stuffed_wire_len` | re-export | `pub import std::net::smtp::protocol::dot_stuffed_wire_len` |  |
+| `parse_ehlo_capabilities` | re-export | `pub import std::net::smtp::protocol::parse_ehlo_capabilities` |  |
+| `parse_reply_line` | re-export | `pub import std::net::smtp::protocol::parse_reply_line` |  |
+| `parse_reply_lines` | re-export | `pub import std::net::smtp::protocol::parse_reply_lines` |  |
+
+## `std::net::smtp::auth`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `AuthMechanism:` | enum | `pub enum AuthMechanism: u8 impl Eq` | SASL authentication mechanism selection for `Credentials`. |
+| `AuthMechanism.Eq.eq` | fn | `pub fn AuthMechanism.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `AuthMechanism`. |
+| `Credentials` | struct | `pub struct Credentials impl fmt::Describe` | Zero-on-drop SMTP authentication credentials (`username` + `password` or OAuth2 `access_token`). |
+| `Credentials.description` | fn | `pub fn Credentials.description(self: &Self): StringView` | Redacted human-readable representation (never exposes secret or username bytes). |
+| `Credentials.password` | fn | `pub fn Credentials.password<ref U: Text, ref P: Text>(username: U, password: P): Self fails SmtpError` | Creates password-based SMTP `Credentials` (`.auto` selects `CRAM-MD5`, `PLAIN`, or `LOGIN`). |
+| `Credentials.xoauth2` | fn | `pub fn Credentials.xoauth2<ref U: Text, ref K: Text>(user: U, access_token: K): Self fails SmtpError` | Creates OAuth2 bearer-token `Credentials` using `AUTH XOAUTH2`. |
+| `Credentials.with_mechanism` | fn | `pub fn Credentials.with_mechanism(self: Self, mech: AuthMechanism): Self` | Sets the preferred SASL `AuthMechanism` (consuming builder). |
+| `Credentials.validate` | fn | `pub fn Credentials.validate(self: &Self) fails SmtpError` | Re-validates stored credential bytes and mechanism consistency. |
+| `hmac_md5` | fn | `pub fn hmac_md5(key: Slice<u8>, msg: Slice<u8>): u8[16]` | Computes RFC 2104 HMAC-MD5 over `msg` with `key`, wiping all intermediate key/pad buffers via `secure_zero`. |
+
+## `std::net::smtp::client`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `TlsMode:` | enum | `pub enum TlsMode: u8 impl Eq` | TLS negotiation policy for SMTP connections. |
+| `TlsMode.Eq.eq` | fn | `pub fn TlsMode.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `TlsMode`. |
+| `SmtpConfig` | struct | `pub struct SmtpConfig` | Configuration for `SmtpClient.connect` and `smtp::send`. |
+| `SmtpConfig.default` | fn | `pub fn SmtpConfig.default(): Self` | Returns default `SmtpConfig` (port `587`, `starttls_required`, OS TLS roots, `allow_insecure_auth = false`). |
+| `SmtpConfig.new` | fn | `pub fn SmtpConfig.new<ref T: Text>(host: T, port: u16): Self` | Creates an `SmtpConfig` for `host:port` with smart TLS default (`465` -> `.implicit`, else `.starttls_required`). |
+| `SmtpConfig.with_tls` | fn | `pub fn SmtpConfig.with_tls(self: Self, tls_cfg: tls::ClientConfig, mode: TlsMode): Self` | Configures TLS client policy and `TlsMode` (consuming builder). |
+| `SmtpConfig.with_credentials` | fn | `pub fn SmtpConfig.with_credentials(self: Self, creds: Credentials): Self` | Configures SASL authentication credentials (consuming builder). |
+| `SmtpConfig.with_allow_insecure_auth` | fn | `pub fn SmtpConfig.with_allow_insecure_auth(self: Self, allow: bool): Self` | Controls whether `AUTH` is allowed on unencrypted sockets (consuming builder; default `false`). |
+| `SmtpConfig.with_allow_helo_fallback` | fn | `pub fn SmtpConfig.with_allow_helo_fallback(self: Self, allow: bool): Self` | Controls whether `HELO` fallback is permitted when `EHLO` returns `500`/`502` (consuming builder). |
+| `SmtpConfig.with_ehlo_domain` | fn | `pub fn SmtpConfig.with_ehlo_domain<ref T: Text>(self: Self, domain: T): Self fails SmtpError` | Validates and sets the client `EHLO` / `HELO` domain (consuming builder). |
+| `SmtpConfig.with_timeouts` | fn | `pub fn SmtpConfig.with_timeouts(self: Self, connect: Duration, command: Duration, data: Duration ): Self fails SmtpError` | Validates and sets phase timeouts (`connect`, `command`, `data`; all must be `> 0`). |
+| `SmtpClient` | struct | `pub struct SmtpClient` | Blocking, `Context`-cancellable SMTP/SMTPS client connection. |
+| `SmtpClient.is_tls` | fn | `pub fn SmtpClient.is_tls(self: &Self): bool` | Returns `true` if TLS is currently active on this connection. |
+| `SmtpClient.is_authenticated` | fn | `pub fn SmtpClient.is_authenticated(self: &Self): bool` | Returns `true` if SMTP authentication succeeded on this connection. |
+| `SmtpClient.is_closed` | fn | `pub fn SmtpClient.is_closed(self: &Self): bool` | Returns `true` if the client has been closed (`quit`) or poisoned by an I/O/protocol/cancel failure. |
+| `SmtpClient.server_max_size` | fn | `pub fn SmtpClient.server_max_size(self: &Self): u64?` | Returns the server's advertised `SIZE` limit in bytes if specified and non-zero. |
+| `SmtpClient.connect` | fn | `pub fn SmtpClient.connect<ref T: Text>(ctx: &Context, host: T, port: u16, cfg: &SmtpConfig ): Self fails SmtpError` | Connects to an SMTP server at `host:port`, performs greeting, `EHLO`, TLS/STARTTLS, and `AUTH`. |
+| `SmtpClient.send` | fn | `pub fn SmtpClient.send(self: &mut Self, ctx: &Context, msg: &Message) fails SmtpError` | Sends a validated `Message` over this `SmtpClient` session (`MAIL FROM`, `RCPT TO`, dot-stuffed `DATA`). |
+| `SmtpClient.noop` | fn | `pub fn SmtpClient.noop(self: &mut Self, ctx: &Context) fails SmtpError` | Sends `NOOP` to verify liveness of the SMTP session. |
+| `SmtpClient.rset` | fn | `pub fn SmtpClient.rset(self: &mut Self, ctx: &Context) fails SmtpError` | Sends `RSET` to reset the current mail transaction state. |
+| `SmtpClient.quit` | fn | `pub fn SmtpClient.quit(self: &mut Self, ctx: &Context) fails SmtpError` | Sends `QUIT`, waits for `221` (if session not poisoned/closed), and closes the connection. |
+| `send` | fn | `pub fn send(ctx: &Context, cfg: &SmtpConfig, msg: &Message) fails SmtpError` | Convenience one-shot helper: connects to `cfg.host:cfg.port`, sends `msg`, and issues `QUIT`. |
+
+## `std::net::smtp::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_SMTP_PORT:` | const | `pub const DEFAULT_SMTP_PORT: u16 = 25` | Standard plain SMTP relay port (`25`). |
+| `DEFAULT_SUBMISSION_PORT:` | const | `pub const DEFAULT_SUBMISSION_PORT: u16 = 587` | Standard SMTP message submission port (`587`, STARTTLS required by default). |
+| `DEFAULT_SMTPS_PORT:` | const | `pub const DEFAULT_SMTPS_PORT: u16 = 465` | Standard implicit-TLS SMTP port (`465`, SMTPS). |
+| `MAX_REPLY_LINE_BYTES:` | const | `pub const MAX_REPLY_LINE_BYTES: usize = 8192` | Hard cap on a single SMTP server reply line in bytes (`8192`). |
+| `MAX_REPLY_LINES:` | const | `pub const MAX_REPLY_LINES: usize = 128` | Hard cap on continuation lines in a single SMTP server reply (`128`). |
+| `MAX_COMMAND_LINE_BYTES:` | const | `pub const MAX_COMMAND_LINE_BYTES: usize = 2048` | Hard cap on a single outbound SMTP command line in bytes (`2048`, RFC 5321 §4.5.3.1.4). |
+| `MAX_ADDRESS_BYTES:` | const | `pub const MAX_ADDRESS_BYTES: usize = 320` | Hard cap on an SMTP envelope address (`local@domain`) in bytes (`320`). |
+| `MAX_RECIPIENTS:` | const | `pub const MAX_RECIPIENTS: usize = 1024` | Hard cap on combined `To` + `Cc` + `Bcc` recipients per message (`1024`). |
+| `MAX_HEADER_BYTES:` | const | `pub const MAX_HEADER_BYTES: usize = 262144` | Hard cap on serialized RFC 5322 message headers in bytes (`262144`, 256 KiB). |
+| `MAX_ATTACHMENT_BYTES:` | const | `pub const MAX_ATTACHMENT_BYTES: usize = 26214400` | Hard cap on a single attachment payload in bytes (`26214400`, 25 MiB). |
+| `MAX_MESSAGE_BYTES:` | const | `pub const MAX_MESSAGE_BYTES: usize = 52428800` | Hard cap on total encoded RFC 5322/MIME message size in bytes (`52428800`, 50 MiB). |
+| `MAX_AUTH_ROUNDS:` | const | `pub const MAX_AUTH_ROUNDS: usize = 8` | Hard cap on SASL authentication challenge-response round-trips (`8`). |
+| `DEFAULT_CONNECT_TIMEOUT_SECS:` | const | `pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10` | Default connect / TLS handshake timeout in seconds (`10`). |
+| `DEFAULT_COMMAND_TIMEOUT_SECS:` | const | `pub const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 30` | Default SMTP command / reply timeout in seconds (`30`). |
+| `DEFAULT_DATA_TIMEOUT_SECS:` | const | `pub const DEFAULT_DATA_TIMEOUT_SECS: u64 = 120` | Default `DATA` transmission and completion reply timeout in seconds (`120`). |
+| `SmtpErrorKind:` | enum | `pub enum SmtpErrorKind: u8 impl Eq, fmt::Describe` | Portable error categories returned by `std::net::smtp`. |
+| `SmtpErrorKind.Eq.eq` | fn | `pub fn SmtpErrorKind.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `SmtpErrorKind`. |
+| `SmtpErrorKind.description` | fn | `pub fn SmtpErrorKind.description(self: &Self): StringView` | Human-readable description of an `SmtpErrorKind`. |
+| `SmtpError` | struct | `pub struct SmtpError impl fmt::Describe` | Structured SMTP failure with optional wire reply code, enhanced status code, and I/O cause. |
+| `SmtpError.of` | fn | `pub fn SmtpError.of(kind: SmtpErrorKind): Self` | Constructs an `SmtpError` with default summary text for `kind`. |
+| `SmtpError.with_detail` | fn | `pub fn SmtpError.with_detail(kind: SmtpErrorKind, detail: StringView): Self` | Constructs an `SmtpError` with a custom `detail` message. |
+| `SmtpError.reply` | fn | `pub fn SmtpError.reply(kind: SmtpErrorKind, code: u16, enhanced: String?, detail: StringView): Self` | Constructs an `SmtpError` originating from an SMTP server reply. |
+| `SmtpError.from_io` | fn | `pub fn SmtpError.from_io(e: io::Error): Self` | Translates a `std::io::Error` into an `SmtpError`, preserving `.cancelled`, `.timed_out`, and `io_error`. |
+| `SmtpError.from_reason` | fn | `pub fn SmtpError.from_reason(r: Reason): Self` | Translates a `std::context::Reason` into `.cancelled` or `.timed_out`. |
+| `SmtpError.description` | fn | `pub fn SmtpError.description(self: &Self): StringView from self` | Human-readable error summary for `$"{err}"`. |
+
+## `std::net::smtp::mime`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Address` | struct | `pub struct Address impl Eq` | Validated RFC 5322 email mailbox (`email` plus optional display `name`). |
+| `Address.Eq.eq` | fn | `pub fn Address.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `Address` (`name` and `email`). |
+| `Address.new` | fn | `pub fn Address.new<ref T: Text>(email: T): Self fails SmtpError` | Constructs an `Address` with no display name after strict `local@domain` validation. |
+| `Address.with_name` | fn | `pub fn Address.with_name<ref N: Text, ref E: Text>(name: N, email: E): Self fails SmtpError` | Constructs an `Address` with a validated display `name` and `email`. |
+| `Address.parse` | fn | `pub fn Address.parse<ref T: Text>(raw: T): Self fails SmtpError` | Parses `"user@example.com"` or `"Display Name <user@example.com>"` into a validated `Address`. |
+| `Address.validate` | fn | `pub fn Address.validate(self: &Self) fails SmtpError` | Re-validates public `Address` fields before message building or envelope emission. |
+| `Attachment` | struct | `pub struct Attachment` | File or inline MIME attachment. |
+| `Attachment.new` | fn | `pub fn Attachment.new<ref F: Text, ref C: Text>(filename: F, content_type: C, data: Slice<u8> ): Self fails SmtpError` | Creates an attachment (`Content-Disposition: attachment`) after validating type, filename, and size. |
+| `Attachment.new_inline` | fn | `pub fn Attachment.new_inline<ref F: Text, ref C: Text, ref I: Text>(filename: F, content_type: C, content_id: I, data: Slice<u8> ): Self fails SmtpError` | Creates an inline attachment (`Content-Disposition: inline; Content-ID: <id>`) for `multipart/related`. |
+| `Attachment.validate` | fn | `pub fn Attachment.validate(self: &Self) fails SmtpError` | Re-validates public `Attachment` fields before serialization. |
+| `MessageBuilder` | struct | `pub struct MessageBuilder` | Fluent consuming builder for validated RFC 5322 / MIME `Message` payloads. |
+| `Message.builder` | fn | `pub fn Message.builder(): MessageBuilder` | Returns a fresh `MessageBuilder`. |
+| `MessageBuilder.from` | fn | `pub fn MessageBuilder.from(self: Self, addr: Address): Self` | Sets the `From` mailbox (also default `MAIL FROM` sender unless overridden via `.sender`). |
+| `MessageBuilder.sender` | fn | `pub fn MessageBuilder.sender(self: Self, addr: Address): Self` | Sets an explicit `Sender` mailbox (overriding SMTP `MAIL FROM` while keeping `From`). |
+| `MessageBuilder.to` | fn | `pub fn MessageBuilder.to(self: Self, addr: Address): Self` | Appends a `To` recipient (serialized in `To:` header and `RCPT TO` envelope). |
+| `MessageBuilder.cc` | fn | `pub fn MessageBuilder.cc(self: Self, addr: Address): Self` | Appends a `Cc` recipient (serialized in `Cc:` header and `RCPT TO` envelope). |
+| `MessageBuilder.bcc` | fn | `pub fn MessageBuilder.bcc(self: Self, addr: Address): Self` | Appends a `Bcc` recipient (`RCPT TO` envelope ONLY; strictly omitted from message headers). |
+| `MessageBuilder.reply_to` | fn | `pub fn MessageBuilder.reply_to(self: Self, addr: Address): Self` | Appends a `Reply-To` mailbox. |
+| `MessageBuilder.subject` | fn | `pub fn MessageBuilder.subject<ref T: Text>(self: Self, subject: T): Self` | Sets the `Subject` header (RFC 2047 UTF-8 Base64 encoded automatically when non-ASCII). |
+| `MessageBuilder.text` | fn | `pub fn MessageBuilder.text<ref T: Text>(self: Self, body: T): Self` | Sets the plain-text (`text/plain; charset=utf-8`) body. |
+| `MessageBuilder.html` | fn | `pub fn MessageBuilder.html<ref T: Text>(self: Self, body: T): Self` | Sets the HTML (`text/html; charset=utf-8`) body. |
+| `MessageBuilder.attach` | fn | `pub fn MessageBuilder.attach(self: Self, att: Attachment): Self` | Appends an `Attachment` (regular or inline CID). |
+| `MessageBuilder.header` | fn | `pub fn MessageBuilder.header<ref N: Text, ref V: Text>(self: Self, name: N, value: V): Self` | Appends a custom RFC 5322 header (validated for name tokens, reserved names, and CRLF/CTL injection). |
+| `MessageBuilder.date` | fn | `pub fn MessageBuilder.date(self: Self, ts: SystemTime): Self` | Sets an explicit `Date` header timestamp (defaults to `SystemTime.now()`). |
+| `MessageBuilder.message_id` | fn | `pub fn MessageBuilder.message_id<ref T: Text>(self: Self, id: T): Self` | Sets an explicit `Message-ID` (defaults to an `OsRng`-generated `<hex.ts@domain>` ID). |
+| `Message` | struct | `pub struct Message` | Validated, serialized email message ready for SMTP submission. |
+| `Message.envelope_from` | fn | `pub fn Message.envelope_from(self: &Self): StringView from self` | Returns the SMTP `MAIL FROM` envelope address. |
+| `Message.envelope_recipients` | fn | `pub fn Message.envelope_recipients(self: &Self): Slice<String> from self` | Returns the SMTP `RCPT TO` envelope recipient list (`To` + `Cc` + `Bcc`). |
+| `Message.raw_bytes` | fn | `pub fn Message.raw_bytes(self: &Self): Slice<u8> from self` | Returns the complete serialized RFC 5322 + MIME message bytes (without `Bcc` headers). |
+| `Message.needs_8bitmime` | fn | `pub fn Message.needs_8bitmime(self: &Self): bool` | Returns `true` if `raw_bytes()` contains any 8-bit byte (`>= 0x80`). |
+| `Message.needs_smtputf8` | fn | `pub fn Message.needs_smtputf8(self: &Self): bool` | Returns `true` if envelope addresses contain non-ASCII UTF-8 requiring `SMTPUTF8`. |
+| `MessageBuilder.build` | fn | `pub fn MessageBuilder.build(self: Self): Message fails SmtpError` | Validates every field, builds RFC 5322 headers (`Bcc` omitted) + MIME payload, and returns `Message`. |
+
+## `std::net::smtp::protocol`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DotStuffer` | struct | `pub struct DotStuffer` | Streaming RFC 5321 §4.5.2 DATA encoder: normalizes CR/LF to `\r\n`, doubles line-leading `.` across arbitrary chunk boundaries, and appends the `<CRLF>.<CRLF>` terminator cleanly. |
+| `DotStuffer.new` | fn | `pub fn DotStuffer.new(): Self` | Creates a fresh `DotStuffer` ready at byte 0 (`line_start = true`). |
+| `DotStuffer.push_chunk` | fn | `pub fn DotStuffer.push_chunk(self: &mut Self, out: &mut ArrayList<u8>, chunk: Slice<u8>)` | Appends `chunk` to `out` with CRLF normalization and RFC 5321 §4.5.2 leading-dot stuffing. |
+| `DotStuffer.finish` | fn | `pub fn DotStuffer.finish(self: &mut Self, out: &mut ArrayList<u8>)` | Emits the SMTP DATA end-of-mail marker (`.<CRLF>` when empty or at line start, otherwise `<CRLF>.<CRLF>`). |
+| `dot_stuff` | fn | `pub fn dot_stuff(raw: Slice<u8>): ArrayList<u8>` | One-shot pure `DotStuffer` transform for tests and benchmarks. |
+| `dot_stuffed_wire_len` | fn | `pub fn dot_stuffed_wire_len(raw: Slice<u8>): usize` | Computes the exact post-dot-stuffing wire byte length of `raw` (RFC 1870 `SIZE` accuracy) with zero heap allocation. |
+| `ReplyLine` | struct | `pub struct ReplyLine` | Parsed single SMTP reply line (`XYZ text`, `XYZ-text`, or bare `XYZ`). |
+| `parse_reply_line` | fn | `pub fn parse_reply_line(line: StringView): ReplyLine fails SmtpError` | Parses one CRLF-stripped SMTP wire reply line per RFC 5321 §4.2.1 (`XYZ`, `XYZ text`, `XYZ-text`). |
+| `SmtpReply` | struct | `pub struct SmtpReply` | Parsed multi-line SMTP server reply. |
+| `SmtpReply.summary` | fn | `pub fn SmtpReply.summary(self: &Self): StringView from self` | Returns the concatenated or final line text summary for error reporting. |
+| `parse_reply_lines` | fn | `pub fn parse_reply_lines(lines: Slice<StringView>): SmtpReply fails SmtpError` | Parses a slice of CRLF-stripped reply lines into a complete `SmtpReply`. |
+| `ServerCapabilities` | struct | `pub struct ServerCapabilities` | ESMTP capabilities advertised in an `EHLO` response (discarded on STARTTLS upgrade). |
+| `ServerCapabilities.empty` | fn | `pub fn ServerCapabilities.empty(): Self` | Returns empty default `ServerCapabilities`. |
+| `parse_ehlo_capabilities` | fn | `pub fn parse_ehlo_capabilities(reply: &SmtpReply): ServerCapabilities` | Parses ESMTP capabilities from an `EHLO` `250` reply (skipping greeting line index `0`). |
 
 ## `std::net::tcp`
 

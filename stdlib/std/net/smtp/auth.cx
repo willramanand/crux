@@ -1,0 +1,436 @@
+/// SASL authentication mechanisms (`PLAIN`, `LOGIN`, `CRAM-MD5`, `XOAUTH2`) and
+/// zeroing `Credentials` storage (`std::memory::cleansing::secure_zero`)
+/// (`docs/architecture/std-net-smtp.md`).
+///
+/// Layer: os.
+module std::net::smtp::auth;
+
+import std::collection::ArrayList;
+import std::crypto::legacy::Md5;
+import std::encoding::base64;
+import std::fmt;
+import std::memory::cleansing;
+import std::net::smtp::error::SmtpError;
+import std::net::smtp::protocol::ServerCapabilities;
+import std::net::smtp::protocol::check_command_line_len;
+import std::net::smtp::protocol::push_bytes;
+import std::net::smtp::protocol::push_str;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+
+const B64_STD: StringView = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+const HEX_LOWER: StringView = "0123456789abcdef";
+
+/// SASL authentication mechanism selection for `Credentials`.
+pub enum AuthMechanism: u8 impl Eq {
+    /// Automatically negotiate strongest server-supported mechanism (`CRAM-MD5` -> `PLAIN` -> `LOGIN`; or `XOAUTH2` for bearer tokens).
+    auto = 0,
+    /// RFC 4616 `AUTH PLAIN` (`\0authcid\0passwd`).
+    plain,
+    /// Two-step Base64 `AUTH LOGIN`.
+    login,
+    /// RFC 2195 `AUTH CRAM-MD5` (HMAC-MD5 challenge-response over `std::crypto::legacy::Md5`).
+    cram_md5,
+    /// SASL `AUTH XOAUTH2` OAuth2 bearer token exchange.
+    xoauth2,
+}
+
+fn mech_id(m: AuthMechanism): u8 {
+    return match m {
+        .auto => 0,
+        .plain => 1,
+        .login => 2,
+        .cram_md5 => 3,
+        .xoauth2 => 4,
+    };
+}
+
+/// Equality check for `AuthMechanism`.
+pub fn AuthMechanism.Eq.eq(self: &Self, other: &Self): bool {
+    return mech_id(*self) == mech_id(*other);
+}
+
+/// Zero-on-drop SMTP authentication credentials (`username` + `password` or OAuth2 `access_token`).
+pub struct Credentials impl fmt::Describe {
+    username_bytes: ArrayList<u8>;
+    secret_bytes: ArrayList<u8>;
+    is_oauth_token: bool;
+    /// Preferred SASL mechanism (default `.auto`).
+    pub mechanism: AuthMechanism;
+}
+
+drop fn Credentials(self: &mut Credentials) {
+    cleansing::secure_zero(self.username_bytes.as_mut_slice());
+    cleansing::secure_zero(self.secret_bytes.as_mut_slice());
+}
+
+/// Redacted human-readable representation (never exposes secret or username bytes).
+pub fn Credentials.description(self: &Self): StringView {
+    return "Credentials(<redacted>)";
+}
+
+fn validate_cred_bytes(bytes: Slice<u8>, allow_empty: bool, label: StringView) fails SmtpError {
+    if (!allow_empty && bytes.len() == 0) {
+        var msg = String.from(label);
+        msg.push_str(" cannot be empty");
+        return err(SmtpError.with_detail(.invalid_message, msg.view()));
+    }
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let ch = bytes[i];
+        // Reject NUL (0x00), CR, LF, \x01 (XOAUTH2 delimiter), and all other ASCII controls.
+        if (ch < 0x20 || ch == 0x7F) {
+            var msg = String.from(label);
+            msg.push_str(" contains forbidden NUL or control bytes");
+            return err(SmtpError.with_detail(.invalid_message, msg.view()));
+        }
+        i += 1;
+    }
+    return ok();
+}
+
+/// Creates password-based SMTP `Credentials` (`.auto` selects `CRAM-MD5`, `PLAIN`, or `LOGIN`).
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if `username` is empty or either input contains NUL/CTLs.
+pub fn Credentials.password<ref U: Text, ref P: Text>(username: U, password: P): Self fails SmtpError {
+    let ub = username.view().bytes();
+    let pb = password.view().bytes();
+    try validate_cred_bytes(ub, false, "credentials username");
+    try validate_cred_bytes(pb, true, "credentials password");
+    var ubuf = ArrayList<u8>.with_capacity(ub.len());
+    push_bytes(&mut ubuf, ub);
+    var pbuf = ArrayList<u8>.with_capacity(pb.len());
+    push_bytes(&mut pbuf, pb);
+    return ok(
+        Credentials {
+            username_bytes: move ubuf,
+            secret_bytes: move pbuf,
+            is_oauth_token: false,
+            mechanism: .auto,
+        }
+    );
+}
+
+/// Creates OAuth2 bearer-token `Credentials` using `AUTH XOAUTH2`.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` if either input is empty or contains NUL/CTLs.
+pub fn Credentials.xoauth2<ref U: Text, ref K: Text>(user: U, access_token: K): Self fails SmtpError {
+    let ub = user.view().bytes();
+    let kb = access_token.view().bytes();
+    try validate_cred_bytes(ub, false, "XOAUTH2 user");
+    try validate_cred_bytes(kb, false, "XOAUTH2 access_token");
+    var ubuf = ArrayList<u8>.with_capacity(ub.len());
+    push_bytes(&mut ubuf, ub);
+    var kbuf = ArrayList<u8>.with_capacity(kb.len());
+    push_bytes(&mut kbuf, kb);
+    return ok(
+        Credentials {
+            username_bytes: move ubuf,
+            secret_bytes: move kbuf,
+            is_oauth_token: true,
+            mechanism: .xoauth2,
+        }
+    );
+}
+
+/// Sets the preferred SASL `AuthMechanism` (consuming builder).
+pub fn Credentials.with_mechanism(self: Self, mech: AuthMechanism): Self {
+    var next = move self;
+    next.mechanism = mech;
+    return move next;
+}
+
+/// Re-validates stored credential bytes and mechanism consistency.
+///
+/// @fails Returns `SmtpErrorKind.invalid_message` or `.auth_failed` if invalid.
+pub fn Credentials.validate(self: &Self) fails SmtpError {
+    try validate_cred_bytes(self.username_bytes.as_slice(), false, "credentials username");
+    if (self.is_oauth_token) {
+        try validate_cred_bytes(self.secret_bytes.as_slice(), false, "XOAUTH2 access_token");
+        if (self.mechanism != .auto && self.mechanism != .xoauth2) {
+            return err(SmtpError.with_detail(.auth_failed, "XOAUTH2 credentials require AuthMechanism.xoauth2 or .auto"));
+        }
+    } else {
+        try validate_cred_bytes(self.secret_bytes.as_slice(), true, "credentials password");
+        if (self.mechanism == .xoauth2) {
+            return err(SmtpError.with_detail(.auth_failed, "password credentials cannot use AuthMechanism.xoauth2"));
+        }
+    }
+    return ok();
+}
+
+/// Returns borrowed username bytes.
+pub(std) fn Credentials.user_bytes(self: &Self): Slice<u8> from self {
+    return self.username_bytes.as_slice();
+}
+
+/// Returns borrowed secret/token bytes.
+pub(std) fn Credentials.secret_slice(self: &Self): Slice<u8> from self {
+    return self.secret_bytes.as_slice();
+}
+
+/// Returns `true` when constructed with an OAuth2 bearer token.
+pub(std) fn Credentials.is_oauth(self: &Self): bool {
+    return self.is_oauth_token;
+}
+
+/// Encodes `src` as standard RFC 4648 padded Base64 directly into `out` (avoiding unwiped intermediate Strings).
+pub(std) fn append_base64_into(out: &mut ArrayList<u8>, src: Slice<u8>) {
+    if (src.len() == 0) {
+        return;
+    }
+    let alpha = B64_STD.bytes();
+    out.reserve(((src.len() + 2) / 3) * 4);
+    var i: usize = 0;
+    while (i + 3 <= src.len()) {
+        let v = ((src[i] as u32) << 16) | ((src[i + 1] as u32) << 8) | (src[i + 2] as u32);
+        out.push(alpha[((v >> 18) & 0x3F) as usize]);
+        out.push(alpha[((v >> 12) & 0x3F) as usize]);
+        out.push(alpha[((v >> 6) & 0x3F) as usize]);
+        out.push(alpha[(v & 0x3F) as usize]);
+        i += 3;
+    }
+    let rem = src.len() - i;
+    if (rem == 1) {
+        let b0 = src[i] as u32;
+        out.push(alpha[((b0 >> 2) & 0x3F) as usize]);
+        out.push(alpha[((b0 & 0x03) << 4) as usize]);
+        out.push(b'=');
+        out.push(b'=');
+    } else if (rem == 2) {
+        let v = ((src[i] as u32) << 8) | (src[i + 1] as u32);
+        out.push(alpha[((v >> 10) & 0x3F) as usize]);
+        out.push(alpha[((v >> 4) & 0x3F) as usize]);
+        out.push(alpha[((v & 0x0F) << 2) as usize]);
+        out.push(b'=');
+    }
+}
+
+/// Computes RFC 2104 HMAC-MD5 over `msg` with `key`, wiping all intermediate key/pad buffers via `secure_zero`.
+pub fn hmac_md5(key: Slice<u8>, msg: Slice<u8>): u8[16] {
+    var key_block: u8[64] = [0; 64];
+    if (key.len() > 64) {
+        var h = Md5.new();
+        h.update(key);
+        var digest = h.finish();
+        var ki: usize = 0;
+        while (ki < 16) {
+            key_block[ki] = digest[ki];
+            ki += 1;
+        }
+        cleansing::secure_zero(&mut digest[..]);
+    } else {
+        var ki: usize = 0;
+        while (ki < key.len()) {
+            key_block[ki] = key[ki];
+            ki += 1;
+        }
+    }
+
+    var ipad: u8[64] = [0; 64];
+    var opad: u8[64] = [0; 64];
+    var i: usize = 0;
+    while (i < 64) {
+        ipad[i] = key_block[i] ^ 0x36;
+        opad[i] = key_block[i] ^ 0x5C;
+        i += 1;
+    }
+
+    var inner_hasher = Md5.new();
+    inner_hasher.update(&ipad[..]);
+    inner_hasher.update(msg);
+    var inner_digest = inner_hasher.finish();
+
+    var outer_hasher = Md5.new();
+    outer_hasher.update(&opad[..]);
+    outer_hasher.update(&inner_digest[..]);
+    let mac = outer_hasher.finish();
+
+    cleansing::secure_zero(&mut key_block[..]);
+    cleansing::secure_zero(&mut ipad[..]);
+    cleansing::secure_zero(&mut opad[..]);
+    cleansing::secure_zero(&mut inner_digest[..]);
+    return mac;
+}
+
+/// Chooses the effective SASL mechanism given `creds` and `caps`.
+///
+/// @fails Returns `SmtpErrorKind.auth_failed` if credentials are invalid or no mutually supported mechanism exists.
+pub(std) fn select_auth_mechanism(
+    creds: &Credentials,
+    caps: &ServerCapabilities
+): AuthMechanism fails SmtpError {
+    try creds.validate();
+    let req = creds.mechanism;
+    if (creds.is_oauth()) {
+        if (!caps.auth_xoauth2) {
+            return err(SmtpError.with_detail(.auth_failed, "server does not advertise AUTH XOAUTH2"));
+        }
+        return ok(.xoauth2);
+    }
+    match req {
+        .cram_md5 => {
+            if (!caps.auth_cram_md5) {
+                return err(SmtpError.with_detail(.auth_failed, "server does not advertise AUTH CRAM-MD5"));
+            }
+            return ok(.cram_md5);
+        },
+        .plain => {
+            if (!caps.auth_plain) {
+                return err(SmtpError.with_detail(.auth_failed, "server does not advertise AUTH PLAIN"));
+            }
+            return ok(.plain);
+        },
+        .login => {
+            if (!caps.auth_login) {
+                return err(SmtpError.with_detail(.auth_failed, "server does not advertise AUTH LOGIN"));
+            }
+            return ok(.login);
+        },
+        .xoauth2 => {
+            return err(SmtpError.with_detail(.auth_failed, "XOAUTH2 requires Credentials.xoauth2"));
+        },
+        .auto => {
+            if (caps.auth_cram_md5) {
+                return ok(.cram_md5);
+            }
+            if (caps.auth_plain) {
+                return ok(.plain);
+            }
+            if (caps.auth_login) {
+                return ok(.login);
+            }
+            return err(SmtpError.with_detail(.auth_failed, "no mutually supported SMTP AUTH mechanism"));
+        },
+    }
+}
+
+/// Builds the full `AUTH PLAIN <b64>\r\n` wire command (caller MUST `secure_zero` returned buffer).
+///
+/// @fails Returns `SmtpErrorKind.limit_exceeded` if the encoded command line exceeds `MAX_COMMAND_LINE_BYTES`.
+pub(std) fn build_auth_plain_line(creds: &Credentials): ArrayList<u8> fails SmtpError {
+    let u = creds.user_bytes();
+    let p = creds.secret_slice();
+    var raw = ArrayList<u8>.with_capacity(2 + u.len() + p.len());
+    raw.push(0);
+    push_bytes(&mut raw, u);
+    raw.push(0);
+    push_bytes(&mut raw, p);
+
+    var line = ArrayList<u8>.with_capacity(16 + ((raw.len() + 2) / 3) * 4);
+    push_str(&mut line, "AUTH PLAIN ");
+    append_base64_into(&mut line, raw.as_slice());
+    push_str(&mut line, "\r\n");
+    cleansing::secure_zero(raw.as_mut_slice());
+    match check_command_line_len(line.len()) {
+        ok() => { return ok(move line); },
+        err(e) => {
+            cleansing::secure_zero(line.as_mut_slice());
+            return err(move e);
+        },
+    }
+}
+
+/// Builds the full `AUTH XOAUTH2 <b64>\r\n` wire command (caller MUST `secure_zero` returned buffer).
+///
+/// @fails Returns `SmtpErrorKind.limit_exceeded` if the encoded command line exceeds `MAX_COMMAND_LINE_BYTES`.
+pub(std) fn build_auth_xoauth2_line(creds: &Credentials): ArrayList<u8> fails SmtpError {
+    let u = creds.user_bytes();
+    let t = creds.secret_slice();
+    var raw = ArrayList<u8>.with_capacity(18 + u.len() + t.len());
+    push_str(&mut raw, "user=");
+    push_bytes(&mut raw, u);
+    raw.push(0x01);
+    push_str(&mut raw, "auth=Bearer ");
+    push_bytes(&mut raw, t);
+    raw.push(0x01);
+    raw.push(0x01);
+
+    var line = ArrayList<u8>.with_capacity(18 + ((raw.len() + 2) / 3) * 4);
+    push_str(&mut line, "AUTH XOAUTH2 ");
+    append_base64_into(&mut line, raw.as_slice());
+    push_str(&mut line, "\r\n");
+    cleansing::secure_zero(raw.as_mut_slice());
+    match check_command_line_len(line.len()) {
+        ok() => { return ok(move line); },
+        err(e) => {
+            cleansing::secure_zero(line.as_mut_slice());
+            return err(move e);
+        },
+    }
+}
+
+/// Builds a Base64-encoded single `AUTH LOGIN` response step `<b64>\r\n` (caller MUST `secure_zero`).
+///
+/// @fails Returns `SmtpErrorKind.limit_exceeded` if the encoded line exceeds `MAX_COMMAND_LINE_BYTES`.
+pub(std) fn build_base64_step_line(secret: Slice<u8>): ArrayList<u8> fails SmtpError {
+    var line = ArrayList<u8>.with_capacity(((secret.len() + 2) / 3) * 4 + 4);
+    append_base64_into(&mut line, secret);
+    push_str(&mut line, "\r\n");
+    match check_command_line_len(line.len()) {
+        ok() => { return ok(move line); },
+        err(e) => {
+            cleansing::secure_zero(line.as_mut_slice());
+            return err(move e);
+        },
+    }
+}
+
+/// Computes the Base64-encoded RFC 2195 `CRAM-MD5` response line `<b64>\r\n` for a Base64 `challenge_b64`.
+/// Caller MUST `secure_zero` the returned wire line buffer.
+///
+/// @fails Returns `SmtpError` if `challenge_b64` is invalid Base64 or the line exceeds `MAX_COMMAND_LINE_BYTES`.
+pub(std) fn build_cram_md5_response_line(
+    creds: &Credentials,
+    challenge_b64: StringView
+): ArrayList<u8> fails SmtpError {
+    var trimmed = challenge_b64;
+    let cb = trimmed.bytes();
+    var start: usize = 0;
+    while (start < cb.len() && (cb[start] == b' ' || cb[start] == b'\t')) {
+        start += 1;
+    }
+    var end = cb.len();
+    while (end > start && (cb[end - 1] == b' ' || cb[end - 1] == b'\t')) {
+        end -= 1;
+    }
+    trimmed = trimmed.slice(start, end);
+    if (trimmed.byte_len() == 0) {
+        return err(SmtpError.with_detail(.auth_failed, "empty CRAM-MD5 challenge"));
+    }
+    var challenge = match base64::decode(trimmed) {
+        ok(c) => move c,
+        err(_) => { return err(SmtpError.with_detail(.auth_failed, "invalid base64 in CRAM-MD5 challenge")); },
+    };
+    var digest = hmac_md5(creds.secret_slice(), challenge.as_slice());
+    cleansing::secure_zero(challenge.as_mut_slice());
+
+    let u = creds.user_bytes();
+    var raw = ArrayList<u8>.with_capacity(u.len() + 33);
+    push_bytes(&mut raw, u);
+    raw.push(b' ');
+    let hex = HEX_LOWER.bytes();
+    var i: usize = 0;
+    while (i < 16) {
+        let v = digest[i];
+        raw.push(hex[((v >> 4) & 0x0F) as usize]);
+        raw.push(hex[(v & 0x0F) as usize]);
+        i += 1;
+    }
+    cleansing::secure_zero(&mut digest[..]);
+
+    var line = ArrayList<u8>.with_capacity(((raw.len() + 2) / 3) * 4 + 4);
+    append_base64_into(&mut line, raw.as_slice());
+    push_str(&mut line, "\r\n");
+    cleansing::secure_zero(raw.as_mut_slice());
+
+    match check_command_line_len(line.len()) {
+        ok() => { return ok(move line); },
+        err(e) => {
+            cleansing::secure_zero(line.as_mut_slice());
+            return err(move e);
+        },
+    }
+}
