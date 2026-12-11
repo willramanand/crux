@@ -148,6 +148,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::memory::arena` (12 items, `stdlib/std/memory/arena.cx`)
 - `std::memory::cleansing` (8 items, `stdlib/std/memory/cleansing.cx`)
 - `std::memory::core` (43 items, `stdlib/std/memory/core.cx`)
+- `std::memory::secret` (24 items, `stdlib/std/memory/secret.cx`)
 - `std::memory::testing` (17 items, `stdlib/std/memory/testing.cx`)
 - `std::meta` (46 items, `stdlib/std/meta.cx`)
 - `std::net` (43 items, `stdlib/std/net.cx`)
@@ -5419,6 +5420,35 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Heap.alloc` | fn | `pub fn Heap.alloc(self: &Self, layout: Layout): u8* fails AllocError` | `memory::alloc` on the system heap; null -> `AllocError.out_of_memory`. |
 | `Heap.free` | fn | `pub unsafe fn Heap.free(self: &Self, block: u8*, layout: Layout)` | `memory::free` on the system heap. |
 | `Heap.realloc` | fn | `pub unsafe fn Heap.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError` | `memory::realloc` on the system heap; `new_size` is checked as a `Layout` first. |
+
+## `std::memory::secret`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `SecretBytes` | struct | `pub struct SecretBytes impl ops::Eq, fmt::Describe` | Owned secret bytes, wiped on drop, printed redacted, compared in constant time. |
+| `SecretBytes.empty` | fn | `pub fn SecretBytes.empty(): Self` | An empty secret (no allocation). |
+| `SecretBytes.from_slice` | fn | `pub fn SecretBytes.from_slice(bytes: Slice<u8>): Self` | Copies `bytes` into a new secret (one allocation of exactly `bytes.len()`). |
+| `SecretBytes.from_list` | fn | `pub fn SecretBytes.from_list(bytes: ArrayList<u8>): Self` | Takes `bytes` by move without copying, so no second un-wiped copy exists. |
+| `SecretBytes.expose` | fn | `pub fn SecretBytes.expose(self: &Self): Slice<u8> from self` | Borrows the secret bytes for the one call that needs them (hashing, a KDF, a wire write). |
+| `SecretBytes.len` | fn | `pub fn SecretBytes.len(self: &Self): usize` | Number of bytes (the length is not secret). |
+| `SecretBytes.is_empty` | fn | `pub fn SecretBytes.is_empty(self: &Self): bool` | True when the secret holds no bytes. |
+| `SecretBytes.matches` | fn | `pub fn SecretBytes.matches(self: &Self, other: Slice<u8>): bool` | Compares with `other` in time independent of the contents (the lengths are public). |
+| `SecretBytes.eq` | fn | `pub fn SecretBytes.eq(self: &Self, other: &Self): bool` | Constant-time equality (`==`): see `matches`. |
+| `SecretBytes.wipe` | fn | `pub fn SecretBytes.wipe(self: &mut Self)` | Wipes the whole block (spare capacity included) now and leaves the secret empty; the block is kept until drop. |
+| `SecretBytes.description` | fn | `pub fn SecretBytes.description(self: &Self): StringView` | Always `"SecretBytes(redacted)"`: no byte and no length reaches logs or error text. |
+| `SecretString` | struct | `pub struct SecretString impl ops::Eq, fmt::Describe` | Owned secret UTF-8 text (a password, a bearer token): a `SecretBytes` that is valid UTF-8, so `expose()` borrows it as a `StringView`. |
+| `SecretString.empty` | fn | `pub fn SecretString.empty(): Self` | An empty secret string (no allocation). |
+| `SecretString.from_string` | fn | `pub fn SecretString.from_string(text: String): Self` | Takes `text` by move without copying: its buffer becomes the secret block (spare capacity included, wiped on drop). |
+| `SecretString.from_view` | fn | `pub fn SecretString.from_view(text: StringView): Self` | Copies `text` into a new secret string. |
+| `SecretString.expose` | fn | `pub fn SecretString.expose(self: &Self): StringView from self` | Borrows the secret text for the one call that needs it. |
+| `SecretString.expose_bytes` | fn | `pub fn SecretString.expose_bytes(self: &Self): Slice<u8> from self` | Borrows the secret text's UTF-8 bytes. |
+| `SecretString.len` | fn | `pub fn SecretString.len(self: &Self): usize` | Length in bytes (the length is not secret). |
+| `SecretString.is_empty` | fn | `pub fn SecretString.is_empty(self: &Self): bool` | True when the secret string is empty. |
+| `SecretString.matches` | fn | `pub fn SecretString.matches(self: &Self, other: StringView): bool` | Compares with `other` in time independent of the contents (the lengths are public). |
+| `SecretString.eq` | fn | `pub fn SecretString.eq(self: &Self, other: &Self): bool` | Constant-time equality (`==`): see `matches`. |
+| `SecretString.wipe` | fn | `pub fn SecretString.wipe(self: &mut Self)` | Wipes the whole block now and leaves the secret string empty. |
+| `SecretString.into_secret_bytes` | fn | `pub fn SecretString.into_secret_bytes(self: Self): SecretBytes` | Converts into the underlying `SecretBytes` (no copy). |
+| `SecretString.description` | fn | `pub fn SecretString.description(self: &Self): StringView` | Always `"SecretString(redacted)"`: no byte and no length reaches logs or error text. |
 
 ## `std::memory::testing`
 

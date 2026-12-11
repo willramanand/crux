@@ -2,7 +2,9 @@
 /// slice 2, D834): the items live in the leaves `std::memory::core` and
 /// `std::memory::alloc_ref` and are re-exported here with `pub import`, so
 /// `import std::memory::Heap;` and `memory::AllocRef.heap()` name the same declarations.
-/// The test allocators stay in `std::memory::testing`. Safe exchanges: `swap` (two places) and
+/// The test allocators stay in `std::memory::testing`; the wipe-on-drop secret containers
+/// `SecretBytes` / `SecretString` in `std::memory::secret` (they need `ArrayList`, which imports
+/// this facade, so they are not re-exported here). Safe exchanges: `swap` (two places) and
 /// `replace` (put a value, get the old one back); `Uninit<T>` and `InteriorMut<T>` too.
 ///
 /// The compiler-provided operations (`size_of`, `bitcast`, `copy`, `alloc`, ..) are declared

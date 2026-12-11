@@ -119,6 +119,17 @@ fn main(): i32 {
 }
 ```
 
+### Holding secrets: `std::memory::secret`
+
+Passwords, API tokens and key bytes that a program keeps around belong in `SecretBytes` or
+`SecretString` (`import std::memory::secret::{SecretBytes, SecretString};`). Build one by move
+(`SecretBytes.from_list(list)`, `SecretString.from_string(text)`: no copy) or by copy
+(`from_slice` / `from_view`: wipe the source yourself). The value is move-only, prints
+`SecretBytes(redacted)` / `SecretString(redacted)` in `$"{s}"` holes, compares with `==` in time
+independent of the contents (lengths are public), and on drop or `wipe()` zeroes its whole heap
+block with `memory::secure_zero` (volatile stores). Reach the bytes only through `expose()`, for
+the one call that needs them; copies made from it are yours to wipe.
+
 ## Non-blocking UDP (`std::net`)
 
 `UdpSocket.bind` binds a non-blocking socket with `UdpOptions.default()` (DF enabled for path MTU, ECN enabled where supported, dual-stack configurable).

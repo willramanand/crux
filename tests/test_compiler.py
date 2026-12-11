@@ -28468,6 +28468,203 @@ fn main(): i32 {
     SHARED_PRELUDE = ('module main; import std::shared::Shared; import std::shared::Weak;'
                       ' import std::cell::Cell; ')
 
+    def test_std_memory_secret_containers(self):
+        """std::memory::secret: SecretBytes / SecretString wipe the whole block (spare capacity
+        included) before free on drop / reassignment / wipe (a free-spy allocator reads the block;
+        the plain-list control shows the spy sees un-wiped bytes), move-in without copying,
+        redacted Describe and `$".."` holes, constant-time ==, in debug and release; the wipe is
+        volatile stores, the compare loop sits behind black_box barriers, and no AWS-LC."""
+        EXE = ".exe" if os.name == "nt" else ""
+        program = textwrap.dedent(r"""
+            module main;
+            import std::atomic::Atomic;
+            import std::collection::ArrayList;
+            import std::fmt;
+            import std::memory::{AllocError, AllocRef, Allocator, Heap, Layout};
+            import std::memory::secret::{SecretBytes, SecretString};
+            import std::string::String;
+            import std::sync::AtomicShared;
+
+            // Heap allocator that counts, on every free, the non-zero bytes still in the block: what a
+            // later allocation (or an attacker reading freed heap) would see.
+            struct FreeSpy impl unsafe Allocator {
+                frees: Atomic<u64>;
+                nonzero_at_free: Atomic<u64>;
+            }
+
+            fn FreeSpy.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+                discard self;
+                return Heap {}.alloc(layout);
+            }
+
+            unsafe fn FreeSpy.free(self: &Self, block: u8*, layout: Layout) {
+                var nonzero: u64 = 0;
+                var i: usize = 0;
+                unsafe {
+                    while (i < layout.size()) {
+                        if (block.add(i).read() != 0) {
+                            nonzero += 1;
+                        }
+                        i += 1;
+                    }
+                    discard self.frees.fetch_add_wrapping(1);
+                    discard self.nonzero_at_free.fetch_add_wrapping(nonzero);
+                    Heap {}.free(block, layout);
+                }
+            }
+
+            unsafe fn FreeSpy.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
+                discard self;
+                unsafe {
+                    return Heap {}.realloc(block, old, new_size);
+                }
+            }
+
+            fn spy(): AtomicShared<FreeSpy> {
+                return AtomicShared.new(
+                    FreeSpy { frees: Atomic<u64>.new(0), nonzero_at_free: Atomic<u64>.new(0) }
+                );
+            }
+
+            // `n` bytes of 0xA5 in a list of capacity `cap` allocated through `s`; bytes n..cap held 0xA5
+            // earlier too (pushed, then truncated away), like a reused buffer.
+            fn filled(s: &AtomicShared<FreeSpy>, n: usize, cap: usize): ArrayList<u8> {
+                var list = ArrayList<u8>.with_capacity_in(cap, AllocRef.shared(s.clone()));
+                var i: usize = 0;
+                while (i < cap) {
+                    list.push(0xA5);
+                    i += 1;
+                }
+                list.truncate(n);
+                return move list;
+            }
+
+            fn describe<T: fmt::Describe>(v: &T): String {
+                var s = String.new();
+                s.push_str(v.description());
+                return move s;
+            }
+
+            fn main(): i32 {
+                // 1. Control: a plain list frees its bytes un-wiped (the spy can see them).
+                let s0 = spy();
+                {
+                    let plain = filled(&s0, 64, 64);
+                    if (plain.len() != 64) { return 1; }
+                }
+                if (s0.get().frees.load() != 1 || s0.get().nonzero_at_free.load() != 64) { return 2; }
+
+                // 2. Drop wipes the whole block, spare capacity holding old bytes included.
+                let s1 = spy();
+                {
+                    let secret = SecretBytes.from_list(filled(&s1, 16, 64));
+                    if (secret.len() != 16 || secret.expose()[0] != 0xA5) { return 3; }
+                }
+                if (s1.get().frees.load() != 1 || s1.get().nonzero_at_free.load() != 0) { return 4; }
+
+                // 3. Reassignment drops (and wipes) the old value.
+                let s2 = spy();
+                {
+                    var secret = SecretBytes.from_list(filled(&s2, 32, 32));
+                    secret = SecretBytes.from_slice("other".bytes());
+                    if (s2.get().frees.load() != 1) { return 5; }
+                    if (secret.len() != 5) { return 6; }
+                }
+                if (s2.get().nonzero_at_free.load() != 0) { return 7; }
+
+                // 4. SecretString.from_string moves the String's buffer (no copy) and wipes it on drop.
+                let s3 = spy();
+                {
+                    var text = match String.from_utf8(filled(&s3, 0, 48)) {
+                        ok(t) => move t,
+                        err(_) => { return 8; },
+                    };
+                    text.push_str("hunter2-password");
+                    let ptr_before = text.as_bytes().as_ptr();
+                    let secret = SecretString.from_string(move text);
+                    if (secret.expose() != "hunter2-password") { return 9; }
+                    if (secret.expose_bytes().as_ptr() != ptr_before) { return 10; }
+                    if (s3.get().frees.load() != 0) { return 11; }
+                }
+                if (s3.get().frees.load() != 1 || s3.get().nonzero_at_free.load() != 0) { return 12; }
+
+                // 5. wipe zeroes the block now (read through a raw pointer) and empties the secret.
+                var w = SecretBytes.from_slice("hunter2-token".bytes());
+                let p = w.expose().as_ptr();
+                w.wipe();
+                if (w.len() != 0 || !w.is_empty()) { return 13; }
+                var i: usize = 0;
+                unsafe {
+                    while (i < 13) {
+                        if (p.add(i).read() != 0) { return 14; }
+                        i += 1;
+                    }
+                }
+
+                // 6. Redaction: Describe and `$".."` holes never show the bytes.
+                let pw = SecretString.from_view("hunter2");
+                let tok = SecretBytes.from_slice("tok-123".bytes());
+                let d_pw = describe(&pw);
+                let d_tok = describe(&tok);
+                if (d_pw.view() != "SecretString(redacted)") { return 15; }
+                if (d_tok.view() != "SecretBytes(redacted)") { return 16; }
+                var storage: u8[96] = [0; 96];
+                var buf = fmt::Buffer.over(&mut storage);
+                discard buf.try_write($"pw={pw} tok={tok}");
+                let shown = String.from_utf8_lossy(buf.as_bytes());
+                if (shown.view() != "pw=SecretString(redacted) tok=SecretBytes(redacted)") { return 18; }
+
+                // 7. Constant-time equality: equal, unequal (same length), length mismatch, empty.
+                if (!(pw == SecretString.from_view("hunter2"))) { return 19; }
+                if (pw == SecretString.from_view("hunter3")) { return 20; }
+                if (pw == SecretString.from_view("hunter22")) { return 21; }
+                if (!pw.matches("hunter2") || pw.matches("Hunter2") || pw.matches("")) { return 22; }
+                if (!(SecretBytes.empty() == SecretBytes.from_slice("".bytes()))) { return 23; }
+                if (!tok.matches("tok-123".bytes()) || tok.matches("tok-12".bytes())) { return 24; }
+                if (!(SecretString.empty() == SecretString.from_view(""))) { return 25; }
+
+                // 8. into_secret_bytes keeps the bytes (no copy) and the wipe-on-drop.
+                let s4 = spy();
+                {
+                    var text = match String.from_utf8(filled(&s4, 0, 8)) {
+                        ok(t) => move t,
+                        err(_) => { return 26; },
+                    };
+                    text.push_str("abc");
+                    let b = SecretString.from_string(move text).into_secret_bytes();
+                    if (!b.matches("abc".bytes())) { return 27; }
+                }
+                if (s4.get().frees.load() != 1 || s4.get().nonzero_at_free.load() != 0) { return 28; }
+                return 0;
+            }
+            """).lstrip("\n")
+        source = self.fixture(program, name="secret_containers")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                exe = source.parent / f"secret_{mode}{EXE}"
+                cache = source.parent / f"cache_{mode}"
+                args = ["build", source, "-o", exe, "--format", "json", "--emit-llvm",
+                        "--cache-root", cache]
+                if mode == "release":
+                    args.append("--release")
+                r = self.invoke(*args, timeout=90)
+                self.assertEqual(r.returncode, 0, self.envelope(r))
+                run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                     timeout=10 * SCALE, check=False)
+                self.assertEqual(run.returncode, 0, (mode, run.stdout, run.stderr))
+                ir_text = "\n".join(p.read_text(encoding="utf-8") for p in cache.rglob("*.ll"))
+                self.assertNotIn("OPENSSL_cleanse", ir_text)
+                self.assertNotIn("CRYPTO_memcmp", ir_text)
+                self.assertIn("store volatile i64 0", ir_text)
+                ct_eq = re.search(r"^define [^\n]*secret\$ct_eq\(.*?^}", ir_text, re.M | re.S)
+                self.assertIsNotNone(ct_eq)
+                ct_eq = ct_eq.group(0)
+                self.assertIn("asm sideeffect", ct_eq)
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                r = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, self.envelope(r))
+
     def test_std_shared(self):
         # R5.3a (r5-alloc-collections.md): Shared<T> / Weak<T> counts, upgrade after the last
         # strong -> null, mutation through Shared<Cell<T>>.
