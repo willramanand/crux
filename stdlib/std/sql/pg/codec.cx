@@ -14,6 +14,7 @@
 module std::sql::pg::codec;
 
 import std::collection::ArrayList;
+import std::encoding::hex;
 import std::memory::core as memory;
 import std::reflect::type_id;
 import std::sql::error::SqlError;
@@ -1249,43 +1250,16 @@ fn parse_f64_strict(sv: StringView): f64 fails SqlError {
     };
 }
 
-fn hex_val(b: u8): u8? {
-    if (b >= b'0' && b <= b'9') {
-        return b - b'0';
-    }
-    if (b >= b'a' && b <= b'f') {
-        return (b - b'a') + 10;
-    }
-    if (b >= b'A' && b <= b'F') {
-        return (b - b'A') + 10;
-    }
-    return null;
-}
-
 fn parse_bytea_text_bytes(sv: StringView): ArrayList<u8> fails SqlError {
     let b = sv.bytes();
     if (b.len() >= 2 && b[0] == b'\\' && (b[1] == b'x' || b[1] == b'X')) {
-        let hex_len = b.len() - 2;
-        if ((hex_len % 2) != 0) {
-            return err(mismatch_err("odd number of hex digits in PostgreSQL bytea"));
-        }
-        var out = ArrayList<u8>.with_capacity(hex_len / 2);
-        var i: usize = 2;
-        while (i < b.len()) {
-            let hi = if let h = hex_val(b[i]) {
-                h
-            } else {
-                return err(mismatch_err("invalid hex digit in PostgreSQL bytea"));
-            };
-            let lo = if let l = hex_val(b[i + 1]) {
-                l
-            } else {
-                return err(mismatch_err("invalid hex digit in PostgreSQL bytea"));
-            };
-            out.push((hi << 4) | lo);
-            i += 2;
-        }
-        return ok(move out);
+        return match hex::decode(sv.slice(2, b.len())) {
+            ok(out) => ok(move out),
+            err(.odd_length) => err(
+                mismatch_err("odd number of hex digits in PostgreSQL bytea")
+            ),
+            err(_) => err(mismatch_err("invalid hex digit in PostgreSQL bytea")),
+        };
     }
     // PostgreSQL escape format fallback (\NNN octal or \\)
     var out = ArrayList<u8>.with_capacity(b.len());

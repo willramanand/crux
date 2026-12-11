@@ -23,6 +23,7 @@ module std::sql::async_sql::tds;
 import std::collection::ArrayList;
 import std::context::Context;
 import std::crypto;
+import std::encoding::hex;
 import std::io;
 import std::memory::core as memory;
 import std::net::async_tcp;
@@ -205,19 +206,6 @@ fn io_err_from(e: io::Error, what: StringView): SqlError {
     return move se;
 }
 
-fn format_sha256_hex(digest: u8[32]): String {
-    let hex = "0123456789abcdef".bytes();
-    var out = ArrayList<u8>.with_capacity(64);
-    var i: usize = 0;
-    while (i < 32) {
-        let b = digest[i];
-        out.push(hex[((b >> 4) & 0x0F) as usize]);
-        out.push(hex[(b & 0x0F) as usize]);
-        i += 1;
-    }
-    return String.from_utf8_lossy(out.as_slice());
-}
-
 fn tls_err_with_peer_hash(what: StringView, e: &TlsError, sess: &TlsSession?): SqlError {
     var msg = String.from(what);
     msg.push_str(": ");
@@ -225,7 +213,7 @@ fn tls_err_with_peer_hash(what: StringView, e: &TlsError, sess: &TlsSession?): S
     if let s = sess {
         if let sha = s.peer_cert_sha256() {
             msg.push_str(" (server cert SHA-256: ");
-            msg.push_str(format_sha256_hex(sha).view());
+            msg.push_str(hex::encode_lower(sha[..]).view());
             msg.push_str("; pass ?trust-cert-sha256=<hex> to pin)");
         }
     }

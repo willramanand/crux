@@ -16,6 +16,7 @@ module std::sql::pg::conn;
 
 import std::collection::ArrayList;
 import std::context::Context;
+import std::encoding::hex;
 import std::fs;
 import std::io;
 import std::memory::core as memory;
@@ -962,43 +963,13 @@ fn parse_pg_f64_text(sv: StringView): f64? {
     };
 }
 
-fn hex_nibble(ch: u8): u8? {
-    if (ch >= b'0' && ch <= b'9') {
-        return ch - b'0';
-    }
-    if (ch >= b'a' && ch <= b'f') {
-        return (ch - b'a') + 10;
-    }
-    if (ch >= b'A' && ch <= b'F') {
-        return (ch - b'A') + 10;
-    }
-    return null;
-}
-
 fn parse_pg_bytea_text(sv: StringView): ArrayList<u8>? {
     let b = sv.bytes();
     if (b.len() >= 2 && b[0] == b'\\' && b[1] == b'x') {
-        let hex_len = b.len() - 2;
-        if ((hex_len % 2) != 0) {
-            return null;
-        }
-        var out = ArrayList<u8>.with_capacity(hex_len / 2);
-        var i: usize = 2;
-        while (i < b.len()) {
-            let hi = if let x = hex_nibble(b[i]) {
-                x
-            } else {
-                return null;
-            };
-            let lo = if let y = hex_nibble(b[i + 1]) {
-                y
-            } else {
-                return null;
-            };
-            out.push((hi << 4) | lo);
-            i += 2;
-        }
-        return move out;
+        return match hex::decode(sv.slice(2, b.len())) {
+            ok(out) => move out,
+            err(_) => null,
+        };
     }
     return null;
 }
