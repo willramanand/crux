@@ -21657,6 +21657,81 @@ fn main(): i32 {
                              creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
+    def test_std_os_windows_service_erase_once(self):
+        """The type-erased service main (service.cx erase_borrowed_once, shared by the SCM and
+        console hosts) runs a borrowing closure at most once and drops its captures exactly
+        once: by the call when it ran, by the caller's slot when the SCM refused it."""
+        if os.name != "nt":
+            self.skipTest("Windows-only test")
+        code = (
+            "module t::win_service_erase_once;\n"
+            "import std::atomic::Atomic;\n"
+            "import std::context::Context;\n"
+            "import std::os::windows::service as svc;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n"
+            "\n"
+            "extern C fn GenerateConsoleCtrlEvent(event: u32, group: u32): c_int;\n"
+            "extern C fn SetConsoleCtrlHandler(handler: (extern C fn(u32): c_int)?, add: c_int): c_int;\n"
+            "\n"
+            "static DROPS: Atomic<u64> = Atomic<u64>.new(0);\n"
+            "\n"
+            "struct Tok {\n"
+            "    bonus: i32;\n"
+            "}\n"
+            "\n"
+            "drop fn Tok(self: &mut Tok) {\n"
+            "    discard self.bonus;\n"
+            "    discard DROPS.fetch_add_wrapping_explicit(1, .acq_rel);\n"
+            "}\n"
+            "\n"
+            "struct State {\n"
+            "    runs: i32;\n"
+            "    log: i32;\n"
+            "}\n"
+            "\n"
+            "fn State.step(self: &mut Self, bonus: i32, ctx: &Context): i32 {\n"
+            "    self.runs += 1;\n"
+            "    self.log = self.log * 10 + bonus;\n"
+            "    let h = thread::start(fn (): i32 {\n"
+            "        thread::sleep(Duration.from_millis(15));\n"
+            "        unsafe { discard GenerateConsoleCtrlEvent(0, 0); }\n"
+            "        return 0;\n"
+            "    });\n"
+            "    discard ctx.wait(Duration.from_secs(10));\n"
+            "    discard (move h).join();\n"
+            "    return self.runs;\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    unsafe { discard SetConsoleCtrlHandler(null, 0); }\n"
+            "    var st = State { runs: 0, log: 0 };\n"
+            "    let t1 = Tok { bonus: 7 };\n"
+            '    match svc::run_service_with("CruxTestService", fn [move t1](ctx: &Context): i32 => st.step(t1.bonus, ctx)) {\n'
+            "        ok(_) => { return 1; },\n"
+            "        err(e) => { if (e.kind != .not_in_service_context) { return 2; } },\n"
+            "    }\n"
+            "    // Refused: never ran, captures dropped once (by the caller's slot).\n"
+            "    if (st.runs != 0 || DROPS.load_explicit(.acquire) != 1) { return 3; }\n"
+            "    let t2 = Tok { bonus: 3 };\n"
+            '    match svc::run_service_or_console_with("CruxTestService", true, fn [move t2](ctx: &Context): i32 => st.step(t2.bonus, ctx)) {\n'
+            "        ok(rc) => { if (rc != 1) { return 4; } },\n"
+            "        err(_) => { return 5; },\n"
+            "    }\n"
+            "    // Ran once, mutated the borrowed state, captures dropped once (the slot drops null).\n"
+            "    if (st.runs != 1 || st.log != 3) { return 6; }\n"
+            "    if (DROPS.load_explicit(.acquire) != 2) { return 7; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        exe = RUN / "win_svc_erase_once.exe"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+
     def test_std_process_id(self):
         """std::process::id() is the OS pid the parent sees."""
         fixture = self.fixture(

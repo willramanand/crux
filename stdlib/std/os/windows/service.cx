@@ -349,14 +349,34 @@ pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(
     main: F
 ): i32 fails ServiceError {
     var held: F? = move main;
+    // This frame outlives the run (StartServiceCtrlDispatcherW returns after it), and the
+    // box is dropped inside `run_service_boxed`, before `held`.
+    var boxed: (own FnOnce(&Context): i32)? = null;
+    unsafe {
+        boxed = erase_borrowed_once(&raw mut held);
+    }
+    if let b = move boxed {
+        return run_service_boxed(service_name, move b);
+    }
+    return ok(0);
+}
+
+/// Type-erases a closure that may borrow (so cannot be boxed itself) into an owned box. The
+/// box runs it at most once: the call takes it out of `*held` and leaves null behind, so
+/// `held` later drops only a closure that never ran; dropping the box without calling it
+/// leaves `*held` untouched. The console host runs the same box, so tests of
+/// `run_service_or_console_with` cover the erasure the SCM path uses.
+///
+/// SAFETY: `*held` must stay alive and unmoved until the box was called or dropped, and must
+/// not be read or written meanwhile (the box may run on another thread: `F: Transfer`).
+pub(std) unsafe fn erase_borrowed_once<ref F: FnOnce(&Context): i32 + Transfer>(
+    held: MainSlotPtr<F>,
+): own FnOnce(&Context): i32 {
     var slot: usize = 0;
     unsafe {
-        slot = memory::transmute<usize>(&raw mut held);
+        slot = memory::transmute<usize>(held);
     }
-    // Type erasure: `main` may borrow, so it cannot be boxed; the box takes it out of `held`
-    // (this frame outlives the run: StartServiceCtrlDispatcherW returns after it) and leaves
-    // null behind, so `held` drops nothing it already ran.
-    let boxed: own FnOnce(&Context): i32 = new fn [move slot](scope: &Context): i32 {
+    return new fn [move slot](scope: &Context): i32 {
         var taken: F? = null;
         let empty: F? = null;
         unsafe {
@@ -377,7 +397,6 @@ pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(
         }
         return 0;
     };
-    return run_service_boxed(service_name, move boxed);
 }
 
 fn run_service_boxed(service_name: StringView, main: own FnOnce(&Context): i32): i32 fails ServiceError {
@@ -506,7 +525,15 @@ pub fn run_service_or_console_with<ref F: FnOnce(&Context): i32 + Transfer>(
         },
     };
     let scope = stop.context();
-    let code = main(&scope);
+    var held: F? = move main;
+    var boxed: (own FnOnce(&Context): i32)? = null;
+    unsafe {
+        boxed = erase_borrowed_once(&raw mut held);
+    }
+    var code: i32 = 0;
+    if let b = move boxed {
+        code = b(&scope);
+    }
     discard move hook;
     discard move host_guard;
     return ok(code);
