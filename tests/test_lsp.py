@@ -1469,6 +1469,48 @@ class LspTests(unittest.TestCase):
         self.assertIn("lang item 'StringView' is the `ref struct StringView`",published[0]['message'])
         self.assertEqual(client.stop(),0)
 
+    def test_reflect_annotation_intrinsics_carry_static_loan(self):
+        # `reflect_field_annotation<T, A>(index)` / `reflect_variant_annotation<E, A>(tag)` (std
+        # only) return compiler-emitted static annotation data (`json::typed::Member { name }`).
+        # Their result had no loan, so a `from` call on it (`zap_keep(...)`) gave a loan-less
+        # borrowed value: F3 pruned the `some` edge of `if let` and the body went unchecked, so a
+        # missing `move` there passed check and reached lowering as E9000. Now the result holds
+        # a static-text loan like `type_name<T>()`: the body is checked (E0205). Old code: no
+        # errors. An overlay, disk untouched.
+        stdlib=Path(__file__).resolve().parents[1]/'stdlib'
+        path=stdlib/'std'/'reflect.cx'
+        body=('\nstruct ZapNode {\n    pub items: ArrayList<u8>;\n    pub flag: bool;\n}\n'
+              'fn ZapNode.flagged(self: Self): Self {\n    var n = move self;\n'
+              '    n.flag = true;\n    return move n;\n}\n'
+              'fn zap_find(want: bool): ZapNode? {\n    if (want) {\n'
+              '        return ZapNode { items: ArrayList<u8>.new(), flag: false };\n    }\n'
+              '    return null;\n}\n'
+              '@meta::annotation("field", "variant")\npub ref struct ZapAnn {\n'
+              '    pub name: StringView;\n}\n'
+              'reflect struct ZapRec {\n    @std::reflect::ZapAnn { name: "x" }\n    pub x: i32;\n}\n'
+              'enum ZapEnum {\n    @std::reflect::ZapAnn { name: "r" } red,\n    green,\n}\n'
+              'fn zap_keep(a: ZapAnn?): StringView? from a {\n'
+              '    if let x = a {\n        return x.name;\n    }\n    return null;\n}\n'
+              'fn zap_field(): ZapNode? {\n'
+              '    if let w = zap_keep(reflect_field_annotation<ZapRec, ZapAnn>(0)) {\n'
+              '        discard w;\n'
+              '        if let n = zap_find(true) {\n            return n.flagged();\n        }\n'
+              '    }\n    return null;\n}\n'
+              'fn zap_variant(): ZapNode? {\n'
+              '    if let w = zap_keep(reflect_variant_annotation<ZapEnum, ZapAnn>(0)) {\n'
+              '        discard w;\n'
+              '        if let n = zap_find(true) {\n            return n.flagged();\n        }\n'
+              '    }\n    return null;\n}\n')
+        original=(path.read_text(encoding='utf-8').replace('\r\n','\n')
+                  .replace('import std::memory;\n','import std::memory;\nimport std::meta;\n',1))
+        for use,want in (('n',['E0205','E0205']),('(move n)',[])):
+            with self.subTest(use=use):
+                client=self.client(folders=[stdlib])
+                client.open(path,original+body.replace('return n.flagged()','return '+use+'.flagged()'))
+                published=errors(client.diagnostics(path))
+                self.assertEqual([d['code'] for d in published],want,published)
+                self.assertEqual(client.stop(),0)
+
     def test_text_method_hint_reads_open_std_string(self):
         # sv-std3 (sv-std2d review): the D779 import hint asks the loader's SourceProvider, so an
         # open std/string.cx defining a new StringView method answers before the disk file.

@@ -7047,7 +7047,19 @@ class BorrowChecker {
             // result. With no loan, a `from` call on it (`strip(type_name<T>())`) had a
             // loan-less borrowed result, so F3 pruned its `some` edge and the `if let` body
             // went unchecked (a missing `move` there reached lowering as E9000).
-            if (e.kind == Expr::PointerMethod && e.args.empty() && e.type.contains_borrow()) {
+            // `reflect_field_annotation<T, A>(index)` / `reflect_variant_annotation<E, A>(tag)`
+            // take only a plain index and also return compiler-emitted static data (an
+            // annotation value such as `json::typed::Member { name: StringView }`): same loan;
+            // the index operand is evaluated like any value.
+            const bool static_annotation =
+                e.kind == Expr::PointerMethod &&
+                (e.text == "reflect_field_annotation" || e.text == "reflect_variant_annotation");
+            if (e.kind == Expr::PointerMethod && (e.args.empty() || static_annotation) &&
+                e.type.contains_borrow()) {
+                for (const auto& arg : e.args) {
+                    auto value = expression(*arg, state);
+                    result.moves.insert(value.moves.begin(), value.moves.end());
+                }
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(e.type, {}, paths);
                 const Access text{{global_root(static_text_name), {}}, {}, false, true};
