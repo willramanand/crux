@@ -1,0 +1,250 @@
+/// WebSocket server upgrade validation and `http::Server` / `http::App` adapters
+/// (`RFC 6455` HTTP/1.1 `101 Switching Protocols` and `RFC 8441` HTTP/2 Extended `CONNECT` `200`).
+///
+/// Layer: os.
+module std::http::websocket::server;
+
+import std::collection::ArrayList;
+import std::context::Context;
+import std::http::message::Request;
+import std::http::message::Response;
+import std::http::message::UpgradeCallback;
+import std::http::message::UpgradeStream;
+import std::http::types::Headers;
+import std::http::types::Method;
+import std::http::types::eq_ascii_icase;
+import std::http::websocket::conn::WebSocket;
+import std::http::websocket::error::DEFAULT_MAX_FRAGMENTS;
+import std::http::websocket::error::DEFAULT_MAX_FRAME_BYTES;
+import std::http::websocket::error::DEFAULT_MAX_MESSAGE_BYTES;
+import std::http::websocket::error::WsError;
+import std::http::websocket::handshake::compute_accept_key;
+import std::http::websocket::handshake::header_has_csv_token_icase;
+import std::http::websocket::handshake::is_rfc_token;
+import std::http::websocket::handshake::validate_extra_ws_header;
+import std::http::websocket::handshake::validate_server_upgrade_request;
+import std::http::websocket::handshake::validate_ws_header_value;
+import std::string::String;
+import std::string::StringView;
+
+/// Server WebSocket upgrade policy and frame limits builder.
+pub struct WsServerConfig {
+    /// Supported `Sec-WebSocket-Protocol` tokens in server preference order.
+    pub subprotocols: ArrayList<String>;
+    /// Allowed `Origin` header values (empty means accept any or absent `Origin`).
+    pub allowed_origins: ArrayList<String>;
+    /// Extra validated headers included in the upgrade response (`101` or H2 `200`).
+    pub extra_headers: Headers;
+    /// Maximum incoming single frame payload size (default: 16 MiB).
+    pub max_frame_bytes: usize;
+    /// Maximum incoming reassembled message size (default: 64 MiB).
+    pub max_message_bytes: usize;
+    /// Maximum continuation fragments permitted per message (default: 1024).
+    pub max_fragments: usize;
+}
+
+/// Creates a `WsServerConfig` with hardened RFC 6455 defaults.
+pub fn WsServerConfig.new(): Self {
+    return WsServerConfig {
+        subprotocols: ArrayList<String>.new(),
+        allowed_origins: ArrayList<String>.new(),
+        extra_headers: Headers.new(),
+        max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+        max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+        max_fragments: DEFAULT_MAX_FRAGMENTS,
+    };
+}
+
+/// Appends a supported WebSocket subprotocol token.
+pub fn WsServerConfig.with_subprotocol(self: Self, proto: StringView): Self fails WsError {
+    if (!is_rfc_token(proto)) {
+        return err(WsError.with_detail(.invalid_header, "invalid WebSocket subprotocol token"));
+    }
+    var next = move self;
+    next.subprotocols.push(String.from(proto));
+    return ok(move next);
+}
+
+/// Replaces supported WebSocket subprotocols after validating every RFC 9110 token.
+pub fn WsServerConfig.with_subprotocols(self: Self, protos: Slice<StringView>): Self fails WsError {
+    var list = ArrayList<String>.new();
+    list.reserve(protos.len());
+    var i: usize = 0;
+    while (i < protos.len()) {
+        if (!is_rfc_token(protos[i])) {
+            return err(WsError.with_detail(.invalid_header, "invalid WebSocket subprotocol token"));
+        }
+        list.push(String.from(protos[i]));
+        i += 1;
+    }
+    var next = move self;
+    next.subprotocols = move list;
+    return ok(move next);
+}
+
+/// Restricts accepted upgrades to requests carrying a matching `Origin` header.
+pub fn WsServerConfig.with_allowed_origin(self: Self, origin: StringView): Self fails WsError {
+    if (origin.byte_len() == 0 || !validate_ws_header_value(origin)) {
+        return err(WsError.with_detail(.invalid_header, "invalid allowed Origin value"));
+    }
+    var next = move self;
+    next.allowed_origins.push(String.from(origin));
+    return ok(move next);
+}
+
+/// Appends a validated custom header to include on accepted upgrade responses.
+pub fn WsServerConfig.with_header(
+    self: Self,
+    name: StringView,
+    value: StringView
+): Self fails WsError {
+    try validate_extra_ws_header(name, value);
+    var next = move self;
+    match next.extra_headers.append(name, value) {
+        ok() => {},
+        err(_) => {
+            return err(WsError.with_detail(.invalid_header, "invalid WebSocket response header"));
+        },
+    }
+    return ok(move next);
+}
+
+/// Sets the maximum accepted incoming single-frame payload size in bytes.
+pub fn WsServerConfig.with_max_frame_bytes(self: Self, n: usize): Self {
+    var next = move self;
+    next.max_frame_bytes = n;
+    return move next;
+}
+
+/// Sets the maximum accepted reassembled incoming message size in bytes.
+pub fn WsServerConfig.with_max_message_bytes(self: Self, n: usize): Self {
+    var next = move self;
+    next.max_message_bytes = n;
+    return move next;
+}
+
+/// Sets the maximum continuation fragments permitted per incoming message.
+pub fn WsServerConfig.with_max_fragments(self: Self, n: usize): Self {
+    var next = move self;
+    next.max_fragments = n;
+    return move next;
+}
+
+/// Returns `true` if `req` appears to be an HTTP/1.1 WebSocket upgrade (`GET` + `Upgrade: websocket`
+/// + `Connection: upgrade`) or an HTTP/2 RFC 8441 Extended `CONNECT` (`:protocol: websocket`).
+pub fn is_upgrade_request(req: &Request): bool {
+    if ((*req).method == Method.connect) {
+        if let proto = &(*req).protocol {
+            return eq_ascii_icase((*proto).view(), "websocket");
+        }
+        return false;
+    }
+    if ((*req).method != Method.get) {
+        return false;
+    }
+    if (!header_has_csv_token_icase(&(*req).headers, "Connection", "upgrade")) {
+        return false;
+    }
+    return header_has_csv_token_icase(&(*req).headers, "Upgrade", "websocket");
+}
+
+/// Validates a WebSocket upgrade request and builds the protocol-switching `Response`
+/// (`101 Switching Protocols` on HTTP/1.1 or `200` on HTTP/2 Extended `CONNECT`) that runs
+/// `handler(&mut WebSocket, &Context)` on the upgraded stream.
+pub fn upgrade<F: FnMut(&mut WebSocket, &Context): void + Share + Transfer>(
+    req: &Request,
+    config: WsServerConfig,
+    handler: F
+): Response fails WsError {
+    var si: usize = 0;
+    while (si < config.subprotocols.len()) {
+        if (!is_rfc_token(config.subprotocols[si].view())) {
+            return err(WsError.with_detail(.invalid_header, "invalid WebSocket subprotocol token"));
+        }
+        si += 1;
+    }
+    var oi: usize = 0;
+    while (oi < config.allowed_origins.len()) {
+        let ov = config.allowed_origins[oi].view();
+        if (ov.byte_len() == 0 || !validate_ws_header_value(ov)) {
+            return err(WsError.with_detail(.invalid_header, "invalid allowed Origin value"));
+        }
+        oi += 1;
+    }
+    let eh = config.extra_headers.as_slice();
+    var hi: usize = 0;
+    while (hi < eh.len()) {
+        try validate_extra_ws_header(eh[hi].name.view(), eh[hi].value.view());
+        hi += 1;
+    }
+    let check = try validate_server_upgrade_request(
+        req,
+        config.subprotocols.as_slice(),
+        config.allowed_origins.as_slice()
+    );
+    var headers = Headers.new();
+    var status: u16 = 200;
+    if (!check.is_h2) {
+        status = 101;
+        discard headers.set("Upgrade", "websocket");
+        discard headers.set("Connection", "Upgrade");
+        let accept = compute_accept_key(check.client_key.view());
+        discard headers.set("Sec-WebSocket-Accept", accept.view());
+    }
+    if let sub = &check.selected_subprotocol {
+        discard headers.set("Sec-WebSocket-Protocol", (*sub).view());
+    }
+    hi = 0;
+    while (hi < eh.len()) {
+        discard headers.append(eh[hi].name.view(), eh[hi].value.view());
+        hi += 1;
+    }
+
+    let max_frame = config.max_frame_bytes;
+    let max_msg = config.max_message_bytes;
+    let max_frags = config.max_fragments;
+    let chosen_sub = move check.selected_subprotocol;
+    var mut_handler = move handler;
+
+    let cb: UpgradeCallback = new fn [move mut_handler, move chosen_sub, move max_frame, move max_msg, move max_frags](
+        stream: &mut UpgradeStream,
+        ctx: &Context
+    ) {
+        var sub_clone: String? = null;
+        if let s = &chosen_sub {
+            sub_clone = String.from((*s).view());
+        }
+        var ws = WebSocket.from_upgrade_stream(stream, move sub_clone, max_frame, max_msg, max_frags);
+        mut_handler(&mut ws, ctx);
+    };
+    var resp = Response.upgrade(status, move cb);
+    resp.headers = move headers;
+    return ok(move resp);
+}
+
+/// Validates a WebSocket upgrade request and returns either the upgrade `Response` or a
+/// protocol-compliant HTTP rejection response (`426 Upgrade Required` with
+/// `Sec-WebSocket-Version: 13`, `403 Forbidden`, or `400 Bad Request`).
+pub fn upgrade_or_reject<F: FnMut(&mut WebSocket, &Context): void + Share + Transfer>(
+    req: &Request,
+    config: WsServerConfig,
+    handler: F
+): Response {
+    match upgrade(req, move config, move handler) {
+        ok(resp) => {
+            return move resp;
+        },
+        err(e) => {
+            if (e.status_code == 426) {
+                var r = Response.problem(426, "Upgrade Required", e.description());
+                discard r.headers.set("Sec-WebSocket-Version", "13");
+                return move r;
+            }
+            if (e.status_code == 403) {
+                return Response.problem(403, "Forbidden", e.description());
+            }
+            let st: u16 = if (e.status_code >= 400 && e.status_code < 600) { e.status_code } else { 400 };
+            return Response.problem(st, "Bad Request", e.description());
+        },
+    }
+}

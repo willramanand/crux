@@ -455,12 +455,25 @@ pub extern C fn nghttp2_option_del(option: nghttp2_option*?);
 @link::name("crux_nghttp2_1_66_nghttp2_option_set_no_http_messaging")
 pub extern C fn nghttp2_option_set_no_http_messaging(option: nghttp2_option*?, val: c_int);
 
+/// Binding of the C function `nghttp2_option_set_no_auto_window_update`.
+@link::name("crux_nghttp2_1_66_nghttp2_option_set_no_auto_window_update")
+pub extern C fn nghttp2_option_set_no_auto_window_update(option: nghttp2_option*?, val: c_int);
+
 /// Binding of the C function `nghttp2_session_client_new`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_client_new")
 pub extern C fn nghttp2_session_client_new(
     session_ptr: nghttp2_session**?,
     callbacks: (const nghttp2_session_callbacks*)?,
     user_data: void*?
+): c_int;
+
+/// Binding of the C function `nghttp2_session_client_new2`.
+@link::name("crux_nghttp2_1_66_nghttp2_session_client_new2")
+pub extern C fn nghttp2_session_client_new2(
+    session_ptr: nghttp2_session**?,
+    callbacks: (const nghttp2_session_callbacks*)?,
+    user_data: void*?,
+    option: (const nghttp2_option*)?
 ): c_int;
 
 /// Binding of the C function `nghttp2_session_server_new`.
@@ -502,6 +515,14 @@ pub extern C fn nghttp2_session_mem_recv2(
 /// Binding of the C function `nghttp2_session_resume_data`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_resume_data")
 pub extern C fn nghttp2_session_resume_data(session: nghttp2_session*?, stream_id: i32): c_int;
+
+/// Binding of the C function `nghttp2_session_consume`.
+@link::name("crux_nghttp2_1_66_nghttp2_session_consume")
+pub extern C fn nghttp2_session_consume(
+    session: nghttp2_session*?,
+    stream_id: i32,
+    size: c_size
+): c_int;
 
 /// Binding of the C function `nghttp2_session_want_read`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_want_read")
@@ -569,9 +590,25 @@ pub extern C fn nghttp2_submit_goaway(
     opaque_data_len: c_size
 ): c_int;
 
+/// Binding of the C function `nghttp2_submit_window_update`.
+@link::name("crux_nghttp2_1_66_nghttp2_submit_window_update")
+pub extern C fn nghttp2_submit_window_update(
+    session: nghttp2_session*?,
+    flags: u8,
+    stream_id: i32,
+    window_size_increment: i32
+): c_int;
+
 /// Binding of the C function `nghttp2_session_get_last_proc_stream_id`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_get_last_proc_stream_id")
 pub extern C fn nghttp2_session_get_last_proc_stream_id(session: nghttp2_session*?): i32;
+
+/// Binding of the C function `nghttp2_session_get_remote_settings`.
+@link::name("crux_nghttp2_1_66_nghttp2_session_get_remote_settings")
+pub extern C fn nghttp2_session_get_remote_settings(
+    session: nghttp2_session*?,
+    id: nghttp2_settings_id
+): u32;
 
 /// Binding of the C function `nghttp2_session_set_local_window_size`.
 @link::name("crux_nghttp2_1_66_nghttp2_session_set_local_window_size")

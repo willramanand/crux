@@ -25,6 +25,8 @@ import std::http::events::ServerEventKind;
 import std::http::h2;
 import std::http::message::Request;
 import std::http::message::Response;
+import std::http::message::ResponseBody;
+import std::http::message::UpgradeStream;
 import std::http::parser::HttpReader;
 import std::http::parser::ParsedHead;
 import std::http::types::Headers;
@@ -115,6 +117,222 @@ fn RawWriteAdapter.write(self: &mut Self, bytes: Slice<u8>): usize fails IoError
         return err(e);
     }
     return ok(wrote);
+}
+
+struct H1ErasedUpgradeStream impl UpgradeStream {
+    pending: ArrayList<u8>;
+    pos: usize;
+    r: RawReadAdapter;
+    w: RawWriteAdapter;
+}
+
+fn H1ErasedUpgradeStream.new<ref S: io::Read + io::Write>(
+    pending: ArrayList<u8>,
+    stream: &mut S
+): Self {
+    unsafe {
+        let dr: DynIoRead = &mut *stream;
+        let pr = memory::transmute<RawIfaceParts>(move dr);
+        let dw: DynIoWrite = &mut *stream;
+        let pw = memory::transmute<RawIfaceParts>(move dw);
+        return H1ErasedUpgradeStream {
+            pending: move pending,
+            pos: 0,
+            r: RawReadAdapter { data: pr.data, table: pr.table },
+            w: RawWriteAdapter { data: pw.data, table: pw.table },
+        };
+    }
+}
+
+fn H1ErasedUpgradeStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (self.pos < self.pending.len()) {
+        var avail = self.pending.len() - self.pos;
+        if (avail > buf.len()) {
+            avail = buf.len();
+        }
+        var i: usize = 0;
+        while (i < avail) {
+            buf[i] = self.pending[self.pos + i];
+            i += 1;
+        }
+        self.pos += avail;
+        if (self.pos >= self.pending.len()) {
+            self.pending.clear();
+            self.pos = 0;
+        }
+        return ok(avail);
+    }
+    return self.r.read(buf);
+}
+
+fn H1ErasedUpgradeStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    return self.w.write(bytes);
+}
+
+fn H1ErasedUpgradeStream.flush_upgraded(self: &mut Self) fails IoError {
+    return ok();
+}
+
+fn H1ErasedUpgradeStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError {
+    if let r = (*ctx).reason() {
+        return err(r.to_io_error());
+    }
+    return ok();
+}
+
+fn H1ErasedUpgradeStream.clear_upgrade_context(self: &mut Self) {}
+
+fn H1ErasedUpgradeStream.has_buffered_input(self: &Self): bool {
+    return self.pos < self.pending.len();
+}
+
+fn H1ErasedUpgradeStream.close_write(self: &mut Self) fails IoError {
+    return ok();
+}
+
+struct H1TcpUpgradeStream impl UpgradeStream {
+    pending: ArrayList<u8>;
+    pos: usize;
+    stream: TcpStream*;
+}
+
+fn H1TcpUpgradeStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (self.pos < self.pending.len()) {
+        var avail = self.pending.len() - self.pos;
+        if (avail > buf.len()) {
+            avail = buf.len();
+        }
+        var i: usize = 0;
+        while (i < avail) {
+            buf[i] = self.pending[self.pos + i];
+            i += 1;
+        }
+        self.pos += avail;
+        if (self.pos >= self.pending.len()) {
+            self.pending.clear();
+            self.pos = 0;
+        }
+        return ok(avail);
+    }
+    unsafe {
+        return (*self.stream).read(buf);
+    }
+}
+
+fn H1TcpUpgradeStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    unsafe {
+        return (*self.stream).write(bytes);
+    }
+}
+
+fn H1TcpUpgradeStream.flush_upgraded(self: &mut Self) fails IoError {
+    return ok();
+}
+
+fn H1TcpUpgradeStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError {
+    unsafe {
+        return (*self.stream).set_context(ctx);
+    }
+}
+
+fn H1TcpUpgradeStream.clear_upgrade_context(self: &mut Self) {
+    unsafe {
+        (*self.stream).clear_context();
+    }
+}
+
+fn H1TcpUpgradeStream.has_buffered_input(self: &Self): bool {
+    return self.pos < self.pending.len();
+}
+
+fn H1TcpUpgradeStream.close_write(self: &mut Self) fails IoError {
+    unsafe {
+        return (*self.stream).shutdown(.write);
+    }
+}
+
+struct H1TlsUpgradeStream impl UpgradeStream {
+    pending: ArrayList<u8>;
+    pos: usize;
+    tls: TlsStream<TcpStream>*;
+}
+
+fn H1TlsUpgradeStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (self.pos < self.pending.len()) {
+        var avail = self.pending.len() - self.pos;
+        if (avail > buf.len()) {
+            avail = buf.len();
+        }
+        var i: usize = 0;
+        while (i < avail) {
+            buf[i] = self.pending[self.pos + i];
+            i += 1;
+        }
+        self.pos += avail;
+        if (self.pos >= self.pending.len()) {
+            self.pending.clear();
+            self.pos = 0;
+        }
+        return ok(avail);
+    }
+    unsafe {
+        return (*self.tls).read(buf);
+    }
+}
+
+fn H1TlsUpgradeStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    unsafe {
+        return (*self.tls).write(bytes);
+    }
+}
+
+fn H1TlsUpgradeStream.flush_upgraded(self: &mut Self) fails IoError {
+    return ok();
+}
+
+fn H1TlsUpgradeStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError {
+    unsafe {
+        return (*self.tls).get_mut().set_context(ctx);
+    }
+}
+
+fn H1TlsUpgradeStream.clear_upgrade_context(self: &mut Self) {
+    unsafe {
+        (*self.tls).get_mut().clear_context();
+    }
+}
+
+fn H1TlsUpgradeStream.has_buffered_input(self: &Self): bool {
+    if (self.pos < self.pending.len()) {
+        return true;
+    }
+    unsafe {
+        return (*self.tls).has_buffered_input();
+    }
+}
+
+fn H1TlsUpgradeStream.close_write(self: &mut Self) fails IoError {
+    unsafe {
+        discard (*self.tls).shutdown();
+        return ok();
+    }
+}
+
+fn response_is_upgrade(resp: &Response): bool {
+    return match &(*resp).body {
+        .upgrade { on_upgrade: _ } => true,
+        _ => false,
+    };
+}
+
+fn run_upgrade_callback(resp: Response, stream: &mut UpgradeStream, ctx: &Context) {
+    var mut_resp = move resp;
+    match &mut mut_resp.body {
+        .upgrade { on_upgrade } => {
+            (*on_upgrade)(stream, ctx);
+        },
+        _ => {},
+    }
 }
 
 fn http_error_to_io(he: &HttpError): IoError {
@@ -850,7 +1068,8 @@ pub fn serve_conn<ref S: io::Read + io::Write>(
                         ctx
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
+                    let is_upgrade = response_is_upgrade(&resp);
+                    let keep_alive = !is_upgrade && head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
@@ -863,6 +1082,12 @@ pub fn serve_conn<ref S: io::Read + io::Write>(
                             );
                             return;
                         },
+                    }
+                    if (is_upgrade) {
+                        let pending = reader.take_pending();
+                        var us = H1ErasedUpgradeStream.new(move pending, stream);
+                        run_upgrade_callback(move resp, &mut us, ctx);
+                        return;
                     }
                     if (!keep_alive) {
                         return;
@@ -935,13 +1160,27 @@ fn serve_tls_h1_conn<H: ExchangeHandler + Share + Transfer>(
                         ctx
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
+                    let is_upgrade = response_is_upgrade(&resp);
+                    let keep_alive = !is_upgrade && head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(tls, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
                             emit_event(h, .write_error, remote_addr, we.description(), 0);
                             return;
                         },
+                    }
+                    if (is_upgrade) {
+                        discard tls.get_ref().set_read_timeout(null);
+                        let pending = reader.take_pending();
+                        unsafe {
+                            var us = H1TlsUpgradeStream {
+                                pending: move pending,
+                                pos: 0,
+                                tls: &raw mut *tls,
+                            };
+                            run_upgrade_callback(move resp, &mut us, ctx);
+                        }
+                        return;
                     }
                     if (!keep_alive) {
                         return;
@@ -1014,13 +1253,27 @@ fn serve_tcp_conn<H: ExchangeHandler + Share + Transfer>(
                         ctx
                     );
                     var resp = move resp_v;
-                    let keep_alive = head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
+                    let is_upgrade = response_is_upgrade(&resp);
+                    let keep_alive = !is_upgrade && head_ka && !body_unread && !(*ctx).is_done() && (req_count < h.limits().max_requests_per_conn);
                     match resp.write_to(stream, keep_alive, is_head) {
                         ok() => {},
                         err(we) => {
                             emit_event(h, .write_error, remote_addr, we.description(), 0);
                             return;
                         },
+                    }
+                    if (is_upgrade) {
+                        discard stream.set_read_timeout(null);
+                        let pending = reader.take_pending();
+                        unsafe {
+                            var us = H1TcpUpgradeStream {
+                                pending: move pending,
+                                pos: 0,
+                                stream: &raw mut *stream,
+                            };
+                            run_upgrade_callback(move resp, &mut us, ctx);
+                        }
+                        return;
                     }
                     if (!keep_alive) {
                         return;
@@ -1193,8 +1446,12 @@ fn H2PollerWait.step(
     }
     match self.poller.wait(&mut self.events, wait_lim) {
         ok(_) => {
-            if (!self.events.is_empty()) {
-                return false;
+            var idx: usize = 0;
+            while (idx < self.events.len()) {
+                if (self.events[idx].token == 1) {
+                    return false;
+                }
+                idx += 1;
             }
             return true;
         },
@@ -1735,6 +1992,7 @@ fn response_is_unbounded(resp: &Response): bool {
     return match &resp.body {
         .stream { produce: _ } => true,
         .file { file: _, content_len: _ } => true,
+        .upgrade { on_upgrade: _ } => true,
         _ => false,
     };
 }
@@ -1886,6 +2144,25 @@ fn H1Conn.finish<H: ExchangeHandler + Share + Transfer>(
     limits: ServerLimits
 ) {
     var resp = move resp_in;
+    if (response_is_upgrade(&resp)) {
+        if (self.write_unbounded(app, &mut resp, false, is_head, limits)) {
+            discard self.stream.set_nonblocking(false);
+            discard self.stream.set_read_timeout(null);
+            discard self.stream.set_write_timeout(limits.write_timeout);
+            let pending = self.reader.take_pending();
+            unsafe {
+                var us = H1TcpUpgradeStream {
+                    pending: move pending,
+                    pos: 0,
+                    stream: &raw mut self.stream,
+                };
+                run_upgrade_callback(move resp, &mut us, ctx);
+            }
+            discard self.stream.set_nonblocking(true);
+        }
+        self.closing = true;
+        return;
+    }
     // Never reuse a connection with skipped body bytes (403 / 415 before read_body), or after
     // shutdown was signaled.
     let keep_alive = head_keep_alive && !unread_body && !(*ctx).is_done() && self.req_count < limits.max_requests_per_conn;

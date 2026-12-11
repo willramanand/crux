@@ -1,0 +1,837 @@
+/// WebSocket connection state machine, message/fragmentation handling, auto-Pong, and
+/// bounded Close handshake (`RFC 6455` §5, §7).
+///
+/// Layer: os.
+module std::http::websocket::conn;
+
+import std::collection::ArrayList;
+import std::context::Context;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::http::websocket::error::DEFAULT_MAX_FRAGMENTS;
+import std::http::websocket::error::MAX_CLOSE_DRAIN_BYTES;
+import std::http::websocket::error::MAX_CLOSE_DRAIN_FRAMES;
+import std::http::websocket::error::MAX_CONTROL_PAYLOAD;
+import std::http::websocket::error::WsError;
+import std::http::websocket::error::WsErrorKind;
+import std::http::websocket::error::is_valid_wire_close_code;
+import std::http::websocket::frame::FrameHeader;
+import std::http::websocket::frame::Opcode;
+import std::http::websocket::frame::Role;
+import std::http::websocket::frame::Utf8IncrementalChecker;
+import std::http::websocket::frame::decode_frame_header;
+import std::http::websocket::frame::encode_frame_header;
+import std::http::websocket::frame::validate_utf8;
+import std::http::websocket::frame::xor_mask_in_place;
+import std::http::websocket::transport::RawUpgradeAdapter;
+import std::http::websocket::transport::WsTransport;
+import std::http::message::UpgradeStream;
+import std::ops::Eq;
+import std::random::os as os_rand;
+import std::string::String;
+import std::string::StringView;
+
+const RX_READ_CHUNK: usize = 16384;
+
+/// Decoded WebSocket Close frame payload (`code` + UTF-8 `reason`).
+pub struct CloseFrame {
+    /// Wire status code (or `null` when peer sent an empty 0-byte Close payload).
+    pub code: u16?;
+    /// Optional UTF-8 reason text (at most 123 bytes).
+    pub reason: String;
+}
+
+/// High-level WebSocket data message returned by `WebSocket.read_message` and accepted by
+/// `WebSocket.write_message`.
+pub enum Message {
+    /// Complete UTF-8 text message (possibly reassembled across multiple fragments).
+    text { pub data: String },
+    /// Complete binary message (possibly reassembled across multiple fragments).
+    binary { pub data: ArrayList<u8> },
+}
+
+/// Bidirectional RFC 6455 WebSocket connection handle (HTTP/1.1 TCP, HTTP/1.1 TLS, or HTTP/2 RFC 8441).
+pub struct WebSocket {
+    role: Role;
+    transport: WsTransport;
+    subprotocol_val: String?;
+    max_frame_bytes: usize;
+    max_message_bytes: usize;
+    max_fragments: usize;
+    rx_buf: ArrayList<u8>;
+    rx_pos: usize;
+    close_sent: bool;
+    close_recvd: bool;
+    peer_close: CloseFrame?;
+    failed: bool;
+}
+
+/// Constructs a server-side `WebSocket` wrapping an erased HTTP/1.1 or HTTP/2 `UpgradeStream`.
+pub(std) fn WebSocket.from_upgrade_stream(
+    stream: &mut UpgradeStream,
+    subprotocol: String?,
+    max_frame_bytes: usize,
+    max_message_bytes: usize,
+    max_fragments: usize
+): Self {
+    return WebSocket {
+        role: .server,
+        transport: WsTransport.borrowed { adapter: RawUpgradeAdapter.from_ref(stream) },
+        subprotocol_val: move subprotocol,
+        max_frame_bytes: max_frame_bytes,
+        max_message_bytes: max_message_bytes,
+        max_fragments: max_fragments,
+        rx_buf: ArrayList<u8>.new(),
+        rx_pos: 0,
+        close_sent: false,
+        close_recvd: false,
+        peer_close: null,
+        failed: false,
+    };
+}
+
+/// Constructs a client-side `WebSocket` owning its `WsTransport`.
+pub(std) fn WebSocket.from_client_transport(
+    transport: WsTransport,
+    subprotocol: String?,
+    max_frame_bytes: usize,
+    max_message_bytes: usize,
+    max_fragments: usize
+): Self {
+    return WebSocket {
+        role: .client,
+        transport: move transport,
+        subprotocol_val: move subprotocol,
+        max_frame_bytes: max_frame_bytes,
+        max_message_bytes: max_message_bytes,
+        max_fragments: max_fragments,
+        rx_buf: ArrayList<u8>.new(),
+        rx_pos: 0,
+        close_sent: false,
+        close_recvd: false,
+        peer_close: null,
+        failed: false,
+    };
+}
+
+/// Returns the negotiated WebSocket subprotocol (`Sec-WebSocket-Protocol`), or `null` if none.
+pub fn WebSocket.subprotocol(self: &Self): StringView? from self {
+    if let sp = &self.subprotocol_val {
+        return (*sp).view();
+    }
+    return null;
+}
+
+/// Returns the Close frame received from the peer, if any.
+pub fn WebSocket.received_close(self: &Self): (&CloseFrame)? from self {
+    if let cf = &self.peer_close {
+        return cf;
+    }
+    return null;
+}
+
+/// Returns `true` if a Close frame has been sent or received, or a fatal protocol error occurred.
+pub fn WebSocket.is_closed(self: &Self): bool {
+    return self.close_sent || self.close_recvd || self.failed;
+}
+
+fn WebSocket.compact_rx(self: &mut Self) {
+    if (self.rx_pos == 0) {
+        return;
+    }
+    if (self.rx_pos >= self.rx_buf.len()) {
+        self.rx_buf.clear();
+        self.rx_pos = 0;
+        return;
+    }
+    if (self.rx_pos > 32768 || self.rx_pos * 2 >= self.rx_buf.len()) {
+        let rem = self.rx_buf.len() - self.rx_pos;
+        var i: usize = 0;
+        while (i < rem) {
+            self.rx_buf[i] = self.rx_buf[self.rx_pos + i];
+            i += 1;
+        }
+        self.rx_buf.truncate(rem);
+        self.rx_pos = 0;
+    }
+}
+
+fn WebSocket.fill_rx_once(self: &mut Self): usize fails WsError {
+    self.compact_rx();
+    var tmp: u8[RX_READ_CHUNK] = [0; RX_READ_CHUNK];
+    let n = match self.transport.read_upgraded(&mut tmp[..]) {
+        ok(got) => got,
+        err(e) => {
+            return err(WsError.from_io(e));
+        },
+    };
+    if (n > 0) {
+        self.rx_buf.extend_from_slice((&tmp)[0..n]);
+    }
+    return ok(n);
+}
+
+fn WebSocket.read_next_frame_capped(
+    self: &mut Self,
+    max_bytes: usize
+): (FrameHeader, ArrayList<u8>)? fails WsError {
+    var hdr_opt: FrameHeader? = null;
+    while (true) {
+        let avail = self.rx_buf.len() - self.rx_pos;
+        if (avail > 0) {
+            let hdr_res = decode_frame_header(
+                self.rx_buf.as_slice()[self.rx_pos..self.rx_buf.len()],
+                self.role,
+                max_bytes
+            );
+            match move hdr_res {
+                ok(opt) => {
+                    if let h = opt {
+                        hdr_opt = h;
+                        break;
+                    }
+                },
+                err(e) => {
+                    self.failed = true;
+                    return err(move e);
+                },
+            }
+        }
+        let n = try self.fill_rx_once();
+        if (n == 0) {
+            let left = self.rx_buf.len() - self.rx_pos;
+            if (left == 0 && self.close_recvd) {
+                return ok(null);
+            }
+            return err(
+                WsError {
+                    kind: .io,
+                    status_code: 0,
+                    io_kind: IoErrorKind.unexpected_eof,
+                    detail: String.from("unexpected EOF while reading WebSocket frame header"),
+                }
+            );
+        }
+    }
+
+    var hdr = FrameHeader {
+        fin: false,
+        rsv: 0,
+        opcode: .continuation,
+        masked: false,
+        payload_len: 0,
+        mask_key: [0; 4],
+        header_len: 0,
+    };
+    if let h = hdr_opt {
+        hdr = h;
+    }
+    self.rx_pos += hdr.header_len;
+
+    let plen = hdr.payload_len as usize; // bounded: <= max_bytes <= usize::MAX
+    while (self.rx_buf.len() - self.rx_pos < plen) {
+        let n = try self.fill_rx_once();
+        if (n == 0) {
+            return err(
+                WsError {
+                    kind: .io,
+                    status_code: 0,
+                    io_kind: IoErrorKind.unexpected_eof,
+                    detail: String.from("unexpected EOF while reading WebSocket frame payload"),
+                }
+            );
+        }
+    }
+
+    var payload = ArrayList<u8>.with_capacity(plen);
+    if (plen > 0) {
+        payload.extend_from_slice(self.rx_buf.as_slice()[self.rx_pos..(self.rx_pos + plen)]);
+        self.rx_pos += plen;
+        if (hdr.masked) {
+            xor_mask_in_place(payload.as_mut_slice(), hdr.mask_key);
+        }
+    }
+    if (self.rx_pos >= self.rx_buf.len()) {
+        self.rx_buf.clear();
+        self.rx_pos = 0;
+    }
+    return ok((hdr, move payload));
+}
+
+fn WebSocket.write_frame_raw(
+    self: &mut Self,
+    fin: bool,
+    opcode: Opcode,
+    payload: Slice<u8>
+) fails WsError {
+    var mask_key: u8[4]? = null;
+    if (self.role == .client) {
+        var mk: u8[4] = [0; 4];
+        if (!os_rand::try_fill(&mut mk[..])) {
+            return err(WsError.with_detail(.io, "OS random source failed for frame mask"));
+        }
+        mask_key = mk;
+    }
+
+    var wire = ArrayList<u8>.with_capacity(14 + payload.len());
+    encode_frame_header(&mut wire, fin, opcode, payload.len(), mask_key);
+    let hdr_len = wire.len();
+    if (payload.len() > 0) {
+        wire.extend_from_slice(payload);
+        if let mk = mask_key {
+            let wire_len = wire.len();
+            let wire_mut = wire.as_mut_slice();
+            xor_mask_in_place(wire_mut[hdr_len..wire_len], mk);
+        }
+    }
+
+    var sent: usize = 0;
+    let total = wire.len();
+    let ws = wire.as_slice();
+    while (sent < total) {
+        let n = match self.transport.write_upgraded(ws[sent..total]) {
+            ok(w) => w,
+            err(e) => {
+                return err(WsError.from_io(e));
+            },
+        };
+        if (n == 0) {
+            return err(WsError.with_detail(.io, "zero-byte write on WebSocket transport"));
+        }
+        sent += n;
+    }
+    match self.transport.flush_upgraded() {
+        ok() => {},
+        err(e) => {
+            return err(WsError.from_io(e));
+        },
+    }
+    return ok();
+}
+
+fn parse_close_payload(payload: Slice<u8>): CloseFrame fails WsError {
+    if (payload.len() == 0) {
+        return ok(CloseFrame { code: null, reason: String.new() });
+    }
+    if (payload.len() == 1) {
+        return err(
+            WsError.with_detail(.protocol, "1-byte Close frame payload is invalid per RFC 6455")
+        );
+    }
+    let code = ((payload[0] as u16) << 8) | (payload[1] as u16);
+    if (!is_valid_wire_close_code(code)) {
+        return err(WsError.with_detail(.protocol, "invalid Close frame status code"));
+    }
+    let reason_bytes = payload[2..payload.len()];
+    if (!validate_utf8(reason_bytes)) {
+        return err(WsError.with_detail(.invalid_utf8, "Close frame reason is not valid UTF-8"));
+    }
+    var rbuf = ArrayList<u8>.new();
+    rbuf.extend_from_slice(reason_bytes);
+    let reason = match String.from_utf8(move rbuf) {
+        ok(s) => move s,
+        err(_) => {
+            return err(WsError.of(.invalid_utf8));
+        },
+    };
+    return ok(CloseFrame { code: code, reason: move reason });
+}
+
+fn WebSocket.send_close_reply(self: &mut Self, cf: &CloseFrame) {
+    if (self.close_sent) {
+        return;
+    }
+    self.close_sent = true;
+    var buf = ArrayList<u8>.new();
+    if let code = (*cf).code {
+        buf.push(((code >> 8) & 0xFF) as u8);
+        buf.push((code & 0xFF) as u8);
+    }
+    discard self.write_frame_raw(true, .close, buf.as_slice());
+}
+
+fn WebSocket.send_protocol_close_error(self: &mut Self, code: u16, reason: StringView) {
+    if (self.close_sent) {
+        return;
+    }
+    self.close_sent = true;
+    var buf = ArrayList<u8>.new();
+    buf.push(((code >> 8) & 0xFF) as u8);
+    buf.push((code & 0xFF) as u8);
+    let rb = reason.bytes();
+    var take = rb.len();
+    if (take > MAX_CONTROL_PAYLOAD - 2) {
+        take = MAX_CONTROL_PAYLOAD - 2;
+    }
+    buf.extend_from_slice(rb[0..take]);
+    discard self.write_frame_raw(true, .close, buf.as_slice());
+}
+
+/// Reads the next complete WebSocket `Message` (Text or Binary), transparently reassembling
+/// fragmented messages, rejecting invalid control/continuation/UTF-8 sequences, and answering
+/// incoming `Ping` frames with matching `Pong` frames.
+///
+/// Returns `ok(null)` cleanly once a peer `Close` frame is received.
+pub fn WebSocket.read_message(self: &mut Self, ctx: &Context): Message? fails WsError {
+    if let r = (*ctx).reason() {
+        return err(WsError.from_reason(r));
+    }
+    if (self.close_recvd) {
+        return ok(null);
+    }
+    if (self.failed) {
+        return err(WsError.of(.protocol));
+    }
+    match self.transport.set_upgrade_context(ctx) {
+        ok() => {},
+        err(e) => {
+            return err(WsError.from_io(e));
+        },
+    }
+
+    var in_frag = false;
+    var frag_is_text = false;
+    var frag_count: usize = 0;
+    var frag_buf = ArrayList<u8>.new();
+    var utf8_chk = Utf8IncrementalChecker.new();
+
+    while (true) {
+        if let r = (*ctx).reason() {
+            self.transport.clear_upgrade_context();
+            return err(WsError.from_reason(r));
+        }
+        var frame_opt: (FrameHeader, ArrayList<u8>)? = null;
+        match self.read_next_frame_capped(self.max_frame_bytes) {
+            ok(f) => {
+                frame_opt = move f;
+            },
+            err(e) => {
+                if (e.kind == .protocol || e.kind == .message_too_large || e.kind == .invalid_utf8) {
+                    let close_code: u16 = match e.kind {
+                        .message_too_large => 1009,
+                        .invalid_utf8 => 1007,
+                        _ => 1002,
+                    };
+                    self.send_protocol_close_error(close_code, e.description());
+                }
+                self.transport.clear_upgrade_context();
+                return err(move e);
+            },
+        }
+        if (frame_opt == null) {
+            self.transport.clear_upgrade_context();
+            return ok(null);
+        }
+        var hdr = FrameHeader {
+            fin: false,
+            rsv: 0,
+            opcode: .continuation,
+            masked: false,
+            payload_len: 0,
+            mask_key: [0; 4],
+            header_len: 0,
+        };
+        var payload = ArrayList<u8>.new();
+        if let pair = move frame_opt {
+            hdr = pair.0;
+            payload = move pair.1;
+        }
+
+        if (hdr.opcode == .ping) {
+            if (!self.close_sent) {
+                match self.write_frame_raw(true, .pong, payload.as_slice()) {
+                    ok() => {},
+                    err(e) => {
+                        self.transport.clear_upgrade_context();
+                        return err(move e);
+                    },
+                }
+            }
+            continue;
+        }
+        if (hdr.opcode == .pong) {
+            continue;
+        }
+        if (hdr.opcode == .close) {
+            let cf = match parse_close_payload(payload.as_slice()) {
+                ok(c) => move c,
+                err(e) => {
+                    self.failed = true;
+                    let code: u16 = if (e.kind == .invalid_utf8) { 1007 } else { 1002 };
+                    self.send_protocol_close_error(code, e.description());
+                    self.transport.clear_upgrade_context();
+                    return err(move e);
+                },
+            };
+            self.close_recvd = true;
+            self.send_close_reply(&cf);
+            self.peer_close = move cf;
+            self.transport.clear_upgrade_context();
+            return ok(null);
+        }
+
+        if (hdr.opcode == .continuation) {
+            if (!in_frag) {
+                self.failed = true;
+                self.send_protocol_close_error(1002, "unexpected continuation frame");
+                self.transport.clear_upgrade_context();
+                return err(WsError.with_detail(.protocol, "unexpected WebSocket continuation frame"));
+            }
+            frag_count += 1;
+            if (frag_count > self.max_fragments) {
+                self.failed = true;
+                self.send_protocol_close_error(1009, "too many message fragments");
+                self.transport.clear_upgrade_context();
+                return err(
+                    WsError.with_detail(
+                        .message_too_large,
+                        "fragmented WebSocket message exceeds max_fragments"
+                    )
+                );
+            }
+            if (frag_buf.len() + payload.len() > self.max_message_bytes) {
+                self.failed = true;
+                self.send_protocol_close_error(1009, "message too large");
+                self.transport.clear_upgrade_context();
+                return err(
+                    WsError.with_detail(
+                        .message_too_large,
+                        "fragmented WebSocket message exceeds max_message_bytes"
+                    )
+                );
+            }
+            if (frag_is_text && !utf8_chk.feed(payload.as_slice())) {
+                self.failed = true;
+                self.send_protocol_close_error(1007, "invalid UTF-8 in text frame");
+                self.transport.clear_upgrade_context();
+                return err(WsError.of(.invalid_utf8));
+            }
+            frag_buf.extend_from_slice(payload.as_slice());
+            if (hdr.fin) {
+                if (frag_is_text) {
+                    if (!utf8_chk.is_complete()) {
+                        self.failed = true;
+                        self.send_protocol_close_error(1007, "truncated UTF-8 sequence");
+                        self.transport.clear_upgrade_context();
+                        return err(WsError.of(.invalid_utf8));
+                    }
+                    let txt = match String.from_utf8(move frag_buf) {
+                        ok(s) => move s,
+                        err(_) => {
+                            self.transport.clear_upgrade_context();
+                            return err(WsError.of(.invalid_utf8));
+                        },
+                    };
+                    self.transport.clear_upgrade_context();
+                    return ok(Message.text { data: move txt });
+                }
+                self.transport.clear_upgrade_context();
+                return ok(Message.binary { data: move frag_buf });
+            }
+            continue;
+        }
+
+        // Data start frame: .text or .binary
+        if (in_frag) {
+            self.failed = true;
+            self.send_protocol_close_error(1002, "interleaved data frame during fragmentation");
+            self.transport.clear_upgrade_context();
+            return err(
+                WsError.with_detail(.protocol, "new data frame started before FIN on fragmented message")
+            );
+        }
+        if (payload.len() > self.max_message_bytes) {
+            self.failed = true;
+            self.send_protocol_close_error(1009, "message too large");
+            self.transport.clear_upgrade_context();
+            return err(
+                WsError.with_detail(.message_too_large, "WebSocket message exceeds max_message_bytes")
+            );
+        }
+        let is_txt = hdr.opcode == .text;
+        if (hdr.fin) {
+            if (is_txt) {
+                let txt = match String.from_utf8(move payload) {
+                    ok(s) => move s,
+                    err(_) => {
+                        self.failed = true;
+                        self.send_protocol_close_error(1007, "invalid UTF-8 in text frame");
+                        self.transport.clear_upgrade_context();
+                        return err(WsError.of(.invalid_utf8));
+                    },
+                };
+                self.transport.clear_upgrade_context();
+                return ok(Message.text { data: move txt });
+            }
+            self.transport.clear_upgrade_context();
+            return ok(Message.binary { data: move payload });
+        }
+
+        if (self.max_fragments == 0) {
+            self.failed = true;
+            self.send_protocol_close_error(1009, "too many message fragments");
+            self.transport.clear_upgrade_context();
+            return err(
+                WsError.with_detail(
+                    .message_too_large,
+                    "fragmented WebSocket message exceeds max_fragments"
+                )
+            );
+        }
+        in_frag = true;
+        frag_is_text = is_txt;
+        frag_count = 1;
+        if (is_txt) {
+            utf8_chk = Utf8IncrementalChecker.new();
+            if (!utf8_chk.feed(payload.as_slice())) {
+                self.failed = true;
+                self.send_protocol_close_error(1007, "invalid UTF-8 in fragmented text start");
+                self.transport.clear_upgrade_context();
+                return err(WsError.of(.invalid_utf8));
+            }
+        }
+        frag_buf = move payload;
+    }
+    self.transport.clear_upgrade_context();
+    return ok(null);
+}
+
+fn WebSocket.send_checked(
+    self: &mut Self,
+    ctx: &Context,
+    opcode: Opcode,
+    payload: Slice<u8>
+) fails WsError {
+    if let r = (*ctx).reason() {
+        return err(WsError.from_reason(r));
+    }
+    if (self.close_sent) {
+        return err(WsError.of(.closed));
+    }
+    if (self.failed) {
+        return err(WsError.of(.protocol));
+    }
+    match self.transport.set_upgrade_context(ctx) {
+        ok() => {},
+        err(e) => {
+            return err(WsError.from_io(e));
+        },
+    }
+    let res = self.write_frame_raw(true, opcode, payload);
+    self.transport.clear_upgrade_context();
+    return move res;
+}
+
+/// Sends a complete WebSocket `Message` (Text or Binary).
+pub fn WebSocket.write_message(self: &mut Self, ctx: &Context, msg: &Message) fails WsError {
+    return match msg {
+        .text { data } => self.send_checked(ctx, .text, (*data).view().bytes()),
+        .binary { data } => self.send_checked(ctx, .binary, (*data).as_slice()),
+    };
+}
+
+/// Sends a UTF-8 WebSocket text message.
+pub fn WebSocket.send_text(self: &mut Self, ctx: &Context, text: StringView) fails WsError {
+    return self.send_checked(ctx, .text, text.bytes());
+}
+
+/// Sends a binary WebSocket message.
+pub fn WebSocket.send_binary(self: &mut Self, ctx: &Context, data: Slice<u8>) fails WsError {
+    return self.send_checked(ctx, .binary, data);
+}
+
+/// Sends a WebSocket `Ping` control frame (payload at most 125 bytes).
+pub fn WebSocket.ping(self: &mut Self, ctx: &Context, payload: Slice<u8>) fails WsError {
+    if (payload.len() > MAX_CONTROL_PAYLOAD) {
+        return err(WsError.with_detail(.protocol, "Ping payload exceeds 125 bytes"));
+    }
+    return self.send_checked(ctx, .ping, payload);
+}
+
+/// Sends a WebSocket `Pong` control frame (payload at most 125 bytes).
+pub fn WebSocket.pong(self: &mut Self, ctx: &Context, payload: Slice<u8>) fails WsError {
+    if (payload.len() > MAX_CONTROL_PAYLOAD) {
+        return err(WsError.with_detail(.protocol, "Pong payload exceeds 125 bytes"));
+    }
+    return self.send_checked(ctx, .pong, payload);
+}
+
+/// Performs a clean RFC 6455 §7.1 Close handshake with `code` and UTF-8 `reason`, then
+/// drains peer frames up to `MAX_CLOSE_DRAIN_BYTES` / `MAX_CLOSE_DRAIN_FRAMES` until the peer's
+/// `Close` reply, EOF, or `ctx` cancellation/deadline.
+pub fn WebSocket.close(
+    self: &mut Self,
+    ctx: &Context,
+    code: u16,
+    reason: StringView
+) fails WsError {
+    if let r = (*ctx).reason() {
+        return err(WsError.from_reason(r));
+    }
+    if (!is_valid_wire_close_code(code)) {
+        return err(WsError.with_detail(.protocol, "invalid wire close code"));
+    }
+    if (reason.byte_len() > MAX_CONTROL_PAYLOAD - 2) {
+        return err(WsError.with_detail(.protocol, "Close reason exceeds 123 bytes"));
+    }
+
+    var body = ArrayList<u8>.with_capacity(2 + reason.byte_len());
+    body.push(((code >> 8) & 0xFF) as u8);
+    body.push((code & 0xFF) as u8);
+    body.extend_from_slice(reason.bytes());
+
+    match self.transport.set_upgrade_context(ctx) {
+        ok() => {},
+        err(e) => {
+            return err(WsError.from_io(e));
+        },
+    }
+    if (!self.close_sent) {
+        self.close_sent = true;
+        match self.write_frame_raw(true, .close, body.as_slice()) {
+            ok() => {},
+            err(e) => {
+                self.transport.clear_upgrade_context();
+                return err(move e);
+            },
+        }
+    }
+
+    var drained_frames: usize = 0;
+    var drained_bytes: usize = 0;
+    while (!self.close_recvd && drained_frames < MAX_CLOSE_DRAIN_FRAMES && drained_bytes < MAX_CLOSE_DRAIN_BYTES) {
+        if let r = (*ctx).reason() {
+            self.transport.clear_upgrade_context();
+            return err(WsError.from_reason(r));
+        }
+        let rem_budget = MAX_CLOSE_DRAIN_BYTES - drained_bytes;
+        let drain_cap = if (self.max_frame_bytes < rem_budget) {
+            self.max_frame_bytes
+        } else {
+            rem_budget
+        };
+        match self.read_next_frame_capped(drain_cap) {
+            ok(fopt) => {
+                if (fopt == null) {
+                    break;
+                }
+                if let pair = move fopt {
+                    drained_frames += 1;
+                    drained_bytes += pair.1.len();
+                    if (pair.0.opcode == .close) {
+                        match parse_close_payload(pair.1.as_slice()) {
+                            ok(cf) => {
+                                self.peer_close = move cf;
+                            },
+                            err(_) => {
+                                self.peer_close = CloseFrame { code: null, reason: String.new() };
+                            },
+                        }
+                        self.close_recvd = true;
+                        break;
+                    }
+                }
+            },
+            err(e) => {
+                if (e.kind == .message_too_large) {
+                    break;
+                }
+                // On EOF right after sending Close, treat as clean close completion.
+                if let ik = e.io_kind {
+                    match ik {
+                        .unexpected_eof => {
+                            break;
+                        },
+                        .connection_reset => {
+                            break;
+                        },
+                        _ => {},
+                    }
+                }
+                self.transport.clear_upgrade_context();
+                return err(move e);
+            },
+        }
+    }
+    self.transport.clear_upgrade_context();
+    return ok();
+}
+
+/// Sends an empty 0-byte `Close` frame and drains the peer's Close reply (bounded by `ctx`).
+pub fn WebSocket.close_empty(self: &mut Self, ctx: &Context) fails WsError {
+    if let r = (*ctx).reason() {
+        return err(WsError.from_reason(r));
+    }
+    match self.transport.set_upgrade_context(ctx) {
+        ok() => {},
+        err(e) => {
+            return err(WsError.from_io(e));
+        },
+    }
+    if (!self.close_sent) {
+        self.close_sent = true;
+        match self.write_frame_raw(true, .close, "".bytes()) {
+            ok() => {},
+            err(e) => {
+                self.transport.clear_upgrade_context();
+                return err(move e);
+            },
+        }
+    }
+    var drained_frames: usize = 0;
+    var drained_bytes: usize = 0;
+    while (!self.close_recvd && drained_frames < MAX_CLOSE_DRAIN_FRAMES && drained_bytes < MAX_CLOSE_DRAIN_BYTES) {
+        if let r = (*ctx).reason() {
+            self.transport.clear_upgrade_context();
+            return err(WsError.from_reason(r));
+        }
+        let rem_budget = MAX_CLOSE_DRAIN_BYTES - drained_bytes;
+        let drain_cap = if (self.max_frame_bytes < rem_budget) {
+            self.max_frame_bytes
+        } else {
+            rem_budget
+        };
+        match self.read_next_frame_capped(drain_cap) {
+            ok(fopt) => {
+                if (fopt == null) {
+                    break;
+                }
+                if let pair = move fopt {
+                    drained_frames += 1;
+                    drained_bytes += pair.1.len();
+                    if (pair.0.opcode == .close) {
+                        match parse_close_payload(pair.1.as_slice()) {
+                            ok(cf) => {
+                                self.peer_close = move cf;
+                            },
+                            err(_) => {
+                                self.peer_close = CloseFrame { code: null, reason: String.new() };
+                            },
+                        }
+                        self.close_recvd = true;
+                        break;
+                    }
+                }
+            },
+            err(e) => {
+                if (e.kind == .message_too_large) {
+                    break;
+                }
+                if let ik = e.io_kind {
+                    match ik {
+                        .unexpected_eof => {
+                            break;
+                        },
+                        .connection_reset => {
+                            break;
+                        },
+                        _ => {},
+                    }
+                }
+                self.transport.clear_upgrade_context();
+                return err(move e);
+            },
+        }
+    }
+    self.transport.clear_upgrade_context();
+    return ok();
+}

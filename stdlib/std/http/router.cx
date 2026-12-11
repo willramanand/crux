@@ -1232,6 +1232,31 @@ pub fn App.patch<F: Fn(&mut RequestContext): Response + Share + Transfer>(
     self.route(.patch, pattern, move handler);
 }
 
+/// Registers a WebSocket route accepting both HTTP/1.1 `GET` upgrades and HTTP/2 Extended
+/// `CONNECT` (`RFC 8441`) upgrades on `pattern`.
+pub fn App.ws<F: Fn(&mut RequestContext): Response + Share + Transfer>(
+    self: &mut Self,
+    pattern: StringView,
+    handler: F
+) {
+    let sh = AtomicShared.new(move handler);
+    let sh_c = sh.clone();
+    self.route(
+        .get,
+        pattern,
+        fn [move sh](ctx: &mut RequestContext): Response {
+            return (*sh.get())(ctx);
+        }
+    );
+    self.route(
+        .connect,
+        pattern,
+        fn [move sh_c](ctx: &mut RequestContext): Response {
+            return (*sh_c.get())(ctx);
+        }
+    );
+}
+
 /// Returns any configuration errors accumulated during shorthand route registration or registered `add_route_check` checks.
 ///
 /// @fails Returns the first `ConfigError` if any registered route is invalid or violates a route check.

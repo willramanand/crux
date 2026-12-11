@@ -970,6 +970,7 @@ fn build_h3_response_headers(resp: &Response): ArrayList<QpackHeader> {
                 );
             },
             .stream { produce: _ } => {},
+            .upgrade { on_upgrade: _ } => {},
         }
     }
     return move hdrs;
@@ -1113,6 +1114,7 @@ fn start_h3_response(
         .bytes { data } => (*data).len() > 0,
         .file { file: _, content_len } => *content_len > 0,
         .stream { produce: _ } => true,
+        .upgrade { on_upgrade: _ } => false,
     };
 
     if (!has_body) {
@@ -1150,6 +1152,7 @@ fn start_h3_response(
             );
             pump_outbound_streams(eng, sc);
         },
+        .upgrade { on_upgrade: _ } => {},
     }
 }
 
@@ -1279,6 +1282,7 @@ fn finish_server_req_stream(
         headers: move rs.headers,
         path_params: ArrayList<QueryParam>.new(),
         remote_addr: String.from(sc.remote_str.view()),
+        protocol: null,
         body_buf: move rs.body_buf,
         body_loaded: true,
     };

@@ -1,0 +1,203 @@
+/// WebSocket error kinds, limits, and RFC 6455 close-code validation (`RFC 6455` §7.4).
+///
+/// Layer: os.
+module std::http::websocket::error;
+
+import std::context::Reason;
+import std::fmt;
+import std::io::error::Error as IoError;
+import std::io::error::ErrorKind as IoErrorKind;
+import std::net::tls::TlsError;
+import std::net::tls::TlsErrorKind;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+
+/// Default maximum payload length of a single incoming WebSocket frame (16 MiB).
+pub const DEFAULT_MAX_FRAME_BYTES: usize = 16777216;
+/// Default maximum reassembled payload length of a single incoming WebSocket message (64 MiB).
+pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 67108864;
+/// Default maximum continuation fragments permitted for a single WebSocket message.
+pub const DEFAULT_MAX_FRAGMENTS: usize = 1024;
+/// Maximum payload length permitted for RFC 6455 control frames (`Close`, `Ping`, `Pong`).
+pub const MAX_CONTROL_PAYLOAD: usize = 125;
+/// Bounded payload bytes drained while waiting for peer Close handshake response (256 KiB).
+pub const MAX_CLOSE_DRAIN_BYTES: usize = 262144;
+/// Bounded frame count drained while waiting for peer Close handshake response.
+pub const MAX_CLOSE_DRAIN_FRAMES: usize = 64;
+
+/// Portable WebSocket error categories.
+pub enum WsErrorKind: u8 impl fmt::Describe, Eq {
+    io = 0,
+    cancelled,
+    timeout,
+    invalid_url,
+    invalid_header,
+    handshake_failed,
+    protocol,
+    message_too_large,
+    invalid_utf8,
+    closed,
+    tls,
+    http2,
+}
+
+/// Equality check for `WsErrorKind`.
+pub fn WsErrorKind.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+fn kind_summary(k: WsErrorKind): StringView {
+    return match k {
+        .io => "underlying transport I/O error",
+        .cancelled => "WebSocket operation cancelled",
+        .timeout => "WebSocket operation timed out",
+        .invalid_url => "invalid WebSocket URL",
+        .invalid_header => "invalid or forbidden WebSocket header",
+        .handshake_failed => "WebSocket opening handshake failed",
+        .protocol => "WebSocket protocol violation",
+        .message_too_large => "WebSocket frame or message exceeded configured limit",
+        .invalid_utf8 => "invalid UTF-8 in WebSocket text message or close reason",
+        .closed => "WebSocket connection is closed",
+        .tls => "TLS error on WebSocket transport",
+        .http2 => "HTTP/2 transport error during WebSocket session",
+    };
+}
+
+/// Human-readable description for `WsErrorKind`.
+pub fn WsErrorKind.description(self: &Self): StringView {
+    return kind_summary(*self);
+}
+
+/// TLS ALPN negotiation strategy for `wss://` WebSocket client connections.
+pub enum WsAlpnMode: u8 impl Eq {
+    /// Advertise `h2` + `http/1.1`; use RFC 8441 over `h2` if server enables Extended CONNECT,
+    /// otherwise fall back transparently to TLS `http/1.1`.
+    auto = 0,
+    /// Same as `auto` (explicit alias for H2 Extended CONNECT with HTTP/1.1 fallback).
+    h2_or_http1,
+    /// Require HTTP/2 RFC 8441 (`ALPN ["h2"]` + `SETTINGS_ENABLE_CONNECT_PROTOCOL == 1`).
+    h2_only,
+    /// Require HTTP/1.1 Upgrade (`ALPN ["http/1.1"]`).
+    http1_only,
+}
+
+/// Equality check for `WsAlpnMode`.
+pub fn WsAlpnMode.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+/// Error returned by WebSocket URL parsing, handshakes, and frame/message I/O.
+pub struct WsError impl fmt::Describe {
+    /// Portable WebSocket error category.
+    pub kind: WsErrorKind;
+    /// Non-zero HTTP status code when an upgrade handshake returned an HTTP rejection (e.g. 400, 426).
+    pub status_code: u16;
+    /// Underlying `std::io::ErrorKind` when caused by I/O, otherwise `null`.
+    pub io_kind: IoErrorKind?;
+    /// Human-readable diagnostic message.
+    pub detail: String;
+}
+
+/// Constructs a `WsError` with default text for `kind`.
+pub fn WsError.of(kind: WsErrorKind): Self {
+    return WsError {
+        kind: kind,
+        status_code: 0,
+        io_kind: null,
+        detail: String.from(kind_summary(kind)),
+    };
+}
+
+/// Constructs a `WsError` with a custom diagnostic `detail`.
+pub fn WsError.with_detail(kind: WsErrorKind, detail: StringView): Self {
+    return WsError {
+        kind: kind,
+        status_code: 0,
+        io_kind: null,
+        detail: String.from(detail),
+    };
+}
+
+/// Constructs a `WsError` representing an HTTP rejection status during upgrade handshake.
+pub fn WsError.http_status(status_code: u16, detail: StringView): Self {
+    return WsError {
+        kind: .handshake_failed,
+        status_code: status_code,
+        io_kind: null,
+        detail: String.from(detail),
+    };
+}
+
+/// Maps a `std::context::Reason` into the matching `WsError`.
+pub fn WsError.from_reason(reason: Reason): Self {
+    return match reason {
+        .cancelled => WsError.of(.cancelled),
+        .deadline_exceeded => WsError.of(.timeout),
+    };
+}
+
+/// Maps a transport `std::io::Error` into the matching `WsError`.
+pub fn WsError.from_io(e: IoError): Self {
+    let kind = match e.kind {
+        .cancelled => WsErrorKind.cancelled,
+        .timed_out => WsErrorKind.timeout,
+        .unexpected_eof => WsErrorKind.io,
+        .connection_reset => WsErrorKind.io,
+        .broken_pipe => WsErrorKind.io,
+        .message_too_long => WsErrorKind.message_too_large,
+        _ => WsErrorKind.io,
+    };
+    return WsError {
+        kind: kind,
+        status_code: 0,
+        io_kind: e.kind,
+        detail: String.from(e.description()),
+    };
+}
+
+/// Maps a `std::net::tls::TlsError` into the matching `WsError`.
+pub fn WsError.from_tls(e: TlsError): Self {
+    if let ik = e.io_kind {
+        match ik {
+            .cancelled => {
+                return WsError.of(.cancelled);
+            },
+            .timed_out => {
+                return WsError.with_detail(.timeout, e.description());
+            },
+            _ => {},
+        }
+    }
+    return WsError {
+        kind: .tls,
+        status_code: 0,
+        io_kind: e.io_kind,
+        detail: String.from(e.description()),
+    };
+}
+
+/// Human-readable description for `WsError`.
+pub fn WsError.description(self: &Self): StringView {
+    if (!self.detail.is_empty()) {
+        return self.detail.view();
+    }
+    return kind_summary(self.kind);
+}
+
+/// Returns `true` if `code` is valid for transmission in a wire Close frame (`RFC 6455` §7.4.1 / §7.4.2).
+///
+/// Rejects `< 1000`, `1004`, `1005` (no status recvd), `1006` (abnormal), `1015` (TLS fail),
+/// unassigned `1016..=2999`, and `>= 5000`.
+pub fn is_valid_wire_close_code(code: u16): bool {
+    if (code >= 1000 && code <= 1003) {
+        return true;
+    }
+    if (code >= 1007 && code <= 1014) {
+        return true;
+    }
+    if (code >= 3000 && code <= 4999) {
+        return true;
+    }
+    return false;
+}

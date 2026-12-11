@@ -7,6 +7,7 @@ module std::http::message;
 import std::atomic as atomic;
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::Context;
 import std::fs::File;
 import std::http::cookie::Cookie;
 import std::http::cookie::SetCookie;
@@ -108,6 +109,8 @@ pub struct Request {
     pub path_params: ArrayList<QueryParam>;
     /// Remote peer address text (empty for synthetic in-process dispatch requests).
     pub remote_addr: String;
+    /// Negotiated `:protocol` pseudo-header value on RFC 8441 Extended `CONNECT` requests (e.g. `"websocket"`), else `null`.
+    pub protocol: String?;
     /// Decoded request body bytes when loaded.
     pub body_buf: ArrayList<u8>;
     /// True once the request body has been loaded or initialized synthetically.
@@ -129,6 +132,7 @@ pub fn Request.new(method: Method, target: StringView): Self fails HttpError {
             headers: Headers.new(),
             path_params: ArrayList<QueryParam>.new(),
             remote_addr: String.new(),
+            protocol: null,
             body_buf: ArrayList<u8>.new(),
             body_loaded: true,
         }
@@ -330,11 +334,33 @@ pub enum ChunkPoll: u8 {
 /// `.done` to finish.
 pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): ChunkPoll;
 
-/// Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback).
+/// Transport-neutral bidirectional byte stream passed to upgraded connection handlers
+/// (`101 Switching Protocols` on HTTP/1.1 or `200 OK` on HTTP/2 Extended `CONNECT`).
+pub interface UpgradeStream {
+    /// Reads up to `buf.len()` bytes (`0` at peer EOF).
+    fn read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError;
+    /// Writes up to `bytes.len()` bytes.
+    fn write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError;
+    /// Flushes any buffered outbound transport frames.
+    fn flush_upgraded(self: &mut Self) fails IoError;
+    /// Binds `ctx` for bounded cancellation on blocking socket/stream waits.
+    fn set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError;
+    /// Detaches any previously bound `&Context`.
+    fn clear_upgrade_context(self: &mut Self);
+    /// Returns `true` when pre-buffered or TLS-decrypted bytes are immediately readable.
+    fn has_buffered_input(self: &Self): bool;
+    /// Half-closes the outbound write direction when supported by the transport.
+    fn close_write(self: &mut Self) fails IoError;
+}
+
+/// Callback executed after a transport commits a protocol upgrade (`101` / HTTP/2 `200`).
+pub type UpgradeCallback = own FnMut(&mut UpgradeStream, &Context): void;
+
+/// Outgoing HTTP response body representation (empty, buffered bytes, streamed file, chunked callback, or protocol upgrade).
 ///
 /// SAFETY: Each `ResponseBody` value is exclusively owned by a single owner at a time (`empty`,
-/// `bytes`, OS `File`, or owned `ChunkProducer` state) and may be moved across threads between
-/// request handlers and transport I/O loops. Callers supplying `.stream` producers to concurrent
+/// `bytes`, OS `File`, `ChunkProducer`, or `UpgradeCallback` state) and may be moved across threads between
+/// request handlers and transport I/O loops. Callers supplying `.stream` or `.upgrade` callbacks to concurrent
 /// servers should capture only thread-transferable state.
 pub enum ResponseBody impl unsafe Transfer {
     /// No body bytes.
@@ -355,6 +381,11 @@ pub enum ResponseBody impl unsafe Transfer {
     stream {
         /// Producer invoked repeatedly until returning `false`.
         pub produce: ChunkProducer
+    },
+    /// Protocol upgrade hijack callback invoked after `101 Switching Protocols` (or HTTP/2 `200 OK`) is sent.
+    upgrade {
+        /// Upgrade callback driving the raw upgraded duplex stream.
+        pub on_upgrade: UpgradeCallback
     },
 }
 
@@ -510,6 +541,14 @@ pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProdu
     return move resp;
 }
 
+/// Creates a protocol-upgrade response (typically `101 Switching Protocols` on HTTP/1.1 or
+/// `200 OK` on HTTP/2 Extended `CONNECT`) whose transport hijack callback runs once headers are written.
+pub fn Response.upgrade(code: u16, on_upgrade: UpgradeCallback): Self {
+    var resp = Response.new(Status.from_code(code));
+    resp.body = ResponseBody.upgrade { on_upgrade: move on_upgrade };
+    return move resp;
+}
+
 /// Sets or replaces response header `(name, value)`.
 ///
 /// @fails Returns `HttpError` if `name` or `value` is unsafe/invalid.
@@ -541,13 +580,14 @@ pub fn Response.body_bytes(self: &Self): Slice<u8> from self {
     }
 }
 
-/// Returns the content byte length declared by `self.body` (`0` for `.empty` or `.stream`).
+/// Returns the content byte length declared by `self.body` (`0` for `.empty`, `.stream`, or `.upgrade`).
 pub fn Response.content_length(self: &Self): u64 {
     return match &self.body {
         .empty => 0,
         .bytes { data } => (*data).len() as u64,
         .file { file: _, content_len } => *content_len,
         .stream { produce: _ } => 0,
+        .upgrade { on_upgrade: _ } => 0,
     };
 }
 
@@ -730,6 +770,12 @@ pub fn Response.write_to<ref W: io::Write>(
     append_bytes(&mut head, self.status.reason().bytes());
     append_bytes(&mut head, "\r\n".bytes());
 
+    let is_upgrade = match &self.body {
+        .upgrade { on_upgrade: _ } => true,
+        _ => false,
+    };
+    let allow_conn_hdr = self.status.code == 101 || is_upgrade;
+
     let hdrs = self.headers.as_slice();
     var has_date = false;
     var explicit_clen: StringView? = null;
@@ -742,7 +788,7 @@ pub fn Response.write_to<ref W: io::Write>(
         } else if (!eq_ascii_icase(nm, "content-length") && !eq_ascii_icase(
             nm,
             "transfer-encoding"
-        ) && !eq_ascii_icase(nm, "connection") && is_valid_header_name(nm) && is_valid_header_value(
+        ) && (allow_conn_hdr || !eq_ascii_icase(nm, "connection")) && is_valid_header_name(nm) && is_valid_header_value(
             vl
         )) {
             if (eq_ascii_icase(nm, "date")) {
@@ -761,7 +807,7 @@ pub fn Response.write_to<ref W: io::Write>(
         append_bytes(&mut head, "\r\n".bytes());
     }
 
-    let no_body_status = self.status.code == 204 || self.status.code == 304 || (self.status.code >= 100 && self.status.code < 200);
+    let no_body_status = is_upgrade || self.status.code == 204 || self.status.code == 304 || (self.status.code >= 100 && self.status.code < 200);
     let is_stream = match &self.body {
         .stream { produce: _ } => true,
         _ => false,
@@ -790,7 +836,9 @@ pub fn Response.write_to<ref W: io::Write>(
             append_bytes(&mut head, "\r\n".bytes());
         }
     }
-    if (keep_alive) {
+    if (allow_conn_hdr) {
+        append_bytes(&mut head, "\r\n".bytes());
+    } else if (keep_alive) {
         append_bytes(&mut head, "Connection: keep-alive\r\n\r\n".bytes());
     } else {
         append_bytes(&mut head, "Connection: close\r\n\r\n".bytes());
@@ -857,6 +905,9 @@ pub fn Response.write_to<ref W: io::Write>(
                 try io::write_all(w, "\r\n".bytes());
             }
             try io::write_all(w, "0\r\n\r\n".bytes());
+            return ok();
+        },
+        .upgrade { on_upgrade: _ } => {
             return ok();
         },
     }

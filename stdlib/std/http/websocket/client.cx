@@ -1,0 +1,231 @@
+/// WebSocket client dialers and configuration (`ws://` and `wss://` over HTTP/1.1 or
+/// HTTP/2 Extended `CONNECT` per RFC 6455 and RFC 8441).
+///
+/// Layer: os.
+module std::http::websocket::client;
+
+import std::collection::ArrayList;
+import std::context::Context;
+import std::http::types::Headers;
+import std::http::websocket::conn::WebSocket;
+import std::http::websocket::error::DEFAULT_MAX_FRAGMENTS;
+import std::http::websocket::error::DEFAULT_MAX_FRAME_BYTES;
+import std::http::websocket::error::DEFAULT_MAX_MESSAGE_BYTES;
+import std::http::websocket::error::WsAlpnMode;
+import std::http::websocket::error::WsError;
+import std::http::websocket::handshake::is_rfc_token;
+import std::http::websocket::handshake::parse_ws_url;
+import std::http::websocket::handshake::validate_extra_ws_header;
+import std::http::websocket::handshake::validate_ws_header_value;
+import std::http::websocket::transport::dial_client_transport;
+import std::net::tls;
+import std::string::String;
+import std::string::StringView;
+import std::time::Duration;
+
+const DEFAULT_WS_CONNECT_TIMEOUT_MS: u64 = 10000;
+const DEFAULT_WS_HANDSHAKE_TIMEOUT_MS: u64 = 10000;
+const DEFAULT_WS_MAX_HEADER_BYTES: usize = 65536;
+const DEFAULT_WS_MAX_HEADER_COUNT: usize = 128;
+
+/// Client configuration builder for `connect_with`.
+pub struct WsClientConfig {
+    /// Offered `Sec-WebSocket-Protocol` tokens in preference order.
+    pub subprotocols: ArrayList<String>;
+    /// Optional `Origin` header sent on the opening handshake.
+    pub origin: String?;
+    /// Custom extra headers appended to the opening handshake.
+    pub extra_headers: Headers;
+    /// TLS configuration used for `wss://` endpoints (default: OS trust store).
+    pub tls: tls::ClientConfig;
+    /// ALPN / HTTP version selection mode for `wss://` (default: `WsAlpnMode.auto`).
+    pub alpn: WsAlpnMode;
+    /// TCP connection timeout (default: 10s).
+    pub connect_timeout: Duration;
+    /// Handshake completion timeout (default: 10s).
+    pub handshake_timeout: Duration;
+    /// Maximum incoming single frame payload size (default: 16 MiB).
+    pub max_frame_bytes: usize;
+    /// Maximum incoming reassembled message size (default: 64 MiB).
+    pub max_message_bytes: usize;
+    /// Maximum continuation fragments permitted per message (default: 1024).
+    pub max_fragments: usize;
+    /// Maximum HTTP upgrade response header bytes (default: 64 KiB).
+    pub max_header_bytes: usize;
+    /// Maximum HTTP upgrade response header count (default: 128).
+    pub max_header_count: usize;
+}
+
+/// Creates a `WsClientConfig` with hardened RFC defaults and OS TLS trust verification.
+pub fn WsClientConfig.new(): Self {
+    return WsClientConfig {
+        subprotocols: ArrayList<String>.new(),
+        origin: null,
+        extra_headers: Headers.new(),
+        tls: tls::ClientConfig.system(),
+        alpn: WsAlpnMode.auto,
+        connect_timeout: Duration.from_millis(DEFAULT_WS_CONNECT_TIMEOUT_MS),
+        handshake_timeout: Duration.from_millis(DEFAULT_WS_HANDSHAKE_TIMEOUT_MS),
+        max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+        max_message_bytes: DEFAULT_MAX_MESSAGE_BYTES,
+        max_fragments: DEFAULT_MAX_FRAGMENTS,
+        max_header_bytes: DEFAULT_WS_MAX_HEADER_BYTES,
+        max_header_count: DEFAULT_WS_MAX_HEADER_COUNT,
+    };
+}
+
+/// Appends a single validated RFC 9110 subprotocol token to `Sec-WebSocket-Protocol`.
+pub fn WsClientConfig.with_subprotocol(self: Self, proto: StringView): Self fails WsError {
+    if (!is_rfc_token(proto)) {
+        return err(WsError.with_detail(.invalid_header, "invalid WebSocket subprotocol token"));
+    }
+    var next = move self;
+    next.subprotocols.push(String.from(proto));
+    return ok(move next);
+}
+
+/// Sets the offered `Sec-WebSocket-Protocol` list after validating every RFC 9110 token.
+pub fn WsClientConfig.with_subprotocols(self: Self, protos: Slice<StringView>): Self fails WsError {
+    var list = ArrayList<String>.new();
+    list.reserve(protos.len());
+    var i: usize = 0;
+    while (i < protos.len()) {
+        if (!is_rfc_token(protos[i])) {
+            return err(WsError.with_detail(.invalid_header, "invalid WebSocket subprotocol token"));
+        }
+        list.push(String.from(protos[i]));
+        i += 1;
+    }
+    var next = move self;
+    next.subprotocols = move list;
+    return ok(move next);
+}
+
+/// Sets the `Origin` header sent on the opening WebSocket handshake.
+pub fn WsClientConfig.with_origin(self: Self, origin: StringView): Self fails WsError {
+    if (origin.byte_len() == 0 || !validate_ws_header_value(origin)) {
+        return err(WsError.with_detail(.invalid_header, "invalid WebSocket Origin header"));
+    }
+    var next = move self;
+    next.origin = String.from(origin);
+    return ok(move next);
+}
+
+/// Appends a validated custom handshake header (`Host`, `Connection`, `Upgrade`, `Sec-WebSocket-*`,
+/// framing headers, and pseudo-headers are rejected).
+pub fn WsClientConfig.with_header(
+    self: Self,
+    name: StringView,
+    value: StringView
+): Self fails WsError {
+    try validate_extra_ws_header(name, value);
+    var next = move self;
+    match next.extra_headers.append(name, value) {
+        ok() => {},
+        err(_) => {
+            return err(WsError.with_detail(.invalid_header, "invalid WebSocket handshake header"));
+        },
+    }
+    return ok(move next);
+}
+
+/// Sets the TLS configuration used when dialing `wss://` endpoints.
+pub fn WsClientConfig.with_tls_config(self: Self, tls: tls::ClientConfig): Self {
+    var next = move self;
+    next.tls = move tls;
+    return move next;
+}
+
+/// Sets the ALPN negotiation strategy for `wss://` connections.
+pub fn WsClientConfig.with_alpn(self: Self, mode: WsAlpnMode): Self {
+    var next = move self;
+    next.alpn = mode;
+    return move next;
+}
+
+/// Sets the TCP connection establishment timeout.
+pub fn WsClientConfig.with_connect_timeout(self: Self, d: Duration): Self {
+    var next = move self;
+    next.connect_timeout = d;
+    return move next;
+}
+
+/// Sets the WebSocket opening handshake timeout.
+pub fn WsClientConfig.with_handshake_timeout(self: Self, d: Duration): Self {
+    var next = move self;
+    next.handshake_timeout = d;
+    return move next;
+}
+
+/// Sets the maximum accepted incoming single-frame payload size in bytes.
+pub fn WsClientConfig.with_max_frame_bytes(self: Self, n: usize): Self {
+    var next = move self;
+    next.max_frame_bytes = n;
+    return move next;
+}
+
+/// Sets the maximum accepted reassembled incoming message size in bytes.
+pub fn WsClientConfig.with_max_message_bytes(self: Self, n: usize): Self {
+    var next = move self;
+    next.max_message_bytes = n;
+    return move next;
+}
+
+/// Sets the maximum continuation fragments permitted per incoming message.
+pub fn WsClientConfig.with_max_fragments(self: Self, n: usize): Self {
+    var next = move self;
+    next.max_fragments = n;
+    return move next;
+}
+
+/// Connects to a `ws://` or `wss://` endpoint with default settings, bounded by `ctx`.
+pub fn connect(ctx: &Context, url: StringView): WebSocket fails WsError {
+    return connect_with(ctx, url, WsClientConfig.new());
+}
+
+/// Connects to a `ws://` or `wss://` endpoint with explicit `config`, bounded by `ctx`.
+pub fn connect_with(ctx: &Context, url: StringView, config: WsClientConfig): WebSocket fails WsError {
+    var si: usize = 0;
+    while (si < config.subprotocols.len()) {
+        if (!is_rfc_token(config.subprotocols[si].view())) {
+            return err(WsError.with_detail(.invalid_header, "invalid WebSocket subprotocol token"));
+        }
+        si += 1;
+    }
+    if let org = &config.origin {
+        let ov = (*org).view();
+        if (ov.byte_len() == 0 || !validate_ws_header_value(ov)) {
+            return err(WsError.with_detail(.invalid_header, "invalid WebSocket Origin header"));
+        }
+    }
+    let eh_chk = config.extra_headers.as_slice();
+    var hi: usize = 0;
+    while (hi < eh_chk.len()) {
+        try validate_extra_ws_header(eh_chk[hi].name.view(), eh_chk[hi].value.view());
+        hi += 1;
+    }
+    let parsed = try parse_ws_url(url);
+    let max_frame = config.max_frame_bytes;
+    let max_msg = config.max_message_bytes;
+    let max_frags = config.max_fragments;
+    var origin_ref: (&String)? = null;
+    if let o = &config.origin {
+        origin_ref = o;
+    }
+    let (transport, subproto) = try dial_client_transport(
+        ctx,
+        &parsed,
+        config.alpn,
+        move config.tls,
+        config.connect_timeout,
+        config.handshake_timeout,
+        config.subprotocols.as_slice(),
+        origin_ref,
+        &config.extra_headers,
+        config.max_header_bytes,
+        config.max_header_count
+    );
+    return ok(
+        WebSocket.from_client_transport(move transport, move subproto, max_frame, max_msg, max_frags)
+    );
+}

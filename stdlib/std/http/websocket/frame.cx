@@ -1,0 +1,353 @@
+/// Pure-Clynx RFC 6455 frame header codec, aligned word-XOR masking, and incremental UTF-8
+/// validator for fragmented WebSocket text frames (`RFC 6455` §5, §8.1).
+///
+/// Layer: os.
+module std::http::websocket::frame;
+
+import std::collection::ArrayList;
+import std::http::websocket::error::MAX_CONTROL_PAYLOAD;
+import std::http::websocket::error::WsError;
+import std::http::websocket::error::WsErrorKind;
+import std::memory::core as memory;
+import std::ops::Eq;
+
+/// Local WebSocket endpoint role governing frame masking requirements (`RFC 6455` §5.1 / §5.3).
+pub enum Role: u8 impl Eq {
+    /// Client endpoint: sends masked frames; requires unmasked incoming frames from server.
+    client = 0,
+    /// Server endpoint: sends unmasked frames; requires masked incoming frames from client.
+    server = 1,
+}
+
+/// Equality check for `Role`.
+pub fn Role.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+/// RFC 6455 §5.2 frame opcodes.
+pub enum Opcode: u8 impl Eq {
+    continuation = 0x0,
+    text = 0x1,
+    binary = 0x2,
+    close = 0x8,
+    ping = 0x9,
+    pong = 0xA,
+}
+
+/// Equality check for `Opcode`.
+pub fn Opcode.eq(self: &Self, other: &Self): bool {
+    return self.raw() == other.raw();
+}
+
+/// Decodes a 4-bit wire opcode, returning `null` for reserved/unknown opcodes.
+pub fn Opcode.from_u8(v: u8): Self? {
+    return match v {
+        0x0 => Opcode.continuation,
+        0x1 => Opcode.text,
+        0x2 => Opcode.binary,
+        0x8 => Opcode.close,
+        0x9 => Opcode.ping,
+        0xA => Opcode.pong,
+        _ => null,
+    };
+}
+
+/// Returns `true` if `self` is a control opcode (`Close`, `Ping`, or `Pong`).
+pub fn Opcode.is_control(self: &Self): bool {
+    return match *self {
+        .close => true,
+        .ping => true,
+        .pong => true,
+        _ => false,
+    };
+}
+
+/// Decoded RFC 6455 frame header.
+pub struct FrameHeader {
+    pub fin: bool;
+    pub rsv: u8;
+    pub opcode: Opcode;
+    pub masked: bool;
+    pub payload_len: u64;
+    pub mask_key: u8[4];
+    pub header_len: usize;
+}
+
+/// Attempts to decode an RFC 6455 frame header from `buf`.
+///
+/// Returns `ok(null)` when `buf` needs more bytes to finish the header.
+/// Fails immediately on reserved bits, invalid opcodes, role-masking violations,
+/// fragmented/oversized control frames, non-minimal 16/64-bit length encodings, or
+/// frames exceeding `max_frame_bytes`.
+pub fn decode_frame_header(
+    buf: Slice<u8>,
+    role: Role,
+    max_frame_bytes: usize
+): FrameHeader? fails WsError {
+    if (buf.len() < 2) {
+        return ok(null);
+    }
+    let b0 = buf[0];
+    let b1 = buf[1];
+    let fin = (b0 & 0x80) != 0;
+    let rsv = (b0 >> 4) & 0x07;
+    if (rsv != 0) {
+        return err(WsError.with_detail(.protocol, "non-zero WebSocket RSV bits without extension"));
+    }
+    let op_raw = b0 & 0x0F;
+    let op_opt = Opcode.from_u8(op_raw);
+    if (op_opt == null) {
+        return err(WsError.with_detail(.protocol, "reserved or unknown WebSocket opcode"));
+    }
+    var opcode = Opcode.continuation;
+    if let op = op_opt {
+        opcode = op;
+    }
+
+    let masked = (b1 & 0x80) != 0;
+    // RFC 6455 §5.1: server MUST receive masked frames; client MUST receive unmasked frames.
+    if (role == Role.server && !masked) {
+        return err(WsError.with_detail(.protocol, "client frame missing required MASK bit"));
+    }
+    if (role == Role.client && masked) {
+        return err(WsError.with_detail(.protocol, "server frame illegally set MASK bit"));
+    }
+
+    let len7 = b1 & 0x7F;
+    if (opcode.is_control()) {
+        if (!fin) {
+            return err(WsError.with_detail(.protocol, "fragmented WebSocket control frame"));
+        }
+        if (len7 > (MAX_CONTROL_PAYLOAD as u8)) {
+            return err(WsError.with_detail(.protocol, "WebSocket control frame exceeds 125 bytes"));
+        }
+    }
+
+    var off: usize = 2;
+    var payload_len: u64 = len7 as u64;
+    if (len7 == 126) {
+        if (buf.len() < 4) {
+            return ok(null);
+        }
+        let v16 = ((buf[2] as u64) << 8) | (buf[3] as u64);
+        if (v16 < 126) {
+            return err(WsError.with_detail(.protocol, "non-minimal 16-bit WebSocket payload length"));
+        }
+        payload_len = v16;
+        off = 4;
+    } else if (len7 == 127) {
+        if (buf.len() < 10) {
+            return ok(null);
+        }
+        if ((buf[2] & 0x80) != 0) {
+            return err(WsError.with_detail(.protocol, "WebSocket 64-bit payload length has MSB set"));
+        }
+        var v64: u64 = 0;
+        var i: usize = 0;
+        while (i < 8) {
+            v64 = (v64 << 8) | (buf[2 + i] as u64);
+            i += 1;
+        }
+        if (v64 < 65536) {
+            return err(WsError.with_detail(.protocol, "non-minimal 64-bit WebSocket payload length"));
+        }
+        payload_len = v64;
+        off = 10;
+    }
+
+    if (payload_len > (max_frame_bytes as u64)) {
+        return err(WsError.with_detail(.message_too_large, "WebSocket frame exceeds max_frame_bytes"));
+    }
+
+    var mask_key: u8[4] = [0; 4];
+    if (masked) {
+        if (buf.len() < off + 4) {
+            return ok(null);
+        }
+        mask_key[0] = buf[off];
+        mask_key[1] = buf[off + 1];
+        mask_key[2] = buf[off + 2];
+        mask_key[3] = buf[off + 3];
+        off += 4;
+    }
+
+    return ok(
+        FrameHeader {
+            fin: fin,
+            rsv: rsv,
+            opcode: opcode,
+            masked: masked,
+            payload_len: payload_len,
+            mask_key: mask_key,
+            header_len: off,
+        }
+    );
+}
+
+/// Encodes an RFC 6455 frame header into `dst`. When `mask_key` is non-null, sets the `MASK`
+/// bit and appends the 4-byte masking key.
+pub fn encode_frame_header(
+    dst: &mut ArrayList<u8>,
+    fin: bool,
+    opcode: Opcode,
+    payload_len: usize,
+    mask_key: u8[4]?
+) {
+    var b0: u8 = opcode.raw();
+    if (fin) {
+        b0 = b0 | 0x80;
+    }
+    dst.push(b0);
+
+    var mask_bit: u8 = 0;
+    if (mask_key != null) {
+        mask_bit = 0x80;
+    }
+
+    if (payload_len <= 125) {
+        dst.push(mask_bit | (payload_len as u8)); // bounded: <= 125
+    } else if (payload_len <= 65535) {
+        dst.push(mask_bit | 126);
+        dst.push(((payload_len >> 8) & 0xFF) as u8);
+        dst.push((payload_len & 0xFF) as u8);
+    } else {
+        dst.push(mask_bit | 127);
+        let len64 = payload_len as u64;
+        var shift: usize = 56;
+        while (true) {
+            dst.push(((len64 >> (shift as u64)) & 0xFF) as u8);
+            if (shift == 0) {
+                break;
+            }
+            shift -= 8;
+        }
+    }
+
+    if let mk = mask_key {
+        dst.push(mk[0]);
+        dst.push(mk[1]);
+        dst.push(mk[2]);
+        dst.push(mk[3]);
+    }
+}
+
+/// Applies RFC 6455 §5.3 4-byte XOR masking/unmasking in place using an aligned 64-bit
+/// word XOR loop (with scalar head/tail handling arbitrary alignment and buffer lengths).
+pub fn xor_mask_in_place(buf: SliceMut<u8>, mask_key: u8[4]) {
+    let n = buf.len();
+    if (n == 0) {
+        return;
+    }
+    var i: usize = 0;
+    unsafe {
+        let base_addr = memory::transmute<usize>(&raw mut buf[0]);
+        while (i < n && ((base_addr + i) & 7) != 0) {
+            buf[i] = buf[i] ^ mask_key[i & 3];
+            i += 1;
+        }
+        if (i + 8 <= n) {
+            let phase = i & 3;
+            var pat_word: u64 = 0;
+            let pat_bytes = (&raw mut pat_word).cast<u8>();
+            var k: usize = 0;
+            while (k < 8) {
+                *pat_bytes.add(k) = mask_key[(phase + k) & 3];
+                k += 1;
+            }
+            while (i + 32 <= n) {
+                let p0 = (&raw mut buf[i]).cast<u64>();
+                let p1 = (&raw mut buf[i + 8]).cast<u64>();
+                let p2 = (&raw mut buf[i + 16]).cast<u64>();
+                let p3 = (&raw mut buf[i + 24]).cast<u64>();
+                *p0 = *p0 ^ pat_word;
+                *p1 = *p1 ^ pat_word;
+                *p2 = *p2 ^ pat_word;
+                *p3 = *p3 ^ pat_word;
+                i += 32;
+            }
+            while (i + 8 <= n) {
+                let p = (&raw mut buf[i]).cast<u64>();
+                *p = *p ^ pat_word;
+                i += 8;
+            }
+        }
+    }
+    while (i < n) {
+        buf[i] = buf[i] ^ mask_key[i & 3];
+        i += 1;
+    }
+}
+
+/// Incremental RFC 3629 UTF-8 validator supporting multi-byte sequences split across WebSocket
+/// frame fragment boundaries (`RFC 6455` §5.6 / §8.1).
+pub struct Utf8IncrementalChecker {
+    codepoint: u32;
+    expected: u8;
+    min_cp: u32;
+}
+
+/// Creates a fresh incremental UTF-8 validator.
+pub fn Utf8IncrementalChecker.new(): Self {
+    return Utf8IncrementalChecker {
+        codepoint: 0,
+        expected: 0,
+        min_cp: 0,
+    };
+}
+
+/// Feeds `chunk`, returning `false` as soon as an invalid UTF-8 byte or sequence is observed.
+pub fn Utf8IncrementalChecker.feed(self: &mut Self, chunk: Slice<u8>): bool {
+    var i: usize = 0;
+    let n = chunk.len();
+    while (i < n) {
+        let b = chunk[i];
+        if (self.expected == 0) {
+            if (b < 0x80) {
+                i += 1;
+                continue;
+            }
+            if (b >= 0xC2 && b <= 0xDF) {
+                self.codepoint = (b & 0x1F) as u32;
+                self.expected = 1;
+                self.min_cp = 0x80;
+            } else if (b >= 0xE0 && b <= 0xEF) {
+                self.codepoint = (b & 0x0F) as u32;
+                self.expected = 2;
+                self.min_cp = 0x800;
+            } else if (b >= 0xF0 && b <= 0xF4) {
+                self.codepoint = (b & 0x07) as u32;
+                self.expected = 3;
+                self.min_cp = 0x10000;
+            } else {
+                return false;
+            }
+        } else {
+            if ((b & 0xC0) != 0x80) {
+                return false;
+            }
+            self.codepoint = (self.codepoint << 6) | ((b & 0x3F) as u32);
+            self.expected -= 1;
+            if (self.expected == 0) {
+                if (self.codepoint < self.min_cp || self.codepoint > 0x10FFFF || (self.codepoint >= 0xD800 && self.codepoint <= 0xDFFF)) {
+                    return false;
+                }
+            }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Returns `true` if no trailing partial UTF-8 sequence remains open.
+pub fn Utf8IncrementalChecker.is_complete(self: &Self): bool {
+    return self.expected == 0;
+}
+
+/// Validates a complete buffer as strict RFC 3629 UTF-8.
+pub fn validate_utf8(bytes: Slice<u8>): bool {
+    var chk = Utf8IncrementalChecker.new();
+    if (!chk.feed(bytes)) {
+        return false;
+    }
+    return chk.is_complete();
+}

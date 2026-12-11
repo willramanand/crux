@@ -52,6 +52,7 @@ pub enum Method: u8 impl fmt::Describe {
     patch,
     options,
     other,
+    connect,
 }
 
 /// Parses an HTTP method token (case-sensitive per RFC 9110, fallback `.other`).
@@ -77,6 +78,9 @@ pub fn Method.parse(name: StringView): Self {
     if (eq_sv(name, "OPTIONS")) {
         return .options;
     }
+    if (eq_sv(name, "CONNECT")) {
+        return .connect;
+    }
     return .other;
 }
 
@@ -91,6 +95,7 @@ pub fn Method.as_str(self: &Self): StringView {
         .patch => "PATCH",
         .options => "OPTIONS",
         .other => "OTHER",
+        .connect => "CONNECT",
     };
 }
 
@@ -197,6 +202,7 @@ pub fn Status.reason(self: &Self): StringView {
         416 => "Range Not Satisfiable",
         417 => "Expectation Failed",
         422 => "Unprocessable Content",
+        426 => "Upgrade Required",
         429 => "Too Many Requests",
         500 => "Internal Server Error",
         501 => "Not Implemented",

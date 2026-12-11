@@ -386,6 +386,9 @@ unsafe fn method_from_parser(parser: llhttp::llhttp_t*?): Method {
     if (code == llhttp::llhttp_method.HTTP_OPTIONS.raw()) {
         return .options;
     }
+    if (code == llhttp::llhttp_method.HTTP_CONNECT.raw()) {
+        return .connect;
+    }
     return .other;
 }
 
@@ -544,6 +547,19 @@ pub(std) fn HttpReader.read_more<ref S: io::Read>(self: &mut Self, stream: &mut 
     let n = try stream.read(&mut tmp[0..READ_CHUNK_BYTES]);
     self.buf.extend_from_slice((&tmp)[0..n]);
     return ok(n);
+}
+
+/// Returns any unread bytes already buffered after the HTTP/1.1 head (such as pipelined
+/// frames after a `101 Switching Protocols` Upgrade request), clearing the internal buffer.
+pub(std) fn HttpReader.take_pending(self: &mut Self): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    if (self.buf_pos < self.buf.len()) {
+        let slice = self.buf.as_slice();
+        out.extend_from_slice(slice[self.buf_pos..slice.len()]);
+    }
+    self.buf.clear();
+    self.buf_pos = 0;
+    return move out;
 }
 
 /// Creates a fresh strict HTTP/1.1 `HttpReader` configured with `limits`.
@@ -837,6 +853,7 @@ pub fn HttpReader.read_head<ref S: io::Read>(
         headers: move headers_out,
         path_params: ArrayList<QueryParam>.new(),
         remote_addr: String.from(remote_addr),
+        protocol: null,
         body_buf: ArrayList<u8>.new(),
         body_loaded: !has_body,
     };

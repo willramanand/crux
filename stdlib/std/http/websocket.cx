@@ -1,0 +1,40 @@
+/// Pure-Clynx RFC 6455 and RFC 8441 (HTTP/2 Extended `CONNECT`) WebSocket client and server
+/// built directly on `std::http::{message, server, h2, router}`, `std::net::{tcp, tls}`,
+/// `std::crypto::legacy`, and `std::encoding::base64`.
+///
+/// Layer: os.
+module std::http::websocket;
+
+pub import std::http::websocket::client::WsClientConfig;
+pub import std::http::websocket::client::connect;
+pub import std::http::websocket::client::connect_with;
+pub import std::http::websocket::conn::CloseFrame;
+pub import std::http::websocket::conn::Message;
+pub import std::http::websocket::conn::WebSocket;
+pub import std::http::websocket::error::DEFAULT_MAX_FRAGMENTS;
+pub import std::http::websocket::error::DEFAULT_MAX_FRAME_BYTES;
+pub import std::http::websocket::error::DEFAULT_MAX_MESSAGE_BYTES;
+pub import std::http::websocket::error::MAX_CLOSE_DRAIN_BYTES;
+pub import std::http::websocket::error::MAX_CLOSE_DRAIN_FRAMES;
+pub import std::http::websocket::error::MAX_CONTROL_PAYLOAD;
+pub import std::http::websocket::error::WsAlpnMode;
+pub import std::http::websocket::error::WsError;
+pub import std::http::websocket::error::WsErrorKind;
+pub import std::http::websocket::error::is_valid_wire_close_code;
+pub import std::http::websocket::frame::FrameHeader;
+pub import std::http::websocket::frame::Opcode;
+pub import std::http::websocket::frame::Role;
+pub import std::http::websocket::frame::Utf8IncrementalChecker;
+pub import std::http::websocket::frame::decode_frame_header;
+pub import std::http::websocket::frame::encode_frame_header;
+pub import std::http::websocket::frame::validate_utf8;
+pub import std::http::websocket::frame::xor_mask_in_place;
+pub import std::http::websocket::handshake::WS_MAGIC_GUID;
+pub import std::http::websocket::handshake::WsUrl;
+pub import std::http::websocket::handshake::compute_accept_key;
+pub import std::http::websocket::handshake::parse_ws_url;
+pub import std::http::websocket::handshake::validate_server_upgrade_request;
+pub import std::http::websocket::server::WsServerConfig;
+pub import std::http::websocket::server::is_upgrade_request;
+pub import std::http::websocket::server::upgrade;
+pub import std::http::websocket::server::upgrade_or_reject;

@@ -10,6 +10,9 @@ module std::http::h2;
 
 import std::atomic::Atomic;
 import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::context::Reason;
 import std::http::events::ServerEvent;
 import std::http::events::ServerEventKind;
 import std::http::message::ChunkPoll;
@@ -17,6 +20,8 @@ import std::http::message::ChunkProducer;
 import std::http::message::Request;
 import std::http::message::Response;
 import std::http::message::ResponseBody;
+import std::http::message::UpgradeCallback;
+import std::http::message::UpgradeStream;
 import std::http::message::http_date_now_string;
 import std::http::types::Headers;
 import std::http::types::Method;
@@ -28,6 +33,7 @@ import std::http::types::eq_sv;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::io;
+import std::io::error::Error as IoError;
 import std::memory::core as memory;
 import std::string::String;
 import std::string::StringView;
@@ -42,16 +48,281 @@ import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
+const H2_MAX_UPGRADE_RX_BYTES: usize = 16777216;
+const H2_MAX_UPGRADE_TX_BYTES: usize = 4194304;
+const H2_CONSUME_WAKE_THRESHOLD: usize = 32768;
+const H2_MAX_WS_WORKERS: usize = 1024;
+
+static H2_WS_ACTIVE: Atomic<usize> = Atomic<usize>.new(0);
+
+fn try_acquire_h2_ws_slot(): bool {
+    while (true) {
+        let cur = H2_WS_ACTIVE.load_explicit(.acquire);
+        if (cur >= H2_MAX_WS_WORKERS) {
+            return false;
+        }
+        match H2_WS_ACTIVE.compare_exchange_weak_explicit(cur, cur + 1, .acq_rel, .acquire) {
+            ok(_) => {
+                return true;
+            },
+            err(_) => {},
+        }
+    }
+    return false;
+}
+
+fn release_h2_ws_slot() {
+    discard H2_WS_ACTIVE.fetch_sub_wrapping_explicit(1, .acq_rel);
+}
+
+struct H2DuplexInner {
+    rx_buf: ArrayList<u8>;
+    rx_off: usize;
+    rx_eof: bool;
+    rx_to_consume: usize;
+    tx_buf: ArrayList<u8>;
+    tx_off: usize;
+    tx_eof: bool;
+    tx_closed: bool;
+    rst_queued: bool;
+    needs_resume: bool;
+    worker_done: bool;
+    rx_overflow: bool;
+}
+
+/// Shared bidirectional byte channel between the HTTP/2 I/O loop thread and an upgraded
+/// stream worker thread (`RFC 8441`).
+///
+/// SAFETY: All mutations to `H2DuplexInner` happen under `mu: Mutex`, waits use `rx_cv` / `tx_cv`,
+/// and `nghttp2_session` calls happen ONLY on the HTTP/2 I/O loop thread (woken via `waker`).
+struct H2DuplexChannel impl unsafe Share, unsafe Transfer {
+    stream_id: i32;
+    mu: Mutex<H2DuplexInner>;
+    rx_cv: Condvar;
+    tx_cv: Condvar;
+    waker: poll::PollWaker?;
+}
+
+fn H2DuplexChannel.new(stream_id: i32, waker: poll::PollWaker?): AtomicShared<Self> {
+    return AtomicShared.new(
+        H2DuplexChannel {
+            stream_id: stream_id,
+            mu: Mutex<H2DuplexInner>.new(
+                H2DuplexInner {
+                    rx_buf: ArrayList<u8>.new(),
+                    rx_off: 0,
+                    rx_eof: false,
+                    rx_to_consume: 0,
+                    tx_buf: ArrayList<u8>.new(),
+                    tx_off: 0,
+                    tx_eof: false,
+                    tx_closed: false,
+                    rst_queued: false,
+                    needs_resume: false,
+                    worker_done: false,
+                    rx_overflow: false,
+                }
+            ),
+            rx_cv: Condvar.new(),
+            tx_cv: Condvar.new(),
+            waker: move waker,
+        }
+    );
+}
+
+fn H2DuplexChannel.wake_h2(self: &Self) {
+    if let wk = &self.waker {
+        wk.wake();
+    }
+}
+
+fn H2DuplexChannel.wake_waiters(self: &Self) {
+    {
+        var _g = self.mu.lock();
+    }
+    self.rx_cv.notify_all();
+    self.tx_cv.notify_all();
+}
+
+struct H2ServerUpgradeStream impl UpgradeStream {
+    chan: AtomicShared<H2DuplexChannel>;
+    ctx: Context;
+}
+
+fn H2ServerUpgradeStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError {
+    if (buf.len() == 0) {
+        return ok(0);
+    }
+    let ch = self.chan.get();
+    let ch_hook = self.chan.clone();
+    let _hook = self.ctx.on_done(
+        fn [move ch_hook](_r: Reason) {
+            ch_hook.get().wake_waiters();
+        }
+    );
+    var wake_io = false;
+    var copied: usize = 0;
+    {
+        var g = ch.mu.lock();
+        while (true) {
+            let st = g.get_mut();
+            if (st.rx_overflow) {
+                return err(IoError { kind: .message_too_long, code: 0 });
+            }
+            let avail = st.rx_buf.len() - st.rx_off;
+            if (avail > 0) {
+                var want = buf.len();
+                if (avail < want) {
+                    want = avail;
+                }
+                var i: usize = 0;
+                while (i < want) {
+                    buf[i] = st.rx_buf[st.rx_off + i];
+                    i += 1;
+                }
+                st.rx_off += want;
+                if (st.rx_off >= st.rx_buf.len()) {
+                    st.rx_buf.clear();
+                    st.rx_off = 0;
+                } else if (st.rx_off > 32768 && st.rx_off * 2 >= st.rx_buf.len()) {
+                    let rem = st.rx_buf.len() - st.rx_off;
+                    var wi: usize = 0;
+                    while (wi < rem) {
+                        st.rx_buf[wi] = st.rx_buf[st.rx_off + wi];
+                        wi += 1;
+                    }
+                    st.rx_buf.truncate(rem);
+                    st.rx_off = 0;
+                }
+                st.rx_to_consume += want;
+                if (st.rx_to_consume >= H2_CONSUME_WAKE_THRESHOLD || st.rx_buf.len() - st.rx_off == 0) {
+                    wake_io = true;
+                }
+                copied = want;
+                break;
+            }
+            if (st.rx_eof || st.tx_closed) {
+                return ok(0);
+            }
+            if let r = self.ctx.reason() {
+                return err(r.to_io_error());
+            }
+            if let rem = self.ctx.remaining() {
+                if (rem == Duration.from_nanos(0)) {
+                    return err(IoError { kind: .timed_out, code: 0 });
+                }
+                discard ch.rx_cv.wait_timeout(&mut g, rem);
+            } else {
+                ch.rx_cv.wait(&mut g);
+            }
+        }
+    }
+    if (wake_io) {
+        ch.wake_h2();
+    }
+    return ok(copied);
+}
+
+fn H2ServerUpgradeStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError {
+    if (bytes.len() == 0) {
+        return ok(0);
+    }
+    let ch = self.chan.get();
+    let ch_hook = self.chan.clone();
+    let _hook = self.ctx.on_done(
+        fn [move ch_hook](_r: Reason) {
+            ch_hook.get().wake_waiters();
+        }
+    );
+    var wrote: usize = 0;
+    {
+        var g = ch.mu.lock();
+        while (true) {
+            let st = g.get_mut();
+            if (st.tx_closed || st.tx_eof) {
+                return err(IoError { kind: .broken_pipe, code: 0 });
+            }
+            if let r = self.ctx.reason() {
+                return err(r.to_io_error());
+            }
+            let queued = st.tx_buf.len() - st.tx_off;
+            if (queued < H2_MAX_UPGRADE_TX_BYTES) {
+                var space = H2_MAX_UPGRADE_TX_BYTES - queued;
+                if (bytes.len() < space) {
+                    space = bytes.len();
+                }
+                st.tx_buf.extend_from_slice(bytes[0..space]);
+                st.needs_resume = true;
+                wrote = space;
+                break;
+            }
+            if let rem = self.ctx.remaining() {
+                if (rem == Duration.from_nanos(0)) {
+                    return err(IoError { kind: .timed_out, code: 0 });
+                }
+                discard ch.tx_cv.wait_timeout(&mut g, rem);
+            } else {
+                ch.tx_cv.wait(&mut g);
+            }
+        }
+    }
+    ch.wake_h2();
+    return ok(wrote);
+}
+
+fn H2ServerUpgradeStream.flush_upgraded(self: &mut Self) fails IoError {
+    self.chan.get().wake_h2();
+    return ok();
+}
+
+fn H2ServerUpgradeStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError {
+    if let r = (*ctx).reason() {
+        return err(r.to_io_error());
+    }
+    self.ctx = (*ctx).clone();
+    return ok();
+}
+
+fn H2ServerUpgradeStream.clear_upgrade_context(self: &mut Self) {
+    self.ctx = Context.none();
+}
+
+fn H2ServerUpgradeStream.has_buffered_input(self: &Self): bool {
+    let ch = self.chan.get();
+    var g = ch.mu.lock();
+    let st = g.get();
+    return st.rx_buf.len() > st.rx_off || st.rx_eof;
+}
+
+fn H2ServerUpgradeStream.close_write(self: &mut Self) fails IoError {
+    let ch = self.chan.get();
+    {
+        var g = ch.mu.lock();
+        let st = g.get_mut();
+        st.tx_eof = true;
+        st.needs_resume = true;
+    }
+    ch.wake_h2();
+    return ok();
+}
+
+struct H2UpgradedEntry {
+    stream_id: i32;
+    chan: AtomicShared<H2DuplexChannel>;
+}
+
 struct H2InboundStream {
     stream_id: i32;
     saw_method: bool;
     saw_path: bool;
     saw_scheme: bool;
     saw_authority: bool;
+    saw_protocol: bool;
     saw_regular_header: bool;
     method_str: String;
     path_str: String;
     authority_str: String;
+    protocol_str: String;
     headers: Headers;
     header_count: usize;
     header_bytes: usize;
@@ -67,10 +338,12 @@ fn H2InboundStream.new(stream_id: i32): Self {
         saw_path: false,
         saw_scheme: false,
         saw_authority: false,
+        saw_protocol: false,
         saw_regular_header: false,
         method_str: String.new(),
         path_str: String.new(),
         authority_str: String.new(),
+        protocol_str: String.new(),
         headers: Headers.new(),
         header_count: 0,
         header_bytes: 0,
@@ -83,6 +356,7 @@ fn H2InboundStream.new(stream_id: i32): Self {
 struct H2ReadyRequest {
     stream_id: i32;
     is_head: bool;
+    is_extended_connect: bool;
     err_status: u16;
     err_detail: String;
     // Null for streams answered with `err_status` (no handler runs).
@@ -92,6 +366,7 @@ struct H2ReadyRequest {
 struct H2OutboundBody {
     stream_id: i32;
     body: ResponseBody;
+    duplex: AtomicShared<H2DuplexChannel>?;
     offset: usize;
     file_rem: u64;
     pending: ArrayList<u8>;
@@ -101,12 +376,21 @@ struct H2OutboundBody {
     deferred: bool;
 }
 
+struct H2UpgradeThreadEntry {
+    handle: thread::JoinHandle<i32>;
+    finished: AtomicShared<Atomic<bool>>;
+}
+
 struct H2ConnState {
     limits: ServerLimits;
     remote_addr: String;
     streams: ArrayList<H2InboundStream>;
     completed: ArrayList<H2ReadyRequest>;
     outbound_bodies: ArrayList<own H2OutboundBody>;
+    upgraded: ArrayList<H2UpgradedEntry>;
+    upgrade_threads: ArrayList<H2UpgradeThreadEntry>;
+    waker: poll::PollWaker?;
+    shutdown_ctx: Context;
     // Batches left to fan out across std::jobs before inline dispatch is tried again.
     fanout_left: u32;
     max_conc: usize;
@@ -182,6 +466,141 @@ fn find_stream_index(streams: &ArrayList<H2InboundStream>, stream_id: i32): usiz
     return null;
 }
 
+fn find_upgraded_index(entries: &ArrayList<H2UpgradedEntry>, stream_id: i32): usize? {
+    var i: usize = 0;
+    while (i < (*entries).len()) {
+        if ((*entries)[i].stream_id == stream_id) {
+            return i;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn remove_upgraded_stream(
+    session: nghttp2::nghttp2_session*?,
+    state: &mut H2ConnState,
+    stream_id: i32
+) {
+    if let ui = find_upgraded_index(&state.upgraded, stream_id) {
+        let entry = state.upgraded.swap_remove(ui);
+        let ch = entry.chan.get();
+        var unreleased: usize = 0;
+        {
+            var g = ch.mu.lock();
+            let st = g.get_mut();
+            unreleased = (st.rx_buf.len() - st.rx_off) + st.rx_to_consume;
+            st.rx_to_consume = 0;
+            st.rx_eof = true;
+            st.tx_closed = true;
+        }
+        ch.rx_cv.notify_all();
+        ch.tx_cv.notify_all();
+        if (unreleased > 0 && session != null) {
+            var rem = unreleased;
+            while (rem > 0) {
+                var inc: i32 = 2147483647;
+                if (rem < 2147483647) {
+                    inc = rem as i32; // bounded: < i32::MAX
+                }
+                unsafe {
+                    discard nghttp2::nghttp2_submit_window_update(
+                        session,
+                        nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+                        0,
+                        inc
+                    );
+                }
+                rem -= inc as usize;
+            }
+        }
+    }
+}
+
+fn pump_upgraded_streams(session: nghttp2::nghttp2_session*?, state: &mut H2ConnState): bool {
+    var did_work = false;
+    var i: usize = 0;
+    while (i < state.upgraded.len()) {
+        let sid = state.upgraded[i].stream_id;
+        let ch = state.upgraded[i].chan.get();
+        var consume_delta: usize = 0;
+        var do_resume = false;
+        var do_rst = false;
+        {
+            var g = ch.mu.lock();
+            let st = g.get_mut();
+            if (st.rx_to_consume > 0) {
+                consume_delta = st.rx_to_consume;
+                st.rx_to_consume = 0;
+            }
+            if (st.needs_resume) {
+                do_resume = true;
+                st.needs_resume = false;
+            }
+            if (st.worker_done && !st.rst_queued && (st.tx_closed || (!st.tx_eof && st.tx_buf.len() == st.tx_off))) {
+                st.tx_closed = true;
+                st.tx_eof = true;
+                st.rst_queued = true;
+                do_rst = true;
+            }
+            if (st.rx_overflow && !st.rst_queued) {
+                st.tx_closed = true;
+                st.tx_eof = true;
+                st.rst_queued = true;
+                do_rst = true;
+            }
+        }
+        if (consume_delta > 0) {
+            did_work = true;
+            unsafe {
+                discard nghttp2::nghttp2_session_consume(session, sid, consume_delta as c_size);
+            }
+        }
+        if (do_resume) {
+            var obi: usize = 0;
+            while (obi < state.outbound_bodies.len()) {
+                if ((*state.outbound_bodies[obi]).stream_id == sid) {
+                    did_work = true;
+                    unsafe {
+                        let bp = &raw *state.outbound_bodies[obi];
+                        (*bp.cast_mut()).deferred = false;
+                        discard nghttp2::nghttp2_session_resume_data(session, sid);
+                    }
+                    break;
+                }
+                obi += 1;
+            }
+        }
+        if (do_rst) {
+            did_work = true;
+            unsafe {
+                discard nghttp2::nghttp2_submit_rst_stream(
+                    session,
+                    nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+                    sid,
+                    nghttp2::nghttp2_error_code.NGHTTP2_CANCEL.raw()
+                );
+            }
+        }
+        i += 1;
+    }
+    return did_work;
+}
+
+fn reap_finished_upgrade_threads(state: &mut H2ConnState) {
+    var i: usize = 0;
+    while (i < state.upgrade_threads.len()) {
+        if (state.upgrade_threads[i].finished.get().load_explicit(.acquire)) {
+            let entry = state.upgrade_threads.swap_remove(i);
+            let H2UpgradeThreadEntry { handle, finished } = move entry;
+            discard move finished;
+            discard (move handle).join();
+        } else {
+            i += 1;
+        }
+    }
+}
+
 fn remove_outbound_body(state: &mut H2ConnState, stream_id: i32) {
     var i: usize = 0;
     while (i < state.outbound_bodies.len()) {
@@ -229,15 +648,42 @@ fn fail_stream(st: &mut H2InboundStream, status: u16, detail: StringView) {
     }
 }
 
-fn finalize_stream(state: &mut H2ConnState, idx: usize) {
+fn finalize_stream_internal(state: &mut H2ConnState, idx: usize, extended_connect: bool) {
     var st = state.streams.swap_remove(idx);
     if (st.err_status != 0) {
         state.completed.push(
             H2ReadyRequest {
                 stream_id: st.stream_id,
                 is_head: false,
+                is_extended_connect: extended_connect,
                 err_status: st.err_status,
                 err_detail: move st.err_detail,
+                req: null,
+            }
+        );
+        return;
+    }
+    if (st.saw_protocol && !eq_sv(st.method_str.view(), "CONNECT")) {
+        state.completed.push(
+            H2ReadyRequest {
+                stream_id: st.stream_id,
+                is_head: false,
+                is_extended_connect: false,
+                err_status: 400,
+                err_detail: String.from(":protocol pseudo-header requires :method CONNECT"),
+                req: null,
+            }
+        );
+        return;
+    }
+    if (extended_connect && !st.saw_authority) {
+        state.completed.push(
+            H2ReadyRequest {
+                stream_id: st.stream_id,
+                is_head: false,
+                is_extended_connect: extended_connect,
+                err_status: 400,
+                err_detail: String.from("Extended CONNECT requires :authority pseudo-header"),
                 req: null,
             }
         );
@@ -248,6 +694,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
             H2ReadyRequest {
                 stream_id: st.stream_id,
                 is_head: false,
+                is_extended_connect: extended_connect,
                 err_status: 400,
                 err_detail: String.from("Missing required HTTP/2 pseudo-header"),
                 req: null,
@@ -262,6 +709,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
                 H2ReadyRequest {
                     stream_id: st.stream_id,
                     is_head: false,
+                    is_extended_connect: extended_connect,
                     err_status: 400,
                     err_detail: String.from(e.description()),
                     req: null,
@@ -275,6 +723,22 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
     }
     let m = Method.parse(st.method_str.view());
     let is_head = m == Method.head;
+    var proto_opt: String? = null;
+    if (st.saw_protocol) {
+        proto_opt = move st.protocol_str;
+    }
+    if (extended_connect && find_upgraded_index(&state.upgraded, st.stream_id) == null) {
+        var wk: poll::PollWaker? = null;
+        if let w = &state.waker {
+            wk = w.clone();
+        }
+        state.upgraded.push(
+            H2UpgradedEntry {
+                stream_id: st.stream_id,
+                chan: H2DuplexChannel.new(st.stream_id, move wk),
+            }
+        );
+    }
     let req = Request {
         method: m,
         raw_method: move st.method_str,
@@ -284,6 +748,7 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
         headers: move st.headers,
         path_params: ArrayList<QueryParam>.new(),
         remote_addr: String.from(state.remote_addr.view()),
+        protocol: move proto_opt,
         body_buf: move st.body_buf,
         body_loaded: true,
     };
@@ -291,11 +756,16 @@ fn finalize_stream(state: &mut H2ConnState, idx: usize) {
         H2ReadyRequest {
             stream_id: st.stream_id,
             is_head: is_head,
+            is_extended_connect: extended_connect,
             err_status: 0,
             err_detail: String.new(),
             req: move req,
         }
     );
+}
+
+fn finalize_stream(state: &mut H2ConnState, idx: usize) {
+    finalize_stream_internal(state, idx, false);
 }
 
 fn state_from_user(user_data: void*?): H2ConnState*? {
@@ -425,6 +895,13 @@ extern C fn h2_on_header(
                             return 0;
                         }
                         st.authority_str = move vl;
+                    } else if (eq_sv(nm_v, ":protocol")) {
+                        if (st.saw_protocol || vl.is_empty() || !is_valid_header_value(vl_v)) {
+                            fail_stream(st, 400, "Invalid or duplicate :protocol pseudo-header");
+                            return 0;
+                        }
+                        st.saw_protocol = true;
+                        st.protocol_str = move vl;
                     } else {
                         fail_stream(st, 400, "Unsupported HTTP/2 pseudo-header");
                     }
@@ -459,11 +936,38 @@ extern C fn h2_on_data_chunk_recv(
     len: c_size,
     user_data: void*?
 ): c_int {
-    discard session;
     discard flags;
     if let sp = state_from_user(user_data) {
         unsafe {
             let state = &mut *sp;
+            if let ui = find_upgraded_index(&state.upgraded, stream_id) {
+                let ch = state.upgraded[ui].chan.get();
+                let n = len as usize;
+                var overflow = false;
+                {
+                    var g = ch.mu.lock();
+                    let inner = g.get_mut();
+                    let queued = inner.rx_buf.len() - inner.rx_off;
+                    if (n > H2_MAX_UPGRADE_RX_BYTES || queued + n > H2_MAX_UPGRADE_RX_BYTES) {
+                        inner.rx_overflow = true;
+                        overflow = true;
+                    } else if (n > 0) {
+                        if let dp = data {
+                            var i: usize = 0;
+                            while (i < n) {
+                                inner.rx_buf.push(*dp.add(i));
+                                i += 1;
+                            }
+                        }
+                    }
+                }
+                ch.rx_cv.notify_all();
+                if (overflow) {
+                    return nghttp2::nghttp2_error.NGHTTP2_ERR_TEMPORAL_CALLBACK_FAILURE.raw();
+                }
+                return 0;
+            }
+            discard nghttp2::nghttp2_session_consume(session, stream_id, len);
             if let idx = find_stream_index(&state.streams, stream_id) {
                 let st = &mut state.streams[idx];
                 if (st.err_status != 0) {
@@ -503,12 +1007,28 @@ extern C fn h2_on_frame_recv(
                 let flags = (*fp).hd.flags as c_uint;
                 let sid = (*fp).hd.stream_id;
                 let end_stream = (flags & nghttp2::nghttp2_flag.NGHTTP2_FLAG_END_STREAM.raw()) != 0;
+                let end_headers = (flags & nghttp2::nghttp2_flag.NGHTTP2_FLAG_END_HEADERS.raw()) != 0;
+                let is_req_headers = ftype == nghttp2::nghttp2_frame_type.NGHTTP2_HEADERS.raw() && (*fp).headers.cat.raw() == nghttp2::nghttp2_headers_category.NGHTTP2_HCAT_REQUEST.raw();
+                let is_data = ftype == nghttp2::nghttp2_frame_type.NGHTTP2_DATA.raw();
                 if (end_stream) {
-                    let is_req_headers = ftype == nghttp2::nghttp2_frame_type.NGHTTP2_HEADERS.raw() && (*fp).headers.cat.raw() == nghttp2::nghttp2_headers_category.NGHTTP2_HCAT_REQUEST.raw();
-                    let is_data = ftype == nghttp2::nghttp2_frame_type.NGHTTP2_DATA.raw();
+                    if let ui = find_upgraded_index(&state.upgraded, sid) {
+                        let ch = state.upgraded[ui].chan.get();
+                        {
+                            var g = ch.mu.lock();
+                            g.get_mut().rx_eof = true;
+                        }
+                        ch.rx_cv.notify_all();
+                        return 0;
+                    }
                     if (is_req_headers || is_data) {
                         if let idx = find_stream_index(&state.streams, sid) {
                             finalize_stream(state, idx);
+                        }
+                    }
+                } else if (is_req_headers && end_headers) {
+                    if let idx = find_stream_index(&state.streams, sid) {
+                        if (eq_sv(state.streams[idx].method_str.view(), "CONNECT") && state.streams[idx].saw_protocol) {
+                            finalize_stream_internal(state, idx, true);
                         }
                     }
                 }
@@ -533,6 +1053,7 @@ extern C fn h2_on_stream_close(
                 discard state.streams.swap_remove(idx);
             }
             remove_outbound_body(state, stream_id);
+            remove_upgraded_stream(session, state, stream_id);
             // A request completed and reset within the same read (rapid reset) must not reach
             // the handler: the response would be discarded anyway (design review M1).
             var ci: usize = 0;
@@ -559,6 +1080,70 @@ unsafe fn read_outbound_body(
     data_flags: u32*?
 ): nghttp2::nghttp2_ssize {
     unsafe {
+        if let ch_sh = &b.duplex {
+            let ch = (*ch_sh).get();
+            var copy_n: usize = 0;
+            var eof_now = false;
+            var need_defer = false;
+            var freed = false;
+            {
+                var g = ch.mu.lock();
+                let st = g.get_mut();
+                let avail = st.tx_buf.len() - st.tx_off;
+                if (avail > 0) {
+                    copy_n = avail;
+                    if (copy_n > max_len) {
+                        copy_n = max_len;
+                    }
+                    if let dst = buf {
+                        var k: usize = 0;
+                        while (k < copy_n) {
+                            *dst.add(k) = st.tx_buf[st.tx_off + k];
+                            k += 1;
+                        }
+                    }
+                    st.tx_off += copy_n;
+                    if (st.tx_off >= st.tx_buf.len()) {
+                        st.tx_buf.clear();
+                        st.tx_off = 0;
+                    } else if (st.tx_off > 32768 && st.tx_off * 2 >= st.tx_buf.len()) {
+                        let rem = st.tx_buf.len() - st.tx_off;
+                        var wi: usize = 0;
+                        while (wi < rem) {
+                            st.tx_buf[wi] = st.tx_buf[st.tx_off + wi];
+                            wi += 1;
+                        }
+                        st.tx_buf.truncate(rem);
+                        st.tx_off = 0;
+                    }
+                    freed = true;
+                }
+                if (st.tx_buf.len() == st.tx_off) {
+                    if (st.tx_eof) {
+                        eof_now = true;
+                    } else if (copy_n == 0) {
+                        need_defer = true;
+                    }
+                }
+            }
+            if (freed) {
+                ch.tx_cv.notify_all();
+            }
+            if (need_defer) {
+                b.deferred = true;
+                return nghttp2::nghttp2_error.NGHTTP2_ERR_DEFERRED.raw();
+            }
+            if (eof_now) {
+                if let df = data_flags {
+                    *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+                }
+            } else {
+                if let df = data_flags {
+                    *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_NO_END_STREAM.raw() as u32);
+                }
+            }
+            return copy_n as nghttp2::nghttp2_ssize; // ffi: range checked for C ABI / wire boundary
+        }
         match &mut b.body {
             .empty => {
                 if let df = data_flags {
@@ -675,6 +1260,12 @@ unsafe fn read_outbound_body(
                 }
                 return copy_n as nghttp2::nghttp2_ssize; // ffi: range checked for C ABI / wire boundary
             },
+            .upgrade { on_upgrade: _ } => {
+                if let df = data_flags {
+                    *df = *df | (nghttp2::nghttp2_data_flag.NGHTTP2_DATA_FLAG_EOF.raw() as u32);
+                }
+                return 0;
+            },
         }
     }
 }
@@ -785,7 +1376,7 @@ fn make_nv(name: &String, value: &String): nghttp2::nghttp2_nv {
     }
 }
 
-fn build_h2_response_headers(mut_resp: &Response, no_body_status: bool): (ArrayList<String>, ArrayList<String>) {
+fn build_h2_response_headers(mut_resp: &Response, no_body_status: bool, is_upgrade: bool): (ArrayList<String>, ArrayList<String>) {
     var owned_names = ArrayList<String>.new();
     var owned_vals = ArrayList<String>.new();
     owned_names.push(String.from(":status"));
@@ -798,15 +1389,20 @@ fn build_h2_response_headers(mut_resp: &Response, no_body_status: bool): (ArrayL
     while (i < hdrs.len()) {
         let nm = hdrs[i].name.view();
         let vl = hdrs[i].value.view();
-        if (!is_forbidden_h2_resp_header(nm) && !eq_ascii_icase(nm, "content-length") && is_valid_header_name(
-            nm
-        ) && is_valid_header_value(vl)) {
+        let skip_upgrade_ws_hdr = is_upgrade && (eq_ascii_icase(nm, "sec-websocket-accept") || eq_ascii_icase(
+            nm,
+            "sec-websocket-key"
+        ) || eq_ascii_icase(nm, "sec-websocket-version"));
+        if (!is_forbidden_h2_resp_header(nm) && !skip_upgrade_ws_hdr && !eq_ascii_icase(
+            nm,
+            "content-length"
+        ) && is_valid_header_name(nm) && is_valid_header_value(vl)) {
             if (eq_ascii_icase(nm, "date")) {
                 saw_date = true;
             }
             owned_names.push(ascii_lower_string(nm));
             owned_vals.push(String.from(vl));
-        } else if (eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
+        } else if (!is_upgrade && eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
             owned_names.push(String.from("content-length"));
             owned_vals.push(String.from(vl));
             saw_content_len = true;
@@ -819,7 +1415,7 @@ fn build_h2_response_headers(mut_resp: &Response, no_body_status: bool): (ArrayL
         owned_vals.push(http_date_now_string());
     }
 
-    if (!no_body_status && !saw_content_len) {
+    if (!is_upgrade && !no_body_status && !saw_content_len) {
         match &(*mut_resp).body {
             .empty => {
                 owned_names.push(String.from("content-length"));
@@ -834,9 +1430,71 @@ fn build_h2_response_headers(mut_resp: &Response, no_body_status: bool): (ArrayL
                 owned_vals.push(u64_to_string(*content_len));
             },
             .stream { produce: _ } => {},
+            .upgrade { on_upgrade: _ } => {},
         }
     }
     return (move owned_names, move owned_vals);
+}
+
+/// SAFETY: `UpgradeCallback` originates from `ResponseBody` (`impl unsafe Transfer`) and is
+/// exclusively owned by the single upgraded stream worker executing `cb` sequentially.
+struct H2SendUpgradeCb impl unsafe Transfer {
+    cb: UpgradeCallback;
+}
+
+fn H2SendUpgradeCb.run(self: Self, us: &mut UpgradeStream, ctx: &Context) {
+    var w = move self;
+    (w.cb)(us, ctx);
+}
+
+fn spawn_h2_upgrade_worker(
+    state: &mut H2ConnState,
+    ch_sh: AtomicShared<H2DuplexChannel>,
+    cb: UpgradeCallback,
+    shutdown_ctx: Context
+) {
+    let mut_wrap = H2SendUpgradeCb { cb: move cb };
+    let ch_c = ch_sh.clone();
+    let done_flag = AtomicShared.new(Atomic<bool>.new(false));
+    let done_w = done_flag.clone();
+    match thread::Builder.new().name("h2-ws").start(
+        fn [move ch_c, move mut_wrap, move shutdown_ctx, move done_w](): i32 {
+            var us = H2ServerUpgradeStream {
+                chan: ch_c.clone(),
+                ctx: shutdown_ctx.clone(),
+            };
+            (move mut_wrap).run(&mut us, &shutdown_ctx);
+            let ch = ch_c.get();
+            {
+                var g = ch.mu.lock();
+                let st = g.get_mut();
+                st.worker_done = true;
+                st.needs_resume = true;
+            }
+            release_h2_ws_slot();
+            done_w.get().store_explicit(true, .release);
+            ch.wake_h2();
+            return 0;
+        }
+    ) {
+        ok(jh) => {
+            state.upgrade_threads.push(
+                H2UpgradeThreadEntry { handle: move jh, finished: move done_flag }
+            );
+        },
+        err(_) => {
+            release_h2_ws_slot();
+            let ch = ch_sh.get();
+            {
+                var g = ch.mu.lock();
+                let st = g.get_mut();
+                st.worker_done = true;
+                st.needs_resume = true;
+            }
+            ch.wake_h2();
+            ch.wake_waiters();
+        },
+    }
 }
 
 fn submit_h2_response<E: Fn(&ServerEvent): void>(
@@ -848,15 +1506,111 @@ fn submit_h2_response<E: Fn(&ServerEvent): void>(
     on_event: &E
 ) {
     var mut_resp = move resp;
+    let is_upgrade = match &mut_resp.body {
+        .upgrade { on_upgrade: _ } => true,
+        _ => false,
+    };
+    if (is_upgrade) {
+        if let ui = find_upgraded_index(&state.upgraded, stream_id) {
+            if (!try_acquire_h2_ws_slot()) {
+                remove_upgraded_stream(session, state, stream_id);
+                unsafe {
+                    discard nghttp2::nghttp2_submit_rst_stream(
+                        session,
+                        nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
+                        stream_id,
+                        nghttp2::nghttp2_error_code.NGHTTP2_REFUSED_STREAM.raw()
+                    );
+                }
+                return;
+            }
+            let ch_sh = state.upgraded[ui].chan.clone();
+            let (owned_names, owned_vals) = build_h2_response_headers(&mut_resp, true, true);
+            var nva = ArrayList<nghttp2::nghttp2_nv>.new();
+            nva.reserve(owned_names.len());
+            var ni: usize = 0;
+            while (ni < owned_names.len()) {
+                nva.push(make_nv(&owned_names[ni], &owned_vals[ni]));
+                ni += 1;
+            }
+            var ob = new H2OutboundBody {
+                stream_id: stream_id,
+                body: ResponseBody.empty,
+                duplex: ch_sh.clone(),
+                offset: 0,
+                file_rem: 0,
+                pending: ArrayList<u8>.new(),
+                pending_off: 0,
+                stream_eof: false,
+                deferred: false,
+            };
+            var raw_ptr: void*? = null;
+            unsafe {
+                raw_ptr = memory::transmute<void*>(&raw *ob);
+            }
+            state.outbound_bodies.push(move ob);
+            var prd = nghttp2::nghttp2_data_provider2 {
+                source: nghttp2::nghttp2_data_source { ptr: raw_ptr },
+                read_callback: h2_data_read_cb,
+            };
+            var rc: c_int = 0;
+            unsafe {
+                let nva_s = nva.as_slice();
+                rc = nghttp2::nghttp2_submit_response2(
+                    session,
+                    stream_id,
+                    &raw nva_s[0],
+                    nva_s.len(),
+                    &raw prd
+                );
+            }
+            if (rc != 0) {
+                release_h2_ws_slot();
+                discard state.outbound_bodies.pop();
+                remove_upgraded_stream(session, state, stream_id);
+                emit_h2_event(
+                    on_event,
+                    state.remote_addr.view(),
+                    .h2_submit_error,
+                    "nghttp2_submit_response2 failed for Extended CONNECT",
+                    mut_resp.status.code
+                );
+                return;
+            }
+            match move mut_resp.body {
+                .upgrade { on_upgrade } => {
+                    spawn_h2_upgrade_worker(
+                        state,
+                        move ch_sh,
+                        move on_upgrade,
+                        state.shutdown_ctx.clone()
+                    );
+                },
+                _ => {
+                    release_h2_ws_slot();
+                },
+            }
+            return;
+        }
+        // Upgrade response returned on non-Extended-CONNECT stream: reject cleanly.
+        mut_resp = Response.problem(
+            400,
+            "Bad Request",
+            "Protocol upgrade requires HTTP/2 Extended CONNECT"
+        );
+    } else {
+        remove_upgraded_stream(session, state, stream_id);
+    }
     let no_body_status = mut_resp.status.code == 204 || mut_resp.status.code == 304 || (mut_resp.status.code >= 100 && mut_resp.status.code < 200);
     let has_body = !is_head && !no_body_status && match &mut_resp.body {
         .empty => false,
         .bytes { data } => (*data).len() > 0,
         .file { file: _, content_len: _ } => true,
         .stream { produce: _ } => true,
+        .upgrade { on_upgrade: _ } => false,
     };
 
-    let (owned_names, owned_vals) = build_h2_response_headers(&mut_resp, no_body_status);
+    let (owned_names, owned_vals) = build_h2_response_headers(&mut_resp, no_body_status, false);
 
     var nva = ArrayList<nghttp2::nghttp2_nv>.new();
     nva.reserve(owned_names.len());
@@ -897,6 +1651,7 @@ fn submit_h2_response<E: Fn(&ServerEvent): void>(
     var ob = new H2OutboundBody {
         stream_id: stream_id,
         body: move mut_resp.body,
+        duplex: null,
         offset: 0,
         file_rem: f_rem,
         pending: ArrayList<u8>.new(),
@@ -1397,7 +2152,8 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     drain_ready: P,
     wait_inflight: W,
     wait_read: Q,
-    on_event: E
+    on_event: E,
+    waker_in: poll::PollWaker?
 ) {
     var dispatch_fn = move dispatch_batch;
     var drain_fn = move drain_ready;
@@ -1427,12 +2183,17 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         nghttp2::nghttp2_session_callbacks_set_on_stream_close_callback(cbs, h2_on_stream_close);
     }
 
+    let shutdown_cs = CancelSource.new();
     var state = new H2ConnState {
         limits: limits,
         remote_addr: String.from(remote_addr),
         streams: ArrayList<H2InboundStream>.new(),
         completed: ArrayList<H2ReadyRequest>.new(),
         outbound_bodies: ArrayList<own H2OutboundBody>.new(),
+        upgraded: ArrayList<H2UpgradedEntry>.new(),
+        upgrade_threads: ArrayList<H2UpgradeThreadEntry>.new(),
+        waker: move waker_in,
+        shutdown_ctx: shutdown_cs.context(),
         fanout_left: 0,
         max_conc: 100,
     };
@@ -1443,22 +2204,41 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
 
     var session: nghttp2::nghttp2_session*? = null;
     unsafe {
+        var opt: nghttp2::nghttp2_option*? = null;
+        if (nghttp2::nghttp2_option_new((&raw mut opt).cast<nghttp2::nghttp2_option*>()) != 0) {
+            nghttp2::nghttp2_session_callbacks_del(cbs);
+            emit_h2_event(
+                &on_event,
+                remote_addr,
+                .protocol_error,
+                "nghttp2_option_new failed",
+                0
+            );
+            return;
+        }
+        nghttp2::nghttp2_option_set_no_auto_window_update(opt, 1);
+        var opt_c: (const nghttp2::nghttp2_option*)? = null;
+        if let op = opt {
+            opt_c = op.cast_const();
+        }
         var cbs_c: (const nghttp2::nghttp2_session_callbacks*)? = null;
         if let cp = cbs {
             cbs_c = cp.cast_const();
         }
-        let rc = nghttp2::nghttp2_session_server_new(
+        let rc = nghttp2::nghttp2_session_server_new2(
             (&raw mut session).cast<nghttp2::nghttp2_session*>(),
             cbs_c,
-            state_ptr
+            state_ptr,
+            opt_c
         );
+        nghttp2::nghttp2_option_del(opt);
         nghttp2::nghttp2_session_callbacks_del(cbs);
         if (rc != 0 || session == null) {
             emit_h2_event(
                 &on_event,
                 remote_addr,
                 .protocol_error,
-                "nghttp2_session_server_new failed",
+                "nghttp2_session_server_new2 failed",
                 0
             );
             return;
@@ -1474,7 +2254,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     if (limits.max_header_bytes > 0 && limits.max_header_bytes < 4294967295) {
         max_hdr_list = limits.max_header_bytes as u32; // ffi: range checked for C ABI / wire boundary
     }
-    var settings: nghttp2::nghttp2_settings_entry[3] = [
+    var settings: nghttp2::nghttp2_settings_entry[4] = [
         nghttp2::nghttp2_settings_entry {
             settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_MAX_CONCURRENT_STREAMS.raw() as i32, // ffi: range checked for C ABI / wire boundary
             value: max_conc,
@@ -1486,6 +2266,10 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         nghttp2::nghttp2_settings_entry {
             settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_INITIAL_WINDOW_SIZE.raw() as i32, // ffi: range checked for C ABI / wire boundary
             value: H2_STREAM_WINDOW,
+        },
+        nghttp2::nghttp2_settings_entry {
+            settings_id: nghttp2::nghttp2_settings_id.NGHTTP2_SETTINGS_ENABLE_CONNECT_PROTOCOL.raw() as i32, // ffi: range checked for C ABI / wire boundary
+            value: 1,
         }
     ];
     unsafe {
@@ -1493,7 +2277,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
             session,
             nghttp2::nghttp2_flag.NGHTTP2_FLAG_NONE.raw() as u8, // ffi: range checked for C ABI / wire boundary
             &raw settings[0],
-            3 as c_size
+            4 as c_size
         );
         // Connection window: one WINDOW_UPDATE on stream 0 after the SETTINGS frame.
         discard nghttp2::nghttp2_session_set_local_window_size(
@@ -1521,6 +2305,7 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
     while (true) {
         if (!goaway_sent && is_shutdown()) {
             goaway_sent = true;
+            shutdown_cs.cancel();
             // null only if `read_timeout` overflows the clock; then the drain has no deadline.
             drain_deadline = Instant.now().checked_add(limits.read_timeout);
             submit_shutdown_goaway(session);
@@ -1531,7 +2316,9 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
             }
         }
 
-        let inflight = drain_fn(session, &mut *state, &on_event);
+        let async_inflight = drain_fn(session, &mut *state, &on_event);
+        discard pump_upgraded_streams(session, &mut *state);
+        reap_finished_upgrade_threads(&mut *state);
         resume_deferred_bodies(session, &mut *state);
         var flush_failed = false;
         var more_out = false;
@@ -1554,6 +2341,12 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
             );
             break;
         }
+        if (pump_upgraded_streams(session, &mut *state)) {
+            reap_finished_upgrade_threads(&mut *state);
+            continue;
+        }
+        reap_finished_upgrade_threads(&mut *state);
+        let inflight = async_inflight || !(*state).upgraded.is_empty();
         if (more_out && (peer_eof || !input_ready(stream))) {
             // Output still pending (bounded flush): run the shutdown / deadline checks above and
             // flush again, without blocking on a read the peer may never answer during a bulk send.
@@ -1626,6 +2419,19 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         match (*stream).read(&mut rbuf[..]) {
             ok(n) => {
                 if (n == 0) {
+                    var ui: usize = 0;
+                    while (ui < (*state).upgraded.len()) {
+                        let ch = (*state).upgraded[ui].chan.get();
+                        {
+                            var g = ch.mu.lock();
+                            let st = g.get_mut();
+                            st.rx_eof = true;
+                            st.tx_closed = true;
+                            st.tx_eof = true;
+                        }
+                        ch.wake_waiters();
+                        ui += 1;
+                    }
                     if (!inflight && !deferred && want_w == 0) {
                         break;
                     }
@@ -1701,6 +2507,27 @@ fn serve_h2_conn_core<S: io::Read + io::Write, G: Fn(): bool, R: Fn(&mut S): boo
         }
     }
 
+    shutdown_cs.cancel();
+    var ui: usize = 0;
+    while (ui < (*state).upgraded.len()) {
+        let ch = (*state).upgraded[ui].chan.get();
+        {
+            var g = ch.mu.lock();
+            let st = g.get_mut();
+            st.rx_eof = true;
+            st.tx_closed = true;
+        }
+        ch.wake_waiters();
+        ui += 1;
+    }
+    (*state).upgraded.clear();
+    while ((*state).upgrade_threads.len() > 0) {
+        if let entry = (*state).upgrade_threads.pop() {
+            let H2UpgradeThreadEntry { handle, finished } = move entry;
+            discard move finished;
+            discard (move handle).join();
+        }
+    }
     discard flush_h2_send(session, stream, &mut out_buf);
     unsafe {
         nghttp2::nghttp2_session_del(session);
@@ -1784,7 +2611,8 @@ pub fn serve_h2_conn_with_events<S: io::Read + io::Write, F: Fn(Request): Respon
         ): bool {
             return false;
         },
-        move on_event
+        move on_event,
+        null
     );
 }
 
@@ -1870,6 +2698,10 @@ pub(std) fn serve_h2_conn_shared_with_poller<S: io::Read + io::Write, F: Fn(Requ
     dispatch: F,
     on_event: E
 ) {
+    var waker_for_state: poll::PollWaker? = null;
+    if let wk = &waker {
+        waker_for_state = wk.clone();
+    }
     let dispatch_sh = AtomicShared.new(move dispatch);
     let done_sh = AtomicShared.new(
         H2AsyncDone {
@@ -1909,6 +2741,7 @@ pub(std) fn serve_h2_conn_shared_with_poller<S: io::Read + io::Write, F: Fn(Requ
             wait_h2_async_done(&q_wait, timeout);
         },
         move wait_read,
-        move on_event
+        move on_event,
+        move waker_for_state
     );
 }

@@ -1,0 +1,677 @@
+/// WebSocket URL parsing, header token/blocklist validation, and strict RFC 6455 + RFC 8441
+/// handshake validation helpers.
+///
+/// Layer: os.
+module std::http::websocket::handshake;
+
+import std::collection::ArrayList;
+import std::crypto::legacy as legacy;
+import std::encoding::base64;
+import std::http::message::Request;
+import std::http::types::Headers;
+import std::http::types::Method;
+import std::http::types::eq_ascii_icase;
+import std::http::types::eq_sv;
+import std::http::types::is_valid_header_name;
+import std::http::types::is_valid_header_value;
+import std::http::websocket::error::WsError;
+import std::http::websocket::error::WsErrorKind;
+import std::string::String;
+import std::string::StringView;
+
+/// RFC 6455 §1.3 / §4.2.2 globally unique identifier for `Sec-WebSocket-Accept`.
+pub const WS_MAGIC_GUID: StringView = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+
+/// Parsed `ws://` or `wss://` endpoint components.
+pub struct WsUrl {
+    pub is_tls: bool;
+    pub host: String;
+    pub port: u16;
+    pub is_ipv6: bool;
+    pub authority: String;
+    pub path_and_query: String;
+}
+
+fn push_u16_dec(dst: &mut ArrayList<u8>, value: u16) {
+    var digits: u8[8] = [0; 8];
+    var count: usize = 0;
+    var v = value;
+    if (v == 0) {
+        dst.push(48);
+        return;
+    }
+    while (v > 0) {
+        digits[count] = 48 + ((v % 10) as u8);
+        v = v / 10;
+        count += 1;
+    }
+    while (count > 0) {
+        count -= 1;
+        dst.push(digits[count]);
+    }
+}
+
+fn parse_port_slice(raw: Slice<u8>): u16 fails WsError {
+    if (raw.len() == 0 || raw.len() > 5) {
+        return err(WsError.with_detail(.invalid_url, "invalid WebSocket URL port"));
+    }
+    var acc: u32 = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let b = raw[i];
+        if (b < 48 || b > 57) {
+            return err(WsError.with_detail(.invalid_url, "non-digit in WebSocket URL port"));
+        }
+        acc = acc * 10 + ((b - 48) as u32);
+        i += 1;
+    }
+    if (acc == 0 || acc > 65535) {
+        return err(WsError.with_detail(.invalid_url, "WebSocket URL port out of range 1..=65535"));
+    }
+    return ok(acc as u16); // bounded: 1..=65535 checked above
+}
+
+/// Parses `ws://` and `wss://` URLs, rejecting `#fragment`, `userinfo@`, non-WebSocket schemes,
+/// and malformed hosts/ports (`RFC 6455` §3).
+pub fn parse_ws_url(raw_url: StringView): WsUrl fails WsError {
+    let bytes = raw_url.bytes();
+    var i: usize = 0;
+    while (i < bytes.len()) {
+        let b = bytes[i];
+        if (b == 35) {
+            return err(WsError.with_detail(.invalid_url, "WebSocket URL must not contain '#' fragment"));
+        }
+        if (b == 0 || b == 10 || b == 13 || b < 32 || b == 32) {
+            return err(WsError.with_detail(.invalid_url, "WebSocket URL contains control or whitespace byte"));
+        }
+        i += 1;
+    }
+
+    var is_tls = false;
+    var after_scheme: usize = 0;
+    if (bytes.len() >= 5 && (bytes[0] == 119 || bytes[0] == 87) && (bytes[1] == 115 || bytes[1] == 83) && bytes[2] == 58 && bytes[3] == 47 && bytes[4] == 47) {
+        is_tls = false;
+        after_scheme = 5;
+    } else if (bytes.len() >= 6 && (bytes[0] == 119 || bytes[0] == 87) && (bytes[1] == 115 || bytes[1] == 83) && (bytes[2] == 115 || bytes[2] == 83) && bytes[3] == 58 && bytes[4] == 47 && bytes[5] == 47) {
+        is_tls = true;
+        after_scheme = 6;
+    } else {
+        return err(WsError.with_detail(.invalid_url, "WebSocket URL must start with ws:// or wss://"));
+    }
+
+    var auth_end = bytes.len();
+    i = after_scheme;
+    while (i < bytes.len()) {
+        if (bytes[i] == 47 || bytes[i] == 63) {
+            auth_end = i;
+            break;
+        }
+        if (bytes[i] == 64) {
+            return err(WsError.with_detail(.invalid_url, "WebSocket URL must not contain userinfo"));
+        }
+        i += 1;
+    }
+
+    if (auth_end == after_scheme) {
+        return err(WsError.with_detail(.invalid_url, "WebSocket URL missing host"));
+    }
+
+    var host_b = ArrayList<u8>.new();
+    var is_ipv6 = false;
+    var port: u16 = if (is_tls) { 443 } else { 80 };
+    var has_explicit_port = false;
+
+    if (bytes[after_scheme] == 91) {
+        is_ipv6 = true;
+        var close_br: usize? = null;
+        i = after_scheme + 1;
+        while (i < auth_end) {
+            if (bytes[i] == 93) {
+                close_br = i;
+                break;
+            }
+            host_b.push(bytes[i]);
+            i += 1;
+        }
+        var cb_idx: usize = 0;
+        if let c = close_br {
+            cb_idx = c;
+        } else {
+            return err(WsError.with_detail(.invalid_url, "unterminated IPv6 host literal"));
+        }
+        if (host_b.is_empty()) {
+            return err(WsError.with_detail(.invalid_url, "empty IPv6 host literal"));
+        }
+        if (cb_idx + 1 < auth_end) {
+            if (bytes[cb_idx + 1] != 58) {
+                return err(WsError.with_detail(.invalid_url, "unexpected characters after IPv6 host"));
+            }
+            port = try parse_port_slice(bytes[(cb_idx + 2)..auth_end]);
+            has_explicit_port = true;
+        }
+    } else {
+        var colon_idx: usize? = null;
+        i = after_scheme;
+        while (i < auth_end) {
+            if (bytes[i] == 58) {
+                if (colon_idx != null) {
+                    return err(WsError.with_detail(.invalid_url, "invalid unbracketed host with multiple colons"));
+                }
+                colon_idx = i;
+            }
+            i += 1;
+        }
+        let host_end = if let ci = colon_idx { ci } else { auth_end };
+        if (host_end == after_scheme) {
+            return err(WsError.with_detail(.invalid_url, "WebSocket URL missing host"));
+        }
+        i = after_scheme;
+        while (i < host_end) {
+            let hb = bytes[i];
+            if (hb == 92) {
+                return err(WsError.with_detail(.invalid_url, "invalid backslash in host"));
+            }
+            host_b.push(hb);
+            i += 1;
+        }
+        if let ci = colon_idx {
+            port = try parse_port_slice(bytes[(ci + 1)..auth_end]);
+            has_explicit_port = true;
+        }
+    }
+
+    var auth_b = ArrayList<u8>.new();
+    if (is_ipv6) {
+        auth_b.push(91);
+        auth_b.extend_from_slice(host_b.as_slice());
+        auth_b.push(93);
+    } else {
+        auth_b.extend_from_slice(host_b.as_slice());
+    }
+    let default_port: u16 = if (is_tls) { 443 } else { 80 };
+    if (has_explicit_port && port != default_port) {
+        auth_b.push(58);
+        push_u16_dec(&mut auth_b, port);
+    }
+
+    var pq_b = ArrayList<u8>.new();
+    if (auth_end >= bytes.len()) {
+        pq_b.push(47);
+    } else {
+        if (bytes[auth_end] == 63) {
+            pq_b.push(47);
+        }
+        pq_b.extend_from_slice(bytes[auth_end..bytes.len()]);
+    }
+
+    let host_str = match String.from_utf8(move host_b) {
+        ok(s) => move s,
+        err(_) => {
+            return err(WsError.with_detail(.invalid_url, "non-UTF-8 host in WebSocket URL"));
+        },
+    };
+    let auth_str = match String.from_utf8(move auth_b) {
+        ok(s) => move s,
+        err(_) => {
+            return err(WsError.with_detail(.invalid_url, "non-UTF-8 authority in WebSocket URL"));
+        },
+    };
+    let pq_str = match String.from_utf8(move pq_b) {
+        ok(s) => move s,
+        err(_) => {
+            return err(WsError.with_detail(.invalid_url, "non-UTF-8 path in WebSocket URL"));
+        },
+    };
+
+    return ok(
+        WsUrl {
+            is_tls: is_tls,
+            host: move host_str,
+            port: port,
+            is_ipv6: is_ipv6,
+            authority: move auth_str,
+            path_and_query: move pq_str,
+        }
+    );
+}
+
+/// Returns `true` if `s` is a valid non-empty RFC 9110 `token` (valid for subprotocol names and header names).
+pub fn is_rfc_token(s: StringView): bool {
+    return is_valid_header_name(s);
+}
+
+/// Returns `true` if `val` contains no CR, LF, NUL, or disallowed CTL bytes.
+pub fn validate_ws_header_value(val: StringView): bool {
+    return is_valid_header_value(val);
+}
+
+/// Returns `true` if `name` is a protocol-reserved or framing header forbidden in WebSocket `extra_headers`.
+pub fn is_forbidden_ws_header(name: StringView): bool {
+    if (name.starts_with(":")) {
+        return true;
+    }
+    return eq_ascii_icase(name, "host") || eq_ascii_icase(name, "connection") || eq_ascii_icase(
+        name,
+        "upgrade"
+    ) || eq_ascii_icase(name, "content-length") || eq_ascii_icase(name, "transfer-encoding") || eq_ascii_icase(
+        name,
+        "keep-alive"
+    ) || eq_ascii_icase(name, "proxy-connection") || eq_ascii_icase(name, "sec-websocket-key") || eq_ascii_icase(
+        name,
+        "sec-websocket-accept"
+    ) || eq_ascii_icase(name, "sec-websocket-version") || eq_ascii_icase(
+        name,
+        "sec-websocket-protocol"
+    ) || eq_ascii_icase(name, "sec-websocket-extensions");
+}
+
+/// Validates a custom handshake header `(name, value)` against RFC 9110 token/field-value rules
+/// and the WebSocket protocol header blocklist.
+pub fn validate_extra_ws_header(name: StringView, value: StringView) fails WsError {
+    if (!is_rfc_token(name)) {
+        return err(WsError.with_detail(.invalid_header, "invalid WebSocket header name"));
+    }
+    if (!validate_ws_header_value(value)) {
+        return err(WsError.with_detail(.invalid_header, "invalid WebSocket header value"));
+    }
+    if (is_forbidden_ws_header(name)) {
+        return err(
+            WsError.with_detail(.invalid_header, "header is reserved by WebSocket framing/handshake")
+        );
+    }
+    return ok();
+}
+
+/// Computes `Base64(SHA-1(client_key || WS_MAGIC_GUID))` (`RFC 6455` §4.2.2).
+pub fn compute_accept_key(client_key: StringView): String {
+    var h = legacy::Sha1.new();
+    h.update(client_key.bytes());
+    h.update(WS_MAGIC_GUID.bytes());
+    let digest = h.finish();
+    return base64::encode(&digest);
+}
+
+fn trim_ows(b: Slice<u8>, start: usize, end: usize): (usize, usize) {
+    var s = start;
+    var e = end;
+    while (s < e && (b[s] == 32 || b[s] == 9)) {
+        s += 1;
+    }
+    while (e > s && (b[e - 1] == 32 || b[e - 1] == 9)) {
+        e -= 1;
+    }
+    return (s, e);
+}
+
+/// Returns `true` if a comma-separated header field value contains `target` (ASCII case-insensitive).
+pub fn contains_csv_token_icase(val: StringView, target: StringView): bool {
+    let b = val.bytes();
+    let tb = target.bytes();
+    var seg_start: usize = 0;
+    var i: usize = 0;
+    while (i <= b.len()) {
+        if (i == b.len() || b[i] == 44) {
+            let (s, e) = trim_ows(b, seg_start, i);
+            if (e > s && (e - s) == tb.len()) {
+                var ok_tok = true;
+                var j: usize = 0;
+                while (j < tb.len()) {
+                    var ca = b[s + j];
+                    var cb = tb[j];
+                    if (ca >= 65 && ca <= 90) {
+                        ca = ca + 32;
+                    }
+                    if (cb >= 65 && cb <= 90) {
+                        cb = cb + 32;
+                    }
+                    if (ca != cb) {
+                        ok_tok = false;
+                        break;
+                    }
+                    j += 1;
+                }
+                if (ok_tok) {
+                    return true;
+                }
+            }
+            seg_start = i + 1;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Returns `true` if any occurrence of header `name` contains `target` as a CSV token.
+pub fn header_has_csv_token_icase(headers: &Headers, name: StringView, target: StringView): bool {
+    let vals = (*headers).get_all(name);
+    var i: usize = 0;
+    while (i < vals.len()) {
+        if (contains_csv_token_icase(vals[i].view(), target)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Extracts all validated comma-separated subprotocol tokens from `Sec-WebSocket-Protocol` headers.
+pub fn parse_client_subprotocols(headers: &Headers): ArrayList<String> fails WsError {
+    var out = ArrayList<String>.new();
+    let vals = (*headers).get_all("Sec-WebSocket-Protocol");
+    var vi: usize = 0;
+    while (vi < vals.len()) {
+        let s = vals[vi].view();
+        let b = s.bytes();
+        var seg_start: usize = 0;
+        var i: usize = 0;
+        while (i <= b.len()) {
+            if (i == b.len() || b[i] == 44) {
+                let (st, en) = trim_ows(b, seg_start, i);
+                if (en > st) {
+                    var tok_b = ArrayList<u8>.new();
+                    tok_b.extend_from_slice(b[st..en]);
+                    let tok = match String.from_utf8(move tok_b) {
+                        ok(t) => move t,
+                        err(_) => {
+                            return err(
+                                WsError.http_status(400, "non-UTF-8 Sec-WebSocket-Protocol token")
+                            );
+                        },
+                    };
+                    if (!is_rfc_token(tok.view())) {
+                        return err(
+                            WsError.http_status(400, "invalid Sec-WebSocket-Protocol token")
+                        );
+                    }
+                    out.push(move tok);
+                }
+                seg_start = i + 1;
+            }
+            i += 1;
+        }
+        vi += 1;
+    }
+    return ok(move out);
+}
+
+/// Negotiates the first server-supported subprotocol matching the client's offered list.
+pub fn negotiate_subprotocol(
+    offered: Slice<String>,
+    supported: Slice<String>
+): String? {
+    var i: usize = 0;
+    while (i < supported.len()) {
+        var j: usize = 0;
+        while (j < offered.len()) {
+            if (eq_sv(supported[i].view(), offered[j].view())) {
+                return String.from(supported[i].view());
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn single_trimmed_header(headers: &Headers, name: StringView): String? fails WsError {
+    let vals = (*headers).get_all(name);
+    if (vals.len() == 0) {
+        return ok(null);
+    }
+    if (vals.len() > 1) {
+        return err(WsError.http_status(400, "duplicate WebSocket handshake header"));
+    }
+    let s = vals[0].view();
+    let b = s.bytes();
+    let (st, en) = trim_ows(b, 0, b.len());
+    var out = ArrayList<u8>.new();
+    out.extend_from_slice(b[st..en]);
+    return match String.from_utf8(move out) {
+        ok(t) => ok(move t),
+        err(_) => err(WsError.http_status(400, "invalid header encoding")),
+    };
+}
+
+fn verify_sec_ws_key_16_bytes(key_val: StringView): bool {
+    let dec = match base64::decode(key_val) {
+        ok(d) => move d,
+        err(_) => {
+            return false;
+        },
+    };
+    return dec.len() == 16;
+}
+
+/// Result of validating an incoming WebSocket upgrade request on the server.
+pub struct ServerUpgradeCheck {
+    pub is_h2: bool;
+    pub client_key: String;
+    pub selected_subprotocol: String?;
+}
+
+fn check_allowed_origin(req: &Request, allowed_origins: Slice<String>): bool {
+    if (allowed_origins.len() == 0) {
+        return true;
+    }
+    let org_vals = (*req).headers.get_all("Origin");
+    if (org_vals.len() != 1) {
+        return false;
+    }
+    let ov = org_vals[0].view();
+    var i: usize = 0;
+    while (i < allowed_origins.len()) {
+        if (eq_ascii_icase(ov, allowed_origins[i].view())) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Strictly validates an incoming HTTP/1.1 `GET` or HTTP/2 Extended `CONNECT` WebSocket upgrade
+/// request against RFC 6455 §4.2.1 / §4.4 and RFC 8441.
+///
+/// Rejects unsupported versions with `status_code = 426` (`Upgrade Required`).
+pub fn validate_server_upgrade_request(
+    req: &Request,
+    supported_subprotocols: Slice<String>,
+    allowed_origins: Slice<String>
+): ServerUpgradeCheck fails WsError {
+    if (!(*req).body_buf.is_empty() || (*req).headers.contains("Content-Length") || (*req).headers.contains(
+        "Transfer-Encoding"
+    )) {
+        return err(
+            WsError.http_status(400, "WebSocket upgrade request must not carry a body or framing headers")
+        );
+    }
+
+    if ((*req).method == Method.connect) {
+        // RFC 8441 HTTP/2 Extended CONNECT
+        if let proto = &(*req).protocol {
+            if (!eq_ascii_icase(proto.view(), "websocket")) {
+                return err(WsError.http_status(400, "Extended CONNECT :protocol must be websocket"));
+            }
+        } else {
+            return err(WsError.http_status(400, "CONNECT WebSocket upgrade requires :protocol = websocket"));
+        }
+        if ((*req).headers.get_all("Host").len() != 1) {
+            return err(WsError.http_status(400, "missing authority/Host on Extended CONNECT"));
+        }
+        if ((*req).headers.contains("Connection") || (*req).headers.contains("Upgrade") || (*req).headers.contains(
+            "Sec-WebSocket-Key"
+        )) {
+            return err(
+                WsError.http_status(
+                    400,
+                    "RFC 8441 Extended CONNECT forbids Connection, Upgrade, or Sec-WebSocket-Key"
+                )
+            );
+        }
+        let ver_opt = try single_trimmed_header(&(*req).headers, "Sec-WebSocket-Version");
+        if let ver = move ver_opt {
+            if (!eq_sv(ver.view(), "13")) {
+                return err(WsError.http_status(426, "unsupported Sec-WebSocket-Version (expected 13)"));
+            }
+        } else {
+            return err(WsError.http_status(426, "missing Sec-WebSocket-Version: 13"));
+        }
+        if (!check_allowed_origin(req, allowed_origins)) {
+            return err(WsError.http_status(403, "Origin rejected by WebSocket server policy"));
+        }
+        let offered = try parse_client_subprotocols(&(*req).headers);
+        let chosen = negotiate_subprotocol(offered.as_slice(), supported_subprotocols);
+        return ok(
+            ServerUpgradeCheck {
+                is_h2: true,
+                client_key: String.new(),
+                selected_subprotocol: move chosen,
+            }
+        );
+    }
+
+    // RFC 6455 HTTP/1.1 Upgrade
+    if ((*req).method != Method.get) {
+        return err(WsError.http_status(400, "HTTP/1.1 WebSocket upgrade requires GET"));
+    }
+    if ((*req).version_major != 1 || (*req).version_minor != 1) {
+        return err(WsError.http_status(400, "WebSocket HTTP/1.1 upgrade requires HTTP/1.1"));
+    }
+    let host_vals = (*req).headers.get_all("Host");
+    if (host_vals.len() != 1 || host_vals[0].is_empty()) {
+        return err(WsError.http_status(400, "missing or duplicate Host header"));
+    }
+    if (!header_has_csv_token_icase(&(*req).headers, "Connection", "upgrade")) {
+        return err(WsError.http_status(400, "missing Connection: Upgrade token"));
+    }
+    if (!header_has_csv_token_icase(&(*req).headers, "Upgrade", "websocket")) {
+        return err(WsError.http_status(400, "missing Upgrade: websocket token"));
+    }
+
+    let key_opt = try single_trimmed_header(&(*req).headers, "Sec-WebSocket-Key");
+    var client_key = String.new();
+    if let k = move key_opt {
+        if (!verify_sec_ws_key_16_bytes(k.view())) {
+            return err(
+                WsError.http_status(400, "invalid Sec-WebSocket-Key (must decode to 16 bytes)")
+            );
+        }
+        client_key = move k;
+    } else {
+        return err(WsError.http_status(400, "missing Sec-WebSocket-Key"));
+    }
+
+    let ver_opt = try single_trimmed_header(&(*req).headers, "Sec-WebSocket-Version");
+    if let ver = move ver_opt {
+        if (!eq_sv(ver.view(), "13")) {
+            return err(WsError.http_status(426, "unsupported Sec-WebSocket-Version (expected 13)"));
+        }
+    } else {
+        return err(WsError.http_status(426, "missing Sec-WebSocket-Version: 13"));
+    }
+
+    if (!check_allowed_origin(req, allowed_origins)) {
+        return err(WsError.http_status(403, "Origin rejected by WebSocket server policy"));
+    }
+
+    let offered = try parse_client_subprotocols(&(*req).headers);
+    let chosen = negotiate_subprotocol(offered.as_slice(), supported_subprotocols);
+    return ok(
+        ServerUpgradeCheck {
+            is_h2: false,
+            client_key: move client_key,
+            selected_subprotocol: move chosen,
+        }
+    );
+}
+
+fn validate_server_subprotocol_choice(
+    headers: &Headers,
+    offered: Slice<String>
+): String? fails WsError {
+    let vals = (*headers).get_all("Sec-WebSocket-Protocol");
+    if (vals.len() == 0) {
+        return ok(null);
+    }
+    if (vals.len() > 1) {
+        return err(
+            WsError.with_detail(.handshake_failed, "server sent multiple Sec-WebSocket-Protocol headers")
+        );
+    }
+    let proto = vals[0].view();
+    if (!is_rfc_token(proto)) {
+        return err(WsError.with_detail(.handshake_failed, "invalid server Sec-WebSocket-Protocol"));
+    }
+    var i: usize = 0;
+    while (i < offered.len()) {
+        if (eq_sv(proto, offered[i].view())) {
+            return ok(String.from(proto));
+        }
+        i += 1;
+    }
+    return err(
+        WsError.with_detail(
+            .handshake_failed,
+            "server selected a WebSocket subprotocol that client did not offer"
+        )
+    );
+}
+
+/// Validates an HTTP/1.1 `101 Switching Protocols` response against RFC 6455 §4.1.
+pub fn validate_client_h1_response(
+    status: u16,
+    headers: &Headers,
+    client_key: StringView,
+    offered_subprotocols: Slice<String>
+): String? fails WsError {
+    if (status != 101) {
+        return err(
+            WsError.http_status(status, "server did not switch protocols (expected HTTP 101)")
+        );
+    }
+    if (!header_has_csv_token_icase(headers, "Upgrade", "websocket")) {
+        return err(WsError.with_detail(.handshake_failed, "missing Upgrade: websocket in 101 response"));
+    }
+    if (!header_has_csv_token_icase(headers, "Connection", "upgrade")) {
+        return err(WsError.with_detail(.handshake_failed, "missing Connection: Upgrade in 101 response"));
+    }
+    let expected_accept = compute_accept_key(client_key);
+    let accept_opt = try single_trimmed_header(headers, "Sec-WebSocket-Accept");
+    if let acc = move accept_opt {
+        if (!eq_sv(acc.view(), expected_accept.view())) {
+            return err(WsError.with_detail(.handshake_failed, "Sec-WebSocket-Accept digest mismatch"));
+        }
+    } else {
+        return err(WsError.with_detail(.handshake_failed, "missing Sec-WebSocket-Accept header"));
+    }
+    if ((*headers).contains("Sec-WebSocket-Extensions")) {
+        return err(
+            WsError.with_detail(
+                .handshake_failed,
+                "server negotiated unrequested Sec-WebSocket-Extensions"
+            )
+        );
+    }
+    return validate_server_subprotocol_choice(headers, offered_subprotocols);
+}
+
+/// Validates an RFC 8441 HTTP/2 Extended `CONNECT` response (`:status == 200`).
+pub fn validate_client_h2_response(
+    status: u16,
+    headers: &Headers,
+    offered_subprotocols: Slice<String>
+): String? fails WsError {
+    if (status != 200) {
+        return err(
+            WsError.http_status(status, "RFC 8441 Extended CONNECT failed (expected status 200)")
+        );
+    }
+    if ((*headers).contains("Sec-WebSocket-Extensions")) {
+        return err(
+            WsError.with_detail(
+                .handshake_failed,
+                "server negotiated unrequested Sec-WebSocket-Extensions"
+            )
+        );
+    }
+    return validate_server_subprotocol_choice(headers, offered_subprotocols);
+}

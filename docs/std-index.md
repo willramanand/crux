@@ -107,15 +107,23 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::http::events` (6 items, `stdlib/std/http/events.cx`)
 - `std::http::h2` (4 items, `stdlib/std/http/h2.cx`)
 - `std::http::h3` (40 items, `stdlib/std/http/h3.cx`)
-- `std::http::message` (33 items, `stdlib/std/http/message.cx`)
+- `std::http::message` (36 items, `stdlib/std/http/message.cx`)
 - `std::http::middleware` (6 items, `stdlib/std/http/middleware.cx`)
 - `std::http::multipart` (17 items, `stdlib/std/http/multipart.cx`)
 - `std::http::parser` (6 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
-- `std::http::router` (80 items, `stdlib/std/http/router.cx`)
+- `std::http::router` (81 items, `stdlib/std/http/router.cx`)
 - `std::http::server` (61 items, `stdlib/std/http/server.cx`)
 - `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
 - `std::http::types` (55 items, `stdlib/std/http/types.cx`)
+- `std::http::websocket` (33 items, `stdlib/std/http/websocket.cx`)
+- `std::http::websocket::client` (15 items, `stdlib/std/http/websocket/client.cx`)
+- `std::http::websocket::conn` (14 items, `stdlib/std/http/websocket/conn.cx`)
+- `std::http::websocket::error` (20 items, `stdlib/std/http/websocket/error.cx`)
+- `std::http::websocket::frame` (15 items, `stdlib/std/http/websocket/frame.cx`)
+- `std::http::websocket::handshake` (16 items, `stdlib/std/http/websocket/handshake.cx`)
+- `std::http::websocket::server` (12 items, `stdlib/std/http/websocket/server.cx`)
+- `std::http::websocket::transport` (43 items, `stdlib/std/http/websocket/transport.cx`)
 - `std::io` (30 items, `stdlib/std/io.cx`)
 - `std::io::buffered` (35 items, `stdlib/std/io/buffered.cx`)
 - `std::io::error` (4 items, `stdlib/std/io/error.cx`)
@@ -3311,7 +3319,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Request.is_json_content_type` | fn | `pub fn Request.is_json_content_type(self: &Self): bool` | Returns `true` when `Content-Type` is `application/json` or `application/*+json` (ignoring `; ...` parameters). |
 | `ChunkPoll:` | enum | `pub enum ChunkPoll: u8` | Outcome of one `ChunkProducer` call. |
 | `ChunkProducer` | type | `pub type ChunkProducer = own FnMut(&mut ArrayList<u8>): ChunkPoll` | Stateful chunk producer callback for `Response.chunked`. |
-| `ResponseBody` | enum | `pub enum ResponseBody impl unsafe Transfer` | Outgoing HTTP response body representation (empty, buffered bytes, streamed file, or chunked callback). |
+| `UpgradeStream` | interface | `pub interface UpgradeStream` | Transport-neutral bidirectional byte stream passed to upgraded connection handlers (`101 Switching Protocols` on HTTP/1.1 or `200 OK` on HTTP/2 Extended `CONNECT`). |
+| `UpgradeCallback` | type | `pub type UpgradeCallback = own FnMut(&mut UpgradeStream, &Context): void` | Callback executed after a transport commits a protocol upgrade (`101` / HTTP/2 `200`). |
+| `ResponseBody` | enum | `pub enum ResponseBody impl unsafe Transfer` | Outgoing HTTP response body representation (empty, buffered bytes, streamed file, chunked callback, or protocol upgrade). |
 | `Response` | struct | `pub struct Response` | HTTP response value written to an `io::Write` transport stream or inspected in tests. |
 | `Response.new` | fn | `pub fn Response.new(status: Status): Self` | Creates an empty response with `status`. |
 | `Response.text` | fn | `pub fn Response.text(code: u16, body: StringView): Self` | Creates a `text/plain; charset=utf-8` response. |
@@ -3324,10 +3334,11 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Response.problem_json` | fn | `pub fn Response.problem_json(code: u16, raw_problem_json: String): Self` | Creates an `application/problem+json` response from pre-serialized JSON. |
 | `Response.file` | fn | `pub fn Response.file(code: u16, content_type: StringView, file: File, content_len: u64): Self` | Creates a streaming response reading `content_len` bytes directly from `file` in 64 KiB chunks. |
 | `Response.chunked` | fn | `pub fn Response.chunked(code: u16, content_type: StringView, produce: ChunkProducer): Self` | Creates a streaming response driven by `produce`. |
+| `Response.upgrade` | fn | `pub fn Response.upgrade(code: u16, on_upgrade: UpgradeCallback): Self` | Creates a protocol-upgrade response (typically `101 Switching Protocols` on HTTP/1.1 or `200 OK` on HTTP/2 Extended `CONNECT`) whose transport hijack callback runs once headers are written. |
 | `Response.with_header` | fn | `pub fn Response.with_header(self: Self, name: StringView, value: StringView): Self fails HttpError` | Sets or replaces response header `(name, value)`. |
 | `Response.set_cookie` | fn | `pub fn Response.set_cookie(self: &mut Self, cookie: &SetCookie) fails HttpError` | Appends a validated `Set-Cookie` header to `self`. |
 | `Response.body_bytes` | fn | `pub fn Response.body_bytes(self: &Self): Slice<u8> from self` | Returns in-memory response body bytes (empty slice for `.empty` or streamed `.file`). |
-| `Response.content_length` | fn | `pub fn Response.content_length(self: &Self): u64` | Returns the content byte length declared by `self.body` (`0` for `.empty` or `.stream`). |
+| `Response.content_length` | fn | `pub fn Response.content_length(self: &Self): u64` | Returns the content byte length declared by `self.body` (`0` for `.empty`, `.stream`, or `.upgrade`). |
 | `Response.write_to` | fn | `pub fn Response.write_to<ref W: io::Write>(self: &mut Self, w: &mut W, keep_alive: bool, is_head: bool ) fails IoError` | Serializes the HTTP/1.1 status line, sanitized headers, and response body (or headers-only for `HEAD`) to `w`. |
 
 ## `std::http::middleware`
@@ -3458,6 +3469,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `App.put` | fn | `pub fn App.put<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `PUT` route. |
 | `App.delete` | fn | `pub fn App.delete<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `DELETE` route. |
 | `App.patch` | fn | `pub fn App.patch<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `PATCH` route. |
+| `App.ws` | fn | `pub fn App.ws<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a WebSocket route accepting both HTTP/1.1 `GET` upgrades and HTTP/2 Extended `CONNECT` (`RFC 8441`) upgrades on `pattern`. |
 | `App.validate_routes` | fn | `pub fn App.validate_routes(self: &Self) fails ConfigError` | Returns any configuration errors accumulated during shorthand route registration or registered `add_route_check` checks. |
 | `App.dispatch_ctx` | fn | `pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response` | Dispatches an initialized `RequestContext` through the fixed pipeline: `match -> middleware -> Stage 1 PreAuth -> Handler -> Stage 5 AfterHook`. |
 | `App.dispatch` | fn | `pub fn App.dispatch(self: &Self, req: Request): Response` | Dispatches an in-memory `Request` without sockets (ideal for deterministic controller unit tests). |
@@ -3623,6 +3635,214 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Uri.query_all` | fn | `pub fn Uri.query_all(self: &Self, key: StringView): ArrayList<String>` | Returns all query parameter values matching `key` in request order. |
 | `ServerLimits` | struct | `pub struct ServerLimits` | Resource limits protecting the HTTP/1.1 server against slow/oversized inputs. |
 | `ServerLimits.default` | fn | `pub fn ServerLimits.default(): Self` | Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` read / `10s` header / `10s` handshake / `60s` idle / `15s` write timeout, `240 B/s` min body rate, `100`... |
+
+## `std::http::websocket`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `WsClientConfig` | re-export | `pub import std::http::websocket::client::WsClientConfig` |  |
+| `connect` | re-export | `pub import std::http::websocket::client::connect` |  |
+| `connect_with` | re-export | `pub import std::http::websocket::client::connect_with` |  |
+| `CloseFrame` | re-export | `pub import std::http::websocket::conn::CloseFrame` |  |
+| `Message` | re-export | `pub import std::http::websocket::conn::Message` |  |
+| `WebSocket` | re-export | `pub import std::http::websocket::conn::WebSocket` |  |
+| `DEFAULT_MAX_FRAGMENTS` | re-export | `pub import std::http::websocket::error::DEFAULT_MAX_FRAGMENTS` |  |
+| `DEFAULT_MAX_FRAME_BYTES` | re-export | `pub import std::http::websocket::error::DEFAULT_MAX_FRAME_BYTES` |  |
+| `DEFAULT_MAX_MESSAGE_BYTES` | re-export | `pub import std::http::websocket::error::DEFAULT_MAX_MESSAGE_BYTES` |  |
+| `MAX_CLOSE_DRAIN_BYTES` | re-export | `pub import std::http::websocket::error::MAX_CLOSE_DRAIN_BYTES` |  |
+| `MAX_CLOSE_DRAIN_FRAMES` | re-export | `pub import std::http::websocket::error::MAX_CLOSE_DRAIN_FRAMES` |  |
+| `MAX_CONTROL_PAYLOAD` | re-export | `pub import std::http::websocket::error::MAX_CONTROL_PAYLOAD` |  |
+| `WsAlpnMode` | re-export | `pub import std::http::websocket::error::WsAlpnMode` |  |
+| `WsError` | re-export | `pub import std::http::websocket::error::WsError` |  |
+| `WsErrorKind` | re-export | `pub import std::http::websocket::error::WsErrorKind` |  |
+| `is_valid_wire_close_code` | re-export | `pub import std::http::websocket::error::is_valid_wire_close_code` |  |
+| `FrameHeader` | re-export | `pub import std::http::websocket::frame::FrameHeader` |  |
+| `Opcode` | re-export | `pub import std::http::websocket::frame::Opcode` |  |
+| `Role` | re-export | `pub import std::http::websocket::frame::Role` |  |
+| `Utf8IncrementalChecker` | re-export | `pub import std::http::websocket::frame::Utf8IncrementalChecker` |  |
+| `decode_frame_header` | re-export | `pub import std::http::websocket::frame::decode_frame_header` |  |
+| `encode_frame_header` | re-export | `pub import std::http::websocket::frame::encode_frame_header` |  |
+| `validate_utf8` | re-export | `pub import std::http::websocket::frame::validate_utf8` |  |
+| `xor_mask_in_place` | re-export | `pub import std::http::websocket::frame::xor_mask_in_place` |  |
+| `WS_MAGIC_GUID` | re-export | `pub import std::http::websocket::handshake::WS_MAGIC_GUID` |  |
+| `WsUrl` | re-export | `pub import std::http::websocket::handshake::WsUrl` |  |
+| `compute_accept_key` | re-export | `pub import std::http::websocket::handshake::compute_accept_key` |  |
+| `parse_ws_url` | re-export | `pub import std::http::websocket::handshake::parse_ws_url` |  |
+| `validate_server_upgrade_request` | re-export | `pub import std::http::websocket::handshake::validate_server_upgrade_request` |  |
+| `WsServerConfig` | re-export | `pub import std::http::websocket::server::WsServerConfig` |  |
+| `is_upgrade_request` | re-export | `pub import std::http::websocket::server::is_upgrade_request` |  |
+| `upgrade` | re-export | `pub import std::http::websocket::server::upgrade` |  |
+| `upgrade_or_reject` | re-export | `pub import std::http::websocket::server::upgrade_or_reject` |  |
+
+## `std::http::websocket::client`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `WsClientConfig` | struct | `pub struct WsClientConfig` | Client configuration builder for `connect_with`. |
+| `WsClientConfig.new` | fn | `pub fn WsClientConfig.new(): Self` | Creates a `WsClientConfig` with hardened RFC defaults and OS TLS trust verification. |
+| `WsClientConfig.with_subprotocol` | fn | `pub fn WsClientConfig.with_subprotocol(self: Self, proto: StringView): Self fails WsError` | Appends a single validated RFC 9110 subprotocol token to `Sec-WebSocket-Protocol`. |
+| `WsClientConfig.with_subprotocols` | fn | `pub fn WsClientConfig.with_subprotocols(self: Self, protos: Slice<StringView>): Self fails WsError` | Sets the offered `Sec-WebSocket-Protocol` list after validating every RFC 9110 token. |
+| `WsClientConfig.with_origin` | fn | `pub fn WsClientConfig.with_origin(self: Self, origin: StringView): Self fails WsError` | Sets the `Origin` header sent on the opening WebSocket handshake. |
+| `WsClientConfig.with_header` | fn | `pub fn WsClientConfig.with_header(self: Self, name: StringView, value: StringView ): Self fails WsError` | Appends a validated custom handshake header (`Host`, `Connection`, `Upgrade`, `Sec-WebSocket-*`, framing headers, and pseudo-headers are rejected). |
+| `WsClientConfig.with_tls_config` | fn | `pub fn WsClientConfig.with_tls_config(self: Self, tls: tls::ClientConfig): Self` | Sets the TLS configuration used when dialing `wss://` endpoints. |
+| `WsClientConfig.with_alpn` | fn | `pub fn WsClientConfig.with_alpn(self: Self, mode: WsAlpnMode): Self` | Sets the ALPN negotiation strategy for `wss://` connections. |
+| `WsClientConfig.with_connect_timeout` | fn | `pub fn WsClientConfig.with_connect_timeout(self: Self, d: Duration): Self` | Sets the TCP connection establishment timeout. |
+| `WsClientConfig.with_handshake_timeout` | fn | `pub fn WsClientConfig.with_handshake_timeout(self: Self, d: Duration): Self` | Sets the WebSocket opening handshake timeout. |
+| `WsClientConfig.with_max_frame_bytes` | fn | `pub fn WsClientConfig.with_max_frame_bytes(self: Self, n: usize): Self` | Sets the maximum accepted incoming single-frame payload size in bytes. |
+| `WsClientConfig.with_max_message_bytes` | fn | `pub fn WsClientConfig.with_max_message_bytes(self: Self, n: usize): Self` | Sets the maximum accepted reassembled incoming message size in bytes. |
+| `WsClientConfig.with_max_fragments` | fn | `pub fn WsClientConfig.with_max_fragments(self: Self, n: usize): Self` | Sets the maximum continuation fragments permitted per incoming message. |
+| `connect` | fn | `pub fn connect(ctx: &Context, url: StringView): WebSocket fails WsError` | Connects to a `ws://` or `wss://` endpoint with default settings, bounded by `ctx`. |
+| `connect_with` | fn | `pub fn connect_with(ctx: &Context, url: StringView, config: WsClientConfig): WebSocket fails WsError` | Connects to a `ws://` or `wss://` endpoint with explicit `config`, bounded by `ctx`. |
+
+## `std::http::websocket::conn`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `CloseFrame` | struct | `pub struct CloseFrame` | Decoded WebSocket Close frame payload (`code` + UTF-8 `reason`). |
+| `Message` | enum | `pub enum Message` | High-level WebSocket data message returned by `WebSocket.read_message` and accepted by `WebSocket.write_message`. |
+| `WebSocket` | struct | `pub struct WebSocket` | Bidirectional RFC 6455 WebSocket connection handle (HTTP/1.1 TCP, HTTP/1.1 TLS, or HTTP/2 RFC 8441). |
+| `WebSocket.subprotocol` | fn | `pub fn WebSocket.subprotocol(self: &Self): StringView? from self` | Returns the negotiated WebSocket subprotocol (`Sec-WebSocket-Protocol`), or `null` if none. |
+| `WebSocket.received_close` | fn | `pub fn WebSocket.received_close(self: &Self): (&CloseFrame)? from self` | Returns the Close frame received from the peer, if any. |
+| `WebSocket.is_closed` | fn | `pub fn WebSocket.is_closed(self: &Self): bool` | Returns `true` if a Close frame has been sent or received, or a fatal protocol error occurred. |
+| `WebSocket.read_message` | fn | `pub fn WebSocket.read_message(self: &mut Self, ctx: &Context): Message? fails WsError` | Reads the next complete WebSocket `Message` (Text or Binary), transparently reassembling fragmented messages, rejecting invalid control/continuation/UTF-8 sequences, and answering incoming `Ping` f... |
+| `WebSocket.write_message` | fn | `pub fn WebSocket.write_message(self: &mut Self, ctx: &Context, msg: &Message) fails WsError` | Sends a complete WebSocket `Message` (Text or Binary). |
+| `WebSocket.send_text` | fn | `pub fn WebSocket.send_text(self: &mut Self, ctx: &Context, text: StringView) fails WsError` | Sends a UTF-8 WebSocket text message. |
+| `WebSocket.send_binary` | fn | `pub fn WebSocket.send_binary(self: &mut Self, ctx: &Context, data: Slice<u8>) fails WsError` | Sends a binary WebSocket message. |
+| `WebSocket.ping` | fn | `pub fn WebSocket.ping(self: &mut Self, ctx: &Context, payload: Slice<u8>) fails WsError` | Sends a WebSocket `Ping` control frame (payload at most 125 bytes). |
+| `WebSocket.pong` | fn | `pub fn WebSocket.pong(self: &mut Self, ctx: &Context, payload: Slice<u8>) fails WsError` | Sends a WebSocket `Pong` control frame (payload at most 125 bytes). |
+| `WebSocket.close` | fn | `pub fn WebSocket.close(self: &mut Self, ctx: &Context, code: u16, reason: StringView ) fails WsError` | Performs a clean RFC 6455 §7.1 Close handshake with `code` and UTF-8 `reason`, then drains peer frames up to `MAX_CLOSE_DRAIN_BYTES` / `MAX_CLOSE_DRAIN_FRAMES` until the peer's `Close` reply, EOF,... |
+| `WebSocket.close_empty` | fn | `pub fn WebSocket.close_empty(self: &mut Self, ctx: &Context) fails WsError` | Sends an empty 0-byte `Close` frame and drains the peer's Close reply (bounded by `ctx`). |
+
+## `std::http::websocket::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_MAX_FRAME_BYTES:` | const | `pub const DEFAULT_MAX_FRAME_BYTES: usize = 16777216` | Default maximum payload length of a single incoming WebSocket frame (16 MiB). |
+| `DEFAULT_MAX_MESSAGE_BYTES:` | const | `pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 67108864` | Default maximum reassembled payload length of a single incoming WebSocket message (64 MiB). |
+| `DEFAULT_MAX_FRAGMENTS:` | const | `pub const DEFAULT_MAX_FRAGMENTS: usize = 1024` | Default maximum continuation fragments permitted for a single WebSocket message. |
+| `MAX_CONTROL_PAYLOAD:` | const | `pub const MAX_CONTROL_PAYLOAD: usize = 125` | Maximum payload length permitted for RFC 6455 control frames (`Close`, `Ping`, `Pong`). |
+| `MAX_CLOSE_DRAIN_BYTES:` | const | `pub const MAX_CLOSE_DRAIN_BYTES: usize = 262144` | Bounded payload bytes drained while waiting for peer Close handshake response (256 KiB). |
+| `MAX_CLOSE_DRAIN_FRAMES:` | const | `pub const MAX_CLOSE_DRAIN_FRAMES: usize = 64` | Bounded frame count drained while waiting for peer Close handshake response. |
+| `WsErrorKind:` | enum | `pub enum WsErrorKind: u8 impl fmt::Describe, Eq` | Portable WebSocket error categories. |
+| `WsErrorKind.eq` | fn | `pub fn WsErrorKind.eq(self: &Self, other: &Self): bool` | Equality check for `WsErrorKind`. |
+| `WsErrorKind.description` | fn | `pub fn WsErrorKind.description(self: &Self): StringView` | Human-readable description for `WsErrorKind`. |
+| `WsAlpnMode:` | enum | `pub enum WsAlpnMode: u8 impl Eq` | TLS ALPN negotiation strategy for `wss://` WebSocket client connections. |
+| `WsAlpnMode.eq` | fn | `pub fn WsAlpnMode.eq(self: &Self, other: &Self): bool` | Equality check for `WsAlpnMode`. |
+| `WsError` | struct | `pub struct WsError impl fmt::Describe` | Error returned by WebSocket URL parsing, handshakes, and frame/message I/O. |
+| `WsError.of` | fn | `pub fn WsError.of(kind: WsErrorKind): Self` | Constructs a `WsError` with default text for `kind`. |
+| `WsError.with_detail` | fn | `pub fn WsError.with_detail(kind: WsErrorKind, detail: StringView): Self` | Constructs a `WsError` with a custom diagnostic `detail`. |
+| `WsError.http_status` | fn | `pub fn WsError.http_status(status_code: u16, detail: StringView): Self` | Constructs a `WsError` representing an HTTP rejection status during upgrade handshake. |
+| `WsError.from_reason` | fn | `pub fn WsError.from_reason(reason: Reason): Self` | Maps a `std::context::Reason` into the matching `WsError`. |
+| `WsError.from_io` | fn | `pub fn WsError.from_io(e: IoError): Self` | Maps a transport `std::io::Error` into the matching `WsError`. |
+| `WsError.from_tls` | fn | `pub fn WsError.from_tls(e: TlsError): Self` | Maps a `std::net::tls::TlsError` into the matching `WsError`. |
+| `WsError.description` | fn | `pub fn WsError.description(self: &Self): StringView` | Human-readable description for `WsError`. |
+| `is_valid_wire_close_code` | fn | `pub fn is_valid_wire_close_code(code: u16): bool` | Returns `true` if `code` is valid for transmission in a wire Close frame (`RFC 6455` §7.4.1 / §7.4.2). |
+
+## `std::http::websocket::frame`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Role:` | enum | `pub enum Role: u8 impl Eq` | Local WebSocket endpoint role governing frame masking requirements (`RFC 6455` §5.1 / §5.3). |
+| `Role.eq` | fn | `pub fn Role.eq(self: &Self, other: &Self): bool` | Equality check for `Role`. |
+| `Opcode:` | enum | `pub enum Opcode: u8 impl Eq` | RFC 6455 §5.2 frame opcodes. |
+| `Opcode.eq` | fn | `pub fn Opcode.eq(self: &Self, other: &Self): bool` | Equality check for `Opcode`. |
+| `Opcode.from_u8` | fn | `pub fn Opcode.from_u8(v: u8): Self?` | Decodes a 4-bit wire opcode, returning `null` for reserved/unknown opcodes. |
+| `Opcode.is_control` | fn | `pub fn Opcode.is_control(self: &Self): bool` | Returns `true` if `self` is a control opcode (`Close`, `Ping`, or `Pong`). |
+| `FrameHeader` | struct | `pub struct FrameHeader` | Decoded RFC 6455 frame header. |
+| `decode_frame_header` | fn | `pub fn decode_frame_header(buf: Slice<u8>, role: Role, max_frame_bytes: usize ): FrameHeader? fails WsError` | Attempts to decode an RFC 6455 frame header from `buf`. |
+| `encode_frame_header` | fn | `pub fn encode_frame_header(dst: &mut ArrayList<u8>, fin: bool, opcode: Opcode, payload_len: usize, mask_key: u8[4]? )` | Encodes an RFC 6455 frame header into `dst`. |
+| `xor_mask_in_place` | fn | `pub fn xor_mask_in_place(buf: SliceMut<u8>, mask_key: u8[4])` | Applies RFC 6455 §5.3 4-byte XOR masking/unmasking in place using an aligned 64-bit word XOR loop (with scalar head/tail handling arbitrary alignment and buffer lengths). |
+| `Utf8IncrementalChecker` | struct | `pub struct Utf8IncrementalChecker` | Incremental RFC 3629 UTF-8 validator supporting multi-byte sequences split across WebSocket frame fragment boundaries (`RFC 6455` §5.6 / §8.1). |
+| `Utf8IncrementalChecker.new` | fn | `pub fn Utf8IncrementalChecker.new(): Self` | Creates a fresh incremental UTF-8 validator. |
+| `Utf8IncrementalChecker.feed` | fn | `pub fn Utf8IncrementalChecker.feed(self: &mut Self, chunk: Slice<u8>): bool` | Feeds `chunk`, returning `false` as soon as an invalid UTF-8 byte or sequence is observed. |
+| `Utf8IncrementalChecker.is_complete` | fn | `pub fn Utf8IncrementalChecker.is_complete(self: &Self): bool` | Returns `true` if no trailing partial UTF-8 sequence remains open. |
+| `validate_utf8` | fn | `pub fn validate_utf8(bytes: Slice<u8>): bool` | Validates a complete buffer as strict RFC 3629 UTF-8. |
+
+## `std::http::websocket::handshake`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `WS_MAGIC_GUID:` | const | `pub const WS_MAGIC_GUID: StringView = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"` | RFC 6455 §1.3 / §4.2.2 globally unique identifier for `Sec-WebSocket-Accept`. |
+| `WsUrl` | struct | `pub struct WsUrl` | Parsed `ws://` or `wss://` endpoint components. |
+| `parse_ws_url` | fn | `pub fn parse_ws_url(raw_url: StringView): WsUrl fails WsError` | Parses `ws://` and `wss://` URLs, rejecting `#fragment`, `userinfo@`, non-WebSocket schemes, and malformed hosts/ports (`RFC 6455` §3). |
+| `is_rfc_token` | fn | `pub fn is_rfc_token(s: StringView): bool` | Returns `true` if `s` is a valid non-empty RFC 9110 `token` (valid for subprotocol names and header names). |
+| `validate_ws_header_value` | fn | `pub fn validate_ws_header_value(val: StringView): bool` | Returns `true` if `val` contains no CR, LF, NUL, or disallowed CTL bytes. |
+| `is_forbidden_ws_header` | fn | `pub fn is_forbidden_ws_header(name: StringView): bool` | Returns `true` if `name` is a protocol-reserved or framing header forbidden in WebSocket `extra_headers`. |
+| `validate_extra_ws_header` | fn | `pub fn validate_extra_ws_header(name: StringView, value: StringView) fails WsError` | Validates a custom handshake header `(name, value)` against RFC 9110 token/field-value rules and the WebSocket protocol header blocklist. |
+| `compute_accept_key` | fn | `pub fn compute_accept_key(client_key: StringView): String` | Computes `Base64(SHA-1(client_key \|\| WS_MAGIC_GUID))` (`RFC 6455` §4.2.2). |
+| `contains_csv_token_icase` | fn | `pub fn contains_csv_token_icase(val: StringView, target: StringView): bool` | Returns `true` if a comma-separated header field value contains `target` (ASCII case-insensitive). |
+| `header_has_csv_token_icase` | fn | `pub fn header_has_csv_token_icase(headers: &Headers, name: StringView, target: StringView): bool` | Returns `true` if any occurrence of header `name` contains `target` as a CSV token. |
+| `parse_client_subprotocols` | fn | `pub fn parse_client_subprotocols(headers: &Headers): ArrayList<String> fails WsError` | Extracts all validated comma-separated subprotocol tokens from `Sec-WebSocket-Protocol` headers. |
+| `negotiate_subprotocol` | fn | `pub fn negotiate_subprotocol(offered: Slice<String>, supported: Slice<String> ): String?` | Negotiates the first server-supported subprotocol matching the client's offered list. |
+| `ServerUpgradeCheck` | struct | `pub struct ServerUpgradeCheck` | Result of validating an incoming WebSocket upgrade request on the server. |
+| `validate_server_upgrade_request` | fn | `pub fn validate_server_upgrade_request(req: &Request, supported_subprotocols: Slice<String>, allowed_origins: Slice<String> ): ServerUpgradeCheck fails WsError` | Strictly validates an incoming HTTP/1.1 `GET` or HTTP/2 Extended `CONNECT` WebSocket upgrade request against RFC 6455 §4.2.1 / §4.4 and RFC 8441. |
+| `validate_client_h1_response` | fn | `pub fn validate_client_h1_response(status: u16, headers: &Headers, client_key: StringView, offered_subprotocols: Slice<String> ): String? fails WsError` | Validates an HTTP/1.1 `101 Switching Protocols` response against RFC 6455 §4.1. |
+| `validate_client_h2_response` | fn | `pub fn validate_client_h2_response(status: u16, headers: &Headers, offered_subprotocols: Slice<String> ): String? fails WsError` | Validates an RFC 8441 HTTP/2 Extended `CONNECT` response (`:status == 200`). |
+
+## `std::http::websocket::server`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `WsServerConfig` | struct | `pub struct WsServerConfig` | Server WebSocket upgrade policy and frame limits builder. |
+| `WsServerConfig.new` | fn | `pub fn WsServerConfig.new(): Self` | Creates a `WsServerConfig` with hardened RFC 6455 defaults. |
+| `WsServerConfig.with_subprotocol` | fn | `pub fn WsServerConfig.with_subprotocol(self: Self, proto: StringView): Self fails WsError` | Appends a supported WebSocket subprotocol token. |
+| `WsServerConfig.with_subprotocols` | fn | `pub fn WsServerConfig.with_subprotocols(self: Self, protos: Slice<StringView>): Self fails WsError` | Replaces supported WebSocket subprotocols after validating every RFC 9110 token. |
+| `WsServerConfig.with_allowed_origin` | fn | `pub fn WsServerConfig.with_allowed_origin(self: Self, origin: StringView): Self fails WsError` | Restricts accepted upgrades to requests carrying a matching `Origin` header. |
+| `WsServerConfig.with_header` | fn | `pub fn WsServerConfig.with_header(self: Self, name: StringView, value: StringView ): Self fails WsError` | Appends a validated custom header to include on accepted upgrade responses. |
+| `WsServerConfig.with_max_frame_bytes` | fn | `pub fn WsServerConfig.with_max_frame_bytes(self: Self, n: usize): Self` | Sets the maximum accepted incoming single-frame payload size in bytes. |
+| `WsServerConfig.with_max_message_bytes` | fn | `pub fn WsServerConfig.with_max_message_bytes(self: Self, n: usize): Self` | Sets the maximum accepted reassembled incoming message size in bytes. |
+| `WsServerConfig.with_max_fragments` | fn | `pub fn WsServerConfig.with_max_fragments(self: Self, n: usize): Self` | Sets the maximum continuation fragments permitted per incoming message. |
+| `is_upgrade_request` | fn | `pub fn is_upgrade_request(req: &Request): bool` | Returns `true` if `req` appears to be an HTTP/1.1 WebSocket upgrade (`GET` + `Upgrade: websocket` + `Connection: upgrade`) or an HTTP/2 RFC 8441 Extended `CONNECT` (`:protocol: websocket`). |
+| `upgrade` | fn | `pub fn upgrade<F: FnMut(&mut WebSocket, &Context): void + Share + Transfer>(req: &Request, config: WsServerConfig, handler: F ): Response fails WsError` | Validates a WebSocket upgrade request and builds the protocol-switching `Response` (`101 Switching Protocols` on HTTP/1.1 or `200` on HTTP/2 Extended `CONNECT`) that runs `handler(&mut WebSocket, &... |
+| `upgrade_or_reject` | fn | `pub fn upgrade_or_reject<F: FnMut(&mut WebSocket, &Context): void + Share + Transfer>(req: &Request, config: WsServerConfig, handler: F ): Response` | Validates a WebSocket upgrade request and returns either the upgrade `Response` or a protocol-compliant HTTP rejection response (`426 Upgrade Required` with `Sec-WebSocket-Version: 13`, `403 Forbid... |
+
+## `std::http::websocket::transport`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `RawUpgradeAdapter` | struct | `pub struct RawUpgradeAdapter impl unsafe Transfer` | Borrowed fat-pointer wrapper for server `&mut UpgradeStream` inside `WebSocket`. |
+| `RawUpgradeAdapter.from_ref` | fn | `pub fn RawUpgradeAdapter.from_ref(stream: &mut UpgradeStream): Self` | Wraps a borrowed `&mut UpgradeStream` into a `RawUpgradeAdapter`. |
+| `RawUpgradeAdapter.read_upgraded` | fn | `pub fn RawUpgradeAdapter.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
+| `RawUpgradeAdapter.write_upgraded` | fn | `pub fn RawUpgradeAdapter.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
+| `RawUpgradeAdapter.flush_upgraded` | fn | `pub fn RawUpgradeAdapter.flush_upgraded(self: &mut Self) fails IoError` |  |
+| `RawUpgradeAdapter.set_upgrade_context` | fn | `pub fn RawUpgradeAdapter.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
+| `RawUpgradeAdapter.clear_upgrade_context` | fn | `pub fn RawUpgradeAdapter.clear_upgrade_context(self: &mut Self)` |  |
+| `RawUpgradeAdapter.has_buffered_input` | fn | `pub fn RawUpgradeAdapter.has_buffered_input(self: &Self): bool` |  |
+| `RawUpgradeAdapter.close_write` | fn | `pub fn RawUpgradeAdapter.close_write(self: &mut Self) fails IoError` |  |
+| `WsClientH1TcpStream` | struct | `pub struct WsClientH1TcpStream` | Owned client HTTP/1.1 TCP WebSocket transport. |
+| `WsClientH1TcpStream.read_upgraded` | fn | `pub fn WsClientH1TcpStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
+| `WsClientH1TcpStream.write_upgraded` | fn | `pub fn WsClientH1TcpStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
+| `WsClientH1TcpStream.flush_upgraded` | fn | `pub fn WsClientH1TcpStream.flush_upgraded(self: &mut Self) fails IoError` |  |
+| `WsClientH1TcpStream.set_upgrade_context` | fn | `pub fn WsClientH1TcpStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
+| `WsClientH1TcpStream.clear_upgrade_context` | fn | `pub fn WsClientH1TcpStream.clear_upgrade_context(self: &mut Self)` |  |
+| `WsClientH1TcpStream.has_buffered_input` | fn | `pub fn WsClientH1TcpStream.has_buffered_input(self: &Self): bool` |  |
+| `WsClientH1TcpStream.close_write` | fn | `pub fn WsClientH1TcpStream.close_write(self: &mut Self) fails IoError` |  |
+| `WsClientH1TlsStream` | struct | `pub struct WsClientH1TlsStream` | Owned client HTTP/1.1 TLS WebSocket transport. |
+| `WsClientH1TlsStream.read_upgraded` | fn | `pub fn WsClientH1TlsStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
+| `WsClientH1TlsStream.write_upgraded` | fn | `pub fn WsClientH1TlsStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
+| `WsClientH1TlsStream.flush_upgraded` | fn | `pub fn WsClientH1TlsStream.flush_upgraded(self: &mut Self) fails IoError` |  |
+| `WsClientH1TlsStream.set_upgrade_context` | fn | `pub fn WsClientH1TlsStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
+| `WsClientH1TlsStream.clear_upgrade_context` | fn | `pub fn WsClientH1TlsStream.clear_upgrade_context(self: &mut Self)` |  |
+| `WsClientH1TlsStream.has_buffered_input` | fn | `pub fn WsClientH1TlsStream.has_buffered_input(self: &Self): bool` |  |
+| `WsClientH1TlsStream.close_write` | fn | `pub fn WsClientH1TlsStream.close_write(self: &mut Self) fails IoError` |  |
+| `WsClientH2Stream` | struct | `pub struct WsClientH2Stream impl unsafe Transfer` | Owned client HTTP/2 RFC 8441 Extended `CONNECT` WebSocket transport. |
+| `WsClientH2Stream.read_upgraded` | fn | `pub fn WsClientH2Stream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
+| `WsClientH2Stream.write_upgraded` | fn | `pub fn WsClientH2Stream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
+| `WsClientH2Stream.flush_upgraded` | fn | `pub fn WsClientH2Stream.flush_upgraded(self: &mut Self) fails IoError` |  |
+| `WsClientH2Stream.set_upgrade_context` | fn | `pub fn WsClientH2Stream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
+| `WsClientH2Stream.clear_upgrade_context` | fn | `pub fn WsClientH2Stream.clear_upgrade_context(self: &mut Self)` |  |
+| `WsClientH2Stream.has_buffered_input` | fn | `pub fn WsClientH2Stream.has_buffered_input(self: &Self): bool` |  |
+| `WsClientH2Stream.close_write` | fn | `pub fn WsClientH2Stream.close_write(self: &mut Self) fails IoError` |  |
+| `WsTransport` | enum | `pub enum WsTransport` | Tagged WebSocket underlying stream supporting client owned transports and server borrowed streams. |
+| `WsTransport.read_upgraded` | fn | `pub fn WsTransport.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
+| `WsTransport.write_upgraded` | fn | `pub fn WsTransport.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
+| `WsTransport.flush_upgraded` | fn | `pub fn WsTransport.flush_upgraded(self: &mut Self) fails IoError` |  |
+| `WsTransport.set_upgrade_context` | fn | `pub fn WsTransport.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
+| `WsTransport.clear_upgrade_context` | fn | `pub fn WsTransport.clear_upgrade_context(self: &mut Self)` |  |
+| `WsTransport.has_buffered_input` | fn | `pub fn WsTransport.has_buffered_input(self: &Self): bool` |  |
+| `WsTransport.close_write` | fn | `pub fn WsTransport.close_write(self: &mut Self) fails IoError` |  |
+| `H2WsAttempt` | enum | `pub enum H2WsAttempt` |  |
+| `dial_client_transport` | fn | `pub fn dial_client_transport(ctx: &Context, parsed: &WsUrl, alpn_mode: WsAlpnMode, tls_cfg: tls::ClientConfig, connect_timeout: Duration, handshake_timeout: Duration, subprotocols: Slice<String>, origin: (&String)?, extra_headers: &Headers, max_header_bytes: usize, max_header_count: usize` | Dials `parsed`, completes either HTTP/1.1 Upgrade or HTTP/2 RFC 8441 Extended CONNECT, and returns `(WsTransport, negotiated_subprotocol)` ready for WebSocket frame I/O. |
 
 ## `std::io`
 
