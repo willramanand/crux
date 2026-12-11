@@ -65073,6 +65073,10 @@ fn main(): i32 {
         """Idle plain, TLS & HTTP/3 Server shutdown latency (< 5 ms / < 10 ms median), zero/minimal idle wakeups, Exchange.context() cancel, and deadline drain spin checks (std-context 3.1-3.2)."""
         self.run_std_os_http_program("shutdown_latency.cx")
 
+    def test_http_exchange_into_parts_keeps_context(self):
+        """Exchange.into_parts / from_parts carry the serving Context: a framework that splits the exchange still sees server shutdown."""
+        self.run_std_os_http_program("into_parts_ctx.cx")
+
     def test_http_client_cancel(self):
         """http::Client & H3Client &Context cancellation (< 50 ms scaled), pre-cancel no-connect, min(ctx.deadline, total_timeout), and pooled connection closed on cancel/timeout (std-context 3.3)."""
         self.run_std_os_http_program("client_cancel.cx")

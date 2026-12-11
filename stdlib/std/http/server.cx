@@ -647,16 +647,19 @@ pub(std) fn Exchange.from_request_with_context(
     };
 }
 
-/// Reassembles an exchange from the parts `into_parts` returned.
-pub fn Exchange.from_parts(req: Request, body: BodySource): Self from body {
-    return Exchange { req: move req, body: move body, ctx: Context.none() };
+/// Reassembles an exchange from the parts `into_parts` returned (pass `Context.none()` for an
+/// exchange with no serving context).
+pub fn Exchange.from_parts(req: Request, body: BodySource, ctx: Context): Self from body {
+    return Exchange { req: move req, body: move body, ctx: move ctx };
 }
 
-/// Splits the exchange into the request and its body state, so a framework can wrap both in its
-/// own (`ref struct`) context.
-pub fn Exchange.into_parts(self: Self): (Request, BodySource) from self {
-    let Exchange { req, body, ctx: _ } = move self;
-    return (move req, move body);
+/// Splits the exchange into the request, its body state and its serving context, so a framework
+/// can wrap them in its own (`ref struct`) context. The `Context` is the one `context()` returns:
+/// cancelled when the server shuts down and bounded by any configured deadline, so code below
+/// the framework still observes shutdown.
+pub fn Exchange.into_parts(self: Self): (Request, BodySource, Context) from self {
+    let Exchange { req, body, ctx } = move self;
+    return (move req, move body, move ctx);
 }
 
 /// Returns the serving context for this request (cancelled when the server shuts down, bounded by

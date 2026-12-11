@@ -1,0 +1,210 @@
+// Exchange.into_parts keeps the serving Context: a framework that splits the exchange (the weft
+// shape: `ExchangeHandler.handle` -> `into_parts` -> its own request context) still sees server
+// shutdown and deadlines. Returns a bitmask of failed cases (0 = all pass).
+module http_into_parts_ctx;
+
+import std::atomic::Atomic;
+import std::context::{CancelSource, Context};
+import std::http;
+import std::http::{ServerEvent, ServerLimits};
+import std::http::server::{BodySource, Exchange, ExchangeHandler, serve_with_drain};
+import std::io;
+import std::net::{addr, tcp, wait};
+import std::string::{String, StringView};
+import std::sync;
+import std::thread;
+import std::time::{Duration, Instant};
+
+fn sv_contains(hay: StringView, needle: StringView): bool {
+    let h = hay.bytes();
+    let n = needle.bytes();
+    if (n.len() == 0) {
+        return true;
+    }
+    if (n.len() > h.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i + n.len() <= h.len()) {
+        var j: usize = 0;
+        var m = true;
+        while (j < n.len()) {
+            if (h[i + j] != n[j]) {
+                m = false;
+                break;
+            }
+            j += 1;
+        }
+        if (m) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+// Bit 1: from_parts / into_parts round-trip the Context; cancelling the source is visible
+// through the Context returned by into_parts.
+fn check_round_trip(): i32 {
+    let src = CancelSource.new();
+    let req = match http::Request.new(.get, "/x") {
+        ok(r) => move r,
+        err(_) => {
+            return 1;
+        },
+    };
+    let ex = Exchange.from_parts(move req, BodySource.detached(1024), src.context());
+    if (!ex.context().is_cancellable()) {
+        return 1;
+    }
+    let (req2, body2, ctx) = (move ex).into_parts();
+    discard move req2;
+    discard move body2;
+    if (!ctx.is_cancellable() || ctx.is_done()) {
+        return 1;
+    }
+    src.cancel();
+    if (!ctx.is_done()) {
+        return 1;
+    }
+    // A detached exchange has no serving context.
+    let req3 = match http::Request.new(.get, "/y") {
+        ok(r) => move r,
+        err(_) => {
+            return 1;
+        },
+    };
+    let (_r, _b, none_ctx) = Exchange.from_request(move req3, 1024).into_parts();
+    if (none_ctx.is_cancellable()) {
+        return 1;
+    }
+    return 0;
+}
+
+// A framework-style handler: takes the Exchange by value, splits it, then blocks on the
+// Context it got from into_parts until the server shuts down.
+struct SplitFramework impl ExchangeHandler {
+    entered: sync::AtomicShared<Atomic<bool>>;
+}
+
+fn SplitFramework.handle(self: &Self, ex: Exchange): http::Response {
+    let (req, body, ctx) = (move ex).into_parts();
+    discard move req;
+    discard move body;
+    if (!ctx.is_cancellable() || ctx.is_done()) {
+        return http::Response.text(500, "bad-ctx");
+    }
+    let dummy = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return http::Response.text(500, "bind-err");
+        },
+    };
+    self.entered.get().store(true);
+    let outcome = match dummy.wait_readable(&ctx.with_timeout(Duration.from_secs(2))) {
+        ok(o) => o,
+        err(_) => {
+            return http::Response.text(500, "wait-err");
+        },
+    };
+    discard move dummy;
+    return match outcome {
+        .cancelled => http::Response.text(200, "aborted"),
+        _ => http::Response.text(500, "not-cancelled"),
+    };
+}
+
+fn SplitFramework.limits(self: &Self): ServerLimits {
+    var limits = ServerLimits.default();
+    limits.read_timeout = Duration.from_secs(2);
+    limits.idle_timeout = Duration.from_secs(2);
+    return limits;
+}
+
+fn SplitFramework.has_server_events(self: &Self): bool {
+    return false;
+}
+
+fn SplitFramework.emit_server_event(self: &Self, event: &ServerEvent) {}
+
+// Bit 2: server shutdown cancels the Context a framework took out of the Exchange.
+fn check_shutdown_after_split(): i32 {
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => {
+            return 2;
+        },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => {
+            return 2;
+        },
+    };
+    let entered = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let shared = sync::AtomicShared.new(SplitFramework { entered: entered.clone() });
+    let src = CancelSource.new();
+    let ss = shared.clone();
+    let sctx = src.context();
+    let h_srv = thread::start(
+        fn [move ss, move listener, move sctx](): bool {
+            return serve_with_drain(&ss, &listener, &sctx, Duration.from_secs(2));
+        }
+    );
+    var conn = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
+        ok(c) => move c,
+        err(_) => {
+            src.cancel();
+            discard (move h_srv).join();
+            return 2;
+        },
+    };
+    discard conn.set_read_timeout(Duration.from_secs(2));
+    discard io::write_all(
+        &mut conn,
+        "GET /wait HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()
+    );
+    let wait_t0 = Instant.now();
+    while (!entered.get().load() && wait_t0.elapsed().as_millis() < 2000) {
+        thread::sleep(Duration.from_millis(1));
+    }
+    if (!entered.get().load()) {
+        src.cancel();
+        discard move conn;
+        discard (move h_srv).join();
+        return 2;
+    }
+    let t0 = Instant.now();
+    src.cancel();
+    var buf: u8[512] = [0; 512];
+    var got = String.new();
+    while (t0.elapsed().as_millis() < 2000) {
+        match conn.read(&mut buf[..]) {
+            ok(n) => {
+                if (n == 0) {
+                    break;
+                }
+                got.push_str(String.from_utf8_lossy((&buf)[0..n]).view());
+                if (sv_contains(got.view(), "aborted")) {
+                    break;
+                }
+            },
+            err(_) => {
+                break;
+            },
+        }
+    }
+    discard move conn;
+    discard (move h_srv).join();
+    if (!sv_contains(got.view(), "HTTP/1.1 200") || !sv_contains(got.view(), "aborted")) {
+        return 2;
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    return check_round_trip() | check_shutdown_after_split();
+}
