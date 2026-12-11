@@ -199,13 +199,17 @@ extern C fn service_ctrl_handler(
     discard event_type;
     discard event_data;
     if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
+        // Runs on the dispatcher thread, which cannot return (and free `ctx`) while this
+        // handler runs; after SERVICE_STOPPED it touches nothing but the status flag.
         if let raw_ctx = context {
             unsafe {
                 let ctx = memory::transmute<ServiceHostContext*>(raw_ctx);
+                var live = false;
                 {
                     var guard = (*ctx).status.lock();
                     let st = guard.get();
-                    if (!st.stopped_reported) {
+                    live = !st.stopped_reported;
+                    if (live) {
                         report_status(
                             st.handle,
                             SERVICE_STOP_PENDING,
@@ -217,7 +221,9 @@ extern C fn service_ctrl_handler(
                         );
                     }
                 }
-                (*ctx).stop.cancel();
+                if (live) {
+                    (*ctx).stop.cancel();
+                }
             }
         }
         return NO_ERROR;
@@ -271,15 +277,21 @@ extern C fn service_main_entry(argc: u32, argv: void*?) {
         if let main = memory::replace(&mut (*ctx).main, null) {
             code = main(&scope);
         }
+        discard move scope;
         (*ctx).exit_code = code;
         let win_exit = if (code == 0) { NO_ERROR } else { ERROR_SERVICE_SPECIFIC_ERROR };
         let svc_exit = if (code == 0) { 0 as u32 } else { code as u32 };
+        var handle: c_size = 0;
         {
             var guard = (*ctx).status.lock();
             let st = guard.get_mut();
             st.stopped_reported = true;
-            report_status(st.handle, SERVICE_STOPPED, 0, win_exit, svc_exit, 0, 0);
+            handle = st.handle;
         }
+        // SERVICE_STOPPED is the last touch of `ctx`: once the SCM sees it the dispatcher may
+        // return and `run_service_boxed` frees `ctx`, so nothing after it (not even the status
+        // lock's unlock) may write there. Only locals from here on.
+        report_status(handle, SERVICE_STOPPED, 0, win_exit, svc_exit, 0, 0);
     }
 }
 
