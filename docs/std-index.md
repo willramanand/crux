@@ -10424,7 +10424,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `DurationParseError` | enum | `pub enum DurationParseError impl ops::Eq, fmt::Describe` | Why `Duration.parse` rejected its input. |
 | `DurationParseError.eq` | fn | `pub fn DurationParseError.eq(self: &Self, other: &Self): bool` | Equality check between two `DurationParseError` values. |
 | `DurationParseError.description` | fn | `pub fn DurationParseError.description(self: &Self): StringView` | Human-readable error message for `fmt::Describe`. |
-| `Duration.parse` | fn | `pub fn Duration.parse(text: StringView): Duration fails DurationParseError` | Parses a Go-style duration: one or more `<number><unit>` components summed, e.g. |
+| `Duration.parse` | fn | `pub fn Duration.parse(text: StringView): Duration fails DurationParseError` | Parses Go-style duration text such as `"1m30s"` into an exact `Duration`. |
 
 ## `std::time::instant`
 

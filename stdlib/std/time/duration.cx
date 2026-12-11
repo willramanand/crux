@@ -309,8 +309,8 @@ fn unit_nanos(bytes: Slice<u8>, start: usize, end: usize): u64 {
     return 0;
 }
 
-/// Parses a Go-style duration: one or more `<number><unit>` components summed, e.g. `"2h"`,
-/// `"1m30s"`, `"1.5s"`, `"250ms"`, `"1h15m30.5s"`. A number is decimal digits with an optional
+/// Parses Go-style duration text such as `"1m30s"` into an exact `Duration`. The text is one or
+/// more `<number><unit>` components summed (`"2h"`, `"1.5s"`, `"250ms"`, `"1h15m30.5s"`). A number is decimal digits with an optional
 /// fraction (`"1.5"`, `".5"`, `"1."`); units are `ns`, `us` (also `µs` U+00B5 and `μs` U+03BC),
 /// `ms`, `s`, `m`, `h` (no days: they are not a fixed length in civil time). An optional leading
 /// `+` is accepted; `"0"` alone needs no unit. No spaces. Fractions finer than a nanosecond are

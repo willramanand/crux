@@ -71,7 +71,9 @@ plain structs, or build the buffer on the child thread.
 - `thread::yield_now()`, `thread::sleep(d)` (sub-millisecond spans as finely as the OS timer
   allows), `thread::available_parallelism()` (online processors, at least 1).
 - `Duration.from_secs` / `from_millis` / `from_micros` / `from_nanos`, `as_secs`,
-  `subsec_nanos`, `as_millis`, `is_zero`.
+  `subsec_nanos`, `as_millis`, `is_zero`. `Duration.parse("1m30s")` reads Go-style text (`ns`,
+  `us`/`µs`, `ms`, `s`, `m`, `h`; fractions like `1.5s`) and fails with a `DurationParseError` on
+  empty, negative, unitless, unknown-unit, overflowing or over-128-byte input.
 - `thread::start` stops the program when the OS refuses a thread; threads get a 2 MiB stack.
 - A handle over a linear result is linear itself (`JoinHandle<T>` in a `<linear T>` function):
   only `join` ends it, never a drop or `memory::forget`. This holds for any type that declares
