@@ -190,7 +190,9 @@ test result: ok. 2 passed; 0 failed; 0 skipped; 0 filtered out
 
 A panic stops the test program (there is no unwinding), so after a failed test `crux test` starts the
 program again at the next test; one failure never hides the rest. `crux test NAME` runs only the tests
-whose `module::name` contains `NAME`. `--format json` adds `test_cases` (module, name, expected panic,
+whose `module::name` contains `NAME`, and only the test programs whose file stem contains it (`smoke` for
+`tests/smoke.cx`); `--exclude NAME` (repeatable) leaves out both by the same rule, and `--tag TAG` runs
+only tagged tests, so no test program (programs have no tags). `--format json` adds `test_cases` (module, name, expected panic,
 status, message, the test's own stdout / stderr) and `test_summary` to the JSON report. Any failure exits
 1 (`PKG0010`).
 

@@ -2512,6 +2512,43 @@ class ProjectTests(unittest.TestCase):
         # The normal build still links `main` and runs no test.
         self.invoke('run','--manifest-path',app/'crux.toml','--offline',expected=2)
 
+    def test_test_filter_selects_test_programs(self):
+        # `crux test FILTER` / `--exclude` match a tests/*.cx program by its file stem (substring,
+        # like a unit test's `module::name`); `--tag` leaves untagged programs out. Old code:
+        # every program ran whatever the filter (`crux test alpha` still failed in beta.cx).
+        app=self.new('filter-programs')
+        manifest=app/'crux.toml'
+        (app/'src/main.cx').write_text('module main; fn main():i32{ return 0; }'
+                                       'test "alpha_unit" { assert(true); }'
+                                       'test "beta_unit" { assert(true); }')
+        (app/'tests').mkdir()
+        (app/'tests/alpha.cx').write_text('module alpha; import std::io;'
+                                          'fn main():i32{ discard io::println("ran-alpha"); return 0; }')
+        (app/'tests/beta.cx').write_text('module beta; import std::io;'
+                                         'fn main():i32{ discard io::println("ran-beta"); return 4; }')
+        full=self.invoke('test','--manifest-path',manifest,'--offline',expected=4)
+        self.assertEqual([t['path'] for t in full['tests']],['tests/alpha.cx','tests/beta.cx'])
+        for args in (['alpha'],['lph'],['--exclude','bet']):
+            with self.subTest(args=args):
+                res=self.invoke('test',*args,'--manifest-path',manifest,'--offline')
+                self.assertEqual([c['name'] for c in res['test_cases']],['alpha_unit'],res)
+                self.assertEqual([(t['path'],t['exit_code']) for t in res['tests']],
+                                 [('tests/alpha.cx',0)],res)
+        tagged=self.invoke('test','--tag','none','--manifest-path',manifest,'--offline')
+        self.assertEqual(tagged['tests'],[],tagged)
+        human=subprocess.run([str(TOOL),'test','alpha','--manifest-path',manifest,'--offline',
+                              '--color=never'],cwd=self.root,capture_output=True,text=True,
+                             timeout=45*SLOW)
+        self.assertEqual(human.returncode,0,human.stdout+human.stderr)
+        self.assertIn('ran-alpha',human.stdout)
+        self.assertNotIn('ran-beta',human.stdout)
+        self.assertIn('program result: ok. 1 passed; 0 failed; 1 filtered out',human.stdout)
+        nothing=subprocess.run([str(TOOL),'test','zzz','--manifest-path',manifest,'--offline',
+                                '--color=never'],cwd=self.root,capture_output=True,text=True,
+                               timeout=45*SLOW)
+        self.assertEqual(nothing.returncode,0,nothing.stdout+nothing.stderr)
+        self.assertIn('program result: ok. 0 passed; 0 failed; 2 filtered out',nothing.stdout)
+
     def test_unit_test_skip(self):
         # L-3 (D1049-D1051): `std::test::skip(reason)` ends a test as skipped (not pass, not
         # fail): own status, reason as message, own summary count; the next test still runs.
@@ -6122,7 +6159,7 @@ fn main(): i32 {
                          all_human.stdout)
         self.assertIn('program tests/t03.cx ... FAILED (exit 7)', lines)
         self.assertIn('program tests/t04.cx ... ok', lines)
-        self.assertIn('program result: FAILED. 4 passed; 2 failed', lines)
+        self.assertIn('program result: FAILED. 4 passed; 2 failed; 0 filtered out', lines)
         self.assertIn('failed: tests/t03.cx (exit 7)', lines)
         self.assertIn('failed: tests/t05.cx (exit 5)', lines)
         self.assertIn('PKG0010: 2 test programs failed: t03.cx, t05.cx', all_human.stderr)

@@ -1800,7 +1800,8 @@ void help() {
            "[-j N] [--test-jobs N] [--fail-fast] [--release]  (`test` declarations run in "
            "parallel by default, then `@test::serial` tests and standalone tests/*.cx programs; "
            "zero means success; every test runs and each failure is summarized, --fail-fast "
-           "stops at the first)\n"
+           "stops at the first; FILTER / --exclude match a test's `module::name` or a program's "
+           "file stem by substring, --tag skips the untagged programs)\n"
         << "  " << cli
         << " bench [FILTER] [--dev] [--ab OTHER_BIN] [--max-ratio R] [--save FILE] [--json]\n"
         << "  " << cli
@@ -3768,6 +3769,20 @@ int run_project(int argc, char** argv) {
                 }
             }
             std::sort(files.begin(), files.end());
+            // A program's test name is its file stem (`tests/smoke.cx` -> `smoke`): FILTER and
+            // `--exclude` match it by substring like a unit test's `module::name`, and as it has
+            // no tags, `--tag` leaves it out. Filtered programs are not built.
+            const size_t programs_filtered =
+                static_cast<size_t>(std::erase_if(files, [&](const fs::path& file) {
+                    const std::string name = file.stem().string();
+                    if (!test_include_tags.empty() || name.find(test_filter) == std::string::npos) {
+                        return true;
+                    }
+                    return std::any_of(test_excludes.begin(), test_excludes.end(),
+                                       [&](const std::string& excluded) {
+                                           return name.find(excluded) != std::string::npos;
+                                       });
+                }));
             // The import alias of the package is its name with '-' read as '_' (`my-lib` ->
             // `my_lib`); a name that is no identifier even then (`2d`, a keyword) gets no alias.
             const std::string& package_name = report.graph->packages.at(report.graph->entry).name;
@@ -3957,7 +3972,8 @@ int run_project(int argc, char** argv) {
                               << (failures.empty() ? std::string(p.green_bold) + "ok"
                                                    : std::string(p.red_bold) + "FAILED")
                               << p.reset << ". " << files.size() - failures.size() << " passed; "
-                              << failures.size() << " failed\n";
+                              << failures.size() << " failed; " << programs_filtered
+                              << " filtered out\n";
                     for (const auto& [idx, code] : failures) {
                         std::cout << "  failed: " << outcomes[idx].rel_path << " (exit " << code
                                   << ")\n";
@@ -3985,6 +4001,9 @@ int run_project(int argc, char** argv) {
                     report.emit(code, "PKG0010", message);
                     return code;
                 }
+            } else if (programs_filtered && !report.json) {
+                std::cout << "program result: ok. 0 passed; 0 failed; " << programs_filtered
+                          << " filtered out\n";
             }
             if (unit_failed) {
                 report.emit(1, "PKG0010", std::to_string(unit_failed) + " test(s) failed");
