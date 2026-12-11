@@ -3520,8 +3520,15 @@ int std_snapshot_async_tests(const fs::path& scratch) {
             if (it == cold_traits.end()) {
                 continue;
             }
-            require(it->second == bits, "std-snapshot-async: traits of " + name + " differ cold " +
-                                            it->second + " / warm " + bits);
+            if (it->second != bits) {
+                std::string message = "std-snapshot-async: traits of ";
+                message += name;
+                message += " differ cold ";
+                message += it->second;
+                message += " / warm ";
+                message += bits;
+                require(false, message);
+            }
             ++compared;
         }
         require(compared > 100, "std-snapshot-async: too few types compared cold / warm");
