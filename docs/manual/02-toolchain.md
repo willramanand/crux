@@ -107,7 +107,7 @@ Inside the package directory:
 | `crux check` | check the package and its dependencies |
 | `crux build [--release]` | build to `.crux/build/dev/` (or `.crux/build/release/`); a library (`src/lib.cx`) is checked, no executable |
 | `crux run [--release]` | build, then run the entry program |
-| `crux test [FILTER] [--release]` | run the package's `test` declarations, then every `tests/*.cx` program (it imports the package by its name, like a dependent; `-` reads as `_`: `my-lib` is `import my_lib;`) |
+| `crux test [FILTER] [--fail-fast] [--release]` | run the package's `test` declarations, then every `tests/*.cx` program (it imports the package by its name, like a dependent; `-` reads as `_`: `my-lib` is `import my_lib;`); every failure is reported, `--fail-fast` stops at the first |
 | `crux add ALIAS --path DIR` | add a local path dependency, imported as `ALIAS` |
 | `crux add ALIAS --git URL --rev HASH` | add a git dependency pinned to a full commit hash |
 | `crux update [ALIAS]` | rewrite `crux.lock` from the manifests; `ALIAS` fetches that git dependency again |
@@ -201,7 +201,12 @@ is reported as `skipped: reason`, counted apart from passes and failures (`"stat
 ### Test programs
 
 A test program is a plain file in `tests/` with `fn main(): i32`; returning non-zero fails it. `crux test`
-runs them after the `test` declarations. A minimal `tests/smoke.cx`:
+runs them after the `test` declarations, several at once, and shows each one's output in file order,
+followed by a status line (`program tests/smoke.cx ... ok`, or `FAILED (exit 3)`). A failure (a unit test
+or a program) never stops the run: every program runs, then `program result:` counts them and lists each
+failed one with its exit code. The run exits 1 when a unit test failed, else with the first failed
+program's exit code (`PKG0010`). `--fail-fast` stops at the first failure instead: after failed unit
+tests no program runs, and no program after a failed one starts or is shown. A minimal `tests/smoke.cx`:
 
 ```crux run
 module smoke;

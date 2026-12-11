@@ -474,6 +474,9 @@ struct UnitTestOptions {
     std::vector<std::string> include_tags;
     std::vector<std::string> exclude_tags;
     size_t jobs = 0; // 0 = auto (headroom-aware default_workers)
+    // Failed tests: emit the report and its PKG0010 here (`--fail-fast`), or only return 1 so the
+    // caller runs tests/*.cx programs too and reports every failure at once.
+    bool emit_failure = true;
 };
 bool valid_test_tag(std::string_view tag) {
     if (tag.empty() || tag.size() > 64) {
@@ -726,7 +729,8 @@ void print_test_summary(
 // L3 (D639): builds the `cruxc --test` binary of the entry package, lists its tests, filters
 // by `UnitTestOptions`, and runs parallelizable tests across worker threads (default: host core
 // count) followed by `@test::serial` tests on one worker; a panic ends that child process, which
-// continues with the remaining indices of its batch. Nonzero = build failure or failed test.
+// continues with the remaining indices of its batch. Nonzero = build failure (emitted;
+// `report.unit_ran` false) or failed test (emitted only with `opts.emit_failure`).
 template <class Compile>
 int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs::path& build_root,
                    bool release, const UnitTestOptions& opts) {
@@ -1100,7 +1104,9 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                   << " filtered out\n";
     }
     if (failed) {
-        report.emit(1, "PKG0010", std::to_string(failed) + " test(s) failed");
+        if (opts.emit_failure) {
+            report.emit(1, "PKG0010", std::to_string(failed) + " test(s) failed");
+        }
         return 1;
     }
     return 0;
@@ -1791,8 +1797,10 @@ void help() {
            "cache unchanged stdlib + vendored C in a shared library; CLYNX_DEV_SHARED_DEPS=1|0)\n"
         << "  " << cli
         << " test [FILTER] [--exclude FILTER]... [--tag TAG]... [--exclude-tag TAG]... "
-           "[-j N] [--test-jobs N] [--release]  (`test` declarations run in parallel by default, "
-           "then `@test::serial` tests and standalone tests/*.cx programs; zero means success)\n"
+           "[-j N] [--test-jobs N] [--fail-fast] [--release]  (`test` declarations run in "
+           "parallel by default, then `@test::serial` tests and standalone tests/*.cx programs; "
+           "zero means success; every test runs and each failure is summarized, --fail-fast "
+           "stops at the first)\n"
         << "  " << cli
         << " bench [FILTER] [--dev] [--ab OTHER_BIN] [--max-ratio R] [--save FILE] [--json]\n"
         << "  " << cli
@@ -2146,6 +2154,9 @@ int run_project(int argc, char** argv) {
         // own input-manifest no-op (CRUX_NO_INCREMENTAL is inherited and read by both).
         bool no_incremental = false;
         bool explain_cache = false;
+        // `crux test --fail-fast`: stop at the first failing unit-test run or tests/*.cx program
+        // (default: run them all, then summarize every failure).
+        bool fail_fast = false;
         std::optional<bool> daemon_flag;
         // CRUX_VERIFY_INCREMENTAL is the flag's alias: it must also skip the in-process no-op, or
         // the stale no-op hit it exists to catch is never compared.
@@ -2319,6 +2330,8 @@ int run_project(int argc, char** argv) {
                 no_incremental = true;
             } else if (arg == "--explain-cache") {
                 explain_cache = true;
+            } else if (arg == "--fail-fast") {
+                fail_fast = true;
             } else if (arg == "--daemon") {
                 daemon_flag = true;
             } else if (arg == "--no-daemon") {
@@ -2604,7 +2617,7 @@ int run_project(int argc, char** argv) {
              report.command != "fix" && report.command != "test" && !bench_cmd && !fuzz &&
              report.command != "doc") ||
             ((!test_jobs_str.empty() || !test_excludes.empty() || !test_include_tags.empty() ||
-              !test_exclude_tags.empty()) &&
+              !test_exclude_tags.empty() || fail_fast) &&
              report.command != "test") ||
             (explain_cache && !executable_command && report.command != "test" && !bench_cmd &&
              !fuzz)) {
@@ -3732,11 +3745,19 @@ int run_project(int argc, char** argv) {
             if (test_workers > 0) {
                 crux::set_frontend_jobs(test_workers);
             }
-            const UnitTestOptions test_options{test_filter, test_excludes, test_include_tags,
-                                               test_exclude_tags, test_workers};
+            const UnitTestOptions test_options{test_filter,       test_excludes, test_include_tags,
+                                               test_exclude_tags, test_workers,  fail_fast};
+            // Unit-test failures (not a failed build) let the tests/*.cx programs run too, unless
+            // `--fail-fast`; every failure is then reported once, at the end.
+            size_t unit_failed = 0;
             if (const int code = run_unit_tests(report, compile, unit_tests, effective_build_root,
                                                 release, test_options)) {
-                return code;
+                if (fail_fast || !report.unit_ran) {
+                    return code;
+                }
+                unit_failed = static_cast<size_t>(
+                    std::count_if(report.unit_tests.begin(), report.unit_tests.end(),
+                                  [](const auto& test) { return test.status == "fail"; }));
             }
             std::vector<fs::path> files;
             if (fs::is_directory(root / "tests")) {
@@ -3827,11 +3848,27 @@ int run_project(int argc, char** argv) {
                                 relay(std::cout, res.program->out);
                                 relay(std::cerr, res.program->err);
                             }
+                            // One status line per program, like `test module::name ... ok`.
+                            if (res.exit_code != 0 || !report.quiet) {
+                                const auto p = crux::ansi_palette(report.color);
+                                std::cout << "program " << outcomes[next_to_flush].rel_path
+                                          << " ... ";
+                                if (res.exit_code == 0) {
+                                    std::cout << p.green_bold << "ok" << p.reset << '\n';
+                                } else {
+                                    std::cout
+                                        << p.red_bold << "FAILED" << p.reset
+                                        << (res.program
+                                                ? " (exit " + std::to_string(res.exit_code) + ")"
+                                                : std::string(" (build)"))
+                                        << '\n';
+                                }
+                            }
                             std::cout.flush();
                             std::cerr.flush();
                         }
                         ++next_to_flush;
-                        if (res.exit_code != 0) {
+                        if (res.exit_code != 0 && fail_fast) {
                             stopped_at_failure = true;
                         }
                     }
@@ -3879,9 +3916,13 @@ int run_project(int argc, char** argv) {
                             }
                             flush_ordered();
                         }
-                        return code == 0;
+                        // A failed program stops the pool (no higher index starts) only with
+                        // `--fail-fast`; by default every program runs and is reported.
+                        return code == 0 || !fail_fast;
                     });
                 stage.reset();
+                // (index, exit code) of each failed program, in file order.
+                std::vector<std::pair<size_t, int>> failures;
                 for (size_t idx = 0; idx < files.size(); ++idx) {
                     if (escaped[idx]) {
                         std::rethrow_exception(escaped[idx]);
@@ -3895,16 +3936,59 @@ int run_project(int argc, char** argv) {
                         {outcome.rel_path, res.exit_code, res.compiler ? res.compiler->out : "",
                          res.program ? res.program->out : "", res.program ? res.program->err : "",
                          res.program && res.program->truncated});
-                    if (report.json) {
+                    // JSON: the report's own compiler / program are the first failure's (else
+                    // the last program's).
+                    if (report.json && failures.empty()) {
                         report.compiler = std::move(res.compiler);
                         report.program = std::move(res.program);
                     }
                     if (res.exit_code != 0) {
-                        report.emit(res.exit_code, "PKG0010",
-                                    "test failed: " + files[idx].filename().string());
-                        return res.exit_code;
+                        if (fail_fast) {
+                            report.emit(res.exit_code, "PKG0010",
+                                        "test failed: " + files[idx].filename().string());
+                            return res.exit_code;
+                        }
+                        failures.emplace_back(idx, res.exit_code);
                     }
                 }
+                if (!report.json) {
+                    const auto p = crux::ansi_palette(report.color);
+                    std::cout << "program result: "
+                              << (failures.empty() ? std::string(p.green_bold) + "ok"
+                                                   : std::string(p.red_bold) + "FAILED")
+                              << p.reset << ". " << files.size() - failures.size() << " passed; "
+                              << failures.size() << " failed\n";
+                    for (const auto& [idx, code] : failures) {
+                        std::cout << "  failed: " << outcomes[idx].rel_path << " (exit " << code
+                                  << ")\n";
+                    }
+                }
+                if (!failures.empty() || unit_failed) {
+                    // Exit code: 1 for failed unit tests (as before), else the first failed
+                    // program's own nonzero exit code.
+                    const int code = unit_failed ? 1 : failures.front().second;
+                    std::string message;
+                    if (unit_failed) {
+                        message = std::to_string(unit_failed) + " test(s) failed";
+                    }
+                    if (failures.size() == 1) {
+                        message += (message.empty() ? "" : "; ") + std::string("test failed: ") +
+                                   files[failures.front().first].filename().string();
+                    } else if (!failures.empty()) {
+                        message += (message.empty() ? "" : "; ") + std::to_string(failures.size()) +
+                                   " test programs failed:";
+                        for (size_t i = 0; i < failures.size(); ++i) {
+                            message +=
+                                (i ? ", " : " ") + files[failures[i].first].filename().string();
+                        }
+                    }
+                    report.emit(code, "PKG0010", message);
+                    return code;
+                }
+            }
+            if (unit_failed) {
+                report.emit(1, "PKG0010", std::to_string(unit_failed) + " test(s) failed");
+                return 1;
             }
             report.emit(0);
             return 0;

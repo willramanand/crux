@@ -2820,7 +2820,8 @@ class ProjectTests(unittest.TestCase):
 
         # Test-only flags rejected on other commands.
         for bad_args in (['build','--exclude','x'],['check','--tag','slow'],
-                         ['build','--exclude-tag','slow'],['build','--test-jobs','2']):
+                         ['build','--exclude-tag','slow'],['build','--test-jobs','2'],
+                         ['run','--fail-fast']):
             bad=self.invoke(*bad_args,'--manifest-path',app/'crux.toml','--offline',expected=1)
             self.assertEqual(bad['diagnostics'][0]['code'],'PKG0001',bad)
 
@@ -6070,14 +6071,16 @@ fn main(): i32 {
             '}\n',
             encoding='utf-8',
         )
-        fail_par = self.invoke('test', '--manifest-path', manifest, '--offline', expected=7, timeout=90)
+        # `--fail-fast`: the old behaviour, nothing after the first failure is run or shown.
+        fail_par = self.invoke('test', '--fail-fast', '--manifest-path', manifest, '--offline',
+                               expected=7, timeout=90)
         self.assertEqual(fail_par['diagnostics'][0]['code'], 'PKG0010', fail_par)
         self.assertIn('t03.cx', fail_par['diagnostics'][0]['message'], fail_par)
         self.assertEqual([t['path'] for t in fail_par['tests']], expected_paths[:3], fail_par)
         self.assertEqual([t['exit_code'] for t in fail_par['tests']], [0, 0, 7], fail_par)
 
         fail_human = subprocess.run(
-            [str(TOOL), 'test', '--manifest-path', str(manifest), '--offline'],
+            [str(TOOL), 'test', '--fail-fast', '--manifest-path', str(manifest), '--offline'],
             cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=90 * SLOW,
         )
         self.assertEqual(fail_human.returncode, 7, fail_human.stdout + fail_human.stderr)
@@ -6088,6 +6091,57 @@ fn main(): i32 {
             self.assertNotIn(later, fail_human.stdout)
         self.assertIn('PKG0010', fail_human.stderr)
         self.assertIn('t03.cx', fail_human.stderr)
+
+        # Default: every program runs after a failure (old code stopped at t03.cx and hid the
+        # rest); each one's output and status is shown, then a summary of every failure. The
+        # exit code is the first failed program's.
+        (tests_dir / 't05.cx').write_text(
+            'module main;\n'
+            'import par_integ;\n'
+            'import std::io;\n'
+            'fn main(): i32 {\n'
+            '    discard io::println("boom-t05");\n'
+            '    return 5;\n'
+            '}\n',
+            encoding='utf-8',
+        )
+        all_par = self.invoke('test', '--manifest-path', manifest, '--offline', expected=7, timeout=90)
+        self.assertEqual([t['path'] for t in all_par['tests']], expected_paths, all_par)
+        self.assertEqual([t['exit_code'] for t in all_par['tests']], [0, 0, 7, 0, 5, 0], all_par)
+        self.assertEqual(all_par['diagnostics'][0]['code'], 'PKG0010', all_par)
+        self.assertEqual(all_par['diagnostics'][0]['message'],
+                         '2 test programs failed: t03.cx, t05.cx', all_par)
+        all_human = subprocess.run(
+            [str(TOOL), 'test', '--manifest-path', str(manifest), '--offline', '--color=never'],
+            cwd=self.root, capture_output=True, text=True, encoding='utf-8', timeout=90 * SLOW,
+        )
+        self.assertEqual(all_human.returncode, 7, all_human.stdout + all_human.stderr)
+        lines = [line.strip() for line in all_human.stdout.splitlines()]
+        self.assertEqual([line for line in lines if line.startswith(('ok-t0', 'boom-t0'))],
+                         ['ok-t01', 'ok-t02', 'boom-t03', 'ok-t04', 'boom-t05', 'ok-t06'],
+                         all_human.stdout)
+        self.assertIn('program tests/t03.cx ... FAILED (exit 7)', lines)
+        self.assertIn('program tests/t04.cx ... ok', lines)
+        self.assertIn('program result: FAILED. 4 passed; 2 failed', lines)
+        self.assertIn('failed: tests/t03.cx (exit 7)', lines)
+        self.assertIn('failed: tests/t05.cx (exit 5)', lines)
+        self.assertIn('PKG0010: 2 test programs failed: t03.cx, t05.cx', all_human.stderr)
+
+        # A failed unit test no longer skips the programs either; exit code 1 as before.
+        (lib / 'src/lib.cx').write_text(
+            'module lib;\n'
+            'pub fn scale(x: i32): i32 { return x * 10 + 1; }\n'
+            'test "unit_fails" { assert(false); }\n',
+            encoding='utf-8',
+        )
+        unit_fail = self.invoke('test', '--manifest-path', manifest, '--offline', expected=1, timeout=90)
+        self.assertEqual(unit_fail['test_summary']['failed'], 1, unit_fail)
+        self.assertEqual([t['exit_code'] for t in unit_fail['tests']], [0, 0, 7, 0, 5, 0], unit_fail)
+        self.assertEqual(unit_fail['diagnostics'][0]['message'],
+                         '1 test(s) failed; 2 test programs failed: t03.cx, t05.cx', unit_fail)
+        unit_fast = self.invoke('test', '--fail-fast', '--manifest-path', manifest, '--offline',
+                                expected=1, timeout=90)
+        self.assertEqual(unit_fast['tests'], [], unit_fast)
 
     def test_test_cooperative_jobserver_throttling(self):
         app = self.new('jobserver-test-app')
