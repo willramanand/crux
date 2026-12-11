@@ -39,6 +39,20 @@ class ProjectTests(unittest.TestCase):
     def setUp(self):
         self.root=Path(tempfile.mkdtemp(prefix='packages $ & with spaces-',dir=WORK))
 
+    def require_posix_modes(self):
+        """Skip a POSIX-mode test when WORK sits on a filesystem that ignores chmod (WSL /mnt/c 9p
+        reports 0777 for everything): the behavior under test needs modes the fs cannot hold. Put
+        WORK (the build tree) on a native filesystem to run it."""
+        if os.name=='nt':
+            return
+        probe=self.root/'mode-probe'
+        probe.write_bytes(b'')
+        os.chmod(probe,0o600)
+        mode=os.stat(probe).st_mode&0o777
+        probe.unlink()
+        if mode!=0o600:
+            self.skipTest('filesystem under %s does not keep POSIX modes (chmod 600 reads back %o)'%(WORK,mode))
+
     def invoke(self,*args,expected=0,tool=TOOL,env=None,timeout=45):
         run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=timeout*SLOW,env=env)
         self.assertEqual(run.returncode,expected,run.stdout+run.stderr)
@@ -2985,6 +2999,7 @@ class ProjectTests(unittest.TestCase):
     def test_staging_links_are_never_followed(self):
         # A link planted on the staging name must be replaced, never written through: the victim
         # stays unchanged, the manifest stays a regular file, and the lock keeps its permissions.
+        self.require_posix_modes()
         for kind in ('symlink','hardlink'):
             with self.subTest(kind=kind):
                 app=self.new('link-%s-app'%kind)
@@ -6181,6 +6196,9 @@ fn main(): i32 {
         self.assertEqual(unit_fast['tests'], [], unit_fast)
 
     def test_test_cooperative_jobserver_throttling(self):
+        # The jobserver refuses a lock dir others could write (chmod 0700 must stick), so on a
+        # filesystem without modes it is off and nothing throttles.
+        self.require_posix_modes()
         app = self.new('jobserver-test-app')
         manifest = app / 'crux.toml'
         (app / 'src/main.cx').write_text(
