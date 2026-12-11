@@ -4,7 +4,11 @@
 
 #include <atomic>
 #include <cerrno>
+#include <condition_variable>
 #include <cstdlib> // defines __GLIBC__ on glibc (features.h)
+#include <exception>
+#include <mutex>
+#include <system_error>
 #include <thread>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -57,6 +61,56 @@ void apply_windows_process_priority(void* process, ProcessPriority priority, boo
     // never lower NORMAL+; explicitly opt out of EcoQoS for dedicated CI/benchmark runs.
     (void)current;
     clear_ecoqos(process);
+}
+#endif
+
+#if defined(__linux__)
+// The helper thread of run_at_process_priority. Never destroyed: it stays parked in wait() while
+// static destructors run at exit.
+struct Spawner {
+    std::mutex submit; // one job at a time
+    std::mutex mu;
+    std::condition_variable cv;
+    const std::function<void()>* job = nullptr;
+    bool done = false;
+    std::exception_ptr error;
+    int nice = 0; // the helper's own nice: that of the thread that started it
+};
+std::atomic<Spawner*> spawner{nullptr};
+
+// Called on the thread that applies the priority (main), whose nice tune_worker_thread never
+// raises, so the helper keeps the process's own priority.
+void start_spawner() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        errno = 0;
+        const int nice = getpriority(PRIO_PROCESS, 0);
+        if (errno != 0) {
+            return;
+        }
+        auto* s = new Spawner;
+        s->nice = nice;
+        try {
+            std::thread([s] {
+                std::unique_lock lock(s->mu);
+                for (;;) {
+                    s->cv.wait(lock, [s] { return s->job != nullptr; });
+                    try {
+                        (*s->job)();
+                    } catch (...) {
+                        s->error = std::current_exception();
+                    }
+                    s->job = nullptr;
+                    s->done = true;
+                    s->cv.notify_all();
+                }
+            }).detach();
+        } catch (const std::system_error&) {
+            delete s; // no thread: spawns stay on the calling thread
+            return;
+        }
+        spawner.store(s, std::memory_order_release);
+    });
 }
 #endif
 } // namespace
@@ -121,6 +175,10 @@ void set_process_priority(ProcessPriority priority) {
     priority_generation.fetch_add(1, std::memory_order_release);
 #if defined(_WIN32)
     apply_windows_process_priority(GetCurrentProcess(), priority, false);
+#elif defined(__linux__)
+    if (priority == ProcessPriority::BelowNormal) {
+        start_spawner();
+    }
 #else
     (void)priority;
 #endif
@@ -170,6 +228,29 @@ void tune_child(void* process) {
         }
     }
 #endif
+}
+
+void run_at_process_priority(const std::function<void()>& spawn) {
+#if defined(__linux__)
+    if (Spawner* s = spawner.load(std::memory_order_acquire)) {
+        errno = 0;
+        const int nice = getpriority(PRIO_PROCESS, 0); // this thread's
+        if (errno == 0 && nice > s->nice) {
+            const std::lock_guard<std::mutex> submit(s->submit);
+            std::unique_lock lock(s->mu);
+            s->done = false;
+            s->error = nullptr;
+            s->job = &spawn;
+            s->cv.notify_all();
+            s->cv.wait(lock, [s] { return s->done; });
+            if (s->error) {
+                std::rethrow_exception(s->error);
+            }
+            return;
+        }
+    }
+#endif
+    spawn();
 }
 
 } // namespace crux

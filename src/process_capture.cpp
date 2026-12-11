@@ -622,7 +622,7 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
         std::fflush(source.get());
     }
     pid_t pid = -1;
-    {
+    const auto spawn = [&] {
         const std::lock_guard<std::mutex> lock(spawn_mutex());
         pid = fork();
         if (pid == 0) {
@@ -642,6 +642,11 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             }
             _exit(127);
         }
+    };
+    if (tune_priority) {
+        spawn();
+    } else {
+        run_at_process_priority(spawn); // not the lowered nice of a pool worker thread
     }
     if (pid < 0) {
         throw std::runtime_error("fork failed");

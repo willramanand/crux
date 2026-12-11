@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string_view>
 
@@ -35,5 +36,12 @@ uint64_t process_priority_generation();
 // On Windows `process` is the child's process HANDLE; on POSIX called in the forked child before
 // execv (with `process == nullptr`). Best effort.
 void tune_child(void* process);
+
+// Runs `spawn` (a fork + exec) so the child keeps this process's own priority. Linux nice is per
+// thread and a forked child inherits the forking thread's, so on a pool worker lowered by
+// tune_worker_thread the fork runs on a helper thread started at set_process_priority (at the
+// process's priority) instead; elsewhere `spawn` runs on the calling thread. For the user's
+// programs (`crux run` / `test` / `bench`), never for toolchain children.
+void run_at_process_priority(const std::function<void()>& spawn);
 
 } // namespace crux
