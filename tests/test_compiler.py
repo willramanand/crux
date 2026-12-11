@@ -71886,7 +71886,9 @@ fn main(): i32 {
                 exe_a = src_a.parent / f"a{exe_ext}"
                 cache_a = src_a.parent / "cache_a"
                 tim_a = src_a.parent / "tim_a.json"
-                env_on = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+                # Snapshot off: a std.cxmod hit hydrates std without body summaries, and this
+                # test covers the summary path (the snapshot has its own tests).
+                env_on = {"CLYNX_STD_CACHE": str(std_cache_dir), "CLYNX_STD_SNAPSHOT": "off"}
                 res_a = self.invoke("build", src_a, "-o", exe_a, "--cache-root", cache_a,
                                     "--timings", tim_a, *mflags, env=env_on)
                 self.assertEqual(res_a.returncode, 0, res_a.stdout + res_a.stderr)
@@ -71942,7 +71944,7 @@ fn main(): i32 {
         exe_e = src_e.parent / f"e{exe_ext}"
         cache_e = src_e.parent / "cache_e"
         res_e = self.invoke("build", src_e, "-o", exe_e, "--cache-root", cache_e,
-                            env={"CLYNX_STD_CACHE": str(std_cache_dir)})
+                            env={"CLYNX_STD_CACHE": str(std_cache_dir), "CLYNX_STD_SNAPSHOT": "off"})
         self.assertEqual(res_e.returncode, 0, res_e.stdout + res_e.stderr)
         self.assertEqual(subprocess.run([str(exe_e)], timeout=10 * SCALE).returncode, 0)
 
@@ -72222,7 +72224,7 @@ fn main(): i32 {
         exe_ext = ".exe" if os.name == "nt" else ""
         std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-mode-test-"))
         self.addCleanup(shutil.rmtree, std_cache_dir, True)
-        env_on = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+        env_on = {"CLYNX_STD_CACHE": str(std_cache_dir), "CLYNX_STD_SNAPSHOT": "off"}
 
         def make_app(tag, val):
             return self.module_fixture({
@@ -73974,7 +73976,7 @@ fn main(): i32 {
                 ),
             })
 
-        base_env = {"CLYNX_STD_CACHE": str(std_cache_dir)}
+        base_env = {"CLYNX_STD_CACHE": str(std_cache_dir), "CLYNX_STD_SNAPSHOT": "off"}
         src_warm = make_app("warm")
         exe_warm = src_warm.parent / f"warm{exe_ext}"
         r_warm = self.invoke("build", src_warm, "-o", exe_warm, "--cache-root", src_warm.parent / "c",
