@@ -346,7 +346,7 @@ type ConstMainSlotPtr<ref F> = const (F?)*;
 /// @fails ServiceError as `run_service`.
 pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(
     service_name: StringView,
-    main: F
+    main: F,
 ): i32 fails ServiceError {
     var held: F? = move main;
     // This frame outlives the run (StartServiceCtrlDispatcherW returns after it), and the
