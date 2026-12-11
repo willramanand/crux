@@ -3403,9 +3403,13 @@ pub(std) fn unix_dgram_send_to(path: Slice<u8>, abstract_name: bool, bytes: Slic
     var sa = PosixSockAddrUn { data: [0; 110] };
     var salen: u32 = 0;
     if (abstract_name) {
-        // sun_path[0] = NUL, then the name; the length counts no trailing NUL.
-        if (path.len() == 0 || path.len() + 1 > unix_max_path_len()) {
+        // sun_path[0] = NUL, then the name; the length counts no trailing NUL, so the name
+        // may fill the rest of sun_path (unix_max_path_len() = sun_path size - 1).
+        if (path.len() == 0) {
             return err(SOCK_EINVAL);
+        }
+        if (path.len() > unix_max_path_len()) {
+            return err(sock_enametoolong());
         }
         sa.data[0] = (AF_UNIX & 0xFF) as u8;
         sa.data[1] = ((AF_UNIX >> 8) & 0xFF) as u8;

@@ -21814,9 +21814,12 @@ fn main(): i32 {
         with tempfile.TemporaryDirectory() as tmp:
             path_name = os.path.join(tmp, "notify.sock")
             abstract_name = f"crux-sd-{os.getpid()}"
+            # The longest abstract name Linux takes: sun_path (108) minus its leading NUL.
+            abstract_max = (abstract_name + "-" + "m" * 107)[:107]
             cases = [
                 (path_name, path_name, {}, ["sup"]),
                 ("@" + abstract_name, "\0" + abstract_name, {}, ["sup"]),
+                ("@" + abstract_max, "\0" + abstract_max, {}, ["sup"]),
                 (path_name, path_name, {"WATCHDOG_USEC": "1500000"}, ["sup", "wd"]),
                 # WATCHDOG_PID naming another process: the watchdog is not ours.
                 (path_name, path_name, {"WATCHDOG_USEC": "1500000", "WATCHDOG_PID": "1"}, ["sup"]),
@@ -21839,6 +21842,10 @@ fn main(): i32 {
                         sock.close()
             # A relative NOTIFY_SOCKET is refused (invalid_input), never sent.
             env = dict(base_env, NOTIFY_SOCKET="relative.sock")
+            run = subprocess.run([str(exe), "sup"], capture_output=True, text=True, timeout=30, env=env)
+            self.assertEqual(run.returncode, 11, (run.returncode, run.stderr))
+            # One byte over the abstract limit fails (ENAMETOOLONG), never truncates.
+            env = dict(base_env, NOTIFY_SOCKET="@" + abstract_max + "x")
             run = subprocess.run([str(exe), "sup"], capture_output=True, text=True, timeout=30, env=env)
             self.assertEqual(run.returncode, 11, (run.returncode, run.stderr))
 
