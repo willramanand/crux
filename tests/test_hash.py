@@ -163,7 +163,9 @@ def main():
                                ("pool", WORK), ("jobserver-leak", secret_root / "jobserver"),
                                ("jobserver", secret_root / "jobserver"), ("workers", WORK),
                                ("stat-index", WORK / "stat-index"), ("stdlib-cache", WORK / "stdlib-cache"),
-                               ("std-snapshot", WORK / "std-snapshot"), ("daemon", WORK / "daemon")):
+                               ("std-snapshot", WORK / "std-snapshot"),
+                               ("std-snapshot-async", WORK / "std-snapshot-async"),
+                               ("daemon", WORK / "daemon")):
             code, out = run(mode, argument)
             print(out.strip())
             check(code == 0, f"{mode} failed")

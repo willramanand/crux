@@ -74401,9 +74401,10 @@ fn main(): i32 {
     def test_std_snapshot_generic_async_ops(self):
         """Generic std async fns (`async_tcp::write_all<W>` / `read_exact<R>` / `flush<W>`) make
         parametric async op instances (`read$op<R>`) whose template is an async op env in
-        `closure_environments`. Today a std unit with async fns refuses `std.cxmod` (fail-closed,
-        warm build = miss); pin that the probe builds and runs cold / warm / off, and that the
-        STRICT publish audit finds no dropped std instance."""
+        `closure_environments`. G5.0: std.cxmod carries async fns (transformed body, operation
+        type, poll), so the warm build hits the snapshot (was a fail-closed miss); it builds and
+        runs cold / warm / off, and the STRICT publish audit finds no dropped std instance or
+        operation type."""
         root = Path(tempfile.mkdtemp(dir=RUN, prefix="snap_async_op_"))
         env_on = {"CLYNX_STD_CACHE": str(root / "std_cache"), "CLYNX_STD_SNAPSHOT": "on",
                   "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0", "CRUX_INTERNAL_STD_SNAPSHOT_STRICT": "1"}
@@ -74444,7 +74445,70 @@ fn main(): i32 {
             "    if (buf[0] != 97 || buf[3] != 100) { return 4; }\n"
             "    return 42;\n"
             "}\n")
-        self.snapshot_cold_warm_off(root, env_on, program, warm_hit=0)
+        self.snapshot_cold_warm_off(root, env_on, program, warm_hit=1)
+
+    def test_std_snapshot_async_program_parity(self):
+        """G5.0: programs importing `std::task` / `std::net::async_tcp` hit `std.cxmod` (before,
+        any std unit with an async fn refused the whole snapshot, so every async-std build paid
+        a full std check). A printing user async program (async fns awaiting async fns under
+        `task::block_on`) and the real `tcp_1000_echo` fixture (OsReactor + LocalExecutor +
+        std async TCP) build cold (publish), warm (hit) and
+        with `CLYNX_STD_SNAPSHOT=off`, in debug and release, under the STRICT publish audit; the
+        warm and cold binaries behave exactly like the snapshot-off one."""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="snap_async_parity_"))
+        exe_ext = ".exe" if os.name == "nt" else ""
+        printing = (
+            "module main; import std::io; import std::task;\n"
+            "import std::net::async_tcp;\n"
+            "async fn add(a: i32, b: i32): i32 { return a + b; }\n"
+            "async fn chain(n: i32): i32 {\n"
+            "    var acc: i32 = 0; var i: i32 = 0;\n"
+            "    while (i < n) { acc = await add(acc, i); i += 1; }\n"
+            "    return acc;\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    let v = task::block_on(chain(10));\n"
+            "    if (v == 45) { discard io::println(\"chain=45\"); }"
+            " else { discard io::println(\"chain=bad\"); }\n"
+            "    let w = task::block_on(chain(5));\n"
+            "    if (w == 10) { discard io::println(\"again=10\"); }"
+            " else { discard io::println(\"again=bad\"); }\n"
+            "    return v + w;\n"
+            "}\n")
+        echo = (ROOT / "tests" / "fixtures" / "sql_async" / "tcp_1000_echo.cx").read_text(
+            encoding="utf-8")
+        for flag in ("--debug=full", "--release"):
+            tag = "rel" if flag == "--release" else "dbg"
+            for prog_name, program, want_rc in (("print", printing, 55), ("echo", echo, 0)):
+                # A fresh std cache per program: its cold build is the one that publishes.
+                env_on = {"CLYNX_STD_CACHE": str(root / f"std_cache_{tag}_{prog_name}"),
+                          "CLYNX_STD_SNAPSHOT": "on", "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0",
+                          "CRUX_INTERNAL_STD_SNAPSHOT_STRICT": "1"}
+                runs = {}
+                for name, env, hit in (("cold", env_on, 0), ("warm", env_on, 1),
+                                       ("off", {**env_on, "CLYNX_STD_SNAPSHOT": "off"}, 0)):
+                    with self.subTest(build=flag, program=prog_name, mode=name):
+                        proj = root / f"{tag}_{prog_name}_{name}"
+                        proj.mkdir()
+                        source = proj / "main.cx"
+                        source.write_text(program, encoding="utf-8")
+                        exe = proj / f"main{exe_ext}"
+                        timings = proj / "timings.json"
+                        built = self.invoke("build", source, flag, "-o", exe, "--cache-root",
+                                            proj / "cache", "--timings", timings, env=env,
+                                            timeout=300)
+                        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+                        counters = json.loads(timings.read_text(encoding="utf-8"))["counters"]
+                        self.assertEqual(counters["std_snapshot_hit"], hit, counters)
+                        ran = subprocess.run([str(exe)], capture_output=True, text=True,
+                                             timeout=60 * SCALE)
+                        self.assertEqual(ran.returncode, want_rc, ran.stdout + ran.stderr)
+                        runs[name] = (ran.returncode, ran.stdout)
+                with self.subTest(build=flag, program=prog_name, mode="parity"):
+                    self.assertEqual(runs.get("warm"), runs.get("off"), runs)
+                    self.assertEqual(runs.get("cold"), runs.get("off"), runs)
+                    if prog_name == "print":
+                        self.assertEqual(runs["off"][1].split(), ["chain=45", "again=10"], runs)
 
     def snapshot_cold_warm_off(self, root, env_on, program, warm_hit):
         """Builds `program` (exit 42) in brand-new projects: cold (publishes `std.cxmod`), warm

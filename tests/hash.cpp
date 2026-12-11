@@ -19,6 +19,7 @@
 #include "codegen/link.hpp"
 #include "codegen/pool.hpp"
 #include "codegen/reachability.hpp"
+#include "config.hpp"
 #include "crux.hpp"
 #include "daemon.hpp"
 #include "daemon_cache.hpp"
@@ -3370,15 +3371,385 @@ int std_snapshot_tests(const fs::path& scratch) {
                 bytes_a->size());
     return 0;
 }
+
+// G5.0: std units with `async fn`s (std::task, std::net::async_tcp) round-trip through
+// std.cxmod: the transformed bodies, the operation types (frame slots) and the polls. Every new
+// field is bounded at the reader: corrupt frames, oversized state counts and truncated unit
+// blobs are rejected (hydration falls back), never crash; an older format version is refused.
+int std_snapshot_async_tests(const fs::path& scratch) {
+    fs::remove_all(scratch);
+    fs::create_directories(scratch);
+    const Digest secret = hash_bytes("std-snapshot-async-unit-test-secret");
+    std::error_code ec;
+    const fs::path std_root = fs::weakly_canonical(fs::path(CRUX_STDLIB_DIR), ec);
+    require(!ec && fs::is_directory(std_root), "std-snapshot-async: no stdlib directory");
+    const fs::path main_file = scratch / "main.cx";
+    const std::string main_text = "module main;\nimport std::task;\nimport std::net::async_tcp;\n"
+                                  "async fn twice(x: i32): i32 { return x * 2; }\n"
+                                  "fn main(): i32 { return task::block_on(twice(21)); }\n";
+    write_bytes(main_file, main_text);
+    const fs::path canon_main = fs::canonical(main_file);
+    // A fresh load of `main.cx`, hydrating std from `snap` when given (the driver's flow).
+    // The Program keeps a pointer to the target: it must outlive every load.
+    const auto target = host_target();
+    std::vector<std::unique_ptr<Source>> entries;
+    auto load = [&](const StdSnapshot* snap) {
+        entries.push_back(std::make_unique<Source>(Source{canon_main.string(), main_text, {}}));
+        Source& entry = *entries.back();
+        auto tokens = lex(entry);
+        auto module = parse(entry, tokens);
+        return load_program(entry, std::move(module), scratch, nullptr, BuildConfig{&target},
+                            nullptr, snap);
+    };
+    auto check_all = [&](Program& p) {
+        check(p, true);
+        uint64_t work = 0;
+        check_borrows(p, work);
+        async_transform(p);
+        for (const auto& u : p.units) {
+            require(u->source->diagnostics.empty(),
+                    "std-snapshot-async: diagnostics in " + u->module.name + ": " +
+                        (u->source->diagnostics.empty() ? std::string()
+                                                        : u->source->diagnostics[0].message));
+        }
+    };
+    Program prog = load(nullptr);
+    check_all(prog);
+    const Digest ctx = std_snapshot_context_digest("test-std-async-ctx-v1", std_root);
+    const auto bytes = serialize_std_snapshot(secret, ctx, prog, std_root);
+    // Before G5.0 any std unit with an async fn refused the whole snapshot.
+    require(bytes.has_value(), "std-snapshot-async: std with async fns refused std.cxmod");
+    const auto snap = parse_std_snapshot(secret, ctx, *bytes);
+    require(snap.has_value(), "std-snapshot-async: parse failed");
+    const auto tcp_idx = snap->find_module("std.net.async_tcp");
+    require(tcp_idx.has_value(), "std-snapshot-async: std.net.async_tcp not in std.cxmod");
+    const auto& tcp_entry = snap->units[*tcp_idx];
+    const fs::path tcp_path = std_root / fs::path(tcp_entry.rel_path);
+    {
+        Source src;
+        Module mod;
+        std::vector<Span> inactive;
+        StdSnapshotUnitFixups fx;
+        require(snap->decode_unit(*tcp_idx, tcp_path, src, mod, inactive, fx),
+                "std-snapshot-async: decode async_tcp failed");
+        require(!fx.async_fns.empty(), "std-snapshot-async: no async fn carried");
+        for (const auto& a : fx.async_fns) {
+            require(a.fn && a.fn->async_function && a.poll && a.poll->parameters.size() == 2 &&
+                        !a.op.env_name.empty(),
+                    "std-snapshot-async: async fn decoded without its op / poll");
+        }
+    }
+
+    // 1. Warm load: hydrates, links every std async fn to its op + poll, and checks clean.
+    {
+        Program warm = load(&*snap);
+        const size_t hydrated = hydrate_std_snapshot_program(warm, *snap);
+        require(hydrated > 0, "std-snapshot-async: warm load did not hydrate");
+        size_t linked = 0;
+        for (const auto& u : warm.units) {
+            if (!u->snapshot_hydrated) {
+                continue;
+            }
+            for (const auto& f : u->module.functions) {
+                if (!f.async_function) {
+                    continue;
+                }
+                require(f.async_op && f.async_poll && f.async_poll->async_body == &f &&
+                            f.async_op->async_fn == &f,
+                        "std-snapshot-async: hydrated async fn not linked: " + f.name);
+                require(!f.generics.empty() || !f.async_op->async_slots.empty(),
+                        "std-snapshot-async: hydrated frame has no slots: " + f.name);
+                ++linked;
+            }
+        }
+        require(linked > 0, "std-snapshot-async: no hydrated async fn");
+        // The checker's signature-phase fixpoint re-settles every instance present when it
+        // runs. Cold, operation instances are made later (in bodies); warm, std.cxmod brings
+        // them in first, so the fixpoint must keep their noncopyable + cleanup overrides.
+        size_t early_ops = 0;
+        for (const auto& s : warm.structure_instances) {
+            early_ops += s->instance_of && s->instance_of->async_fn ? 1 : 0;
+        }
+        require(early_ops > 0, "std-snapshot-async: no operation instance before the fixpoint");
+        check_all(warm);
+        // Every struct / enum present in both builds settles to the same traits.
+        const auto traits_of = [](const Program& p) {
+            std::map<std::string, std::string> out;
+            const auto add = [&](const std::string& name, const Type& type, bool ref) {
+                const TypeTraits* t = type.traits.get();
+                if (!t) {
+                    return;
+                }
+                std::string bits;
+                for (const bool b : {t->copyable, t->cleanup, t->destructor, t->enumeration,
+                                     t->results, t->parametric, t->never_drops, t->interior_root,
+                                     t->interior, t->borrows, t->mutable_borrows, t->loan_drop,
+                                     t->linear_root, t->linear, t->released_linear, ref}) {
+                    bits += b ? '1' : '0';
+                }
+                out[name] = bits;
+            };
+            const auto add_struct = [&](const Structure& s) {
+                add(s.type.name.str(), s.type, s.ref_struct);
+            };
+            const auto add_enum = [&](const Enumeration& e) {
+                add(e.type.name.str(), e.type, e.ref_enum);
+            };
+            for (const auto& [_, s] : *p.structures) {
+                add_struct(*s);
+            }
+            for (const auto& [_, e] : *p.enumerations) {
+                add_enum(*e);
+            }
+            for (const auto* v :
+                 {&p.structure_instances, &p.closure_environments, &p.tuple_structures}) {
+                for (const auto& s : *v) {
+                    add_struct(*s);
+                }
+            }
+            for (const auto& e : p.enumeration_instances) {
+                add_enum(*e);
+            }
+            return out;
+        };
+        const auto cold_traits = traits_of(prog);
+        const auto warm_traits = traits_of(warm);
+        size_t compared = 0;
+        for (const auto& [name, bits] : warm_traits) {
+            const auto it = cold_traits.find(name);
+            if (it == cold_traits.end()) {
+                continue;
+            }
+            require(it->second == bits, "std-snapshot-async: traits of " + name + " differ cold " +
+                                            it->second + " / warm " + bits);
+            ++compared;
+        }
+        require(compared > 100, "std-snapshot-async: too few types compared cold / warm");
+    }
+
+    // 2. Corrupt frames (valid MAC: the writer emits what the in-memory op holds): the reader's
+    //    bounds reject each, so hydration falls back (0 units) instead of lowering garbage.
+    Structure* op = nullptr;
+    Function* op_fn = nullptr;    // op's async fn
+    Function* other_fn = nullptr; // another async fn of the unit
+    Function* plain_fn = nullptr; // a non-async fn of the unit
+    Module* tcp_module = nullptr;
+    for (const auto& u : prog.units) {
+        if (u->module.name != "std.net.async_tcp") {
+            continue;
+        }
+        tcp_module = &u->module;
+        for (auto& f : u->module.functions) {
+            if (!op && f.async_function && f.generics.empty() && f.async_op &&
+                !f.async_op->async_slots.empty()) {
+                op = f.async_op;
+                op_fn = &f;
+            } else if (!other_fn && f.async_function) {
+                other_fn = &f;
+            } else if (!plain_fn && !f.async_function && !f.generator && !f.async_body) {
+                plain_fn = &f;
+            }
+        }
+    }
+    require(op && op_fn && other_fn && plain_fn && tcp_module && !tcp_module->structures.empty(),
+            "std-snapshot-async: no concrete std async op / sibling fns");
+    // `unit_decodes`: false when the corruption sits in the unit blob itself (decode_unit
+    // refuses it); program-table corruption only shows at hydrate.
+    auto expect_rejected = [&](const char* what, bool unit_decodes = true) {
+        // The writer emits the frame as held, so the bound under test is the reader's.
+        const auto bad = serialize_std_snapshot(secret, ctx, prog, std_root);
+        require(bad.has_value(), std::string("std-snapshot-async: writer refused: ") + what);
+        const auto bad_snap = parse_std_snapshot(secret, ctx, *bad);
+        require(bad_snap.has_value(), std::string("std-snapshot-async: parse failed: ") + what);
+        {
+            Source src;
+            Module mod;
+            std::vector<Span> inactive;
+            StdSnapshotUnitFixups fx;
+            const auto idx = bad_snap->find_module("std.net.async_tcp");
+            require(idx && bad_snap->decode_unit(*idx, tcp_path, src, mod, inactive, fx) ==
+                               unit_decodes,
+                    std::string("std-snapshot-async: unit decode unexpected: ") + what);
+        }
+        Program p = load(&*bad_snap);
+        require(hydrate_std_snapshot_program(p, *bad_snap) == 0,
+                std::string("std-snapshot-async: corrupt frame hydrated: ") + what);
+    };
+    {
+        const auto saved = op->async_slots[0];
+        op->async_slots[0].value = op->fields.size(); // one past the last field
+        expect_rejected("slot value out of range");
+        op->async_slots[0] = saved;
+        op->async_slots[0].flag = op->fields.size() + 7;
+        expect_rejected("slot flag out of range");
+        op->async_slots[0] = saved;
+        const size_t saved_states = op->async_states;
+        op->async_states = (size_t{1} << 20) + 1; // > the reader's per-count cap
+        expect_rejected("oversized async_states");
+        op->async_states = saved_states;
+        // Many more slots than fields: each must still name a field.
+        op->async_slots.resize(op->async_slots.size() + 4096, saved);
+        op->async_slots.back().value = op->fields.size() + 4096;
+        expect_rejected("oversized slot list");
+        op->async_slots.resize(op->async_slots.size() - 4096);
+        // N6 frame shape: a laid-out frame starts with its `$state`; a drop flag is a bool.
+        const std::string saved_state = op->fields[0].name;
+        op->fields[0].name = "$not_state";
+        expect_rejected("frame without $state first");
+        op->fields[0].name = saved_state;
+        op->async_slots[0].flag = 0;
+        expect_rejected("$state as a drop flag");
+        size_t not_bool = 1;
+        while (not_bool < op->fields.size() && op->fields[not_bool].type.form == Type::Named &&
+               op->fields[not_bool].type.name == "bool") {
+            ++not_bool;
+        }
+        require(not_bool < op->fields.size(), "std-snapshot-async: frame has only bool fields");
+        op->async_slots[0].flag = not_bool;
+        expect_rejected("drop flag not a bool");
+        op->async_slots[0] = saved;
+    }
+    // Linkage refusals (review S4): every pairing the hydrate links must agree both ways.
+    {
+        const Function* saved_fn = op->async_fn;
+        op->async_fn = other_fn; // op_fn's operation type claims another async fn
+        expect_rejected("op names another async fn");
+        op->async_fn = op_fn->async_poll; // a poll ref (kind 3), not a module fn (kind 1)
+        expect_rejected("op names a poll");
+        op->async_fn = saved_fn;
+        Structure& unit_struct = tcp_module->structures[0];
+        unit_struct.async_fn = op_fn; // only program-table entries are operation types
+        expect_rejected("unit structure names an async fn", false);
+        unit_struct.async_fn = nullptr;
+    }
+    // Flag bits the writer never emits (poll marked async; `gen` without `async`): build the
+    // blob with `panic_hook` (bit 39) set on the target, find its flags varint by diffing with
+    // the clean blob, then move the bit to 40 / 41 in place (same varint length).
+    const auto expect_flag_rejected = [&](Function& target, uint8_t bit_mask, const char* what) {
+        const bool saved_hook = target.panic_hook;
+        target.panic_hook = true;
+        const auto marked = serialize_std_snapshot(secret, ctx, prog, std_root);
+        target.panic_hook = saved_hook;
+        require(marked.has_value(), std::string("std-snapshot-async: writer refused: ") + what);
+        auto msnap = parse_std_snapshot(secret, ctx, *marked);
+        require(msnap.has_value(), std::string("std-snapshot-async: parse failed: ") + what);
+        const auto midx = msnap->find_module("std.net.async_tcp");
+        require(midx.has_value(), std::string("std-snapshot-async: no unit: ") + what);
+        const auto& mu = msnap->units[*midx];
+        const std::string_view clean(snap->raw_bytes.data() + tcp_entry.blob_offset,
+                                     tcp_entry.blob_size);
+        const std::string_view hooked(msnap->raw_bytes.data() + mu.blob_offset, mu.blob_size);
+        size_t at = 0;
+        while (at < clean.size() && at < hooked.size() && clean[at] == hooked[at]) {
+            ++at;
+        }
+        // The flags varint: 6 bytes once bit 39 is set; byte 5 holds bits 35..41.
+        require(at + 5 < hooked.size() && (static_cast<uint8_t>(hooked[at]) & 0x80u) &&
+                    (static_cast<uint8_t>(hooked[at + 5]) & 0x90u) == 0x10u,
+                std::string("std-snapshot-async: flags varint not found: ") + what);
+        const auto decodes = [&](const StdSnapshot& s) {
+            Source src;
+            Module mod;
+            std::vector<Span> inactive;
+            StdSnapshotUnitFixups fx;
+            return s.decode_unit(*midx, tcp_path, src, mod, inactive, fx);
+        };
+        require(decodes(*msnap), std::string("std-snapshot-async: marked blob refused: ") + what);
+        char& byte = msnap->raw_bytes[mu.blob_offset + at + 5];
+        byte = static_cast<char>((static_cast<uint8_t>(byte) & ~0x10u) | bit_mask);
+        require(!decodes(*msnap), std::string("std-snapshot-async: decoded ") + what);
+    };
+    expect_flag_rejected(*op_fn->async_poll, 0x20u, "poll with the async bit");
+    expect_flag_rejected(*plain_fn, 0x40u, "gen without the async bit");
+    // A second entry for an already-linked fn (or one not async / without a poll) is refused.
+    {
+        Function fn;
+        fn.async_function = true;
+        const size_t polls = prog.async_polls.size();
+        StdSnapshotUnitFixups::AsyncFnFixup first{&fn, {}, std::make_unique<Function>()};
+        StdSnapshotUnitFixups::AsyncFnFixup dup{&fn, {}, std::make_unique<Function>()};
+        StdSnapshotUnitFixups::AsyncFnFixup no_poll{&fn, {}, nullptr};
+        Function sync_fn;
+        StdSnapshotUnitFixups::AsyncFnFixup not_async{&sync_fn, {}, std::make_unique<Function>()};
+        require(attach_std_async_poll(prog, first), "std-snapshot-async: first attach refused");
+        require(!attach_std_async_poll(prog, dup), "std-snapshot-async: duplicate poll attached");
+        require(!attach_std_async_poll(prog, no_poll), "std-snapshot-async: missing poll attached");
+        require(!attach_std_async_poll(prog, not_async),
+                "std-snapshot-async: poll attached to a sync fn");
+        prog.async_polls.resize(polls);
+    }
+    // The restored program publishes a hydrating snapshot again (the corruptions were undone).
+    {
+        const auto again = serialize_std_snapshot(secret, ctx, prog, std_root);
+        require(again.has_value(), "std-snapshot-async: restored program refused");
+        const auto again_snap = parse_std_snapshot(secret, ctx, *again);
+        require(again_snap.has_value(), "std-snapshot-async: restored parse failed");
+        Program p = load(&*again_snap);
+        require(hydrate_std_snapshot_program(p, *again_snap) > 0,
+                "std-snapshot-async: restored program does not hydrate");
+    }
+
+    // 3. Truncated async unit blob: every cut is rejected by decode_unit (bounded reads).
+    {
+        StdSnapshot cut = *snap;
+        const uint32_t full = tcp_entry.blob_size;
+        size_t rejected = 0;
+        for (uint32_t len = 0; len < full; len += std::max<uint32_t>(1, full / 257)) {
+            cut.units[*tcp_idx].blob_size = len;
+            Source src;
+            Module mod;
+            std::vector<Span> inactive;
+            StdSnapshotUnitFixups fx;
+            require(!cut.decode_unit(*tcp_idx, tcp_path, src, mod, inactive, fx),
+                    "std-snapshot-async: truncated blob accepted at " + std::to_string(len));
+            ++rejected;
+        }
+        for (uint32_t back = 1; back <= 64 && back <= full; ++back) {
+            cut.units[*tcp_idx].blob_size = full - back;
+            Source src;
+            Module mod;
+            std::vector<Span> inactive;
+            StdSnapshotUnitFixups fx;
+            require(!cut.decode_unit(*tcp_idx, tcp_path, src, mod, inactive, fx),
+                    "std-snapshot-async: tail-truncated blob accepted at -" + std::to_string(back));
+            ++rejected;
+        }
+        require(rejected > 64, "std-snapshot-async: truncation sweep too small");
+    }
+
+    // 4. Version mismatch: the same payload under the pre-async version 3 header is refused.
+    {
+        require(std_snapshot_version >= 4, "std-snapshot-async: version not bumped for async");
+        std::string old = *bytes;
+        const uint32_t v = 3;
+        for (size_t i = 0; i < 4; ++i) {
+            old[8 + i] = static_cast<char>((v >> (8 * i)) & 0xFFu);
+        }
+        Hasher h(secret);
+        h.update("crux-std-cxmod-mac-1\n")
+            .update(std::string_view(old.data(), 16))
+            .update(std::string_view(old.data() + std_snapshot_header_bytes,
+                                     old.size() - std_snapshot_header_bytes));
+        const Digest mac = h.digest();
+        std::memcpy(old.data() + 16, mac.data(), hash_size);
+        require(!parse_std_snapshot(secret, ctx, std::move(old)).has_value(),
+                "std-snapshot-async: version 3 snapshot accepted");
+    }
+
+    std::printf("ok std-snapshot-async (size=%zu bytes, traits_parity, corrupt_frames=7, "
+                "linkage=3, flag_bits=2, poll_attach=3, truncations, version_mismatch)\n",
+                bytes->size());
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        require(
-            argc == 3,
-            "usage: crux-hash-tests "
-            "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
-            "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|std-snapshot|daemon <path>");
+        require(argc == 3,
+                "usage: crux-hash-tests "
+                "vectors|stream|secret|refused|deep|manifest|workers|pool|jobserver|jobserver-leak|"
+                "jobserver-hold|jobserver-dynamic|stat-index|stdlib-cache|std-snapshot|"
+                "std-snapshot-async|daemon <path>");
         const std::string mode = argv[1];
         const fs::path path = argv[2];
         if (mode == "vectors") {
@@ -3425,6 +3796,10 @@ int main(int argc, char** argv) {
         }
         if (mode == "std-snapshot") {
             return std_snapshot_tests(path);
+        }
+        if (mode == "std-snapshot-async") {
+            // Checking + lowering real std needs the driver's deep frontend stack.
+            return crux::run_on_frontend_stack([&] { return std_snapshot_async_tests(path); });
         }
         if (mode == "daemon") {
             return daemon_tests(path);
