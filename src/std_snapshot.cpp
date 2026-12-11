@@ -27,6 +27,10 @@ constexpr std::string_view snapshot_manifest_domain = "crux-std-cxmod-manifest-1
 
 constexpr size_t max_vec_items = size_t{1} << 20;
 
+bool named_as(const Type& type, std::string_view name) {
+    return type.form == Type::Named && type.name == name;
+}
+
 bool ascii_iequals(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) {
         return false;
@@ -521,6 +525,11 @@ struct PtrLookup {
             for (size_t k = 0; k < u.module.functions.size(); ++k) {
                 p.fn_to_ref.emplace(&u.module.functions[k],
                                     SnapFnRef{mname, 1, static_cast<uint32_t>(k)});
+                // G5.0: an `async fn`'s synthesized poll (a `gen fn`'s next) lives in
+                // `program.async_polls`; refs name it through its owning fn (kind 3).
+                if (const Function* poll = u.module.functions[k].async_poll) {
+                    p.fn_to_ref.emplace(poll, SnapFnRef{mname, 3, static_cast<uint32_t>(k)});
+                }
             }
             for (size_t k = 0; k < u.module.synthesized_methods.size(); ++k) {
                 if (u.module.synthesized_methods[k]) {
@@ -544,10 +553,12 @@ struct PtrLookup {
             }
         }
         for (const auto& env : program.closure_environments) {
-            if (!env || !env->closure) {
+            // A closure's env (`closure`) or, G5.0, an async fn's operation type (`async_fn`).
+            const Function* owner = env ? (env->closure ? env->closure : env->async_fn) : nullptr;
+            if (!owner) {
                 continue;
             }
-            if (const auto it = p.fn_to_ref.find(env->closure); it != p.fn_to_ref.end()) {
+            if (const auto it = p.fn_to_ref.find(owner); it != p.fn_to_ref.end()) {
                 p.closure_env_to_mod.emplace(env.get(), it->second.module_name);
             }
         }
@@ -1443,8 +1454,16 @@ struct AstWriter {
         }
     }
 
-    void write_function(const Function& f) {
-        if (f.async_function || f.generator || f.async_op || f.async_poll || f.async_body) {
+    // `as_poll`: `f` is the synthesized poll / next of the async fn being written (its
+    // `async_body` is that fn, implied by where it is written).
+    void write_function(const Function& f, bool as_poll = false) {
+        // G5.0: an `async fn` / `gen fn` carries its operation type (by name: it lives in
+        // `closure_environments`) and its poll inline; any other async wiring is unencodable.
+        const bool wired = f.async_function && f.async_op && f.async_poll && !f.async_body;
+        if (as_poll ? (!f.async_body || f.async_function || f.async_op || f.async_poll)
+                    : (f.async_function
+                           ? !wired
+                           : (f.generator || f.async_op || f.async_poll || f.async_body))) {
             ok = false;
             return;
         }
@@ -1534,6 +1553,8 @@ struct AstWriter {
         set_bit(37, f.test_serial);
         set_bit(38, f.bench);
         set_bit(39, f.panic_hook);
+        set_bit(40, f.async_function);
+        set_bit(41, f.generator);
         w.varu(flags);
         w.u8(static_cast<uint8_t>(f.c_abi));
         write_store_plan(f.store_into);
@@ -1659,6 +1680,11 @@ struct AstWriter {
         for (const auto& s : f.test_tags) {
             w.str(s);
         }
+        if (f.async_function && !as_poll) {
+            // G5.0: the operation type (laid out by the async transform) and its poll.
+            write_struct_ref(f.async_op);
+            write_function(*f.async_poll, true);
+        }
     }
 
     void write_field(const Field& f) {
@@ -1674,8 +1700,8 @@ struct AstWriter {
     }
 
     void write_structure(const Structure& s, bool is_program_owned) {
-        if (s.async_fn || !s.async_slots.empty()) {
-            ok = false;
+        if (!s.async_fn && (!s.async_slots.empty() || s.async_states != 0)) {
+            ok = false; // a frame layout without its async fn: not an operation type
             return;
         }
         write_fn_ref(s.destructor);
@@ -1701,6 +1727,16 @@ struct AstWriter {
         }
         w.varu(s.instance_depth);
         write_fn_ref(s.closure);
+        // G5.0: an async fn's operation type: its fn and the frame the async transform laid out
+        // (slot value / flag = field indices; flag 0 = none, else index + 1).
+        write_fn_ref(s.async_fn);
+        w.varu(s.async_states);
+        w.varu(s.async_slots.size());
+        for (const auto& slot : s.async_slots) {
+            w.vari(slot.symbol);
+            w.varu(slot.value);
+            w.varu(slot.flag == SIZE_MAX ? 0 : uint64_t{slot.flag} + 1);
+        }
         w.span(s.span);
         w.span(s.doc);
         w.varu(s.fields.size());
@@ -2151,6 +2187,24 @@ struct DepthGuard {
     DepthGuard& operator=(const DepthGuard&) = delete;
 };
 
+// A live unit's function named by `ref` (kind 1 / 2 / 3), else null. Kind 3 = the poll of
+// `module.functions[fn_idx]` (G5.0), attached by hydration before any ref resolves.
+Function* resolve_unit_fn(Unit& u, const SnapFnRef& ref) {
+    if (ref.kind == 1) {
+        return ref.fn_idx < u.module.functions.size() ? &u.module.functions[ref.fn_idx] : nullptr;
+    }
+    if (ref.kind == 2) {
+        return ref.fn_idx < u.module.synthesized_methods.size()
+                   ? u.module.synthesized_methods[ref.fn_idx].get()
+                   : nullptr;
+    }
+    if (ref.kind == 3) {
+        return ref.fn_idx < u.module.functions.size() ? u.module.functions[ref.fn_idx].async_poll
+                                                      : nullptr;
+    }
+    return nullptr;
+}
+
 struct AstReader {
     BinReader& r;
     StdSnapshotUnitFixups* fixups = nullptr;
@@ -2180,7 +2234,7 @@ struct AstReader {
         if (r.failed || kind == 0) {
             return {};
         }
-        if (kind != 1 && kind != 2) {
+        if (kind != 1 && kind != 2 && kind != 3) {
             r.fail();
             return {};
         }
@@ -2273,16 +2327,7 @@ struct AstReader {
             return nullptr;
         }
         Unit* u = live_program->units[it->second].get();
-        if (ref.kind == 1) {
-            return ref.fn_idx < u->module.functions.size() ? &u->module.functions[ref.fn_idx]
-                                                           : nullptr;
-        }
-        if (ref.kind == 2) {
-            return ref.fn_idx < u->module.synthesized_methods.size()
-                       ? u->module.synthesized_methods[ref.fn_idx].get()
-                       : nullptr;
-        }
-        return nullptr;
+        return resolve_unit_fn(*u, ref);
     }
     const Structure* resolve_struct(const SnapStructRef& ref) const {
         if (ref.module_name.empty() || !live_by_mod || !live_program) {
@@ -2300,7 +2345,8 @@ struct AstReader {
                 return nullptr;
             }
             const Structure* env = found->second;
-            return env && env->closure && !env->instance_of && env->module_name == ref.module_name
+            return env && (env->closure || env->async_fn) && !env->instance_of &&
+                           env->module_name == ref.module_name
                        ? env
                        : nullptr;
         }
@@ -3366,7 +3412,8 @@ struct AstReader {
         }
     }
 
-    void read_function(Function& f) {
+    // `as_poll`: `f` is an async fn's inline poll / next (write_function).
+    void read_function(Function& f, bool as_poll = false) {
         f.name = r.str();
         f.link_name = r.str();
         read_builtin_anns(f.annotations);
@@ -3482,6 +3529,12 @@ struct AstReader {
         f.test_serial = get_bit(37);
         f.bench = get_bit(38);
         f.panic_hook = get_bit(39);
+        f.async_function = get_bit(40);
+        f.generator = get_bit(41);
+        if ((f.generator && !f.async_function) || (as_poll && f.async_function)) {
+            r.fail(); // a `gen fn` is an async fn; a poll is not (no nested polls)
+            return;
+        }
         const uint8_t cabi = r.u8();
         if (cabi > static_cast<uint8_t>(Function::CAbi::Local)) {
             r.fail();
@@ -3714,6 +3767,26 @@ struct AstReader {
                 f.test_tags[i] = r.str();
             }
         }
+        if (f.async_function && !as_poll) {
+            // G5.0: the operation type (by name) + the inline poll; only unit blobs carry
+            // module functions, so the pair always goes through the unit's fixups.
+            auto op = read_struct_ref();
+            if (r.failed || op.env_name.empty() || !fixups) {
+                r.fail();
+                return;
+            }
+            auto poll = std::make_unique<Function>();
+            read_function(*poll, true);
+            if (r.failed) {
+                return;
+            }
+            // Lowering reads poll(self, cx) / a generator's next(self) by position.
+            if (poll->parameters.size() < (f.generator ? 1u : 2u)) {
+                r.fail();
+                return;
+            }
+            fixups->async_fns.push_back({&f, std::move(op), std::move(poll)});
+        }
     }
 
     void read_field(Field& f) {
@@ -3782,6 +3855,57 @@ struct AstReader {
                 }
             }
         }
+        // G5.0: an operation type's async fn + frame. Only program-table entries
+        // (`closure_environments`, resolved live) are operation types; a unit structure naming
+        // one is corrupt. The async fn is a module fn (kind 1) that is async.
+        auto afn = read_fn_ref();
+        if (afn.kind != 0) {
+            if (fixups || afn.kind != 1) {
+                r.fail();
+                return;
+            }
+            s.async_fn = resolve_fn(afn);
+            if (!s.async_fn || !s.async_fn->async_function) {
+                r.fail();
+                return;
+            }
+        }
+        {
+            const uint64_t states = r.varu();
+            if (r.failed || states > max_vec_items) {
+                r.fail(); // a state per await: bounded like any count, before narrowing
+                return;
+            }
+            s.async_states = static_cast<size_t>(states);
+        }
+        {
+            // Each slot is >= 3 bytes (three varints).
+            const size_t n = r.count(max_vec_items, 3);
+            if (r.failed) {
+                return;
+            }
+            if ((n != 0 || s.async_states != 0) && !s.async_fn) {
+                r.fail();
+                return;
+            }
+            s.async_slots.resize(n);
+            for (size_t i = 0; i < n; ++i) {
+                auto& slot = s.async_slots[i];
+                // Range-check every wire integer before narrowing it (G5.0 review N5).
+                const int64_t symbol = r.vari();
+                const uint64_t value = r.varu();
+                const uint64_t flag = r.varu();
+                if (r.failed || symbol < std::numeric_limits<int>::min() ||
+                    symbol > std::numeric_limits<int>::max() || value >= max_vec_items ||
+                    flag > max_vec_items) {
+                    r.fail();
+                    return;
+                }
+                slot.symbol = static_cast<int>(symbol);
+                slot.value = static_cast<size_t>(value);
+                slot.flag = flag == 0 ? SIZE_MAX : static_cast<size_t>(flag - 1);
+            }
+        }
         s.span = r.span();
         s.doc = r.span();
         {
@@ -3792,6 +3916,22 @@ struct AstReader {
             s.fields.resize(n);
             for (size_t i = 0; i < n; ++i) {
                 read_field(s.fields[i]);
+            }
+        }
+        // Lowering indexes the frame's fields by slot: every slot names a field, a laid-out
+        // frame starts with its `$state` u32, and a drop flag is a bool (G5.0).
+        // (A generic fn's template op is never laid out: no slots, fields = its parameters.)
+        if (!s.async_slots.empty() && (s.fields.empty() || s.fields[0].name != "$state" ||
+                                       !named_as(s.fields[0].type, "u32"))) {
+            r.fail();
+            return;
+        }
+        for (const auto& slot : s.async_slots) {
+            if (slot.value == 0 || slot.value >= s.fields.size() ||
+                (slot.flag != SIZE_MAX && (slot.flag == 0 || slot.flag >= s.fields.size() ||
+                                           !named_as(s.fields[slot.flag].type, "bool")))) {
+                r.fail();
+                return;
             }
         }
         read_generic_params(s.generics);
@@ -5135,6 +5275,16 @@ bool verify_std_snapshot_unit_fresh(const StdSnapshotUnitIndex& entry, const fs:
     return digest_equal(h.digest(), entry.source_blake3);
 }
 
+bool attach_std_async_poll(Program& program, StdSnapshotUnitFixups::AsyncFnFixup& fixup) {
+    if (!fixup.fn || !fixup.poll || !fixup.fn->async_function || fixup.fn->async_poll) {
+        return false;
+    }
+    fixup.poll->async_body = fixup.fn;
+    fixup.fn->async_poll = fixup.poll.get();
+    program.async_polls.push_back(std::move(fixup.poll));
+    return true;
+}
+
 size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapshot) {
     auto hydration = std::move(program.snapshot_hydration);
     program.snapshot_hydration.reset();
@@ -5219,16 +5369,7 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
             return nullptr;
         }
         Unit* u = program.units[it->second].get();
-        if (ref.kind == 1) {
-            return ref.fn_idx < u->module.functions.size() ? &u->module.functions[ref.fn_idx]
-                                                           : nullptr;
-        }
-        if (ref.kind == 2) {
-            return ref.fn_idx < u->module.synthesized_methods.size()
-                       ? u->module.synthesized_methods[ref.fn_idx].get()
-                       : nullptr;
-        }
-        return nullptr;
+        return resolve_unit_fn(*u, ref);
     };
     auto resolve_const = [&](const SnapConstRef& ref) -> const Constant* {
         if (ref.module_name.empty()) {
@@ -5242,6 +5383,19 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         return ref.const_idx < u.module.constants.size() ? &u.module.constants[ref.const_idx]
                                                          : nullptr;
     };
+
+    // G5.0: attach every hydrated async fn's poll first, so kind-3 fn refs (an `await` of a
+    // generic async fn's instance names its poll) resolve in any unit's fixups below.
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        if (!program.units[i]->snapshot_hydrated) {
+            continue;
+        }
+        for (auto& a : hydration->unit_fixups[i]->async_fns) {
+            if (!attach_std_async_poll(program, a)) {
+                return abort_all();
+            }
+        }
+    }
 
     // 2. Apply all per-unit pointer fixups and populate base structures/enumerations/sealed/const.
     program.structures = std::make_unique<StringUnorderedMap<Structure*>>();
@@ -5484,6 +5638,22 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
         !decode_struct_list(pt.tuple_structures, program.tuple_structures, true, true) ||
         !decode_enum_list(pt.result_shapes, program.result_shapes, false, true)) {
         return abort_all();
+    }
+    // G5.0: link each hydrated async fn to its operation type (decoded just above as a
+    // `closure_environments` entry whose `async_fn` already names that fn).
+    for (size_t i = 0; i < program.units.size(); ++i) {
+        if (!program.units[i]->snapshot_hydrated) {
+            continue;
+        }
+        for (const auto& a : hydration->unit_fixups[i]->async_fns) {
+            const auto found = program.structures->find(a.op.env_name);
+            Structure* op = found == program.structures->end() ? nullptr : found->second;
+            if (!op || op->async_fn != a.fn || op->instance_of ||
+                op->module_name != a.op.module_name) {
+                return abort_all();
+            }
+            a.fn->async_op = op;
+        }
     }
 
     // Nominal layouts & depths for hydrated structures / enumerations.
@@ -5755,8 +5925,10 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         return std::nullopt;
     }
 
-    // Refuse if any `shipped_std` unit had diagnostics, warnings, summary-skipped bodies, embeds,
-    // or async functions — a snapshot must be 100% clean, complete, and self-contained.
+    // Refuse if any `shipped_std` unit had diagnostics, warnings, summary-skipped bodies or
+    // embeds — a snapshot must be 100% clean, complete, and self-contained. G5.0: an `async fn` /
+    // `gen fn` is carried (transformed body + operation type + poll) unless its async wiring is
+    // incomplete; a synthesized async method has no snapshot ref for its poll.
     std::vector<size_t> std_unit_indices;
     for (size_t i = 1; i < program.units.size(); ++i) {
         const auto& u = *program.units[i];
@@ -5767,15 +5939,32 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             !u.embedded.empty() || !u.module.embeds.empty() || !u.module.condition_blocks.empty()) {
             return std::nullopt;
         }
+        // An async wiring refusal is a permanent warm miss: the STRICT audit names it.
+        const auto refuse_async = [&](const Function& f, const char* why) {
+            if (environment_value("CRUX_INTERNAL_STD_SNAPSHOT_STRICT") ==
+                std::optional<std::string>("1")) {
+                std::fprintf(stderr, "internal: std.cxmod refuses %s: %s `%s`\n",
+                             u.module.name.c_str(), why, f.name.c_str());
+                std::fflush(stderr);
+                std::_Exit(70);
+            }
+            return std::nullopt;
+        };
         for (const auto& f : u.module.functions) {
-            if (f.summary_skipped || f.async_function || f.generator || f.async_op ||
-                f.async_poll || f.async_body) {
+            if (f.summary_skipped) {
                 return std::nullopt;
+            }
+            if (f.async_body || (f.async_function != (f.async_op && f.async_poll)) ||
+                (f.generator && !f.async_function)) {
+                return refuse_async(f, "async fn with incomplete wiring");
             }
         }
         for (const auto& fp : u.module.synthesized_methods) {
-            if (fp && (fp->summary_skipped || fp->async_function || fp->generator)) {
+            if (fp && fp->summary_skipped) {
                 return std::nullopt;
+            }
+            if (fp && (fp->async_function || fp->generator)) {
+                return refuse_async(*fp, "synthesized async method");
             }
         }
         std_unit_indices.push_back(i);
@@ -5963,11 +6152,13 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             if (!c || added.contains(c.get()) || c->poisoned) {
                 continue;
             }
-            if (!c->closure || !ptrs.fn_to_ref.contains(c->closure)) {
+            // A closure's env or, G5.0, an async fn's operation type.
+            const Function* owner = c->closure ? c->closure : c->async_fn;
+            if (!owner || !ptrs.fn_to_ref.contains(owner)) {
                 continue;
             }
             std::set<std::string> deps;
-            deps.insert(ptrs.fn_to_ref.at(c->closure).module_name);
+            deps.insert(ptrs.fn_to_ref.at(owner).module_name);
             bool ok = true;
             for (const auto& fld : c->fields) {
                 if (!collect_type_std_modules(fld.type, program, ptrs, pure_nominals, instance_deps,
@@ -6086,6 +6277,44 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         written_envs.insert(s);
         pt.closure_environments.push_back(
             {s->type.name.str(), to_sorted_vec(deps), bw.finish_with_strings()});
+    }
+    // G5.0: a std async fn's unit blob names its operation type by name; without that entry
+    // every hydrate of the unit aborts (a permanent warm miss). Refuse to publish instead; under
+    // the STRICT audit fail loudly with the dropped operation types.
+    std::unordered_set<std::string> std_async_ops;
+    // `<op>|<Iface>` / `<op>|<Iface>.<Assoc>` written below, for the STRICT audit (review S2).
+    std::unordered_set<std::string> op_tables_written;
+    for (const Structure* s : written_envs) {
+        if (s->async_fn) {
+            std_async_ops.insert(s->type.name.str());
+        }
+    }
+    {
+        std::vector<std::string> dropped_ops;
+        // (Synthesized methods are never async: the unit refusal above rejects one that is.)
+        for (const size_t idx : std_unit_indices) {
+            for (const auto& f : program.units[idx]->module.functions) {
+                if (f.async_function && !written_envs.contains(f.async_op)) {
+                    dropped_ops.push_back(f.async_op->type.name.str());
+                }
+            }
+        }
+        if (!dropped_ops.empty()) {
+            if (environment_value("CRUX_INTERNAL_STD_SNAPSHOT_STRICT") ==
+                std::optional<std::string>("1")) {
+                std::string names;
+                for (const auto& n : dropped_ops) {
+                    names += (names.empty() ? "" : ", ") + n;
+                }
+                std::fprintf(stderr,
+                             "internal: std.cxmod drops %zu std async operation type(s) it cannot "
+                             "write: %s\n",
+                             dropped_ops.size(), names.c_str());
+                std::fflush(stderr);
+                std::_Exit(70);
+            }
+            return std::nullopt;
+        }
     }
     for (const Structure* s : keep_struct_insts) {
         if (ptrs.closure_env_to_mod.contains(s->instance_of) &&
@@ -6278,6 +6507,9 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 k += "|@" + home_mod;
             }
             pt.conformances.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
+            if (!has_args && std_async_ops.contains(base_target)) {
+                op_tables_written.insert(base_target + "|" + iface->name);
+            }
         }
     }
 
@@ -6350,7 +6582,12 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
         }
         std::string base_target, args_text;
         const bool has_args = split_target_args(target, base_target, args_text);
-        const auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
+        auto homes = lookup_conformance_homes(iface, base_target, args_text, has_args, false);
+        if (homes.empty() && !has_args && std_async_ops.contains(base_target)) {
+            // G5.0: an async fn's operation type gets its `Operation.Output` / `Iterator.Item`
+            // from the checker (no conformance statement, so no home): owned by the op itself.
+            homes.emplace_back();
+        }
         if (homes.empty()) {
             continue;
         }
@@ -6395,6 +6632,43 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
                 k += "|@" + home_mod;
             }
             pt.associated_types.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
+            if (!has_args && std_async_ops.contains(base_target)) {
+                for (const auto& [aname, _] : mp) {
+                    op_tables_written.insert(base_target + "|" + iface->name + "." + aname);
+                }
+            }
+        }
+    }
+    // G5.0 review S2: a std operation type without its conformance or associated type is a
+    // warm-build type error waiting to happen; the STRICT audit names every gap.
+    if (environment_value("CRUX_INTERNAL_STD_SNAPSHOT_STRICT") == std::optional<std::string>("1")) {
+        std::vector<std::string> gaps;
+        for (const Structure* s : written_envs) {
+            if (!s->async_fn) {
+                continue;
+            }
+            const std::string name = s->type.name.str();
+            const bool gen = s->async_fn->generator;
+            const std::string iface = gen ? "Iterator" : "Operation";
+            const std::string assoc = gen ? "Item" : "Output";
+            if (!op_tables_written.contains(name + "|" + iface)) {
+                gaps.push_back(name + " (conformance " + iface + ")");
+            }
+            if (!op_tables_written.contains(name + "|" + iface + "." + assoc)) {
+                gaps.push_back(name + " (associated type " + iface + "." + assoc + ")");
+            }
+        }
+        if (!gaps.empty()) {
+            std::sort(gaps.begin(), gaps.end());
+            std::string names;
+            for (const auto& n : gaps) {
+                names += (names.empty() ? "" : ", ") + n;
+            }
+            std::fprintf(stderr,
+                         "internal: std.cxmod drops %zu std async operation table entr(ies): %s\n",
+                         gaps.size(), names.c_str());
+            std::fflush(stderr);
+            std::_Exit(70);
         }
     }
 

@@ -892,6 +892,14 @@ void async_transform(Program& program, bool root_only) {
                 continue; // R9 s5: a generic body transforms per instance
                           // (async_transform_instance)
             }
+            if (unit->snapshot_hydrated) {
+                // G5.0: std.cxmod carries the transformed body and laid-out frame (and its
+                // layout); transforming again would re-lift the lifted awaits.
+                if (!program.nominal_layouts->contains(f.async_op->type.name.str())) {
+                    measure_async_frame(program, *f.async_op, *unit->source);
+                }
+                continue;
+            }
             Transform(*unit->source, f).run();
             done.emplace_back(unit.get(), &f);
         }
