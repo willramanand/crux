@@ -56822,7 +56822,14 @@ fn main(): i32 {
             "    return 1;\n"
             "    let dead_after = 5;\n"
             "}\n"
-            "fn main(): i32 { return (pack(1, 2, 3) as i32) + gated(true, 0) + gated_unused_active(0) + real_dead(); }\n"
+            # One gated block is active on every host; the fallback still runs on other targets.
+            "fn gated_fallback(): i32 {\n"
+            "    @target::os(\"windows\") { return 1; }\n"
+            "    @target::family(\"posix\") { return 2; }\n"
+            "    @build::profile(\"dev\") { return 3; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return (pack(1, 2, 3) as i32) + gated(true, 0) + gated_unused_active(0) + real_dead() + gated_fallback(); }\n"
         )
         res = self.invoke("check", src, "--lint", "--format", "json")
         data = self.envelope(res)

@@ -561,21 +561,31 @@ void collect_used_symbols_expr(const Expr* e, std::unordered_set<int>& used) {
     }
 }
 
-bool stmt_terminates(const Stmt& st) {
+// A block under `@target::..` / `@build::..` conditions: the parser starts its span at the
+// `@`. Target selection keeps an active one as a plain Block, so the source is the only mark.
+bool condition_gated_block(const Source& source, const Stmt& st) {
+    return st.kind == Stmt::Block && st.span.start < source.text.size() &&
+           source.text[st.span.start] == '@';
+}
+
+// Whether `st` diverges on every target: a gated block's `return` holds on this target
+// only, so the code after it still runs on the others (no W0926 there).
+bool stmt_terminates(const Source& source, const Stmt& st) {
     switch (st.kind) {
     case Stmt::Return:
     case Stmt::Break:
     case Stmt::Continue:
         return true;
     case Stmt::Block:
-        if (st.range_for || st.for_in) {
+        if (st.range_for || st.for_in || condition_gated_block(source, st)) {
             return false;
         }
-        return std::ranges::any_of(st.statements,
-                                   [](const S& inner) { return inner && stmt_terminates(*inner); });
+        return std::ranges::any_of(st.statements, [&](const S& inner) {
+            return inner && stmt_terminates(source, *inner);
+        });
     case Stmt::If:
-        return st.body && st.otherwise && stmt_terminates(*st.body) &&
-               stmt_terminates(*st.otherwise);
+        return st.body && st.otherwise && stmt_terminates(source, *st.body) &&
+               stmt_terminates(source, *st.otherwise);
     case Stmt::Expression:
     case Stmt::Discard:
     case Stmt::Binding:
@@ -1032,7 +1042,7 @@ struct Linter {
                     return;
                 }
                 stmt(s.get());
-                if (stmt_terminates(*s)) {
+                if (stmt_terminates(source, *s)) {
                     ended = true;
                 }
             }
