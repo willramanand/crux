@@ -1,0 +1,970 @@
+// Plain ws:// loopback integration tests:
+// 1. http::Server.serve_one echo (text + binary + subprotocol + clean Close 1000).
+// 2. http::App.ws (sharded HTTP/1.1) concurrent GET + WebSocket, >100 KiB fragmented
+//    message with interleaved Ping/Pong via raw masked frames.
+// 3. Pipelined WebSocket frame sent in the same write as the HTTP/1.1 upgrade request.
+// 4. Bounded close() drain when peer floods frames without replying Close.
+// Exit code = bitmask of failed cases (0 = all pass).
+module test_ws_loopback;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::http;
+import std::http::websocket;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn sv_eq(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i] != bb[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn push_u16(dst: &mut String, v: u16) {
+    var buf: u8[8] = [0; 8];
+    var len: usize = 0;
+    var n = v;
+    if (n == 0) {
+        dst.push_str("0");
+        return;
+    }
+    while (n > 0) {
+        buf[len] = (48 + (n % 10)) as u8;
+        n = n / 10;
+        len += 1;
+    }
+    var rev = ArrayList<u8>.new();
+    while (len > 0) {
+        len -= 1;
+        rev.push(buf[len]);
+    }
+    dst.push_str(String.from_utf8_lossy(rev.as_slice()).view());
+}
+
+fn ws_url(port: u16, path: StringView): String {
+    var out = String.from("ws://127.0.0.1:");
+    push_u16(&mut out, port);
+    out.push_str(path);
+    return move out;
+}
+
+fn http_url(port: u16, path: StringView): String {
+    var out = String.from("http://127.0.0.1:");
+    push_u16(&mut out, port);
+    out.push_str(path);
+    return move out;
+}
+
+fn bind_loopback(): (tcp::TcpListener, u16)? {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => { return null; },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return null; },
+    };
+    return (move l, port);
+}
+
+fn encode_masked_frame(fin: bool, opcode: websocket::Opcode, payload: Slice<u8>): ArrayList<u8> {
+    let key: u8[4] = [0x12, 0x34, 0x56, 0x78];
+    var out = ArrayList<u8>.with_capacity(14 + payload.len());
+    websocket::encode_frame_header(&mut out, fin, opcode, payload.len(), key);
+    let hdr_len = out.len();
+    if (payload.len() > 0) {
+        out.extend_from_slice(payload);
+        let total = out.len();
+        let mut_s = out.as_mut_slice();
+        websocket::xor_mask_in_place(mut_s[hdr_len..total], key);
+    }
+    return move out;
+}
+
+fn find_hdr_end(buf: Slice<u8>): usize? {
+    if (buf.len() < 4) {
+        return null;
+    }
+    var i: usize = 0;
+    while (i + 3 < buf.len()) {
+        if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) {
+            return i + 4;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+fn read_server_frame(
+    s: &mut tcp::TcpStream,
+    rx: &mut ArrayList<u8>,
+    pos: &mut usize
+): (websocket::FrameHeader, ArrayList<u8>)? {
+    var chunk: u8[4096] = [0; 4096];
+    var hdr_opt: websocket::FrameHeader? = null;
+    while (true) {
+        if (*pos < rx.len()) {
+            match websocket::decode_frame_header(rx.as_slice()[*pos..rx.len()], .client, 16777216) {
+                ok(opt) => {
+                    if let h = opt {
+                        hdr_opt = h;
+                        break;
+                    }
+                },
+                err(_) => { return null; },
+            }
+        }
+        let n = match (*s).read(&mut chunk[..]) {
+            ok(r) => r,
+            err(_) => { return null; },
+        };
+        if (n == 0) {
+            return null;
+        }
+        rx.extend_from_slice((&chunk)[0..n]);
+    }
+    if let h = hdr_opt {
+        *pos += h.header_len;
+        let plen = h.payload_len as usize;
+        while (rx.len() - *pos < plen) {
+            let n = match (*s).read(&mut chunk[..]) {
+                ok(r) => r,
+                err(_) => { return null; },
+            };
+            if (n == 0) {
+                return null;
+            }
+            rx.extend_from_slice((&chunk)[0..n]);
+        }
+        var payload = ArrayList<u8>.with_capacity(plen);
+        if (plen > 0) {
+            payload.extend_from_slice(rx.as_slice()[*pos..(*pos + plen)]);
+            *pos += plen;
+        }
+        return (h, move payload);
+    }
+    return null;
+}
+
+fn send_ws_text_ok(ws: &mut websocket::WebSocket, ctx: &Context, s: StringView): bool {
+    return match (*ws).send_text(ctx, s) {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+fn send_ws_bin_ok(ws: &mut websocket::WebSocket, ctx: &Context, b: Slice<u8>): bool {
+    return match (*ws).send_binary(ctx, b) {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+fn write_ws_msg_ok(ws: &mut websocket::WebSocket, ctx: &Context, m: &websocket::Message): bool {
+    return match (*ws).write_message(ctx, m) {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+fn close_ws_ok(ws: &mut websocket::WebSocket, code: u16, reason: StringView, ctx: &Context): bool {
+    return match (*ws).close(ctx, code, reason) {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+fn write_all_ok(s: &mut tcp::TcpStream, data: Slice<u8>): bool {
+    return match io::write_all(s, data) {
+        ok() => true,
+        err(_) => false,
+    };
+}
+
+// Bit 0: http::Server.serve_one echo + subprotocol + Close(1000, "bye")
+fn check_server_serve_one(): i32 {
+    let bound_opt = bind_loopback();
+    if (bound_opt == null) {
+        return 10;
+    }
+    var listener: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        listener = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move listener { move l } else { return 11; };
+
+    let srv_ok = sync::AtomicShared.new(Atomic<i32>.new(0));
+    let srv_ok_h = srv_ok.clone();
+    let srv = http::Server.new(
+        fn [move srv_ok_h](ex: &mut http::Exchange): http::Response {
+            let protos: StringView[2] = ["superchat", "chat"];
+            let cfg = match websocket::WsServerConfig.new().with_subprotocols(&protos) {
+                ok(c) => move c,
+                err(_) => { return http::Response.text(500, "cfg"); },
+            };
+            let flag = srv_ok_h.clone();
+            return websocket::upgrade_or_reject(
+                &(*ex).req,
+                move cfg,
+                fn [move flag](ws: &mut websocket::WebSocket, ctx: &Context) {
+                    if let sp = (*ws).subprotocol() {
+                        if (!sv_eq(sp, "chat")) {
+                            flag.get().store_explicit(21, .release);
+                            return;
+                        }
+                    } else {
+                        flag.get().store_explicit(22, .release);
+                        return;
+                    }
+                    var count: i32 = 0;
+                    while (count < 2) {
+                        match (*ws).read_message(ctx) {
+                            ok(mopt) => {
+                                if let msg = move mopt {
+                                    if (!write_ws_msg_ok(ws, ctx, &msg)) {
+                                        flag.get().store_explicit(23, .release);
+                                        return;
+                                    }
+                                    count += 1;
+                                } else {
+                                    flag.get().store_explicit(24, .release);
+                                    return;
+                                }
+                            },
+                            err(_) => {
+                                flag.get().store_explicit(25, .release);
+                                return;
+                            },
+                        }
+                    }
+                    match (*ws).read_message(ctx) {
+                        ok(mopt) => {
+                            if (mopt == null) {
+                                if let cf = (*ws).received_close() {
+                                    if let code_v = cf.code {
+                                        if (code_v == 1000 && sv_eq(cf.reason.view(), "bye")) {
+                                            discard (*ws).close(ctx, 1000, "bye");
+                                            flag.get().store_explicit(1, .release);
+                                        } else {
+                                            flag.get().store_explicit(26, .release);
+                                        }
+                                    } else {
+                                        flag.get().store_explicit(27, .release);
+                                    }
+                                } else {
+                                    flag.get().store_explicit(28, .release);
+                                }
+                            } else {
+                                flag.get().store_explicit(29, .release);
+                            }
+                        },
+                        err(_) => {
+                            flag.get().store_explicit(30, .release);
+                        },
+                    }
+                }
+            );
+        }
+    );
+
+    let th = thread::start(
+        fn [move srv, move lst](): bool {
+            let ctx = Context.none().with_timeout(ms(5000));
+            return match srv.serve_one(&lst, &ctx) {
+                ok() => true,
+                err(_) => false,
+            };
+        }
+    );
+
+    let cli_ctx = Context.none().with_timeout(ms(5000));
+    let cli_protos: StringView[2] = ["v1", "chat"];
+    let ccfg = match websocket::WsClientConfig.new().with_subprotocols(&cli_protos) {
+        ok(c) => move c,
+        err(_) => {
+            discard (move th).join();
+            return 12;
+        },
+    };
+    let url = ws_url(port, "/ws");
+    var ws = match websocket::connect_with(&cli_ctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            discard (move th).join();
+            return 13;
+        },
+    };
+    if let sp = ws.subprotocol() {
+        if (!sv_eq(sp, "chat")) {
+            discard (move th).join();
+            return 14;
+        }
+    } else {
+        discard (move th).join();
+        return 15;
+    }
+
+    if (!send_ws_text_ok(&mut ws, &cli_ctx, "hello-ws")) {
+        discard (move th).join();
+        return 16;
+    }
+    match ws.read_message(&cli_ctx) {
+        ok(mopt) => {
+            if let m = move mopt {
+                match move m {
+                    .text { data } => {
+                        if (!sv_eq(data.view(), "hello-ws")) {
+                            discard (move th).join();
+                            return 17;
+                        }
+                    },
+                    .binary { data } => {
+                        discard move data;
+                        discard (move th).join();
+                        return 18;
+                    },
+                }
+            } else {
+                discard (move th).join();
+                return 19;
+            }
+        },
+        err(_) => {
+            discard (move th).join();
+            return 20;
+        },
+    }
+
+    let bin_in: u8[5] = [1, 2, 3, 4, 255];
+    if (!send_ws_bin_ok(&mut ws, &cli_ctx, &bin_in)) {
+        discard (move th).join();
+        return 31;
+    }
+    match ws.read_message(&cli_ctx) {
+        ok(mopt) => {
+            if let m = move mopt {
+                match move m {
+                    .binary { data } => {
+                        if (data.len() != 5 || data[0] != 1 || data[4] != 255) {
+                            discard (move th).join();
+                            return 32;
+                        }
+                    },
+                    .text { data } => {
+                        discard move data;
+                        discard (move th).join();
+                        return 33;
+                    },
+                }
+            } else {
+                discard (move th).join();
+                return 34;
+            }
+        },
+        err(_) => {
+            discard (move th).join();
+            return 35;
+        },
+    }
+
+    if (!close_ws_ok(&mut ws, 1000, "bye", &cli_ctx)) {
+        discard (move th).join();
+        return 36;
+    }
+    if let cf = ws.received_close() {
+        var code_ok = false;
+        if let code_v = cf.code {
+            code_ok = (code_v == 1000);
+        }
+        if (!code_ok) {
+            discard (move th).join();
+            return 37;
+        }
+    } else {
+        discard (move th).join();
+        return 38;
+    }
+    let srv_res = (move th).join();
+    if (!srv_res) {
+        return 39;
+    }
+    let sf = srv_ok.get().load_explicit(.acquire);
+    if (sf != 1) {
+        return 40 + sf;
+    }
+    return 0;
+}
+
+// Bit 1: http::App.ws (sharded H1) + GET /hello + >100 KiB fragmented + interleaved Ping/Pong
+fn check_app_ws_and_fragmented(): bool {
+    let bound_opt = bind_loopback();
+    var listener: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        listener = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move listener { move l } else { return false; };
+
+    var app = http::App.new();
+    app.get(
+        "/hello",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            return http::Response.text(200, "world");
+        }
+    );
+    app.ws(
+        "/echo",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn(ws: &mut websocket::WebSocket, c: &Context) {
+                    while (true) {
+                        match (*ws).read_message(c) {
+                            ok(mopt) => {
+                                if let msg = move mopt {
+                                    if (!write_ws_msg_ok(ws, c, &msg)) {
+                                        return;
+                                    }
+                                } else {
+                                    discard (*ws).close_empty(c);
+                                    return;
+                                }
+                            },
+                            err(_) => { return; },
+                        }
+                    }
+                }
+            );
+        }
+    );
+
+    let sa = sync::AtomicShared.new(move app);
+    let stop = CancelSource.new();
+    let stop_tok = stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move stop_tok](): bool {
+            return http::App.serve_with_drain(&sa, &lst, &stop_tok, ms(2000));
+        }
+    );
+
+    let http_cli = match http::Client.new() {
+        ok(c) => move c,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let cctx = Context.none().with_timeout(ms(5000));
+    let h_url = http_url(port, "/hello");
+    match http_cli.get(&cctx, h_url.view()) {
+        ok(resp) => {
+            if (resp.status.code != 200) {
+                stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+
+    let w_url = ws_url(port, "/echo");
+    var ws = match websocket::connect(&cctx, w_url.view()) {
+        ok(w) => move w,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let big_len: usize = 131072;
+    var big = ArrayList<u8>.with_capacity(big_len);
+    var bi: usize = 0;
+    while (bi < big_len) {
+        big.push(((bi * 17 + 3) & 255) as u8);
+        bi += 1;
+    }
+    if (!send_ws_bin_ok(&mut ws, &cctx, big.as_slice())) {
+        stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+    match ws.read_message(&cctx) {
+        ok(mopt) => {
+            if let m = move mopt {
+                match move m {
+                    .binary { data } => {
+                        if (data.len() != big_len || data[0] != big[0] || data[big_len - 1] != big[big_len - 1]) {
+                            stop.cancel();
+                            discard (move h_srv).join();
+                            return false;
+                        }
+                    },
+                    .text { data } => {
+                        discard move data;
+                        stop.cancel();
+                        discard (move h_srv).join();
+                        return false;
+                    },
+                }
+            } else {
+                stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            }
+        },
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+    discard ws.close(&cctx, 1000, "ok");
+
+    var raw = match tcp::TcpStream.connect_host(&cctx, "127.0.0.1", port) {
+        ok(s) => move s,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    discard raw.set_context(&cctx);
+    let req_txt = "GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    if (!write_all_ok(&mut raw, req_txt.bytes())) {
+        stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+    var rx = ArrayList<u8>.new();
+    var chunk: u8[4096] = [0; 4096];
+    var hdr_end: usize = 0;
+    while (true) {
+        let n = match raw.read(&mut chunk[..]) {
+            ok(r) => r,
+            err(_) => {
+                stop.cancel();
+                discard (move h_srv).join();
+                return false;
+            },
+        };
+        if (n == 0) {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        }
+        rx.extend_from_slice((&chunk)[0..n]);
+        if let he = find_hdr_end(rx.as_slice()) {
+            hdr_end = he;
+            break;
+        }
+    }
+    var rx_pos = hdr_end;
+
+    let part1_len: usize = 65537;
+    var p1 = ArrayList<u8>.with_capacity(part1_len);
+    var i1: usize = 0;
+    while (i1 < part1_len - 1) {
+        p1.push(65);
+        i1 += 1;
+    }
+    p1.push(0xC3);
+    let f1 = encode_masked_frame(false, .text, p1.as_slice());
+
+    let f_ping = encode_masked_frame(true, .ping, "ping1".bytes());
+
+    let part2_len: usize = 40961;
+    var p2 = ArrayList<u8>.with_capacity(part2_len);
+    p2.push(0xA9);
+    var i2: usize = 1;
+    while (i2 < part2_len) {
+        p2.push(66);
+        i2 += 1;
+    }
+    let f2 = encode_masked_frame(true, .continuation, p2.as_slice());
+
+    var wire_all = ArrayList<u8>.new();
+    wire_all.extend_from_slice(f1.as_slice());
+    wire_all.extend_from_slice(f_ping.as_slice());
+    wire_all.extend_from_slice(f2.as_slice());
+    if (!write_all_ok(&mut raw, wire_all.as_slice())) {
+        stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    var got_pong = false;
+    var got_echo = false;
+    while (!got_pong || !got_echo) {
+        let fr_opt = read_server_frame(&mut raw, &mut rx, &mut rx_pos);
+        if let fr = move fr_opt {
+            if (fr.0.opcode == .pong) {
+                let p_sv = String.from_utf8_lossy(fr.1.as_slice());
+                if (!sv_eq(p_sv.view(), "ping1")) {
+                    stop.cancel();
+                    discard (move h_srv).join();
+                    return false;
+                }
+                got_pong = true;
+            } else if (fr.0.opcode == .text) {
+                if (fr.1.len() != part1_len + part2_len || fr.1[part1_len - 1] != 0xC3 || fr.1[part1_len] != 0xA9) {
+                    stop.cancel();
+                    discard (move h_srv).join();
+                    return false;
+                }
+                got_echo = true;
+            }
+        } else {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        }
+    }
+    let f_close = encode_masked_frame(true, .close, "".bytes());
+    discard io::write_all(&mut raw, f_close.as_slice());
+    raw.clear_context();
+
+    stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && got_pong && got_echo;
+}
+
+// Bit 2: Pipelined WS frame sent immediately after HTTP/1.1 upgrade headers in one TCP write
+fn check_pipelined_upgrade_frame(): bool {
+    let bound_opt = bind_loopback();
+    var listener: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        listener = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move listener { move l } else { return false; };
+
+    let srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            return websocket::upgrade_or_reject(
+                &(*ex).req,
+                websocket::WsServerConfig.new(),
+                fn(ws: &mut websocket::WebSocket, ctx: &Context) {
+                    match (*ws).read_message(ctx) {
+                        ok(mopt) => {
+                            if let m = move mopt {
+                                discard (*ws).write_message(ctx, &m);
+                            }
+                        },
+                        err(_) => {},
+                    }
+                    discard (*ws).close_empty(ctx);
+                }
+            );
+        }
+    );
+    let th = thread::start(
+        fn [move srv, move lst](): bool {
+            let ctx = Context.none().with_timeout(ms(5000));
+            return match srv.serve_one(&lst, &ctx) {
+                ok() => true,
+                err(_) => false,
+            };
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    var raw = match tcp::TcpStream.connect_host(&cctx, "127.0.0.1", port) {
+        ok(s) => move s,
+        err(_) => {
+            discard (move th).join();
+            return false;
+        },
+    };
+    discard raw.set_context(&cctx);
+    let f_pipe = encode_masked_frame(true, .text, "pipelined!".bytes());
+    var combined = ArrayList<u8>.new();
+    combined.extend_from_slice(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n".bytes()
+    );
+    combined.extend_from_slice(f_pipe.as_slice());
+    if (!write_all_ok(&mut raw, combined.as_slice())) {
+        discard (move th).join();
+        return false;
+    }
+
+    var rx = ArrayList<u8>.new();
+    var chunk: u8[4096] = [0; 4096];
+    var hdr_end: usize = 0;
+    while (true) {
+        let n = match raw.read(&mut chunk[..]) {
+            ok(r) => r,
+            err(_) => {
+                discard (move th).join();
+                return false;
+            },
+        };
+        if (n == 0) {
+            discard (move th).join();
+            return false;
+        }
+        rx.extend_from_slice((&chunk)[0..n]);
+        if let he = find_hdr_end(rx.as_slice()) {
+            hdr_end = he;
+            break;
+        }
+    }
+    var rx_pos = hdr_end;
+    var ok_pipe = false;
+    if let fr = read_server_frame(&mut raw, &mut rx, &mut rx_pos) {
+        let echo_s = String.from_utf8_lossy(fr.1.as_slice());
+        ok_pipe = fr.0.opcode == .text && sv_eq(echo_s.view(), "pipelined!");
+    }
+    let f_close = encode_masked_frame(true, .close, "".bytes());
+    discard io::write_all(&mut raw, f_close.as_slice());
+    raw.clear_context();
+    let srv_res = (move th).join();
+    return srv_res && ok_pipe;
+}
+
+// Bit 3: Bounded close() drain completes cleanly even if peer floods non-Close frames
+fn check_close_drain_flood(): bool {
+    let bound_opt = bind_loopback();
+    var listener: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        listener = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move listener { move l } else { return false; };
+
+    let srv_closed_ok = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let flag = srv_closed_ok.clone();
+    let srv = http::Server.new(
+        fn [move flag](ex: &mut http::Exchange): http::Response {
+            let f2 = flag.clone();
+            return websocket::upgrade_or_reject(
+                &(*ex).req,
+                websocket::WsServerConfig.new(),
+                fn [move f2](ws: &mut websocket::WebSocket, ctx: &Context) {
+                    match (*ws).read_message(ctx) {
+                        ok(_) => {},
+                        err(_) => { return; },
+                    }
+                    if (close_ws_ok(ws, 1000, "bounded", ctx)) {
+                        f2.get().store_explicit(true, .release);
+                    }
+                }
+            );
+        }
+    );
+    let th = thread::start(
+        fn [move srv, move lst](): bool {
+            let ctx = Context.none().with_timeout(ms(5000));
+            return match srv.serve_one(&lst, &ctx) {
+                ok() => true,
+                err(_) => false,
+            };
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    var raw = match tcp::TcpStream.connect_host(&cctx, "127.0.0.1", port) {
+        ok(s) => move s,
+        err(_) => {
+            discard (move th).join();
+            return false;
+        },
+    };
+    discard raw.set_context(&cctx);
+    let req = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    if (!write_all_ok(&mut raw, req.bytes())) {
+        discard (move th).join();
+        return false;
+    }
+    var rx = ArrayList<u8>.new();
+    var chunk: u8[4096] = [0; 4096];
+    while (true) {
+        let n = match raw.read(&mut chunk[..]) {
+            ok(r) => r,
+            err(_) => {
+                discard (move th).join();
+                return false;
+            },
+        };
+        if (n == 0) {
+            discard (move th).join();
+            return false;
+        }
+        rx.extend_from_slice((&chunk)[0..n]);
+        if (find_hdr_end(rx.as_slice()) != null) {
+            break;
+        }
+    }
+
+    let one_frame = encode_masked_frame(true, .text, "spam".bytes());
+    var flood = ArrayList<u8>.with_capacity(one_frame.len() * 200);
+    var fi: i32 = 0;
+    while (fi < 200) {
+        flood.extend_from_slice(one_frame.as_slice());
+        fi += 1;
+    }
+    discard io::write_all(&mut raw, flood.as_slice());
+    raw.clear_context();
+    let srv_res = (move th).join();
+    return srv_res && srv_closed_ok.get().load_explicit(.acquire);
+}
+
+// Bit 4: 0-byte continuation fragment flood exceeding max_fragments -> Close 1009 (#1)
+fn check_zero_byte_fragment_flood(): bool {
+    let bound_opt = bind_loopback();
+    var listener: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        listener = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move listener { move l } else { return false; };
+
+    let srv_too_large = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let flag = srv_too_large.clone();
+    let srv = http::Server.new(
+        fn [move flag](ex: &mut http::Exchange): http::Response {
+            let f2 = flag.clone();
+            let cfg = websocket::WsServerConfig.new().with_max_fragments(4);
+            return websocket::upgrade_or_reject(
+                &(*ex).req,
+                move cfg,
+                fn [move f2](ws: &mut websocket::WebSocket, ctx: &Context) {
+                    match (*ws).read_message(ctx) {
+                        ok(_) => {},
+                        err(e) => {
+                            if (e.kind == .message_too_large) {
+                                f2.get().store_explicit(true, .release);
+                            }
+                        },
+                    }
+                }
+            );
+        }
+    );
+    let th = thread::start(
+        fn [move srv, move lst](): bool {
+            let ctx = Context.none().with_timeout(ms(5000));
+            return match srv.serve_one(&lst, &ctx) {
+                ok() => true,
+                err(_) => false,
+            };
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    var raw = match tcp::TcpStream.connect_host(&cctx, "127.0.0.1", port) {
+        ok(s) => move s,
+        err(_) => {
+            discard (move th).join();
+            return false;
+        },
+    };
+    discard raw.set_context(&cctx);
+    let req = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    if (!write_all_ok(&mut raw, req.bytes())) {
+        discard (move th).join();
+        return false;
+    }
+    var rx = ArrayList<u8>.new();
+    var chunk: u8[4096] = [0; 4096];
+    var hdr_end: usize = 0;
+    while (true) {
+        let n = match raw.read(&mut chunk[..]) {
+            ok(r) => r,
+            err(_) => {
+                discard (move th).join();
+                return false;
+            },
+        };
+        if (n == 0) {
+            discard (move th).join();
+            return false;
+        }
+        rx.extend_from_slice((&chunk)[0..n]);
+        if let he = find_hdr_end(rx.as_slice()) {
+            hdr_end = he;
+            break;
+        }
+    }
+    var rx_pos = hdr_end;
+
+    // 1 initial text fragment + 5 zero-byte continuations = 6 fragments (> cap 4)
+    var wire = encode_masked_frame(false, .text, "hi".bytes());
+    let f_empty = encode_masked_frame(false, .continuation, "".bytes());
+    var fi: i32 = 0;
+    while (fi < 5) {
+        wire.extend_from_slice(f_empty.as_slice());
+        fi += 1;
+    }
+    if (!write_all_ok(&mut raw, wire.as_slice())) {
+        discard (move th).join();
+        return false;
+    }
+
+    var got_close_1009 = false;
+    if let fr = read_server_frame(&mut raw, &mut rx, &mut rx_pos) {
+        if (fr.0.opcode == .close && fr.1.len() >= 2) {
+            let code = ((fr.1[0] as u16) << 8) | (fr.1[1] as u16);
+            got_close_1009 = (code == 1009);
+        }
+    }
+    raw.clear_context();
+    discard move raw;
+    let srv_res = (move th).join();
+    return srv_res && got_close_1009 && srv_too_large.get().load_explicit(.acquire);
+}
+
+pub fn main(): i32 {
+    var fail_mask: i32 = 0;
+    let c0 = check_server_serve_one();
+    if (c0 != 0) {
+        fail_mask = fail_mask | 1;
+    }
+    if (!check_app_ws_and_fragmented()) {
+        fail_mask = fail_mask | 2;
+    }
+    if (!check_pipelined_upgrade_frame()) {
+        fail_mask = fail_mask | 4;
+    }
+    if (!check_close_drain_flood()) {
+        fail_mask = fail_mask | 8;
+    }
+    if (!check_zero_byte_fragment_flood()) {
+        fail_mask = fail_mask | 16;
+    }
+    return fail_mask;
+}

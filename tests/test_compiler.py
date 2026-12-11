@@ -66313,6 +66313,84 @@ fn main(): i32 {
         """Date header on h1 & h2, fail-fast try_serve*, non-blocking h2 streams, ReloadableTls, and 503 saturation."""
         self.run_std_os_http_program("https_hardening.cx")
 
+    def test_std_http_websocket_frame(self):
+        """std::http::websocket frame codec: XOR masking, lengths, protocol validation, incremental UTF-8, close codes."""
+        self.run_std_os_http_program("ws_frame.cx")
+
+    def test_std_http_websocket_handshake(self):
+        """std::http::websocket handshake: RFC 6455 Sec-WebSocket-Accept, URL/header checks, subprotocols, 426/403, RFC 8441."""
+        self.run_std_os_http_program("ws_handshake.cx")
+
+    def test_std_http_websocket_loopback(self):
+        """std::http::websocket loopback ws://: Server + App.ws, subprotocols, fragmented UTF-8 + Ping/Pong, pipelined bytes, bounded close."""
+        self.run_std_os_http_program("ws_loopback.cx")
+
+    def test_std_http_websocket_tls_h2(self):
+        """std::http::websocket wss:// HTTP/1.1 TLS, HTTP/2 RFC 8441 multiplexed streams, ALPN fallback, H2 idle-timeout exemption."""
+        self.run_std_os_http_program("ws_tls_h2.cx")
+
+    def test_std_http_websocket_cancel(self):
+        """std::http::websocket &Context cancellation < 50 ms scaled (pre-cancel, handshake, H1/H2 read, App shutdown Drain)."""
+        self.run_std_os_http_program("ws_cancel.cx")
+
+    def test_std_http_websocket_pay_for_what_you_use(self):
+        """Importing std::http without std::http::websocket must not pull websocket codec or SHA-1 symbols into emitted LLVM IR."""
+        src = self.fixture(
+            "module p;\n"
+            "import std::http;\n"
+            "fn main(): i32 {\n"
+            "    var app = http::App.new();\n"
+            "    app.get(\n"
+            "        \"/ok\",\n"
+            "        fn(ctx: &mut http::RequestContext): http::Response {\n"
+            "            discard &*ctx;\n"
+            "            return http::Response.text(200, \"ok\");\n"
+            "        }\n"
+            "    );\n"
+            "    let resp = http::Response.text(200, \"ok\");\n"
+            "    if (resp.status.code == 200) { return 0; }\n"
+            "    return 1;\n"
+            "}\n",
+            name="http_no_ws.cx",
+        )
+        exe = RUN / ("http_no_ws" + (".exe" if os.name == "nt" else ""))
+        r = self.invoke("build", src, "-o", exe, "--format", "json", "--emit-llvm", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        records = [path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+                   if json.loads(path.read_text())["output"] == str(exe)]
+        self.assertTrue(records, "expected cache metadata for emitted LLVM IR")
+        ir = "".join(slot_ir(path.parent) for path in records)
+        for forbidden in ("std.http.websocket", "xor_mask_in_place", "validate_server_upgrade_request", "Sha1"):
+            self.assertNotIn(forbidden, ir)
+
+    def test_std_http_websocket_doc_check(self):
+        """Downstream --doc-check emits zero errors on std::http::websocket modules."""
+        src = self.fixture(
+            "module ws_doc_user;\n"
+            "import std::http;\n"
+            "import std::http::websocket;\n"
+            "/// Checks websocket configuration defaults.\n"
+            "pub fn run(): i32 {\n"
+            "    let cfg = websocket::WsClientConfig.new();\n"
+            "    if (cfg.max_message_bytes == 0) { return 1; }\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="ws_doc_user.cx",
+        )
+        chk = self.invoke("check", src, "--format", "json", "--doc-check")
+        data = self.envelope(chk)
+        ws_errors = [
+            d for d in data.get("diagnostics", [])
+            if d.get("severity") == "error" and (
+                "websocket" in d.get("primary_span", {}).get("file", "")
+                or "std\\http\\" in d.get("primary_span", {}).get("file", "")
+                or "std/http/" in d.get("primary_span", {}).get("file", "")
+                or "ws_doc_user" in d.get("primary_span", {}).get("file", "")
+            )
+        ]
+        self.assertEqual(ws_errors, [], ws_errors)
+
     def test_std_compress_gzip_deflate(self):
         """std::compress::gzip: gzip & deflate round-trips, max_out bomb cap, corrupt/trailing errors on cxx & clynx."""
         EXE = ".exe" if os.name == "nt" else ""

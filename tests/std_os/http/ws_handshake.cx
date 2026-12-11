@@ -1,0 +1,250 @@
+module test_ws_handshake;
+
+import std::context::Context;
+import std::http::message::Request;
+import std::http::types::Headers;
+import std::http::types::HttpError;
+import std::http::types::Method;
+import std::http::websocket;
+import std::http::websocket::WsError;
+import std::string::String;
+import std::string::StringView;
+
+fn eq_sv(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i] != bb[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn make_req(method: Method, protocol: String?, headers: Headers): Request fails HttpError {
+    var req = try Request.new(method, "/chat");
+    req.headers = move headers;
+    req.protocol = move protocol;
+    return ok(move req);
+}
+
+fn check_url_err(raw: StringView) {
+    match websocket::parse_ws_url(raw) {
+        ok(_) => {
+            assert(false, "expected invalid URL error");
+        },
+        err(_) => {},
+    }
+}
+
+fn check_cfg_hdr_err(name: StringView, val: StringView) {
+    match websocket::WsClientConfig.new().with_header(name, val) {
+        ok(_) => {
+            assert(false, "expected forbidden/invalid header error");
+        },
+        err(_) => {},
+    }
+}
+
+fn must_set_hdr(h: &mut Headers, name: StringView, val: StringView) {
+    match (*h).set(name, val) {
+        ok() => {},
+        err(_) => {
+            assert(false, "Headers.set failed");
+        },
+    }
+}
+
+fn run_tests(): void fails WsError {
+    // 1. RFC 6455 §1.3 official Sec-WebSocket-Accept vector
+    let acc = websocket::compute_accept_key("dGhlIHNhbXBsZSBub25jZQ==");
+    assert(eq_sv(acc.view(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "RFC 6455 accept vector mismatch");
+
+    // 2. URL parsing
+    let u1 = try websocket::parse_ws_url("ws://example.com");
+    assert(!u1.is_tls && u1.port == 80 && eq_sv(u1.authority.view(), "example.com") && eq_sv(u1.path_and_query.view(), "/"), "u1 mismatch");
+    let u2 = try websocket::parse_ws_url("wss://[::1]:8443/chat?v=2");
+    assert(u2.is_tls && u2.is_ipv6 && u2.port == 8443 && eq_sv(u2.authority.view(), "[::1]:8443") && eq_sv(u2.path_and_query.view(), "/chat?v=2"), "u2 mismatch");
+    check_url_err("http://example.com/ws");
+    check_url_err("ws://user:pass@example.com/ws");
+    check_url_err("ws://example.com/ws#frag");
+
+    // 3. Header blocklist & injection checks
+    check_cfg_hdr_err("Host", "evil");
+    check_cfg_hdr_err("Connection", "close");
+    check_cfg_hdr_err("Upgrade", "websocket");
+    check_cfg_hdr_err("Sec-WebSocket-Key", "abc");
+    check_cfg_hdr_err(":method", "GET");
+    check_cfg_hdr_err("X-Custom", "a\r\nb");
+    match websocket::WsClientConfig.new().with_subprotocol("bad proto") {
+        ok(_) => {
+            assert(false, "space in subprotocol rejected");
+        },
+        err(_) => {},
+    }
+    discard try websocket::WsClientConfig.new().with_header("X-Custom", "ok-value");
+
+    // 4. Server HTTP/1.1 upgrade validation
+    var h_ok = Headers.new();
+    must_set_hdr(&mut h_ok, "Host", "localhost");
+    must_set_hdr(&mut h_ok, "Connection", "keep-alive, Upgrade");
+    must_set_hdr(&mut h_ok, "Upgrade", "WebSocket");
+    must_set_hdr(&mut h_ok, "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+    must_set_hdr(&mut h_ok, "Sec-WebSocket-Version", "13");
+    must_set_hdr(&mut h_ok, "Sec-WebSocket-Protocol", "v2, chat");
+    must_set_hdr(&mut h_ok, "Origin", "https://app.example");
+    let req_ok = match make_req(.get, null, move h_ok) {
+        ok(r) => move r,
+        err(_) => { return err(WsError.with_detail(.protocol, "req")); },
+    };
+    assert(websocket::is_upgrade_request(&req_ok), "is_upgrade_request true");
+
+    let protos: StringView[2] = ["chat", "superchat"];
+    let srv_cfg_0 = try websocket::WsServerConfig.new().with_subprotocols(&protos);
+    let srv_cfg = try (move srv_cfg_0).with_allowed_origin("https://app.example");
+    let resp_ok = websocket::upgrade_or_reject(&req_ok, move srv_cfg, fn(_s: &mut websocket::WebSocket, _c: &Context) {});
+    assert(resp_ok.status.code == 101, "expected 101");
+    if let acc_v = resp_ok.headers.get("Sec-WebSocket-Accept") {
+        assert(eq_sv(acc_v, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "accept header mismatch");
+    } else {
+        assert(false, "missing Sec-WebSocket-Accept");
+    }
+    if let sub_v = resp_ok.headers.get("Sec-WebSocket-Protocol") {
+        assert(eq_sv(sub_v, "chat"), "chosen subprotocol mismatch");
+    } else {
+        assert(false, "missing Sec-WebSocket-Protocol");
+    }
+
+    // Bad key length -> 400
+    var h_badk = Headers.new();
+    must_set_hdr(&mut h_badk, "Host", "localhost");
+    must_set_hdr(&mut h_badk, "Connection", "Upgrade");
+    must_set_hdr(&mut h_badk, "Upgrade", "websocket");
+    must_set_hdr(&mut h_badk, "Sec-WebSocket-Key", "AAAA");
+    must_set_hdr(&mut h_badk, "Sec-WebSocket-Version", "13");
+    let req_badk = match make_req(.get, null, move h_badk) {
+        ok(r) => move r,
+        err(_) => { return err(WsError.with_detail(.protocol, "req")); },
+    };
+    let r_badk = websocket::upgrade_or_reject(&req_badk, websocket::WsServerConfig.new(), fn(_s: &mut websocket::WebSocket, _c: &Context) {});
+    assert(r_badk.status.code == 400, "3-byte key must return 400");
+
+    // Wrong version -> 426 with Sec-WebSocket-Version: 13
+    var h_ver = Headers.new();
+    must_set_hdr(&mut h_ver, "Host", "localhost");
+    must_set_hdr(&mut h_ver, "Connection", "Upgrade");
+    must_set_hdr(&mut h_ver, "Upgrade", "websocket");
+    must_set_hdr(&mut h_ver, "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+    must_set_hdr(&mut h_ver, "Sec-WebSocket-Version", "8");
+    let req_ver = match make_req(.get, null, move h_ver) {
+        ok(r) => move r,
+        err(_) => { return err(WsError.with_detail(.protocol, "req")); },
+    };
+    let r_ver = websocket::upgrade_or_reject(&req_ver, websocket::WsServerConfig.new(), fn(_s: &mut websocket::WebSocket, _c: &Context) {});
+    assert(r_ver.status.code == 426, "version 8 must return 426");
+    if let ver_v = r_ver.headers.get("Sec-WebSocket-Version") {
+        assert(eq_sv(ver_v, "13"), "426 missing Sec-WebSocket-Version: 13");
+    } else {
+        assert(false, "426 missing Sec-WebSocket-Version header");
+    }
+
+    // Forbidden Origin -> 403
+    var h_org = Headers.new();
+    must_set_hdr(&mut h_org, "Host", "localhost");
+    must_set_hdr(&mut h_org, "Connection", "Upgrade");
+    must_set_hdr(&mut h_org, "Upgrade", "websocket");
+    must_set_hdr(&mut h_org, "Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==");
+    must_set_hdr(&mut h_org, "Sec-WebSocket-Version", "13");
+    must_set_hdr(&mut h_org, "Origin", "https://evil.example");
+    let req_org = match make_req(.get, null, move h_org) {
+        ok(r) => move r,
+        err(_) => { return err(WsError.with_detail(.protocol, "req")); },
+    };
+    let cfg_org = try websocket::WsServerConfig.new().with_allowed_origin("https://app.example");
+    let r_org = websocket::upgrade_or_reject(&req_org, move cfg_org, fn(_s: &mut websocket::WebSocket, _c: &Context) {});
+    assert(r_org.status.code == 403, "origin mismatch must return 403");
+
+    // RFC 8441 Extended CONNECT
+    var h_h2 = Headers.new();
+    must_set_hdr(&mut h_h2, "Host", "localhost");
+    must_set_hdr(&mut h_h2, "Sec-WebSocket-Version", "13");
+    let req_h2 = match make_req(.connect, String.from("websocket"), move h_h2) {
+        ok(r) => move r,
+        err(_) => { return err(WsError.with_detail(.protocol, "req")); },
+    };
+    assert(websocket::is_upgrade_request(&req_h2), "H2 Extended CONNECT detected");
+    let resp_h2 = websocket::upgrade_or_reject(&req_h2, websocket::WsServerConfig.new(), fn(_s: &mut websocket::WebSocket, _c: &Context) {});
+    assert(resp_h2.status.code == 200, "H2 upgrade must respond 200");
+    assert(resp_h2.headers.get("Sec-WebSocket-Accept") == null, "H2 upgrade omits Sec-WebSocket-Accept");
+
+    // RFC 8441 forbids Connection header
+    var h_h2_bad = Headers.new();
+    must_set_hdr(&mut h_h2_bad, "Host", "localhost");
+    must_set_hdr(&mut h_h2_bad, "Sec-WebSocket-Version", "13");
+    must_set_hdr(&mut h_h2_bad, "Connection", "Upgrade");
+    let req_h2_bad = match make_req(.connect, String.from("websocket"), move h_h2_bad) {
+        ok(r) => move r,
+        err(_) => { return err(WsError.with_detail(.protocol, "req")); },
+    };
+    let r_h2_bad = websocket::upgrade_or_reject(&req_h2_bad, websocket::WsServerConfig.new(), fn(_s: &mut websocket::WebSocket, _c: &Context) {});
+    assert(r_h2_bad.status.code == 400, "H2 upgrade with Connection must return 400");
+
+    // Mutated public config fields must still be rejected at connect_with / upgrade entrypoints (#4)
+    let dead_ctx = Context.none();
+    var mut_cli_proto = websocket::WsClientConfig.new();
+    mut_cli_proto.subprotocols.push(String.from("bad proto"));
+    match websocket::connect_with(&dead_ctx, "ws://127.0.0.1:1/ws", move mut_cli_proto) {
+        ok(_) => { assert(false, "mutated client subprotocol must be rejected"); },
+        err(e) => { assert(e.kind == .invalid_header, "mutated client subprotocol error kind"); },
+    }
+    var mut_cli_org = websocket::WsClientConfig.new();
+    mut_cli_org.origin = String.from("https://bad\r\norigin");
+    match websocket::connect_with(&dead_ctx, "ws://127.0.0.1:1/ws", move mut_cli_org) {
+        ok(_) => { assert(false, "mutated client origin must be rejected"); },
+        err(e) => { assert(e.kind == .invalid_header, "mutated client origin error kind"); },
+    }
+    var mut_cli_hdr = websocket::WsClientConfig.new();
+    must_set_hdr(&mut mut_cli_hdr.extra_headers, "Sec-WebSocket-Key", "abc");
+    match websocket::connect_with(&dead_ctx, "ws://127.0.0.1:1/ws", move mut_cli_hdr) {
+        ok(_) => { assert(false, "mutated client extra_headers must be rejected"); },
+        err(e) => { assert(e.kind == .invalid_header, "mutated client extra_headers error kind"); },
+    }
+
+    var mut_srv_proto = websocket::WsServerConfig.new();
+    mut_srv_proto.subprotocols.push(String.from("bad proto"));
+    match websocket::upgrade(&req_ok, move mut_srv_proto, fn(_s: &mut websocket::WebSocket, _c: &Context) {}) {
+        ok(_) => { assert(false, "mutated server subprotocol must be rejected"); },
+        err(e) => { assert(e.kind == .invalid_header, "mutated server subprotocol error kind"); },
+    }
+    var mut_srv_org = websocket::WsServerConfig.new();
+    mut_srv_org.allowed_origins.push(String.from(""));
+    match websocket::upgrade(&req_ok, move mut_srv_org, fn(_s: &mut websocket::WebSocket, _c: &Context) {}) {
+        ok(_) => { assert(false, "mutated server empty origin must be rejected"); },
+        err(e) => { assert(e.kind == .invalid_header, "mutated server empty origin error kind"); },
+    }
+    var mut_srv_hdr = websocket::WsServerConfig.new();
+    must_set_hdr(&mut mut_srv_hdr.extra_headers, "Connection", "close");
+    match websocket::upgrade(&req_ok, move mut_srv_hdr, fn(_s: &mut websocket::WebSocket, _c: &Context) {}) {
+        ok(_) => { assert(false, "mutated server extra_headers must be rejected"); },
+        err(e) => { assert(e.kind == .invalid_header, "mutated server extra_headers error kind"); },
+    }
+
+    return ok();
+}
+
+pub fn main(): i32 {
+    match run_tests() {
+        ok() => {
+            return 0;
+        },
+        err(_) => {
+            assert(false, "run_tests failed");
+            return 1;
+        },
+    }
+}

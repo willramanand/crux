@@ -1,0 +1,192 @@
+module test_ws_frame;
+
+import std::collection::ArrayList;
+import std::http::websocket;
+import std::string::StringView;
+
+fn expect_protocol_err(buf: Slice<u8>, role: websocket::Role, max_bytes: usize, label: StringView) {
+    match websocket::decode_frame_header(buf, role, max_bytes) {
+        ok(_) => {
+            discard label;
+            assert(false, "expected protocol error");
+        },
+        err(e) => {
+            discard label;
+            assert(e.kind == .protocol, "unexpected error kind instead of protocol");
+        },
+    }
+}
+
+pub fn main(): i32 {
+    // 1. xor_mask_in_place across multiple alignments & lengths
+    let key: u8[4] = [0x37, 0xFA, 0x21, 0x3D];
+    let lengths: usize[12] = [0, 1, 2, 3, 4, 7, 8, 9, 17, 33, 65, 1025];
+    var li: usize = 0;
+    while (li < lengths.len()) {
+        let len = lengths[li];
+        var pad: usize = 0;
+        while (pad < 8) {
+            var backing = ArrayList<u8>.with_capacity(pad + len);
+            var orig = ArrayList<u8>.with_capacity(len);
+            var pi: usize = 0;
+            while (pi < pad) {
+                backing.push(0xAA);
+                pi += 1;
+            }
+            var bi: usize = 0;
+            while (bi < len) {
+                let v = ((bi * 31 + 7) & 0xFF) as u8;
+                backing.push(v);
+                orig.push(v);
+                bi += 1;
+            }
+            let s_mut = backing.as_mut_slice()[pad..(pad + len)];
+            websocket::xor_mask_in_place(s_mut, key);
+            var ci: usize = 0;
+            while (ci < len) {
+                assert(s_mut[ci] == (orig[ci] ^ key[ci & 3]), "xor mask byte mismatch");
+                ci += 1;
+            }
+            websocket::xor_mask_in_place(s_mut, key);
+            ci = 0;
+            while (ci < len) {
+                assert(s_mut[ci] == orig[ci], "xor unmask roundtrip failed");
+                ci += 1;
+            }
+            pad += 1;
+        }
+        li += 1;
+    }
+
+    // 2. Encode & decode length boundaries (0, 125, 126, 65535, 65536)
+    let bound_lens: usize[5] = [0, 125, 126, 65535, 65536];
+    var bi: usize = 0;
+    while (bi < bound_lens.len()) {
+        let plen = bound_lens[bi];
+        var wire_srv = ArrayList<u8>.new();
+        websocket::encode_frame_header(&mut wire_srv, true, .binary, plen, key);
+        match websocket::decode_frame_header(wire_srv.as_slice(), .server, 16777216) {
+            ok(h_opt) => {
+                assert(h_opt != null, "expected full header");
+                if let h = h_opt {
+                    assert(h.fin && h.masked && h.payload_len == (plen as u64), "header fields mismatch");
+                }
+            },
+            err(_) => {
+                assert(false, "server decode header failed");
+            },
+        }
+        var wire_cli = ArrayList<u8>.new();
+        websocket::encode_frame_header(&mut wire_cli, false, .text, plen, null);
+        match websocket::decode_frame_header(wire_cli.as_slice(), .client, 16777216) {
+            ok(h_opt) => {
+                if let h = h_opt {
+                    assert(!h.fin && !h.masked && h.opcode == .text && h.payload_len == (plen as u64), "unmasked header mismatch");
+                } else {
+                    assert(false, "expected unmasked header");
+                }
+            },
+            err(_) => {
+                assert(false, "client decode header failed");
+            },
+        }
+        bi += 1;
+    }
+
+    // 3. Truncated headers return ok(null)
+    let trunc1: u8[1] = [0x81];
+    match websocket::decode_frame_header(&trunc1, .client, 1024) {
+        ok(v) => {
+            assert(v == null, "trunc 1B");
+        },
+        err(_) => {
+            assert(false, "trunc 1B err");
+        },
+    }
+    let trunc_mask: u8[4] = [0x81, 0x82, 0x11, 0x22];
+    match websocket::decode_frame_header(&trunc_mask, .server, 1024) {
+        ok(v) => {
+            assert(v == null, "trunc mask");
+        },
+        err(_) => {
+            assert(false, "trunc mask err");
+        },
+    }
+
+    // 4. Negative / DoS protocol checks
+    let rsv_bad: u8[2] = [0xC1, 0x00];
+    expect_protocol_err(&rsv_bad, .client, 1024, "RSV1 must fail");
+
+    let op_bad: u8[2] = [0x83, 0x00];
+    expect_protocol_err(&op_bad, .client, 1024, "reserved opcode 0x3 must fail");
+
+    let srv_unmasked: u8[2] = [0x81, 0x00];
+    expect_protocol_err(&srv_unmasked, .server, 1024, "server unmasked must fail");
+
+    let cli_masked: u8[6] = [0x81, 0x80, 1, 2, 3, 4];
+    expect_protocol_err(&cli_masked, .client, 1024, "client masked must fail");
+
+    let frag_ping: u8[2] = [0x09, 0x00];
+    expect_protocol_err(&frag_ping, .client, 1024, "fragmented ping must fail");
+
+    let big_ping: u8[4] = [0x89, 126, 0x00, 126];
+    expect_protocol_err(&big_ping, .client, 1024, "126B ping must fail");
+
+    let nonmin_16: u8[4] = [0x82, 126, 0x00, 125];
+    expect_protocol_err(&nonmin_16, .client, 1024, "non-minimal 16-bit len must fail");
+
+    let nonmin_64: u8[10] = [0x82, 127, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF];
+    expect_protocol_err(&nonmin_64, .client, 16777216, "non-minimal 64-bit len must fail");
+
+    let msb_64: u8[10] = [0x82, 127, 0x80, 0, 0, 0, 0, 1, 0, 0];
+    expect_protocol_err(&msb_64, .client, 16777216, "MSB bit63 set must fail");
+
+    let too_big: u8[4] = [0x82, 126, 0x04, 0x00];
+    match websocket::decode_frame_header(&too_big, .client, 512) {
+        ok(_) => {
+            assert(false, "oversize frame should fail");
+        },
+        err(e) => {
+            assert(e.kind == .message_too_large, "expected message_too_large");
+        },
+    }
+
+    // 5. Incremental UTF-8 across fragment splits
+    var chk = websocket::Utf8IncrementalChecker.new();
+    // "é" (C3 A9) + "😀" (F0 9F 98 80) split across 4 feeds
+    let f1: u8[2] = [0xC3, 0xA9];
+    let f2: u8[2] = [0xF0, 0x9F];
+    let f3: u8[1] = [0x98];
+    let f4: u8[1] = [0x80];
+    assert(chk.feed(&f1), "f1 valid");
+    assert(chk.is_complete(), "after f1 complete");
+    assert(chk.feed(&f2), "f2 valid prefix");
+    assert(!chk.is_complete(), "after f2 incomplete");
+    assert(chk.feed(&f3), "f3 valid continuation");
+    assert(!chk.is_complete(), "after f3 incomplete");
+    assert(chk.feed(&f4), "f4 valid finish");
+    assert(chk.is_complete(), "after f4 complete");
+
+    var bad_surr = websocket::Utf8IncrementalChecker.new();
+    let surr: u8[3] = [0xED, 0xA0, 0x80];
+    assert(!bad_surr.feed(&surr), "UTF-16 surrogate rejected");
+
+    var bad_overlong = websocket::Utf8IncrementalChecker.new();
+    let over: u8[2] = [0xC0, 0xAF];
+    assert(!bad_overlong.feed(&over), "overlong rejected");
+
+    // 6. Wire close codes
+    assert(websocket::is_valid_wire_close_code(1000), "1000 valid");
+    assert(websocket::is_valid_wire_close_code(1001), "1001 valid");
+    assert(websocket::is_valid_wire_close_code(1011), "1011 valid");
+    assert(websocket::is_valid_wire_close_code(3000), "3000 valid");
+    assert(websocket::is_valid_wire_close_code(4999), "4999 valid");
+    assert(!websocket::is_valid_wire_close_code(999), "999 invalid");
+    assert(!websocket::is_valid_wire_close_code(1004), "1004 invalid");
+    assert(!websocket::is_valid_wire_close_code(1005), "1005 invalid");
+    assert(!websocket::is_valid_wire_close_code(1006), "1006 invalid");
+    assert(!websocket::is_valid_wire_close_code(1015), "1015 invalid");
+    assert(!websocket::is_valid_wire_close_code(1016), "1016 invalid");
+    assert(!websocket::is_valid_wire_close_code(5000), "5000 invalid");
+    return 0;
+}

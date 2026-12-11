@@ -1,0 +1,501 @@
+// std::http::websocket &Context cancellation tests (scaled via CRUX_TEST_SCALE_PCT):
+// 1. Pre-cancelled Context on connect returns WsErrorKind.cancelled immediately without waiting.
+// 2. Stalled HTTP/1.1 upgrade handshake cancelled via &Context within < 50 ms scaled.
+// 3. Stalled read_message() on HTTP/1.1 ws:// cancelled via &Context within < 50 ms scaled.
+// 4. Stalled read_message() on HTTP/2 wss:// (.h2_only) cancelled via &Context within < 50 ms scaled.
+// 5. Server shutdown cancels UpgradeCallback's &Context cleanly inside active H1 and H2 WS handlers.
+// Exit code = bitmask of failed cases (0 = all pass).
+module test_ws_cancel;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::env;
+import std::http;
+import std::http::websocket;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn scale_pct(): u64 {
+    match env::var_str("CRUX_TEST_SCALE_PCT") {
+        ok(v) => {
+            if let s = &v {
+                match s.view().parse<u64>() {
+                    ok(n) => {
+                        if (n >= 100) {
+                            return n;
+                        }
+                    },
+                    err(_e) => {},
+                }
+            }
+        },
+        err(_e) => {},
+    }
+    return 100;
+}
+
+fn scaled_ms(base: u64): u64 {
+    return (base * scale_pct() + 99) / 100;
+}
+
+fn push_u16(dst: &mut String, v: u16) {
+    var buf: u8[8] = [0; 8];
+    var len: usize = 0;
+    var n = v;
+    if (n == 0) {
+        dst.push_str("0");
+        return;
+    }
+    while (n > 0) {
+        buf[len] = (48 + (n % 10)) as u8;
+        n = n / 10;
+        len += 1;
+    }
+    var rev = ArrayList<u8>.new();
+    while (len > 0) {
+        len -= 1;
+        rev.push(buf[len]);
+    }
+    dst.push_str(String.from_utf8_lossy(rev.as_slice()).view());
+}
+
+fn make_url(scheme: StringView, port: u16, path: StringView): String {
+    var out = String.from(scheme);
+    out.push_str("://127.0.0.1:");
+    push_u16(&mut out, port);
+    out.push_str(path);
+    return move out;
+}
+
+fn bind_loopback(): (tcp::TcpListener, u16)? {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => { return null; },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return null; },
+    };
+    return (move l, port);
+}
+
+fn make_self_signed(alpns: Slice<StringView>): (tls::ServerContext, u8[32])? {
+    let hosts: StringView[2] = ["127.0.0.1", "localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return null; },
+    };
+    let pin = ident.cert_hash();
+    let cfg = match tls::ServerConfig.new(move ident).with_alpn(alpns) {
+        ok(c) => move c,
+        err(_) => { return null; },
+    };
+    let sctx = match tls::ServerContext.new(move cfg) {
+        ok(s) => move s,
+        err(_) => { return null; },
+    };
+    return (move sctx, pin);
+}
+
+// Bit 0: Pre-cancelled context fails connect immediately with WsErrorKind.cancelled
+fn check_precancelled(): bool {
+    let bound_opt = bind_loopback();
+    var port: u16 = 0;
+    var lst_opt: tcp::TcpListener? = null;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let _lst = if let l = move lst_opt { move l } else { return false; };
+
+    let src = CancelSource.new();
+    src.cancel();
+    let url = make_url("ws", port, "/never");
+    let t0 = Instant.now();
+    match websocket::connect(&src.context(), url.view()) {
+        ok(_) => { return false; },
+        err(e) => {
+            if (e.kind != .cancelled) {
+                return false;
+            }
+        },
+    }
+    return t0.elapsed() < ms(scaled_ms(50));
+}
+
+// Bit 1: Stalled HTTP/1.1 handshake cancelled cleanly within < 50 ms scaled
+fn check_stalled_handshake_cancel(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let release = CancelSource.new();
+    let rel_ctx = release.context();
+    let th = thread::start(
+        fn [move lst, move rel_ctx](): bool {
+            let conn = match lst.accept() {
+                ok(p) => move p.0,
+                err(_) => { return false; },
+            };
+            // Hold socket open silently until test releases
+            discard rel_ctx.wait(ms(4000));
+            discard move conn;
+            return true;
+        }
+    );
+
+    let hs_src = CancelSource.new();
+    let hs_canceller = hs_src.canceller();
+    let cancel_th = thread::start(
+        fn [move hs_canceller](): Instant {
+            thread::sleep(ms(40));
+            let fired = Instant.now();
+            hs_canceller.cancel();
+            return fired;
+        }
+    );
+
+    let url = make_url("ws", port, "/stalled");
+    var got_cancelled = false;
+    match websocket::connect(&hs_src.context(), url.view()) {
+        ok(_) => {},
+        err(e) => {
+            got_cancelled = (e.kind == .cancelled);
+        },
+    }
+    let fired_at = (move cancel_th).join();
+    release.cancel();
+    let srv_ok = (move th).join();
+    return srv_ok && got_cancelled && fired_at.elapsed() < ms(scaled_ms(50));
+}
+
+// Bit 2: Stalled read_message() on HTTP/1.1 ws:// cancelled cleanly < 50 ms scaled
+fn check_h1_read_cancel(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    var app = http::App.new();
+    app.ws(
+        "/silent",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn(_ws: &mut websocket::WebSocket, c: &Context) {
+                    discard (*c).wait(ms(3000));
+                }
+            );
+        }
+    );
+    let sa = sync::AtomicShared.new(move app);
+    let srv_stop = CancelSource.new();
+    let srv_tok = srv_stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move srv_tok](): bool {
+            return http::App.serve_with_drain(&sa, &lst, &srv_tok, ms(2000));
+        }
+    );
+
+    let dial_ctx = Context.none().with_timeout(ms(5000));
+    let url = make_url("ws", port, "/silent");
+    var ws = match websocket::connect(&dial_ctx, url.view()) {
+        ok(w) => move w,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    let read_src = CancelSource.new();
+    let read_c = read_src.canceller();
+    let cancel_th = thread::start(
+        fn [move read_c](): Instant {
+            thread::sleep(ms(40));
+            let fired = Instant.now();
+            read_c.cancel();
+            return fired;
+        }
+    );
+
+    var ok_cancel = false;
+    match ws.read_message(&read_src.context()) {
+        ok(_) => {},
+        err(e) => {
+            ok_cancel = (e.kind == .cancelled);
+        },
+    }
+    let fired_at = (move cancel_th).join();
+
+    srv_stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && ok_cancel && fired_at.elapsed() < ms(scaled_ms(50));
+}
+
+// Bit 3: Stalled read_message() on HTTP/2 wss:// (.h2_only) cancelled cleanly < 50 ms scaled
+fn check_h2_read_cancel(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = sync::AtomicShared.new(move tls_pair.0);
+    let pin = tls_pair.1;
+
+    var app = http::App.new();
+    app.ws(
+        "/silent",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn(_ws: &mut websocket::WebSocket, c: &Context) {
+                    discard (*c).wait(ms(3000));
+                }
+            );
+        }
+    );
+    let sa = sync::AtomicShared.new(move app);
+    let srv_stop = CancelSource.new();
+    let srv_tok = srv_stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move sctx, move srv_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &srv_tok, ms(2000));
+        }
+    );
+
+    let dial_ctx = Context.none().with_timeout(ms(5000));
+    let ccfg = websocket::WsClientConfig.new()
+        .with_alpn(.h2_only)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin)));
+    let url = make_url("wss", port, "/silent");
+    var ws = match websocket::connect_with(&dial_ctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            srv_stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    let read_src = CancelSource.new();
+    let read_c = read_src.canceller();
+    let cancel_th = thread::start(
+        fn [move read_c](): Instant {
+            thread::sleep(ms(40));
+            let fired = Instant.now();
+            read_c.cancel();
+            return fired;
+        }
+    );
+
+    var ok_cancel = false;
+    match ws.read_message(&read_src.context()) {
+        ok(_) => {},
+        err(e) => {
+            ok_cancel = (e.kind == .cancelled);
+        },
+    }
+    let fired_at = (move cancel_th).join();
+
+    srv_stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && ok_cancel && fired_at.elapsed() < ms(scaled_ms(50));
+}
+
+// Bit 4: Server shutdown cancels UpgradeCallback &Context promptly in H1 and H2 WS handlers
+fn check_server_shutdown_cancels_ws_ctx(): bool {
+    // Part A: plain H1 App.serve_with_drain
+    let b1 = bind_loopback();
+    var lst1_opt: tcp::TcpListener? = null;
+    var p1: u16 = 0;
+    if let b = move b1 {
+        lst1_opt = move b.0;
+        p1 = b.1;
+    }
+    let lst1 = if let l = move lst1_opt { move l } else { return false; };
+
+    let h1_entered = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let h1_cancelled = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let e1 = h1_entered.clone();
+    let c1 = h1_cancelled.clone();
+    var app1 = http::App.new();
+    app1.ws(
+        "/hold",
+        fn [move e1, move c1](ctx: &mut http::RequestContext): http::Response {
+            let e1_i = e1.clone();
+            let c1_i = c1.clone();
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn [move e1_i, move c1_i](ws: &mut websocket::WebSocket, sc: &Context) {
+                    e1_i.get().store_explicit(true, .release);
+                    match (*ws).read_message(sc) {
+                        ok(_) => {},
+                        err(errv) => {
+                            if (errv.kind == .cancelled) {
+                                c1_i.get().store_explicit(true, .release);
+                            }
+                        },
+                    }
+                }
+            );
+        }
+    );
+    let sa1 = sync::AtomicShared.new(move app1);
+    let stop1 = CancelSource.new();
+    let tok1 = stop1.context();
+    let th1 = thread::start(
+        fn [move sa1, move lst1, move tok1](): bool {
+            return http::App.serve_with_drain(&sa1, &lst1, &tok1, ms(2000));
+        }
+    );
+
+    let dctx = Context.none().with_timeout(ms(5000));
+    let url1 = make_url("ws", p1, "/hold");
+    var ws1 = match websocket::connect(&dctx, url1.view()) {
+        ok(w) => move w,
+        err(_) => {
+            stop1.cancel();
+            discard (move th1).join();
+            return false;
+        },
+    };
+    while (!h1_entered.get().load_explicit(.acquire)) {
+        thread::sleep(ms(5));
+    }
+    let t1_stop = Instant.now();
+    stop1.cancel();
+    let drained1 = (move th1).join();
+    let el1 = t1_stop.elapsed();
+    discard move ws1;
+    if (!drained1 || !h1_cancelled.get().load_explicit(.acquire) || el1 > ms(scaled_ms(150))) {
+        return false;
+    }
+
+    // Part B: TLS H2 App.serve_tls_with_drain
+    let b2 = bind_loopback();
+    var lst2_opt: tcp::TcpListener? = null;
+    var p2: u16 = 0;
+    if let b = move b2 {
+        lst2_opt = move b.0;
+        p2 = b.1;
+    }
+    let lst2 = if let l = move lst2_opt { move l } else { return false; };
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx2 = sync::AtomicShared.new(move tls_pair.0);
+    let pin2 = tls_pair.1;
+
+    let h2_entered = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let h2_cancelled = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let e2 = h2_entered.clone();
+    let c2 = h2_cancelled.clone();
+    var app2 = http::App.new();
+    app2.ws(
+        "/hold",
+        fn [move e2, move c2](ctx: &mut http::RequestContext): http::Response {
+            let e2_i = e2.clone();
+            let c2_i = c2.clone();
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn [move e2_i, move c2_i](ws: &mut websocket::WebSocket, sc: &Context) {
+                    e2_i.get().store_explicit(true, .release);
+                    match (*ws).read_message(sc) {
+                        ok(_) => {},
+                        err(errv) => {
+                            if (errv.kind == .cancelled) {
+                                c2_i.get().store_explicit(true, .release);
+                            }
+                        },
+                    }
+                }
+            );
+        }
+    );
+    let sa2 = sync::AtomicShared.new(move app2);
+    let stop2 = CancelSource.new();
+    let tok2 = stop2.context();
+    let th2 = thread::start(
+        fn [move sa2, move lst2, move sctx2, move tok2](): bool {
+            return http::App.serve_tls_with_drain(&sa2, &lst2, &sctx2, &tok2, ms(2000));
+        }
+    );
+
+    let ccfg2 = websocket::WsClientConfig.new()
+        .with_alpn(.h2_only)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin2)));
+    let url2 = make_url("wss", p2, "/hold");
+    var ws2 = match websocket::connect_with(&dctx, url2.view(), move ccfg2) {
+        ok(w) => move w,
+        err(_) => {
+            stop2.cancel();
+            discard (move th2).join();
+            return false;
+        },
+    };
+    while (!h2_entered.get().load_explicit(.acquire)) {
+        thread::sleep(ms(5));
+    }
+    let t2_stop = Instant.now();
+    stop2.cancel();
+    while (!h2_cancelled.get().load_explicit(.acquire) && t2_stop.elapsed() < ms(scaled_ms(150))) {
+        thread::sleep(ms(2));
+    }
+    let el2 = t2_stop.elapsed();
+    let got_c2 = h2_cancelled.get().load_explicit(.acquire);
+    discard move ws2;
+    let drained2 = (move th2).join();
+    return drained2 && got_c2 && el2 < ms(scaled_ms(150));
+}
+
+pub fn main(): i32 {
+    var fail_mask: i32 = 0;
+    if (!check_precancelled()) {
+        fail_mask = fail_mask | 1;
+    }
+    if (!check_stalled_handshake_cancel()) {
+        fail_mask = fail_mask | 2;
+    }
+    if (!check_h1_read_cancel()) {
+        fail_mask = fail_mask | 4;
+    }
+    if (!check_h2_read_cancel()) {
+        fail_mask = fail_mask | 8;
+    }
+    if (!check_server_shutdown_cancels_ws_ctx()) {
+        fail_mask = fail_mask | 16;
+    }
+    return fail_mask;
+}

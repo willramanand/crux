@@ -1,0 +1,1264 @@
+// TLS & HTTP/2 RFC 8441 WebSocket integration tests:
+// 1. wss:// over HTTP/1.1 TLS (.http1_only) with large buffered burst.
+// 2. wss:// over HTTP/2 RFC 8441 (.h2_only) >140 KiB flow-controlled burst + concurrent HTTPS GET
+//    + 2 multiplexed Extended CONNECT streams over one single TLS+H2 connection.
+// 3. WsAlpnMode.h2_or_http1 fallback to HTTP/1.1 when H2 server omits ENABLE_CONNECT_PROTOCOL.
+// 4. HTTP/2 idle/read_timeout exemption while an upgraded WebSocket stream is open.
+// Exit code = bitmask of failed cases (0 = all pass).
+module test_ws_tls_h2;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::context::CancelSource;
+import std::context::Context;
+import std::http;
+import std::http::websocket;
+import std::io;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+fn ms(n: u64): Duration {
+    return Duration.from_millis(n);
+}
+
+fn sv_eq(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ab[i] != bb[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn push_u16(dst: &mut String, v: u16) {
+    var buf: u8[8] = [0; 8];
+    var len: usize = 0;
+    var n = v;
+    if (n == 0) {
+        dst.push_str("0");
+        return;
+    }
+    while (n > 0) {
+        buf[len] = (48 + (n % 10)) as u8;
+        n = n / 10;
+        len += 1;
+    }
+    var rev = ArrayList<u8>.new();
+    while (len > 0) {
+        len -= 1;
+        rev.push(buf[len]);
+    }
+    dst.push_str(String.from_utf8_lossy(rev.as_slice()).view());
+}
+
+fn wss_url(port: u16, path: StringView): String {
+    var out = String.from("wss://127.0.0.1:");
+    push_u16(&mut out, port);
+    out.push_str(path);
+    return move out;
+}
+
+fn https_url(port: u16, path: StringView): String {
+    var out = String.from("https://127.0.0.1:");
+    push_u16(&mut out, port);
+    out.push_str(path);
+    return move out;
+}
+
+fn bind_loopback(): (tcp::TcpListener, u16)? {
+    let l = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(x) => move x,
+        err(_) => { return null; },
+    };
+    let port = match l.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return null; },
+    };
+    return (move l, port);
+}
+
+fn make_self_signed(alpns: Slice<StringView>): (tls::ServerContext, u8[32])? {
+    let hosts: StringView[2] = ["127.0.0.1", "localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return null; },
+    };
+    let pin = ident.cert_hash();
+    let cfg = match tls::ServerConfig.new(move ident).with_alpn(alpns) {
+        ok(c) => move c,
+        err(_) => { return null; },
+    };
+    let sctx = match tls::ServerContext.new(move cfg) {
+        ok(s) => move s,
+        err(_) => { return null; },
+    };
+    return (move sctx, pin);
+}
+
+fn push_h2_frame(dst: &mut ArrayList<u8>, ftype: u8, flags: u8, sid: u32, payload: Slice<u8>) {
+    let n = payload.len();
+    dst.push(((n >> 16) & 255) as u8);
+    dst.push(((n >> 8) & 255) as u8);
+    dst.push((n & 255) as u8);
+    dst.push(ftype);
+    dst.push(flags);
+    dst.push(((sid >> 24) & 127) as u8);
+    dst.push(((sid >> 16) & 255) as u8);
+    dst.push(((sid >> 8) & 255) as u8);
+    dst.push((sid & 255) as u8);
+    dst.extend_from_slice(payload);
+}
+
+fn push_lit_hdr(dst: &mut ArrayList<u8>, idx: u8, name: StringView, val: StringView) {
+    dst.push(idx);
+    if (idx == 0) {
+        dst.push(name.byte_len() as u8);
+        dst.extend_from_slice(name.bytes());
+    }
+    dst.push(val.byte_len() as u8);
+    dst.extend_from_slice(val.bytes());
+}
+
+fn encode_get_headers(path: StringView): ArrayList<u8> {
+    var hb = ArrayList<u8>.new();
+    hb.push(0x82); // :method = GET
+    hb.push(0x87); // :scheme = https
+    push_lit_hdr(&mut hb, 0x01, "", "127.0.0.1"); // :authority
+    push_lit_hdr(&mut hb, 0x04, "", path); // :path
+    return move hb;
+}
+
+fn encode_ext_connect_headers(path: StringView): ArrayList<u8> {
+    var hb = ArrayList<u8>.new();
+    push_lit_hdr(&mut hb, 0x02, "", "CONNECT"); // :method = CONNECT
+    push_lit_hdr(&mut hb, 0x00, ":protocol", "websocket");
+    hb.push(0x87); // :scheme = https
+    push_lit_hdr(&mut hb, 0x01, "", "127.0.0.1"); // :authority
+    push_lit_hdr(&mut hb, 0x04, "", path); // :path
+    push_lit_hdr(&mut hb, 0x00, "sec-websocket-version", "13");
+    return move hb;
+}
+
+fn encode_masked_ws(opcode: websocket::Opcode, payload: Slice<u8>): ArrayList<u8> {
+    let key: u8[4] = [0xAA, 0xBB, 0xCC, 0xDD];
+    var out = ArrayList<u8>.with_capacity(14 + payload.len());
+    websocket::encode_frame_header(&mut out, true, opcode, payload.len(), key);
+    let hdr_len = out.len();
+    if (payload.len() > 0) {
+        out.extend_from_slice(payload);
+        let total = out.len();
+        let ms_slice = out.as_mut_slice();
+        websocket::xor_mask_in_place(ms_slice[hdr_len..total], key);
+    }
+    return move out;
+}
+
+struct H2RxFrame {
+    ftype: u8;
+    flags: u8;
+    sid: u32;
+    payload: ArrayList<u8>;
+}
+
+fn read_exact_tls(s: &mut tls::TlsStream<tcp::TcpStream>, dst: &mut ArrayList<u8>, n: usize): bool {
+    var buf: u8[4096] = [0; 4096];
+    var got: usize = 0;
+    while (got < n) {
+        var want = n - got;
+        if (want > 4096) {
+            want = 4096;
+        }
+        match (*s).read(&mut buf[0..want]) {
+            ok(k) => {
+                if (k == 0) {
+                    return false;
+                }
+                dst.extend_from_slice((&buf)[0..k]);
+                got += k;
+            },
+            err(_) => { return false; },
+        }
+    }
+    return true;
+}
+
+fn read_h2_frame_tls(s: &mut tls::TlsStream<tcp::TcpStream>): H2RxFrame? {
+    var hdr = ArrayList<u8>.new();
+    if (!read_exact_tls(s, &mut hdr, 9)) {
+        return null;
+    }
+    let len = ((hdr[0] as usize) << 16) | ((hdr[1] as usize) << 8) | (hdr[2] as usize);
+    let ftype = hdr[3];
+    let flags = hdr[4];
+    let sid = (((hdr[5] as u32) & 127) << 24) | ((hdr[6] as u32) << 16) | ((hdr[7] as u32) << 8) | (hdr[8] as u32);
+    var pay = ArrayList<u8>.with_capacity(len);
+    if (len > 0 && !read_exact_tls(s, &mut pay, len)) {
+        return null;
+    }
+    return H2RxFrame { ftype: ftype, flags: flags, sid: sid, payload: move pay };
+}
+
+fn echo_app(): http::App {
+    var app = http::App.new();
+    app.get(
+        "/hello",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            return http::Response.text(200, "h2-ok");
+        }
+    );
+    app.ws(
+        "/echo",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn(ws: &mut websocket::WebSocket, c: &Context) {
+                    while (true) {
+                        match (*ws).read_message(c) {
+                            ok(mopt) => {
+                                if let msg = move mopt {
+                                    match (*ws).write_message(c, &msg) {
+                                        ok() => {},
+                                        err(_) => { return; },
+                                    }
+                                } else {
+                                    discard (*ws).close_empty(c);
+                                    return;
+                                }
+                            },
+                            err(_) => { return; },
+                        }
+                    }
+                }
+            );
+        }
+    );
+    return move app;
+}
+
+// Bit 0: wss:// over HTTP/1.1 TLS (.http1_only) with large multi-record burst
+fn check_wss_h1_tls(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[1] = ["http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = sync::AtomicShared.new(move tls_pair.0);
+    let pin = tls_pair.1;
+    let sa = sync::AtomicShared.new(echo_app());
+    let stop = CancelSource.new();
+    let stop_tok = stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move sctx, move stop_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    let ccfg = websocket::WsClientConfig.new()
+        .with_alpn(.http1_only)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin)));
+    let url = wss_url(port, "/echo");
+    var ws = match websocket::connect_with(&cctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    // Send 32 KiB (> 16 KiB TLS record) + rapid follow-up message
+    let big_n: usize = 32768;
+    var big = ArrayList<u8>.with_capacity(big_n);
+    var i: usize = 0;
+    while (i < big_n) {
+        big.push(((i * 13 + 5) & 255) as u8);
+        i += 1;
+    }
+    var ok_all = true;
+    match ws.send_binary(&cctx, big.as_slice()) {
+        ok() => {},
+        err(_) => { ok_all = false; },
+    }
+    if (ok_all) {
+        match ws.send_text(&cctx, "after-tls-big") {
+            ok() => {},
+            err(_) => { ok_all = false; },
+        }
+    }
+    if (ok_all) {
+        match ws.read_message(&cctx) {
+            ok(mopt) => {
+                if let m = move mopt {
+                    match move m {
+                        .binary { data } => {
+                            if (data.len() != big_n || data[big_n - 1] != big[big_n - 1]) {
+                                ok_all = false;
+                            }
+                        },
+                        .text { data } => {
+                            discard move data;
+                            ok_all = false;
+                        },
+                    }
+                } else {
+                    ok_all = false;
+                }
+            },
+            err(_) => { ok_all = false; },
+        }
+    }
+    if (ok_all) {
+        match ws.read_message(&cctx) {
+            ok(mopt) => {
+                if let m = move mopt {
+                    match move m {
+                        .text { data } => {
+                            if (!sv_eq(data.view(), "after-tls-big")) {
+                                ok_all = false;
+                            }
+                        },
+                        .binary { data } => {
+                            discard move data;
+                            ok_all = false;
+                        },
+                    }
+                } else {
+                    ok_all = false;
+                }
+            },
+            err(_) => { ok_all = false; },
+        }
+    }
+    discard ws.close(&cctx, 1000, "done");
+    stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && ok_all;
+}
+
+// Bit 1: wss:// over H2 (.h2_only) 140 KiB flow-controlled burst + HTTPS GET + 2 muxed H2 streams on 1 conn
+fn check_wss_h2_mux_and_burst(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = sync::AtomicShared.new(move tls_pair.0);
+    let pin = tls_pair.1;
+    let sa = sync::AtomicShared.new(echo_app());
+    let stop = CancelSource.new();
+    let stop_tok = stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move sctx, move stop_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(8000));
+
+    // A. Client .h2_only 140 KiB burst (exceeds default 64 KiB HTTP/2 initial window)
+    let ccfg = websocket::WsClientConfig.new()
+        .with_alpn(.h2_only)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin)));
+    let url = wss_url(port, "/echo");
+    var ws = match websocket::connect_with(&cctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let burst_len: usize = 143360;
+    var burst = ArrayList<u8>.with_capacity(burst_len);
+    var bi: usize = 0;
+    while (bi < burst_len) {
+        burst.push(((bi * 29 + 11) & 255) as u8);
+        bi += 1;
+    }
+    var ok_burst = true;
+    match ws.send_binary(&cctx, burst.as_slice()) {
+        ok() => {},
+        err(_) => { ok_burst = false; },
+    }
+    if (ok_burst) {
+        match ws.read_message(&cctx) {
+            ok(mopt) => {
+                if let m = move mopt {
+                    match move m {
+                        .binary { data } => {
+                            if (data.len() != burst_len || data[0] != burst[0] || data[burst_len - 1] != burst[burst_len - 1]) {
+                                ok_burst = false;
+                            }
+                        },
+                        .text { data } => {
+                            discard move data;
+                            ok_burst = false;
+                        },
+                    }
+                } else {
+                    ok_burst = false;
+                }
+            },
+            err(_) => { ok_burst = false; },
+        }
+    }
+    discard ws.close(&cctx, 1000, "h2-ok");
+
+    // B. Regular HTTPS GET on the same H2 server
+    var ok_http = false;
+    var http_cfg = http::ClientConfig.default();
+    http_cfg.allow_http2 = true;
+    match http::Client.with_tls(http_cfg, tls::ClientConfig.new(tls::Trust.pinned_one(pin))) {
+        ok(hcli) => {
+            let gurl = https_url(port, "/hello");
+            match hcli.get(&cctx, gurl.view()) {
+                ok(r) => { ok_http = r.status.code == 200; },
+                err(_) => {},
+            }
+        },
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    }
+
+    // C. Single H2 TLS connection with 2 concurrent Extended CONNECT streams (SID 1 and SID 3)
+    var ok_mux = false;
+    let raw_alpn: StringView[1] = ["h2"];
+    let raw_tcfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&raw_alpn[..]) {
+        ok(c) => move c,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let raw_tctx = match tls::ClientContext.new(move raw_tcfg) {
+        ok(c) => move c,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    var tcp_raw = match tcp::TcpStream.connect_host(&cctx, "127.0.0.1", port) {
+        ok(s) => move s,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    discard tcp_raw.set_nodelay(true);
+    discard tcp_raw.set_context(&cctx);
+    var tls_raw = match raw_tctx.connect("127.0.0.1", move tcp_raw) {
+        ok(ts) => move ts,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    discard tls_raw.get_mut().set_context(&cctx);
+
+    var preface = ArrayList<u8>.new();
+    preface.extend_from_slice("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes());
+    let empty_pay: u8[0] = [];
+    push_h2_frame(&mut preface, 4, 0, 0, &empty_pay);
+    let hb1 = encode_ext_connect_headers("/echo");
+    let hb3 = encode_ext_connect_headers("/echo");
+    // HEADERS with END_HEADERS (0x04), NO END_STREAM
+    push_h2_frame(&mut preface, 1, 0x04, 1, hb1.as_slice());
+    push_h2_frame(&mut preface, 1, 0x04, 3, hb3.as_slice());
+    let ws1 = encode_masked_ws(.text, "mux-one".bytes());
+    let ws3 = encode_masked_ws(.text, "mux-three".bytes());
+    push_h2_frame(&mut preface, 0, 0x00, 1, ws1.as_slice());
+    push_h2_frame(&mut preface, 0, 0x00, 3, ws3.as_slice());
+    let ws_close = encode_masked_ws(.close, &empty_pay);
+    push_h2_frame(&mut preface, 0, 0x01, 1, ws_close.as_slice());
+    push_h2_frame(&mut preface, 0, 0x01, 3, ws_close.as_slice());
+    let wr_mux = match io::write_all(&mut tls_raw, preface.as_slice()) {
+        ok() => true,
+        err(_) => false,
+    };
+    if (wr_mux) {
+        var got_s1_hdr = false;
+        var got_s3_hdr = false;
+        var got_s1_data = false;
+        var got_s3_data = false;
+        var f_count: i32 = 0;
+        while (f_count < 40 && (!got_s1_data || !got_s3_data)) {
+            let fr_opt = read_h2_frame_tls(&mut tls_raw);
+            if let fr = move fr_opt {
+                if (fr.ftype == 4 && (fr.flags & 1) == 0) {
+                    var ack = ArrayList<u8>.new();
+                    push_h2_frame(&mut ack, 4, 1, 0, &empty_pay);
+                    discard io::write_all(&mut tls_raw, ack.as_slice());
+                } else if (fr.ftype == 1) {
+                    if (fr.sid == 1) { got_s1_hdr = true; }
+                    if (fr.sid == 3) { got_s3_hdr = true; }
+                } else if (fr.ftype == 0 && fr.payload.len() > 2) {
+                    if (fr.sid == 1 && !got_s1_data) {
+                        got_s1_data = true;
+                    } else if (fr.sid == 3 && !got_s3_data) {
+                        got_s3_data = true;
+                    }
+                }
+            } else {
+                break;
+            }
+            f_count += 1;
+        }
+        ok_mux = got_s1_hdr && got_s3_hdr && got_s1_data && got_s3_data;
+    }
+    tls_raw.get_mut().clear_context();
+
+    stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && ok_burst && ok_http && ok_mux;
+}
+
+// Bit 2: .h2_or_http1 falls back to HTTP/1.1 when H2 server omits SETTINGS_ENABLE_CONNECT_PROTOCOL
+fn check_h2_or_http1_fallback(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = move tls_pair.0;
+    let pin = tls_pair.1;
+
+    let th = thread::start(
+        fn [move lst, move sctx](): bool {
+            let ctx = Context.none().with_timeout(ms(5000));
+            // Conn 1: H2 without SETTINGS_ENABLE_CONNECT_PROTOCOL
+            var tcp1 = match lst.accept() {
+                ok(p) => move p.0,
+                err(_) => { return false; },
+            };
+            discard tcp1.set_context(&ctx);
+            var tls1 = match sctx.accept(move tcp1) {
+                ok(ts) => move ts,
+                err(_) => { return false; },
+            };
+            discard tls1.get_mut().set_context(&ctx);
+            var pref = ArrayList<u8>.new();
+            if (!read_exact_tls(&mut tls1, &mut pref, 24)) {
+                return false;
+            }
+            // Send empty SETTINGS (no ENABLE_CONNECT_PROTOCOL)
+            var srv_set = ArrayList<u8>.new();
+            let empty_pay: u8[0] = [];
+            push_h2_frame(&mut srv_set, 4, 0, 0, &empty_pay);
+            let wr_set = match io::write_all(&mut tls1, srv_set.as_slice()) {
+                ok() => true,
+                err(_) => false,
+            };
+            if (!wr_set) {
+                return false;
+            }
+            tls1.get_mut().clear_context();
+
+            // Conn 2: fallback ALPN http/1.1 -> 101 Switching Protocols + echo 1 text frame
+            var tcp2 = match lst.accept() {
+                ok(p) => move p.0,
+                err(_) => { return false; },
+            };
+            discard tcp2.set_context(&ctx);
+            var tls2 = match sctx.accept(move tcp2) {
+                ok(ts) => move ts,
+                err(_) => { return false; },
+            };
+            discard tls2.get_mut().set_context(&ctx);
+            var req_buf = ArrayList<u8>.new();
+            var chunk: u8[4096] = [0; 4096];
+            while (true) {
+                let n = match tls2.read(&mut chunk[..]) {
+                    ok(r) => r,
+                    err(_) => { return false; },
+                };
+                if (n == 0) { return false; }
+                req_buf.extend_from_slice((&chunk)[0..n]);
+                let rb = req_buf.as_slice();
+                var found = false;
+                var i: usize = 0;
+                while (i + 3 < rb.len()) {
+                    if (rb[i] == 13 && rb[i + 1] == 10 && rb[i + 2] == 13 && rb[i + 3] == 10) {
+                        found = true;
+                        break;
+                    }
+                    i += 1;
+                }
+                if (found) { break; }
+            }
+            // Extract Sec-WebSocket-Key line
+            let req_s = String.from_utf8_lossy(req_buf.as_slice());
+            var key_val = String.new();
+            let lines = req_s.view();
+            // Quick parse of Sec-WebSocket-Key:
+            let rb2 = lines.bytes();
+            let pat = "Sec-WebSocket-Key: ".bytes();
+            var pi: usize = 0;
+            while (pi + pat.len() < rb2.len()) {
+                var matched = true;
+                var pj: usize = 0;
+                while (pj < pat.len()) {
+                    var ca = rb2[pi + pj];
+                    var cb = pat[pj];
+                    if (ca >= 65 && ca <= 90) { ca += 32; }
+                    if (cb >= 65 && cb <= 90) { cb += 32; }
+                    if (ca != cb) { matched = false; break; }
+                    pj += 1;
+                }
+                if (matched) {
+                    var ks = pi + pat.len();
+                    var ke = ks;
+                    while (ke < rb2.len() && rb2[ke] != 13 && rb2[ke] != 10) {
+                        ke += 1;
+                    }
+                    key_val = String.from_utf8_lossy(rb2[ks..ke]);
+                    break;
+                }
+                pi += 1;
+            }
+            let acc = websocket::compute_accept_key(key_val.view());
+            var resp = String.from("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ");
+            resp.push_str(acc.view());
+            resp.push_str("\r\n\r\n");
+            let wr_resp = match io::write_all(&mut tls2, resp.view().bytes()) {
+                ok() => true,
+                err(_) => false,
+            };
+            if (!wr_resp) {
+                return false;
+            }
+            // Send an unmasked server text frame "fallback-ok" directly
+            var frame = ArrayList<u8>.new();
+            let msg_b = "fallback-ok".bytes();
+            websocket::encode_frame_header(&mut frame, true, .text, msg_b.len(), null);
+            frame.extend_from_slice(msg_b);
+            discard io::write_all(&mut tls2, frame.as_slice());
+            tls2.get_mut().clear_context();
+            return true;
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    let ccfg = websocket::WsClientConfig.new()
+        .with_alpn(.h2_or_http1)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin)));
+    let url = wss_url(port, "/ws");
+    var ws = match websocket::connect_with(&cctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            discard (move th).join();
+            return false;
+        },
+    };
+    var got_fb = false;
+    match ws.read_message(&cctx) {
+        ok(mopt) => {
+            if let m = move mopt {
+                match move m {
+                    .text { data } => { got_fb = sv_eq(data.view(), "fallback-ok"); },
+                    .binary { data } => { discard move data; },
+                }
+            }
+        },
+        err(_) => {},
+    }
+    let srv_res = (move th).join();
+    return srv_res && got_fb;
+}
+
+// Bit 3: HTTP/2 idle/read_timeout exemption while upgraded WebSocket stream is open
+fn check_h2_idle_timeout_exemption(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = sync::AtomicShared.new(move tls_pair.0);
+    let pin = tls_pair.1;
+
+    var limits = http::ServerLimits.default();
+    limits.read_timeout = ms(100);
+    limits.idle_timeout = ms(100);
+    var app = echo_app().with_limits(limits);
+    let sa = sync::AtomicShared.new(move app);
+    let stop = CancelSource.new();
+    let stop_tok = stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move sctx, move stop_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    let ccfg = websocket::WsClientConfig.new()
+        .with_alpn(.h2_only)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin)));
+    let url = wss_url(port, "/echo");
+    var ws = match websocket::connect_with(&cctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+
+    // Sleep well past 100 ms read_timeout / idle_timeout while WS stream sits idle
+    thread::sleep(ms(280));
+    var ok_after = false;
+    let sent_idle = match ws.send_text(&cctx, "still-open") {
+        ok() => true,
+        err(_) => false,
+    };
+    if (sent_idle) {
+        match ws.read_message(&cctx) {
+            ok(mopt) => {
+                if let m = move mopt {
+                    match move m {
+                        .text { data } => { ok_after = sv_eq(data.view(), "still-open"); },
+                        .binary { data } => { discard move data; },
+                    }
+                }
+            },
+            err(_) => {},
+        }
+    }
+    discard ws.close(&cctx, 1000, "idle-ok");
+    stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && ok_after;
+}
+
+// Bit 4: Mixed-case extra_headers on H2 Extended CONNECT lowered cleanly (#5)
+fn check_h2_mixed_case_extra_headers(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = sync::AtomicShared.new(move tls_pair.0);
+    let pin = tls_pair.1;
+
+    let saw_hdr = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let saw_h2 = saw_hdr.clone();
+    var app = http::App.new();
+    app.ws(
+        "/hdrs",
+        fn [move saw_h2](ctx: &mut http::RequestContext): http::Response {
+            if let hv = (*ctx).req.headers.get("x-mixed-case") {
+                if (sv_eq(hv, "Val-123")) {
+                    saw_h2.get().store_explicit(true, .release);
+                }
+            }
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn(ws: &mut websocket::WebSocket, c: &Context) {
+                    match (*ws).read_message(c) {
+                        ok(mopt) => {
+                            if let msg = move mopt {
+                                discard (*ws).write_message(c, &msg);
+                            }
+                        },
+                        err(_) => {},
+                    }
+                    discard (*ws).close_empty(c);
+                }
+            );
+        }
+    );
+    let sa = sync::AtomicShared.new(move app);
+    let stop = CancelSource.new();
+    let stop_tok = stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move sctx, move stop_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    let ccfg = match websocket::WsClientConfig.new()
+        .with_alpn(.h2_only)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin)))
+        .with_header("X-Mixed-Case", "Val-123") {
+        ok(c) => move c,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let url = wss_url(port, "/hdrs");
+    var ws = match websocket::connect_with(&cctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    var ok_echo = false;
+    match ws.send_text(&cctx, "hdr-ping") {
+        ok() => {
+            match ws.read_message(&cctx) {
+                ok(mopt) => {
+                    if let m = move mopt {
+                        match move m {
+                            .text { data } => { ok_echo = sv_eq(data.view(), "hdr-ping"); },
+                            .binary { data } => { discard move data; },
+                        }
+                    }
+                },
+                err(_) => {},
+            }
+        },
+        err(_) => {},
+    }
+    discard ws.close_empty(&cctx);
+    stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && ok_echo && saw_hdr.get().load_explicit(.acquire);
+}
+
+// Bit 5: Dropped unread H2 WS streams restore connection-level WINDOW_UPDATE (#6)
+fn check_h2_conn_window_preserved(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = sync::AtomicShared.new(move tls_pair.0);
+    let pin = tls_pair.1;
+
+    let g0 = CancelSource.new();
+    let g1 = CancelSource.new();
+    let g2 = CancelSource.new();
+    let gc0 = g0.context();
+    let gc1 = g1.context();
+    let gc2 = g2.context();
+    let round_cnt = sync::AtomicShared.new(Atomic<usize>.new(0));
+    let rc_h = round_cnt.clone();
+
+    var app = http::App.new();
+    app.get(
+        "/hello",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            discard &*ctx;
+            return http::Response.text(200, "h2-ok");
+        }
+    );
+    app.ws(
+        "/echo",
+        fn(ctx: &mut http::RequestContext): http::Response {
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn(ws: &mut websocket::WebSocket, c: &Context) {
+                    match (*ws).read_message(c) {
+                        ok(mopt) => {
+                            if let msg = move mopt {
+                                discard (*ws).write_message(c, &msg);
+                            }
+                        },
+                        err(_) => {},
+                    }
+                    discard (*ws).close_empty(c);
+                }
+            );
+        }
+    );
+    app.ws(
+        "/drop-unread",
+        fn [move rc_h, move gc0, move gc1, move gc2](ctx: &mut http::RequestContext): http::Response {
+            let k = rc_h.get().fetch_add_wrapping_explicit(1, .acq_rel);
+            let wctx = if (k == 0) {
+                gc0.clone()
+            } else if (k == 1) {
+                gc1.clone()
+            } else {
+                gc2.clone()
+            };
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn [move wctx](_ws: &mut websocket::WebSocket, _c: &Context) {
+                    // Exit without reading any of the queued WS DATA frames!
+                    discard wctx.wait(ms(4000));
+                }
+            );
+        }
+    );
+
+    let sa = sync::AtomicShared.new(move app);
+    let stop = CancelSource.new();
+    let stop_tok = stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move sctx, move stop_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(8000));
+    let raw_alpn: StringView[1] = ["h2"];
+    let raw_tcfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&raw_alpn[..]) {
+        ok(c) => move c,
+        err(_) => {
+            g0.cancel(); g1.cancel(); g2.cancel();
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    let raw_tctx = match tls::ClientContext.new(move raw_tcfg) {
+        ok(c) => move c,
+        err(_) => {
+            g0.cancel(); g1.cancel(); g2.cancel();
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    var tcp_raw = match tcp::TcpStream.connect_host(&cctx, "127.0.0.1", port) {
+        ok(s) => move s,
+        err(_) => {
+            g0.cancel(); g1.cancel(); g2.cancel();
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    discard tcp_raw.set_nodelay(true);
+    discard tcp_raw.set_context(&cctx);
+    var tls_raw = match raw_tctx.connect("127.0.0.1", move tcp_raw) {
+        ok(ts) => move ts,
+        err(_) => {
+            g0.cancel(); g1.cancel(); g2.cancel();
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    discard tls_raw.get_mut().set_context(&cctx);
+
+    let empty_pay: u8[0] = [];
+    var preface = ArrayList<u8>.new();
+    preface.extend_from_slice("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes());
+    push_h2_frame(&mut preface, 4, 0, 0, &empty_pay);
+    let wr_p = match io::write_all(&mut tls_raw, preface.as_slice()) {
+        ok() => true,
+        err(_) => false,
+    };
+    if (!wr_p) {
+        g0.cancel(); g1.cancel(); g2.cancel();
+        stop.cancel();
+        discard (move h_srv).join();
+        return false;
+    }
+
+    // Consume server initial SETTINGS + connection WINDOW_UPDATE before flooding streams
+    var got_srv_settings = false;
+    var got_init_wu = false;
+    var init_n: i32 = 0;
+    while (init_n < 10 && (!got_srv_settings || !got_init_wu)) {
+        if let fr = read_h2_frame_tls(&mut tls_raw) {
+            if (fr.ftype == 4 && (fr.flags & 1) == 0) {
+                got_srv_settings = true;
+                var ack = ArrayList<u8>.new();
+                push_h2_frame(&mut ack, 4, 1, 0, &empty_pay);
+                discard io::write_all(&mut tls_raw, ack.as_slice());
+            } else if (fr.ftype == 8 && fr.sid == 0) {
+                got_init_wu = true;
+            }
+        } else {
+            break;
+        }
+        init_n += 1;
+    }
+
+    // 3 rounds * 800 KiB = 2.4 MiB (> 2 MiB H2_CONN_WINDOW) sent to dropped unread WS streams
+    var zeros: u8[16384] = [0; 16384];
+    var ok_rounds = got_srv_settings && got_init_wu;
+    var round: u32 = 0;
+    while (ok_rounds && round < 3) {
+        let ws_sid: u32 = 1 + round * 4;
+        let get_sid: u32 = ws_sid + 2;
+
+        var batch = ArrayList<u8>.new();
+        let hb_ws = encode_ext_connect_headers("/drop-unread");
+        push_h2_frame(&mut batch, 1, 0x04, ws_sid, hb_ws.as_slice());
+        var ci: i32 = 0;
+        while (ci < 50) {
+            push_h2_frame(&mut batch, 0, 0x00, ws_sid, &zeros[..]);
+            ci += 1;
+        }
+        let hb_get = encode_get_headers("/hello");
+        push_h2_frame(&mut batch, 1, 0x05, get_sid, hb_get.as_slice());
+
+        let wr_r = match io::write_all(&mut tls_raw, batch.as_slice()) {
+            ok() => true,
+            err(_) => false,
+        };
+        if (!wr_r) {
+            ok_rounds = false;
+            break;
+        }
+
+        // Wait until barrier GET finishes (server guaranteed to have buffered all 800 KiB)
+        var got_barrier = false;
+        var f_lim: i32 = 0;
+        while (f_lim < 40 && !got_barrier) {
+            if let fr = read_h2_frame_tls(&mut tls_raw) {
+                if (fr.ftype == 7) {
+                    ok_rounds = false;
+                    break;
+                } else if (fr.ftype == 4 && (fr.flags & 1) == 0) {
+                    var ack = ArrayList<u8>.new();
+                    push_h2_frame(&mut ack, 4, 1, 0, &empty_pay);
+                    discard io::write_all(&mut tls_raw, ack.as_slice());
+                } else if (fr.sid == get_sid && (fr.flags & 1) != 0) {
+                    got_barrier = true;
+                }
+            } else {
+                ok_rounds = false;
+                break;
+            }
+            f_lim += 1;
+        }
+        if (!got_barrier) {
+            ok_rounds = false;
+            break;
+        }
+
+        // Release handler -> triggers RST_STREAM + connection-level WINDOW_UPDATE(0)
+        if (round == 0) { g0.cancel(); } else if (round == 1) { g1.cancel(); } else { g2.cancel(); }
+        var got_rst = false;
+        f_lim = 0;
+        while (f_lim < 30 && !got_rst) {
+            if let fr = read_h2_frame_tls(&mut tls_raw) {
+                if (fr.ftype == 7) {
+                    ok_rounds = false;
+                    break;
+                } else if (fr.ftype == 3 && fr.sid == ws_sid) {
+                    got_rst = true;
+                }
+            } else {
+                ok_rounds = false;
+                break;
+            }
+            f_lim += 1;
+        }
+        if (!got_rst) {
+            ok_rounds = false;
+            break;
+        }
+        round += 1;
+    }
+
+    // Final WS /echo stream (SID 13) on the SAME H2 connection must succeed without window exhaustion
+    var ok_final = false;
+    if (ok_rounds) {
+        var fin_wire = ArrayList<u8>.new();
+        let hb_e = encode_ext_connect_headers("/echo");
+        push_h2_frame(&mut fin_wire, 1, 0x04, 13, hb_e.as_slice());
+        let ws_txt = encode_masked_ws(.text, "after-window".bytes());
+        push_h2_frame(&mut fin_wire, 0, 0x00, 13, ws_txt.as_slice());
+        let ws_cls = encode_masked_ws(.close, &empty_pay);
+        push_h2_frame(&mut fin_wire, 0, 0x01, 13, ws_cls.as_slice());
+        let wr_f = match io::write_all(&mut tls_raw, fin_wire.as_slice()) {
+            ok() => true,
+            err(_) => false,
+        };
+        if (wr_f) {
+            var got_h13 = false;
+            var got_d13 = false;
+            var fn_i: i32 = 0;
+            while (fn_i < 40 && (!got_h13 || !got_d13)) {
+                if let fr = read_h2_frame_tls(&mut tls_raw) {
+                    if (fr.ftype == 7) {
+                        break;
+                    } else if (fr.sid == 13 && fr.ftype == 1) {
+                        got_h13 = true;
+                    } else if (fr.sid == 13 && fr.ftype == 0 && fr.payload.len() > 2) {
+                        got_d13 = true;
+                    }
+                } else {
+                    break;
+                }
+                fn_i += 1;
+            }
+            ok_final = got_h13 && got_d13;
+        }
+    }
+
+    tls_raw.get_mut().clear_context();
+    discard move tls_raw;
+    g0.cancel(); g1.cancel(); g2.cancel();
+    stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && ok_rounds && ok_final;
+}
+
+// Bit 6: Abrupt peer TCP/TLS close while H2 WS stream blocked in read_message unblocks cleanly
+fn check_h2_abrupt_tcp_close(): bool {
+    let bound_opt = bind_loopback();
+    var lst_opt: tcp::TcpListener? = null;
+    var port: u16 = 0;
+    if let b = move bound_opt {
+        lst_opt = move b.0;
+        port = b.1;
+    }
+    let lst = if let l = move lst_opt { move l } else { return false; };
+
+    let alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
+    let sctx = sync::AtomicShared.new(move tls_pair.0);
+    let pin = tls_pair.1;
+
+    let entered = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let unblocked = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let ent_h = entered.clone();
+    let unb_h = unblocked.clone();
+
+    var app = http::App.new();
+    app.ws(
+        "/hold-eof",
+        fn [move ent_h, move unb_h](ctx: &mut http::RequestContext): http::Response {
+            let e_i = ent_h.clone();
+            let u_i = unb_h.clone();
+            return websocket::upgrade_or_reject(
+                &(*ctx).req,
+                websocket::WsServerConfig.new(),
+                fn [move e_i, move u_i](ws: &mut websocket::WebSocket, c: &Context) {
+                    e_i.get().store_explicit(true, .release);
+                    match (*ws).read_message(c) {
+                        ok(_) => {},
+                        err(_) => {},
+                    }
+                    u_i.get().store_explicit(true, .release);
+                }
+            );
+        }
+    );
+    let sa = sync::AtomicShared.new(move app);
+    let stop = CancelSource.new();
+    let stop_tok = stop.context();
+    let h_srv = thread::start(
+        fn [move sa, move lst, move sctx, move stop_tok](): bool {
+            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+        }
+    );
+
+    let cctx = Context.none().with_timeout(ms(5000));
+    let ccfg = websocket::WsClientConfig.new()
+        .with_alpn(.h2_only)
+        .with_tls_config(tls::ClientConfig.new(tls::Trust.pinned_one(pin)));
+    let url = wss_url(port, "/hold-eof");
+    var ws = match websocket::connect_with(&cctx, url.view(), move ccfg) {
+        ok(w) => move w,
+        err(_) => {
+            stop.cancel();
+            discard (move h_srv).join();
+            return false;
+        },
+    };
+    while (!entered.get().load_explicit(.acquire)) {
+        thread::sleep(ms(2));
+    }
+
+    // Drop client WS abruptly without Close frame or HTTP/2 END_STREAM, BEFORE server shutdown!
+    let t0 = Instant.now();
+    discard move ws;
+    while (!unblocked.get().load_explicit(.acquire) && t0.elapsed() < ms(1000)) {
+        thread::sleep(ms(5));
+    }
+    let got_unblocked = unblocked.get().load_explicit(.acquire);
+
+    stop.cancel();
+    let drained = (move h_srv).join();
+    return drained && got_unblocked;
+}
+
+pub fn main(): i32 {
+    var fail_mask: i32 = 0;
+    if (!check_wss_h1_tls()) {
+        fail_mask = fail_mask | 1;
+    }
+    if (!check_wss_h2_mux_and_burst()) {
+        fail_mask = fail_mask | 2;
+    }
+    if (!check_h2_or_http1_fallback()) {
+        fail_mask = fail_mask | 4;
+    }
+    if (!check_h2_idle_timeout_exemption()) {
+        fail_mask = fail_mask | 8;
+    }
+    if (!check_h2_mixed_case_extra_headers()) {
+        fail_mask = fail_mask | 16;
+    }
+    if (!check_h2_conn_window_preserved()) {
+        fail_mask = fail_mask | 32;
+    }
+    if (!check_h2_abrupt_tcp_close()) {
+        fail_mask = fail_mask | 64;
+    }
+    return fail_mask;
+}
