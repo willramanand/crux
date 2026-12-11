@@ -79799,7 +79799,7 @@ import std::math::big::BigLimits;
 import std::math::big::BigUint;
 import std::math::big::DEFAULT_MAX_BITS;
 import std::string;
-import std::string::String;
+import std::string::{String, StringView};
 import std::string::StringView;
 
 fn eq_u8(a: Slice<u8>, b: Slice<u8>): bool {
@@ -81721,6 +81721,909 @@ fn main(): i32 {
         doc_res = self.invoke("doc", ROOT / "stdlib" / "std" / "crypto" / "x509" / "error.cx", "--format", "json", "--out", err_doc_json)
         self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
         self.assertTrue(err_doc_json.exists())
+
+    def test_std_net_dns_wire_and_config(self):
+        """G3.3: DNS wire codec round-trips, DoS/malformed packet guards, resolv.conf & hosts parsing, and DnsConfig.system() smoke."""
+        EXE = ".exe" if os.name == "nt" else ""
+        prog = self.fixture(
+            """module dns_wire_test;
+import std::collection::ArrayList;
+import std::net::addr::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+import std::net::dns::{
+    DnsConfig, DnsErrorKind, MAX_CONFIG_FILE_BYTES, MAX_HOSTS_FILE_BYTES, RecordType, Resolver,
+    decode_response, encode_query, normalize_name, parse_hosts, parse_resolv_conf,
+};
+import std::net::dns::wire::{RData};
+import std::string::StringView;
+import std::time::Duration;
+
+fn push_u16(out: &mut ArrayList<u8>, v: u16) {
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push((v & 0xFF) as u8);
+}
+
+fn push_u32(out: &mut ArrayList<u8>, v: u32) {
+    out.push(((v >> 24) & 0xFF) as u8);
+    out.push(((v >> 16) & 0xFF) as u8);
+    out.push(((v >> 8) & 0xFF) as u8);
+    out.push((v & 0xFF) as u8);
+}
+
+fn push_lbl(out: &mut ArrayList<u8>, s: StringView) {
+    let b = s.bytes();
+    out.push(b.len() as u8);
+    var i: usize = 0;
+    while (i < b.len()) {
+        out.push(b[i]);
+        i += 1;
+    }
+}
+
+fn push_qname_example_com(out: &mut ArrayList<u8>) {
+    push_lbl(out, "example");
+    push_lbl(out, "com");
+    out.push(0);
+}
+
+fn check_wire_roundtrip_and_dos(): i32 {
+    // 1. encode_query with EDNS0 OPT
+    let q = match encode_query(0xBEEF, "Example.COM.", .aaaa, 1232) {
+        ok(b) => move b,
+        err(_) => { return 1; },
+    };
+    if (q.len() < 12 + 13 + 4 + 11) { return 2; }
+    if (q[0] != 0xBE || q[1] != 0xEF) { return 3; }
+
+    // 2. normalize_name bounds: >63 label, >255 wire, empty label, leading dot
+    match normalize_name("") { ok(_) => { return 4; }, err(e) => { if (e.kind != .invalid_name) { return 5; } } }
+    match normalize_name(".a.com") { ok(_) => { return 6; }, err(e) => { if (e.kind != .invalid_name) { return 7; } } }
+    match normalize_name("a..com") { ok(_) => { return 8; }, err(e) => { if (e.kind != .invalid_name) { return 9; } } }
+    let lbl64 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com";
+    match normalize_name(lbl64) { ok(_) => { return 10; }, err(e) => { if (e.kind != .invalid_name) { return 11; } } }
+
+    // 3. decode_response across A, AAAA, CNAME, PTR, NS, TXT, MX, SRV, CAA + EDNS0 BADVERS (ext-rcode 16)
+    var p = ArrayList<u8>.new();
+    push_u16(&mut p, 0x1234);
+    push_u16(&mut p, 0x8180); // QR=1 RD=1 RA=1 RCODE=0 (low bits)
+    push_u16(&mut p, 1);      // QD
+    push_u16(&mut p, 9);      // AN
+    push_u16(&mut p, 0);      // NS
+    push_u16(&mut p, 1);      // AR (OPT)
+    let qname_off = p.len() as u16;
+    push_qname_example_com(&mut p);
+    push_u16(&mut p, 1); // QTYPE A
+    push_u16(&mut p, 1); // IN
+
+    // RR 1: A (compressed pointer to qname_off)
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 1); push_u16(&mut p, 1); push_u32(&mut p, 60); push_u16(&mut p, 4);
+    p.push(93); p.push(184); p.push(216); p.push(34);
+
+    // RR 2: AAAA
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 28); push_u16(&mut p, 1); push_u32(&mut p, 120); push_u16(&mut p, 16);
+    p.push(0x20); p.push(0x01); p.push(0x0d); p.push(0xb8);
+    var zi: usize = 0;
+    while (zi < 11) { p.push(0); zi += 1; }
+    p.push(1);
+
+    // RR 3: CNAME -> target.example.com (compressed tail)
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 5); push_u16(&mut p, 1); push_u32(&mut p, 30); push_u16(&mut p, 9);
+    push_lbl(&mut p, "target");
+    push_u16(&mut p, 0xC000 | qname_off);
+
+    // RR 4: PTR
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 12); push_u16(&mut p, 1); push_u32(&mut p, 30); push_u16(&mut p, 5);
+    push_lbl(&mut p, "ptr");
+    p.push(0);
+
+    // RR 5: NS
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 2); push_u16(&mut p, 1); push_u32(&mut p, 30); push_u16(&mut p, 5);
+    push_lbl(&mut p, "ns1");
+    p.push(0);
+
+    // RR 6: TXT (2 chunks: "hi" + "!")
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 16); push_u16(&mut p, 1); push_u32(&mut p, 30); push_u16(&mut p, 5);
+    p.push(2); p.push(104); p.push(105); p.push(1); p.push(33);
+
+    // RR 7: MX
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 15); push_u16(&mut p, 1); push_u32(&mut p, 30); push_u16(&mut p, 6);
+    push_u16(&mut p, 10);
+    push_lbl(&mut p, "mx");
+    p.push(0);
+
+    // RR 8: SRV
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 33); push_u16(&mut p, 1); push_u32(&mut p, 30); push_u16(&mut p, 11);
+    push_u16(&mut p, 1); push_u16(&mut p, 50); push_u16(&mut p, 443);
+    push_lbl(&mut p, "srv");
+    p.push(0);
+
+    // RR 9: CAA with >15-char tag per RFC 8659 §4.1.1 ("issuewildcardtag20" = 19 chars)
+    push_u16(&mut p, 0xC000 | qname_off);
+    push_u16(&mut p, 257); push_u16(&mut p, 1); push_u32(&mut p, 30); push_u16(&mut p, 23);
+    p.push(0x80); // critical
+    let tag = "issuewildcardtag20".bytes(); // 18 bytes > 15
+    p.push(tag.len() as u8);
+    var ti: usize = 0;
+    while (ti < tag.len()) { p.push(tag[ti]); ti += 1; }
+    p.push(99); p.push(97); p.push(46); // "ca." -> 1 + 1 + 18 + 3 = 23
+
+    // AR 1: OPT with EXTENDED-RCODE=1 -> total RCODE = (1 << 4) | 0 = 16 (BADVERS)
+    p.push(0); push_u16(&mut p, 41); push_u16(&mut p, 1232);
+    push_u32(&mut p, 0x01000000);
+    push_u16(&mut p, 0);
+
+    let resp = match decode_response(p.as_slice()) {
+        ok(r) => move r,
+        err(_) => { return 12; },
+    };
+    if (resp.id != 0x1234 || resp.rcode != 16 || resp.answers.len() != 9) { return 13; }
+    match &resp.answers[8].rdata {
+        .caa { value } => {
+            if (!value.is_critical() || value.tag != "issuewildcardtag20") { return 14; }
+        },
+        _ => { return 15; },
+    }
+
+    // 4. Malformed / DoS bounds
+    // 4a. Too short (<12)
+    let short_pkt: u8[4] = [1, 2, 3, 4];
+    match decode_response(short_pkt[..]) { ok(_) => { return 16; }, err(e) => { if (e.kind != .malformed_packet) { return 17; } } }
+
+    // 4b. Self-referencing compression pointer loop (at offset 12 -> 0xC0 0x0C)
+    var loop_pkt = ArrayList<u8>.new();
+    push_u16(&mut loop_pkt, 1); push_u16(&mut loop_pkt, 0x8100);
+    push_u16(&mut loop_pkt, 1); push_u16(&mut loop_pkt, 0); push_u16(&mut loop_pkt, 0); push_u16(&mut loop_pkt, 0);
+    loop_pkt.push(0xC0); loop_pkt.push(0x0C);
+    push_u16(&mut loop_pkt, 1); push_u16(&mut loop_pkt, 1);
+    match decode_response(loop_pkt.as_slice()) { ok(_) => { return 18; }, err(e) => { if (e.kind != .malformed_packet) { return 19; } } }
+
+    // 4c. Pointer into header (<12)
+    var hdr_ptr = ArrayList<u8>.new();
+    push_u16(&mut hdr_ptr, 1); push_u16(&mut hdr_ptr, 0x8100);
+    push_u16(&mut hdr_ptr, 1); push_u16(&mut hdr_ptr, 0); push_u16(&mut hdr_ptr, 0); push_u16(&mut hdr_ptr, 0);
+    hdr_ptr.push(0xC0); hdr_ptr.push(0x02);
+    push_u16(&mut hdr_ptr, 1); push_u16(&mut hdr_ptr, 1);
+    match decode_response(hdr_ptr.as_slice()) { ok(_) => { return 20; }, err(e) => { if (e.kind != .malformed_packet) { return 21; } } }
+
+    // 4d. Excessive RR count (> MAX_RR_COUNT=256) -> .limit_exceeded
+    var big_rr = ArrayList<u8>.new();
+    push_u16(&mut big_rr, 1); push_u16(&mut big_rr, 0x8100);
+    push_u16(&mut big_rr, 0); push_u16(&mut big_rr, 257); push_u16(&mut big_rr, 0); push_u16(&mut big_rr, 0);
+    match decode_response(big_rr.as_slice()) { ok(_) => { return 22; }, err(e) => { if (e.kind != .limit_exceeded) { return 23; } } }
+
+    // 4e. Reserved label bits 0x40
+    var bad_lbl = ArrayList<u8>.new();
+    push_u16(&mut bad_lbl, 1); push_u16(&mut bad_lbl, 0x8100);
+    push_u16(&mut bad_lbl, 1); push_u16(&mut bad_lbl, 0); push_u16(&mut bad_lbl, 0); push_u16(&mut bad_lbl, 0);
+    bad_lbl.push(0x41); bad_lbl.push(97); bad_lbl.push(0);
+    push_u16(&mut bad_lbl, 1); push_u16(&mut bad_lbl, 1);
+    match decode_response(bad_lbl.as_slice()) { ok(_) => { return 24; }, err(e) => { if (e.kind != .malformed_packet) { return 25; } } }
+
+    // 4f. Duplicate OPT RR in additional section -> .malformed_packet (RFC 6891)
+    var dup_opt = ArrayList<u8>.new();
+    push_u16(&mut dup_opt, 2); push_u16(&mut dup_opt, 0x8180);
+    push_u16(&mut dup_opt, 0); push_u16(&mut dup_opt, 0); push_u16(&mut dup_opt, 0); push_u16(&mut dup_opt, 2);
+    dup_opt.push(0); push_u16(&mut dup_opt, 41); push_u16(&mut dup_opt, 1232); push_u32(&mut dup_opt, 0); push_u16(&mut dup_opt, 0);
+    dup_opt.push(0); push_u16(&mut dup_opt, 41); push_u16(&mut dup_opt, 1232); push_u32(&mut dup_opt, 0); push_u16(&mut dup_opt, 0);
+    match decode_response(dup_opt.as_slice()) { ok(_) => { return 26; }, err(e) => { if (e.kind != .malformed_packet) { return 27; } } }
+
+    // 4g. Non-root OPT RR owner ("a") -> .malformed_packet (RFC 6891)
+    var nonroot_opt = ArrayList<u8>.new();
+    push_u16(&mut nonroot_opt, 3); push_u16(&mut nonroot_opt, 0x8180);
+    push_u16(&mut nonroot_opt, 0); push_u16(&mut nonroot_opt, 0); push_u16(&mut nonroot_opt, 0); push_u16(&mut nonroot_opt, 1);
+    push_lbl(&mut nonroot_opt, "a"); nonroot_opt.push(0);
+    push_u16(&mut nonroot_opt, 41); push_u16(&mut nonroot_opt, 1232); push_u32(&mut nonroot_opt, 0); push_u16(&mut nonroot_opt, 0);
+    match decode_response(nonroot_opt.as_slice()) { ok(_) => { return 28; }, err(e) => { if (e.kind != .malformed_packet) { return 29; } } }
+
+    return 0;
+}
+
+fn check_config_and_hosts(): i32 {
+    let rc_txt = "# comment\\nsearch corp.local example.com.\\nnameserver 192.0.2.53 ; inline\\nnameserver 2001:db8::53%eth0\\noptions ndots:3 timeout:7 attempts:4\\n";
+    let cfg = match parse_resolv_conf(rc_txt.bytes()) {
+        ok(c) => move c,
+        err(_) => { return 30; },
+    };
+    if (cfg.nameservers.len() != 2 || cfg.search.len() != 2) { return 31; }
+    if (cfg.ndots != 3 || cfg.attempts != 4 || cfg.timeout != Duration.from_secs(7)) { return 32; }
+    if (cfg.search[1] != "example.com") { return 33; }
+
+    // Empty resolv.conf falls back to 127.0.0.1:53
+    let empty_cfg = match parse_resolv_conf("".bytes()) {
+        ok(c) => move c,
+        err(_) => { return 34; },
+    };
+    if (empty_cfg.nameservers.len() != 1 || empty_cfg.nameservers[0] != SocketAddr.v4(127, 0, 0, 1, 53)) { return 35; }
+
+    // Hosts parser
+    let hosts_txt = "127.0.0.1 localhost MyBox.LOCAL # comment\\n::1 localhost ip6-localhost\\n";
+    let hosts = match parse_hosts(hosts_txt.bytes()) {
+        ok(h) => move h,
+        err(_) => { return 36; },
+    };
+    if (hosts.len() != 2 || hosts[0].names[1] != "mybox.local") { return 37; }
+
+    // Resolver.with_config validation: 0 nameservers -> no_nameservers
+    match Resolver.with_config(DnsConfig.defaults()) {
+        ok(_) => { return 38; },
+        err(e) => { if (e.kind != .no_nameservers) { return 39; } },
+    }
+
+    // Smoke test OS DNS discovery (does not touch external network)
+    match DnsConfig.system() {
+        ok(sc) => {
+            if (sc.nameservers.is_empty()) { return 40; }
+        },
+        err(e) => {
+            if (e.kind != .no_nameservers) { return 41; }
+        },
+    }
+
+    return 0;
+}
+
+fn main(): i32 {
+    let a = check_wire_roundtrip_and_dos();
+    if (a != 0) { return a; }
+    return check_config_and_hosts();
+}
+""",
+            name="dns_wire_test.cx",
+        )
+        exe = prog.with_name(f"dns_wire_test{EXE}")
+        res = self.invoke("build", prog, "-o", exe, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+
+    def test_std_net_dns_resolver_and_mock_server(self):
+        """G3.3: Loopback UDP+TCP mock DNS server testing all RR types, CNAME chains/loops, EDNS0 BADVERS fallback, TC=1 TCP fallback, spoofing rejection, search/ndots/hosts, and <50ms Context cancellation on UDP and TCP."""
+        import socket
+        import struct
+        import threading
+
+        EXE = ".exe" if os.name == "nt" else ""
+
+        def encode_name(name: str) -> bytes:
+            name = name.rstrip(".")
+            if not name:
+                return b"\x00"
+            out = bytearray()
+            for part in name.split("."):
+                b = part.encode("utf-8")
+                out.append(len(b))
+                out.extend(b)
+            out.append(0)
+            return bytes(out)
+
+        def decode_q(pkt: bytes):
+            pos = 12
+            labels = []
+            while pos < len(pkt):
+                n = pkt[pos]
+                pos += 1
+                if n == 0:
+                    break
+                labels.append(pkt[pos:pos + n].decode("utf-8"))
+                pos += n
+            qtype, qclass = struct.unpack("!HH", pkt[pos:pos + 4])
+            has_opt = struct.unpack("!H", pkt[10:12])[0] > 0
+            return ".".join(labels).lower(), qtype, qclass, pkt[12:pos + 4], has_opt
+
+        def make_rr(name: str, rtype: int, rclass: int, ttl: int, rdata: bytes) -> bytes:
+            return encode_name(name) + struct.pack("!HHIH", rtype, rclass, ttl, len(rdata)) + rdata
+
+        def make_resp(txid: int, rcode: int, qsec: bytes, answers: list, tc: bool = False, ext_opt_rcode: int = 0) -> bytes:
+            flags = 0x8180 | (0x0200 if tc else 0) | (rcode & 0x0F)
+            ar = 1 if ext_opt_rcode else 0
+            hdr = struct.pack("!HHHHHH", txid, flags, 1, len(answers), 0, ar)
+            body = hdr + qsec + b"".join(answers)
+            if ext_opt_rcode:
+                body += b"\x00" + struct.pack("!HHIH", 41, 1232, (ext_opt_rcode & 0xFF) << 24, 0)
+            return body
+
+        udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp_sock.bind(("127.0.0.1", 0))
+        udp_sock.settimeout(0.1)
+        mock_port = udp_sock.getsockname()[1]
+
+        tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        tcp_sock.bind(("127.0.0.1", mock_port))
+        tcp_sock.listen(16)
+        tcp_sock.settimeout(0.1)
+
+        spoof_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        spoof_sock.bind(("127.0.0.1", 0))
+
+        silent_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        silent_udp.bind(("127.0.0.1", 0))
+        silent_udp.settimeout(0.1)
+        silent_udp_port = silent_udp.getsockname()[1]
+
+        silent_tcp_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        silent_tcp_udp.bind(("127.0.0.1", 0))
+        silent_tcp_udp.settimeout(0.1)
+        silent_tcp_port = silent_tcp_udp.getsockname()[1]
+
+        silent_tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        silent_tcp_sock.bind(("127.0.0.1", silent_tcp_port))
+        silent_tcp_sock.listen(16)
+        silent_tcp_sock.settimeout(0.1)
+
+        stop_ev = threading.Event()
+        silent_udp_hits = [0]
+
+        def build_answer(qname: str, qtype: int, has_opt: bool, txid: int, qsec: bytes, via_tcp: bool):
+            # BADVERS test: badvers.example -> RCODE 16 (ext=1) when EDNS0 OPT sent, else A record.
+            if qname == "badvers.example" and qtype == 1:
+                if has_opt:
+                    return make_resp(txid, 0, qsec, [], ext_opt_rcode=1)
+                return make_resp(txid, 0, qsec, [make_rr(qname, 1, 1, 60, socket.inet_aton("192.0.2.88"))])
+
+            # TC=1 fallback test: big.example -> truncated on UDP, 3 A records on TCP.
+            if qname == "big.example" and qtype == 1:
+                if not via_tcp:
+                    return make_resp(txid, 0, qsec, [], tc=True)
+                ans = [
+                    make_rr("unsolicited.other", 1, 1, 60, socket.inet_aton("1.2.3.4")), # must be filtered out
+                    make_rr(qname, 1, 3, 60, socket.inet_aton("1.2.3.5")),               # CH class: must be filtered out
+                    make_rr(qname, 1, 1, 60, socket.inet_aton("192.0.2.10")),
+                    make_rr(qname, 1, 1, 60, socket.inet_aton("192.0.2.11")),
+                ]
+                return make_resp(txid, 0, qsec, ans)
+
+            # Dual-stack partial failure: v4only.example -> A succeeds, AAAA NXDOMAIN
+            if qname == "v4only.example":
+                if qtype == 1:
+                    return make_resp(txid, 0, qsec, [make_rr(qname, 1, 1, 60, socket.inet_aton("198.51.100.7"))])
+                return make_resp(txid, 3, qsec, [])
+
+            # Search precedence: cand.first.local -> NXDOMAIN; cand.second.local -> NOERROR (0 records)
+            if qname == "cand.first.local":
+                return make_resp(txid, 3, qsec, [])
+            if qname == "cand.second.local":
+                return make_resp(txid, 0, qsec, [])
+
+            # Search hit: svc.corp.local -> NXDOMAIN; svc.example.com -> 10.0.0.99
+            if qname == "svc.corp.local":
+                return make_resp(txid, 3, qsec, [])
+            if qname == "svc.example.com" and qtype == 1:
+                return make_resp(txid, 0, qsec, [make_rr(qname, 1, 1, 60, socket.inet_aton("10.0.0.99"))])
+
+            # CNAME multi-hop + in-packet follow
+            if qname == "alias.example":
+                if qtype == 5:
+                    return make_resp(txid, 0, qsec, [make_rr(qname, 5, 1, 60, encode_name("hop2.example"))])
+                return make_resp(txid, 0, qsec, [make_rr(qname, 5, 1, 60, encode_name("hop2.example"))])
+            if qname == "hop2.example" and qtype == 1:
+                return make_resp(txid, 0, qsec, [
+                    make_rr("hop2.example", 5, 1, 60, encode_name("final.example")),
+                    make_rr("final.example", 1, 1, 60, socket.inet_aton("192.0.2.42")),
+                ])
+
+            # CNAME loop
+            if qname == "loop1.example":
+                return make_resp(txid, 0, qsec, [make_rr(qname, 5, 1, 60, encode_name("loop2.example"))])
+            if qname == "loop2.example":
+                return make_resp(txid, 0, qsec, [make_rr(qname, 5, 1, 60, encode_name("loop1.example"))])
+
+            # All RR types on all.example / _sip._tcp.all.example / 2.0.192.in-addr.arpa
+            if qname == "all.example":
+                if qtype == 1:
+                    return make_resp(txid, 0, qsec, [make_rr(qname, 1, 1, 60, socket.inet_aton("192.0.2.1"))])
+                if qtype == 28:
+                    return make_resp(txid, 0, qsec, [make_rr(qname, 28, 1, 60, socket.inet_pton(socket.AF_INET6, "2001:db8::1"))])
+                if qtype == 2:
+                    return make_resp(txid, 0, qsec, [make_rr(qname, 2, 1, 60, encode_name("ns1.all.example"))])
+                if qtype == 16:
+                    return make_resp(txid, 0, qsec, [make_rr(qname, 16, 1, 60, b"\x05v=spf\x051 all")])
+                if qtype == 15:
+                    return make_resp(txid, 0, qsec, [
+                        make_rr(qname, 15, 1, 60, struct.pack("!H", 20) + encode_name("mx2.all.example")),
+                        make_rr(qname, 15, 1, 60, struct.pack("!H", 10) + encode_name("mx1.all.example")),
+                    ])
+                if qtype == 257:
+                    tag = b"issue"
+                    val = b"letsencrypt.org"
+                    return make_resp(txid, 0, qsec, [make_rr(qname, 257, 1, 60, bytes([0x80, len(tag)]) + tag + val)])
+            if qname == "_sip._tcp.all.example" and qtype == 33:
+                return make_resp(txid, 0, qsec, [
+                    make_rr(qname, 33, 1, 60, struct.pack("!HHH", 20, 10, 5060) + encode_name("b.all.example")),
+                    make_rr(qname, 33, 1, 60, struct.pack("!HHH", 10, 5, 5060) + encode_name("loww.all.example")),
+                    make_rr(qname, 33, 1, 60, struct.pack("!HHH", 10, 50, 5061) + encode_name("highw.all.example")),
+                ])
+            if qname == "1.2.0.192.in-addr.arpa" and qtype == 12:
+                return make_resp(txid, 0, qsec, [make_rr(qname, 12, 1, 60, encode_name("host1.all.example"))])
+
+            return make_resp(txid, 3, qsec, [])
+
+        def serve_udp():
+            while not stop_ev.is_set():
+                try:
+                    data, peer = udp_sock.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                txid = struct.unpack("!H", data[:2])[0]
+                qname, qtype, _qc, qsec, has_opt = decode_q(data)
+                if qname == "spoof.example":
+                    # 1. Wrong source port spoof (same TXID + QNAME!)
+                    wrong_peer_pkt = make_resp(txid, 0, qsec, [make_rr(qname, 1, 1, 60, socket.inet_aton("192.0.2.250"))])
+                    spoof_sock.sendto(wrong_peer_pkt, peer)
+                    # 2. Wrong TXID spoof from real port
+                    udp_sock.sendto(make_resp(txid ^ 1, 0, qsec, [make_rr(qname, 1, 1, 60, socket.inet_aton("192.0.2.251"))]), peer)
+                    # 3. Wrong QNAME spoof from real port (same TXID!)
+                    bad_qsec = encode_name("evil.example") + struct.pack("!HH", qtype, 1)
+                    udp_sock.sendto(make_resp(txid, 0, bad_qsec, [make_rr("evil.example", 1, 1, 60, socket.inet_aton("192.0.2.252"))]), peer)
+                    # 4. QR=0 query noise with matching TXID from real port
+                    qr0_pkt = struct.pack("!HHHHHH", txid, 0x0100, 1, 0, 0, 0) + qsec
+                    udp_sock.sendto(qr0_pkt, peer)
+                    # 5. Malformed QR=1 compression-loop noise with matching TXID from real port
+                    malformed_pkt = struct.pack("!HHHHHH", txid, 0x8180, 1, 0, 0, 0) + b"\xC0\x0C\x00\x01\x00\x01"
+                    udp_sock.sendto(malformed_pkt, peer)
+                    # 6. Authentic reply
+                    udp_sock.sendto(make_resp(txid, 0, qsec, [make_rr(qname, 1, 1, 60, socket.inet_aton("192.0.2.77"))]), peer)
+                    continue
+                reply = build_answer(qname, qtype, has_opt, txid, qsec, via_tcp=False)
+                udp_sock.sendto(reply, peer)
+
+        def serve_tcp():
+            while not stop_ev.is_set():
+                try:
+                    conn, _ = tcp_sock.accept()
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                with conn:
+                    conn.settimeout(2.0)
+                    hdr = conn.recv(2)
+                    if len(hdr) < 2:
+                        continue
+                    plen = struct.unpack("!H", hdr)[0]
+                    data = bytearray()
+                    while len(data) < plen:
+                        chunk = conn.recv(plen - len(data))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    if len(data) == plen:
+                        txid = struct.unpack("!H", data[:2])[0]
+                        qname, qtype, _qc, qsec, has_opt = decode_q(bytes(data))
+                        reply = build_answer(qname, qtype, has_opt, txid, qsec, via_tcp=True)
+                        conn.sendall(struct.pack("!H", len(reply)) + reply)
+
+        def serve_silent_udp():
+            while not stop_ev.is_set():
+                try:
+                    _data, _peer = silent_udp.recvfrom(4096)
+                    silent_udp_hits[0] += 1
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+
+        def serve_silent_tcp_udp():
+            while not stop_ev.is_set():
+                try:
+                    data, peer = silent_tcp_udp.recvfrom(4096)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+                txid = struct.unpack("!H", data[:2])[0]
+                _qname, _qtype, _qc, qsec, _opt = decode_q(data)
+                silent_tcp_udp.sendto(make_resp(txid, 0, qsec, [], tc=True), peer)
+
+        stalled_conns = []
+        def serve_silent_tcp_conn():
+            while not stop_ev.is_set():
+                try:
+                    conn, _ = silent_tcp_sock.accept()
+                    stalled_conns.append(conn)
+                except socket.timeout:
+                    continue
+                except OSError:
+                    break
+
+        threads = [
+            threading.Thread(target=serve_udp, daemon=True),
+            threading.Thread(target=serve_tcp, daemon=True),
+            threading.Thread(target=serve_silent_udp, daemon=True),
+            threading.Thread(target=serve_silent_tcp_udp, daemon=True),
+            threading.Thread(target=serve_silent_tcp_conn, daemon=True),
+        ]
+        for t in threads:
+            t.start()
+
+        try:
+            prog = self.fixture(
+                """module dns_resolver_test;
+import std::collection::ArrayList;
+import std::context::{CancelSource, Context};
+import std::env;
+import std::net::addr::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+import std::net::dns::{DnsConfig, DnsErrorKind, HostEntry, Resolver};
+import std::string;
+import std::string::{String, StringView};
+import std::thread;
+import std::time::{Duration, Instant};
+
+fn get_port_env(name: StringView): u16 {
+    match env::var_os(name) {
+        ok(opt) => {
+            if let s = move opt {
+                match s.to_str() {
+                    ok(v) => {
+                        match v.parse<u16>() {
+                            ok(p) => { return p; },
+                            err(_) => { return 0; },
+                        }
+                    },
+                    err(_) => { return 0; },
+                }
+            }
+            return 0;
+        },
+        err(_) => { return 0; },
+    }
+}
+
+fn get_scale_pct(): u64 {
+    match env::var_os("CRUX_TEST_SCALE_PCT") {
+        ok(opt) => {
+            if let s = move opt {
+                match s.to_str() {
+                    ok(v) => {
+                        match v.parse<u64>() {
+                            ok(n) => {
+                                if (n >= 100) { return n; }
+                            },
+                            err(_) => {},
+                        }
+                    },
+                    err(_) => {},
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return 100;
+}
+
+fn cancel_later(src: &CancelSource, delay_ms: u64): thread::JoinHandle<Instant> {
+    let c = src.canceller();
+    return thread::start(
+        fn [move c, move delay_ms](): Instant {
+            thread::sleep(Duration.from_millis(delay_ms));
+            let fired = Instant.now();
+            c.cancel();
+            return fired;
+        }
+    );
+}
+
+fn main(): i32 {
+    let mock_port = get_port_env("DNS_MOCK_PORT");
+    let silent_udp_port = get_port_env("DNS_SILENT_UDP_PORT");
+    let silent_tcp_port = get_port_env("DNS_SILENT_TCP_PORT");
+    let scale = get_scale_pct();
+    if (mock_port == 0 || silent_udp_port == 0 || silent_tcp_port == 0) { return 1; }
+
+    let ns = SocketAddr.v4(127, 0, 0, 1, mock_port);
+    var host_names = ArrayList<String>.new();
+    host_names.push(String.from("local.override"));
+    var hosts = ArrayList<HostEntry>.new();
+    hosts.push(HostEntry { ip: IpAddr.v4 { addr: Ipv4Addr.new(127, 0, 0, 9) }, names: move host_names });
+
+    let search_arr: StringView[2] = ["corp.local", "example.com"];
+    let cfg = DnsConfig.defaults()
+        .with_nameserver(ns)
+        .with_search(search_arr[..])
+        .with_ndots(2)
+        .with_attempts(1)
+        .with_timeout(Duration.from_millis(1500))
+        .with_host_entries(move hosts);
+
+    let r = match Resolver.with_config(move cfg) {
+        ok(res) => move res,
+        err(_) => { return 2; },
+    };
+    let ctx = Context.none();
+
+    // 1. All record types
+    match r.lookup_a(&ctx, "all.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != Ipv4Addr.new(192, 0, 2, 1)) { return 3; } },
+        err(_) => { return 4; },
+    }
+    match r.lookup_aaaa(&ctx, "all.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != Ipv6Addr.new(0x2001, 0x0db8, 0, 0, 0, 0, 0, 1)) { return 5; } },
+        err(_) => { return 6; },
+    }
+    match r.lookup_ip(&ctx, "all.example") {
+        ok(v) => { if (v.len() != 2) { return 7; } },
+        err(_) => { return 8; },
+    }
+    match r.lookup_ns(&ctx, "all.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != "ns1.all.example") { return 9; } },
+        err(_) => { return 10; },
+    }
+    match r.lookup_txt(&ctx, "all.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != "v=spf1 all") { return 11; } },
+        err(_) => { return 12; },
+    }
+    match r.lookup_mx(&ctx, "all.example") {
+        ok(v) => { if (v.len() != 2 || v[0].preference != 10 || v[0].exchange != "mx1.all.example") { return 13; } },
+        err(_) => { return 14; },
+    }
+    match r.lookup_srv(&ctx, "sip", "tcp", "all.example") {
+        ok(v) => {
+            if (v.len() != 3 || v[0].priority != 10 || v[0].weight != 50 || v[0].port != 5061) { return 15; }
+            if (v[2].priority != 20) { return 16; }
+        },
+        err(_) => { return 17; },
+    }
+    match r.lookup_srv(&ctx, "_", "tcp", "all.example") { ok(_) => { return 62; }, err(e) => { if (e.kind != .invalid_name) { return 63; } } }
+    match r.lookup_srv(&ctx, "sip.bad", "tcp", "all.example") { ok(_) => { return 64; }, err(e) => { if (e.kind != .invalid_name) { return 65; } } }
+    match r.lookup_srv(&ctx, "sip", "tcp", "") { ok(_) => { return 66; }, err(e) => { if (e.kind != .invalid_name) { return 67; } } }
+    match r.lookup_srv(&ctx, "sip", "tcp", ".") { ok(_) => { return 68; }, err(e) => { if (e.kind != .invalid_name) { return 69; } } }
+    match r.lookup_caa(&ctx, "all.example") {
+        ok(v) => {
+            if (v.len() != 1 || !v[0].is_critical() || v[0].tag != "issue") { return 18; }
+            if let vs = v[0].value_str() {
+                if (vs != "letsencrypt.org") { return 19; }
+            } else { return 20; }
+        },
+        err(_) => { return 21; },
+    }
+    match r.lookup_ptr(&ctx, IpAddr.v4 { addr: Ipv4Addr.new(192, 0, 2, 1) }) {
+        ok(v) => { if (v.len() != 1 || v[0] != "host1.all.example") { return 22; } },
+        err(_) => { return 23; },
+    }
+
+    // 2. CNAME multi-hop + loop guard
+    match r.lookup_cname(&ctx, "alias.example") {
+        ok(c) => { if (c != "hop2.example") { return 24; } },
+        err(_) => { return 25; },
+    }
+    match r.lookup_a(&ctx, "alias.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != Ipv4Addr.new(192, 0, 2, 42)) { return 26; } },
+        err(_) => { return 27; },
+    }
+    match r.lookup_a(&ctx, "loop1.example") {
+        ok(_) => { return 28; },
+        err(e) => { if (e.kind != .cname_loop) { return 29; } },
+    }
+
+    // 3. EDNS0 BADVERS fallback + TC=1 TCP fallback + answer owner/IN-class filtering
+    match r.lookup_a(&ctx, "badvers.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != Ipv4Addr.new(192, 0, 2, 88)) { return 30; } },
+        err(_) => { return 31; },
+    }
+    match r.lookup_a(&ctx, "big.example") {
+        ok(v) => {
+            if (v.len() != 2 || v[0] != Ipv4Addr.new(192, 0, 2, 10) || v[1] != Ipv4Addr.new(192, 0, 2, 11)) { return 32; }
+        },
+        err(_) => { return 33; },
+    }
+
+    // 4. Spoofing defense (wrong peer port, wrong TXID, wrong QNAME)
+    match r.lookup_a(&ctx, "spoof.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != Ipv4Addr.new(192, 0, 2, 77)) { return 34; } },
+        err(_) => { return 35; },
+    }
+
+    // 5. Hosts override + IP literal + dual-stack partial failure + search/ndots + error precedence
+    match r.lookup_ip(&ctx, "local.override") {
+        ok(v) => { if (v.len() != 1 || v[0] != IpAddr.v4 { addr: Ipv4Addr.new(127, 0, 0, 9) }) { return 36; } },
+        err(_) => { return 37; },
+    }
+    match r.lookup_ip(&ctx, "10.1.2.3") {
+        ok(v) => { if (v.len() != 1 || v[0] != IpAddr.v4 { addr: Ipv4Addr.new(10, 1, 2, 3) }) { return 38; } },
+        err(_) => { return 39; },
+    }
+    match r.lookup_ip(&ctx, "v4only.example") {
+        ok(v) => { if (v.len() != 1 || v[0] != IpAddr.v4 { addr: Ipv4Addr.new(198, 51, 100, 7) }) { return 40; } },
+        err(_) => { return 41; },
+    }
+    match r.lookup_a(&ctx, "svc") {
+        ok(v) => { if (v.len() != 1 || v[0] != Ipv4Addr.new(10, 0, 0, 99)) { return 42; } },
+        err(_) => { return 43; },
+    }
+    match r.lookup_a(&ctx, "missing.dot.com.") {
+        ok(_) => { return 44; },
+        err(e) => { if (e.kind != .nxdomain) { return 45; } },
+    }
+    let s_prec: StringView[2] = ["first.local", "second.local"];
+    let r_prec = match Resolver.with_config(
+        DnsConfig.defaults().with_nameserver(ns).with_search(s_prec[..]).with_ndots(2).with_attempts(1)
+    ) {
+        ok(v) => move v,
+        err(_) => { return 46; },
+    };
+    match r_prec.lookup_a(&ctx, "cand") {
+        ok(_) => { return 47; },
+        err(e) => { if (e.kind != .no_records) { return 48; } }, // no_records beats nxdomain
+    }
+
+    // 6. Pre-cancelled Context -> .cancelled before sending packets
+    let r_silent_udp = match Resolver.with_config(
+        DnsConfig.defaults().with_nameserver(SocketAddr.v4(127, 0, 0, 1, silent_udp_port)).with_attempts(1).with_timeout(Duration.from_secs(5))
+    ) {
+        ok(v) => move v,
+        err(_) => { return 49; },
+    };
+    let pre_src = CancelSource.new();
+    pre_src.cancel();
+    match r_silent_udp.lookup_a(&pre_src.context(), "blocked.example") {
+        ok(_) => { return 50; },
+        err(e) => { if (e.kind != .cancelled) { return 51; } },
+    }
+
+    // 7. Cross-thread UDP cancel < 50 ms scaled
+    let max_cancel_ms = (50 * scale) / 100;
+    let udp_src = CancelSource.new();
+    let j1 = cancel_later(&udp_src, (15 * scale) / 100);
+    let r1 = r_silent_udp.lookup_a(&udp_src.context(), "stall-udp.example");
+    let end1 = Instant.now();
+    let fired1 = (move j1).join();
+    match move r1 {
+        ok(_) => { return 52; },
+        err(e) => { if (e.kind != .cancelled) { return 53; } },
+    }
+    if (end1.duration_since(fired1).as_millis() > max_cancel_ms) { return 54; }
+
+    // 8. Cross-thread TCP cancel < 50 ms scaled (after TC=1 fallback)
+    let r_silent_tcp = match Resolver.with_config(
+        DnsConfig.defaults().with_nameserver(SocketAddr.v4(127, 0, 0, 1, silent_tcp_port)).with_attempts(1).with_timeout(Duration.from_secs(5))
+    ) {
+        ok(v) => move v,
+        err(_) => { return 55; },
+    };
+    let tcp_src = CancelSource.new();
+    let j2 = cancel_later(&tcp_src, (20 * scale) / 100);
+    let r2 = r_silent_tcp.lookup_a(&tcp_src.context(), "stall-tcp.example");
+    let end2 = Instant.now();
+    let fired2 = (move j2).join();
+    match move r2 {
+        ok(_) => { return 56; },
+        err(e) => { if (e.kind != .cancelled) { return 57; } },
+    }
+    if (end2.duration_since(fired2).as_millis() > max_cancel_ms) { return 58; }
+
+    // 9. Context timeout overrides longer config.timeout
+    let tight = Context.timeout(Duration.from_millis((30 * scale) / 100));
+    let t0 = Instant.now();
+    match r_silent_udp.lookup_a(&tight, "timeout.example") {
+        ok(_) => { return 59; },
+        err(e) => { if (e.kind != .timed_out) { return 60; } },
+    }
+    if (t0.elapsed().as_millis() >= 1000) { return 61; }
+
+    return 0;
+}
+""",
+                name="dns_resolver_test.cx",
+            )
+            exe = prog.with_name(f"dns_resolver_test{EXE}")
+            res = self.invoke("build", prog, "-o", exe, "--format", "json")
+            self.assertEqual(res.returncode, 0, self.envelope(res))
+            env = dict(
+                os.environ,
+                CRUX_TEST_SCALE_PCT=str(round(SCALE * 100)),
+                DNS_MOCK_PORT=str(mock_port),
+                DNS_SILENT_UDP_PORT=str(silent_udp_port),
+                DNS_SILENT_TCP_PORT=str(silent_tcp_port),
+            )
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False, env=env)
+            self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+            self.assertEqual(silent_udp_hits[0], 2, "pre-cancelled Context must send 0 packets; only cancel + timeout hit silent UDP")
+        finally:
+            stop_ev.set()
+            for c in stalled_conns:
+                try:
+                    c.close()
+                except OSError:
+                    pass
+            for s in (udp_sock, tcp_sock, spoof_sock, silent_udp, silent_tcp_udp, silent_tcp_sock):
+                try:
+                    s.close()
+                except OSError:
+                    pass
+
+    def test_std_net_dns_pay_for_what_you_use_doc_and_targets(self):
+        """G3.3: Pay-for-what-you-use isolation, downstream --doc-check, cruxc doc, and linux-x64 / macos-arm64 object emission."""
+        EXE = ".exe" if os.name == "nt" else ""
+        # 1. Program importing std::net (TCP + UDP without dns) pulls zero std::net::dns or iphlpapi symbols.
+        net_prog = self.fixture(
+            "module net_no_dns;\n"
+            "import std::net::addr::{IpAddr, Ipv4Addr, SocketAddr};\n"
+            "import std::net::{UdpOptions, UdpSocket};\n"
+            "fn main(): i32 {\n"
+            "    match UdpSocket.bind(SocketAddr.v4(127, 0, 0, 1, 0), UdpOptions.default()) {\n"
+            "        ok(s) => { discard move s; return 0; },\n"
+            "        err(_) => { return 1; },\n"
+            "    }\n"
+            "}\n",
+            name="net_no_dns.cx",
+        )
+        net_exe = net_prog.with_name(f"net_no_dns{EXE}")
+        res_net = self.invoke("build", net_prog, "-o", net_exe, "--emit-llvm", "--format", "json")
+        self.assertEqual(res_net.returncode, 0, self.envelope(res_net))
+        net_records = [
+            path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+            if json.loads(path.read_text())["output"] == str(net_exe)
+        ]
+        self.assertTrue(net_records, "expected emitted LLVM IR slot for net_no_dns")
+        net_ir = "".join(slot_ir(p.parent) for p in net_records)
+        for forbidden in ("std_net_dns", "GetAdaptersAddresses", "RegOpenKeyExW", "encode_query"):
+            self.assertNotIn(forbidden, net_ir, f"non-dns net program must not pull {forbidden}")
+
+        # 2. Cross-target object emission & downstream --doc-check for std::net::dns.
+        dns_prog = self.fixture(
+            "module dns_cross_target;\n"
+            "import std::context::Context;\n"
+            "import std::net::dns::{DnsConfig, RecordType, Resolver};\n"
+            "/// Runs DNS config smoke.\n"
+            "pub fn run(): i32 {\n"
+            "    match Resolver.system() {\n"
+            "        ok(r) => { discard r.lookup_a(&Context.none(), \"127.0.0.1\"); return 0; },\n"
+            "        err(_) => { return 1; },\n"
+            "    }\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="dns_cross_target.cx",
+        )
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                out_dir = dns_prog.with_name(f"dns_obj_{target}")
+                res_obj = self.invoke("build", dns_prog, "--target", target, "--emit-obj", "-o", out_dir, "--format", "json")
+                self.assertEqual(res_obj.returncode, 0, self.envelope(res_obj))
+                objects = sorted(out_dir.glob("cgu-*.o"))
+                self.assertTrue(objects and all(o.stat().st_size > 0 for o in objects), objects)
+
+        for check_target in (None, "linux-x64", "macos-arm64"):
+            with self.subTest(doc_target=check_target or "host"):
+                args = ["check", dns_prog, "--format", "json", "--doc-check"]
+                if check_target:
+                    args.extend(["--target", check_target])
+                doc_chk = self.invoke(*args)
+                data = self.envelope(doc_chk)
+                dns_diags = [
+                    d for d in data.get("diagnostics", [])
+                    if (d.get("severity") == "error" or d.get("code") in ("W0700", "W0706")) and (
+                        "dns" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+                        or str(dns_prog) in d.get("primary_span", {}).get("file", "")
+                    )
+                ]
+                self.assertEqual(dns_diags, [], dns_diags)
+
+        for mod_path in (
+            ROOT / "stdlib" / "std" / "net" / "dns" / "error.cx",
+            ROOT / "stdlib" / "std" / "net" / "dns" / "wire.cx",
+        ):
+            with self.subTest(doc_mod=mod_path.name):
+                out_json = dns_prog.with_name(f"{mod_path.name}.doc.json")
+                doc_res = self.invoke("doc", mod_path, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
+
+        dns_chk = self.invoke("check", ROOT / "stdlib" / "std" / "net" / "dns.cx", "--format", "json", "--doc-check")
+        dns_chk_data = self.envelope(dns_chk)
+        std_dns_diags = [
+            d for d in dns_chk_data.get("diagnostics", [])
+            if (d.get("severity") == "error" or d.get("code") in ("W0700", "W0706"))
+            and "dns" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+        ]
+        self.assertEqual(std_dns_diags, [], std_dns_diags)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
