@@ -295,7 +295,7 @@ pub fn generate_self_signed(params: &SelfSignedParams): GeneratedCert fails X509
                     subj == null || awslc::X509_NAME_add_entry_by_txt(
                         subj,
                         (&raw cn_tag[0]).cast<c_char>(),
-                        xsys::MBSTRING_ASC,
+                        xsys::MBSTRING_UTF8,
                         &raw cn_bytes[0],
                         cn_bytes.len() as awslc::ossl_ssize_t, // ffi: bounded <= 253
                         -1,
@@ -342,14 +342,15 @@ pub fn generate_self_signed(params: &SelfSignedParams): GeneratedCert fails X509
 
 /// Convenience one-call helper generating a self-signed ECDSA P-256 leaf certificate for `host`
 /// (automatically placing `host` in `ip_addrs` if it parses as an `IpAddr`, otherwise in `dns_names`).
-pub fn generate_dev_cert(host: StringView, valid_for: Duration): GeneratedCert fails X509Error {
-    match IpAddr.parse(host) {
+pub fn generate_dev_cert<ref T: Text>(host: T, valid_for: Duration): GeneratedCert fails X509Error {
+    let host_view = host.view();
+    match IpAddr.parse(host_view) {
         ok(ip) => {
-            let params = SelfSignedParams.defaults(host).with_valid_for(valid_for).with_ip(ip);
+            let params = SelfSignedParams.defaults(host_view).with_valid_for(valid_for).with_ip(ip);
             return generate_self_signed(&params);
         },
         err(_) => {
-            let params = SelfSignedParams.defaults(host).with_valid_for(valid_for).with_dns(host);
+            let params = SelfSignedParams.defaults(host_view).with_valid_for(valid_for).with_dns(host_view);
             return generate_self_signed(&params);
         },
     }
@@ -357,15 +358,15 @@ pub fn generate_dev_cert(host: StringView, valid_for: Duration): GeneratedCert f
 
 /// Issues an X.509v3 certificate from `csr` signed by `issuer_cert` and its matching PKCS#8
 /// `issuer_key_pem`. Verifies the CSR proof-of-possession signature and issuer key match first.
-pub fn sign_csr(
+pub fn sign_csr<ref T: Text>(
     csr: &Csr,
     issuer_cert: &Certificate,
-    issuer_key_pem: StringView,
+    issuer_key_pem: T,
     params: &IssueParams
 ): Certificate fails X509Error {
     try csr.verify_signature();
     let (nb_secs, na_secs) = try resolve_validity_window(params.not_before, params.valid_for);
-    let key_bytes = issuer_key_pem.bytes();
+    let key_bytes = issuer_key_pem.view().bytes();
     if (key_bytes.len() == 0) {
         return err(X509Error.invalid_key);
     }

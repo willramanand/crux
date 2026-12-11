@@ -138,7 +138,7 @@ pub fn Csr.generate(params: &CsrParams): GeneratedCsr fails X509Error {
                     subj == null || awslc::X509_NAME_add_entry_by_txt(
                         subj,
                         (&raw cn_tag[0]).cast<c_char>(),
-                        xsys::MBSTRING_ASC,
+                        xsys::MBSTRING_UTF8,
                         &raw cn_bytes[0],
                         cn_bytes.len() as awslc::ossl_ssize_t, // ffi: bounded <= 253
                         -1,
@@ -373,11 +373,16 @@ fn collect_csr_sans(
             let sk = sk_typed.cast<awslc::OPENSSL_STACK>().cast_const();
             let count = awslc::OPENSSL_sk_num(sk) as usize;
             var i: usize = 0;
+            var seen_san = false;
             while (i < count) {
                 if let item = awslc::OPENSSL_sk_value(sk, i) {
                     let ext = item.cast<awslc::X509_EXTENSION>().cast_const();
                     if let obj = awslc::X509_EXTENSION_get_object(ext) {
                         if (awslc::OBJ_obj2nid(obj.cast_const()) == xsys::NID_SUBJECT_ALT_NAME) {
+                            if (seen_san) {
+                                return err(X509Error.invalid_der);
+                            }
+                            seen_san = true;
                             let raw_gens = awslc::X509V3_EXT_d2i(ext);
                             var gens = xsys::GeneralNamesGuard {
                                 ptr: if let rg = raw_gens {
@@ -387,6 +392,9 @@ fn collect_csr_sans(
                                 },
                             };
                             awslc::ERR_clear_error();
+                            if (gens.ptr == null) {
+                                return err(X509Error.invalid_der);
+                            }
                             if let g = gens.ptr {
                                 try xsys::collect_sans_from_gens(
                                     g,

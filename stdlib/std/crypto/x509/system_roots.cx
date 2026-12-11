@@ -3,7 +3,10 @@
 /// Layer: os.
 module std::crypto::x509::system_roots;
 
+import std::crypto::x509::error::DEFAULT_MAX_DER_BYTES;
 import std::crypto::x509::sys as xsys;
+import std::env;
+import std::fs;
 import std::string::StringView;
 import std::sys::vendor::awslc as awslc;
 
@@ -41,6 +44,13 @@ fn try_load_ca_file(store: awslc::X509_STORE*, path: StringView): bool {
 
 @target::family("posix")
 fn try_load_ca_dir(store: awslc::X509_STORE*, path: StringView): bool {
+    let is_dir = match fs::metadata(path) {
+        ok(m) => m.is_dir(),
+        err(_) => false,
+    };
+    if (!is_dir) {
+        return false;
+    }
     if let cpath = xsys::make_cstr(path) {
         unsafe {
             let rc = awslc::X509_STORE_load_locations(
@@ -67,13 +77,14 @@ pub(std) fn load_into_store(store: awslc::X509_STORE*): bool {
             var cur = CertEnumCertificatesInStore(h_store, null);
             while (cur != null) {
                 if let ctx_p = cur {
-                    if (((*ctx_p).encoding_type & 1) != 0 && (*ctx_p).cert_len > 0) {
+                    let cert_len = (*ctx_p).cert_len;
+                    if (((*ctx_p).encoding_type & 1) != 0 && cert_len > 0 && (cert_len as usize) <= DEFAULT_MAX_DER_BYTES) {
                         if let der_p = (*ctx_p).cert_encoded {
                             var cursor = der_p;
                             if let x = awslc::d2i_X509(
                                 null,
                                 (&raw mut cursor).cast<(const u8*)>(),
-                                (*ctx_p).cert_len as c_long // ffi: u32 cert_len fits c_long on Win64
+                                cert_len as c_long // ffi: bounded <= DEFAULT_MAX_DER_BYTES (1 MiB)
                             ) {
                                 discard awslc::X509_STORE_add_cert(store, x);
                                 awslc::X509_free(x);
@@ -91,10 +102,28 @@ pub(std) fn load_into_store(store: awslc::X509_STORE*): bool {
     @target::family("posix") {
         var loaded = false;
         unsafe {
-            if (awslc::X509_STORE_set_default_paths(store) == 1) {
-                loaded = true;
-            }
+            discard awslc::X509_STORE_set_default_paths(store);
             awslc::ERR_clear_error();
+        }
+        match env::var_str("SSL_CERT_FILE") {
+            ok(maybe_file) => {
+                if let f = move maybe_file {
+                    if (try_load_ca_file(store, f.view())) {
+                        loaded = true;
+                    }
+                }
+            },
+            err(_) => {},
+        }
+        match env::var_str("SSL_CERT_DIR") {
+            ok(maybe_dir) => {
+                if let d = move maybe_dir {
+                    if (try_load_ca_dir(store, d.view())) {
+                        loaded = true;
+                    }
+                }
+            },
+            err(_) => {},
         }
         if (try_load_ca_file(store, "/etc/ssl/certs/ca-certificates.crt")) {
             loaded = true;

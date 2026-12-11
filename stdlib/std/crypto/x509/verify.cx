@@ -291,6 +291,9 @@ fn run_store_ctx_verify(
             }
             if let param = awslc::X509_STORE_CTX_get0_param(ctx) {
                 try configure_verify_param(param, options, host_cstr);
+            } else {
+                awslc::ERR_clear_error();
+                return err(X509Error.verification_failed);
             }
             let rc = awslc::X509_verify_cert(ctx);
             if (rc == 1) {
@@ -355,12 +358,15 @@ pub fn verify_chain(
         var self_signed = false;
         unsafe {
             if let x = leaf.as_raw() {
-                if let pk = awslc::X509_get0_pubkey(x) {
-                    if (awslc::X509_verify(x, pk) == 1) {
-                        self_signed = true;
+                if ((awslc::X509_get_extension_flags(x) & xsys::EXFLAG_SI) != 0) {
+                    if let pk = awslc::X509_get0_pubkey(x) {
+                        if (awslc::X509_verify(x, pk) == 1) {
+                            self_signed = true;
+                        }
+                        awslc::ERR_clear_error();
                     }
-                    awslc::ERR_clear_error();
                 }
+                awslc::ERR_clear_error();
             }
         }
         if (self_signed) {

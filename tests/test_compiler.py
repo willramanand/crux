@@ -81163,6 +81163,86 @@ fn main(): i32 {
     let csr_der_rt = match Csr.from_der(csr_der.as_slice()) { ok(c) => move c, err(_) => { return 53; } };
     match csr_der_rt.verify_signature() { ok() => {}, err(_) => { return 54; } }
 
+    // Corrupt SAN OCTET STRING content in cert & CSR DER -> san_dns_names / san_ip_addrs must fail invalid_der.
+    var bad_san_cert_der = ArrayList<u8>.new();
+    for (b in der.as_slice()) { bad_san_cert_der.push(*b); }
+    var flipped_cert_san = false;
+    var ci: usize = 0;
+    while (ci + 7 < bad_san_cert_der.len()) {
+        if (bad_san_cert_der[ci] == 0x06 && bad_san_cert_der[ci + 1] == 0x03 && bad_san_cert_der[ci + 2] == 0x55 && bad_san_cert_der[ci + 3] == 0x1D && bad_san_cert_der[ci + 4] == 0x11 && bad_san_cert_der[ci + 5] == 0x04 && bad_san_cert_der[ci + 7] == 0x30) {
+            bad_san_cert_der[ci + 7] = 0xFF;
+            flipped_cert_san = true;
+            break;
+        }
+        ci += 1;
+    }
+    if (!flipped_cert_san) { return 64; }
+    let bad_san_cert = match Certificate.from_der(bad_san_cert_der.as_slice()) { ok(c) => move c, err(_) => { return 65; } };
+    match bad_san_cert.san_dns_names() {
+        ok(_) => { return 66; },
+        err(e) => { if (e != .invalid_der) { return 67; } },
+    }
+    match bad_san_cert.san_ip_addrs() {
+        ok(_) => { return 68; },
+        err(e) => { if (e != .invalid_der) { return 69; } },
+    }
+
+    var bad_san_csr_der = ArrayList<u8>.new();
+    for (b in csr_der.as_slice()) { bad_san_csr_der.push(*b); }
+    var flipped_csr_san = false;
+    var ri: usize = 0;
+    while (ri + 7 < bad_san_csr_der.len()) {
+        if (bad_san_csr_der[ri] == 0x06 && bad_san_csr_der[ri + 1] == 0x03 && bad_san_csr_der[ri + 2] == 0x55 && bad_san_csr_der[ri + 3] == 0x1D && bad_san_csr_der[ri + 4] == 0x11 && bad_san_csr_der[ri + 5] == 0x04 && bad_san_csr_der[ri + 7] == 0x30) {
+            bad_san_csr_der[ri + 7] = 0xFF;
+            flipped_csr_san = true;
+            break;
+        }
+        ri += 1;
+    }
+    if (!flipped_csr_san) { return 70; }
+    let bad_san_csr = match Csr.from_der(bad_san_csr_der.as_slice()) { ok(c) => move c, err(_) => { return 71; } };
+    match bad_san_csr.san_dns_names() {
+        ok(_) => { return 72; },
+        err(e) => { if (e != .invalid_der) { return 73; } },
+    }
+    match bad_san_csr.san_ip_addrs() {
+        ok(_) => { return 74; },
+        err(e) => { if (e != .invalid_der) { return 75; } },
+    }
+
+    // UTF-8 CN round-trip (MBSTRING_UTF8) + generic <ref T: Text> generate_dev_cert & sign_csr.
+    let utf8_cn = "café-日本語";
+    let gen_utf8 = match x509::generate_self_signed(&SelfSignedParams.defaults(utf8_cn).with_valid_for(Duration.from_secs(3600))) {
+        ok(g) => move g,
+        err(_) => { return 76; },
+    };
+    let u_scn = match gen_utf8.cert.subject_cn() { ok(v) => move v, err(_) => { return 77; } };
+    if let s = move u_scn { if (s != utf8_cn) { return 78; } } else { return 79; }
+    let u_icn = match gen_utf8.cert.issuer_cn() { ok(v) => move v, err(_) => { return 80; } };
+    if let s = move u_icn { if (s != utf8_cn) { return 81; } } else { return 82; }
+
+    let csr_utf8 = match Csr.generate(&CsrParams.defaults(utf8_cn)) { ok(g) => move g, err(_) => { return 83; } };
+    let cu_cn = match csr_utf8.csr.subject_cn() { ok(v) => move v, err(_) => { return 84; } };
+    if let s = move cu_cn { if (s != utf8_cn) { return 85; } } else { return 86; }
+
+    let dev_host = String.from("generic.example.com");
+    let dev_gen = match x509::generate_dev_cert(&dev_host, Duration.from_secs(3600)) {
+        ok(g) => move g,
+        err(_) => { return 87; },
+    };
+    let dev_dns = match dev_gen.cert.san_dns_names() { ok(d) => move d, err(_) => { return 88; } };
+    if (dev_dns.len() != 1 || dev_dns[0] != "generic.example.com") { return 89; }
+    let signed_via_str = match x509::sign_csr(
+        &gen_csr_ec.csr,
+        &gen_ed.cert,
+        &gen_ed.key_pem,
+        &x509::IssueParams.leaf(Duration.from_secs(3600))
+    ) {
+        ok(c) => move c,
+        err(_) => { return 90; },
+    };
+    if (signed_via_str.is_ca()) { return 91; }
+
     // Flip last byte of DER signature -> verify_signature must fail with .bad_signature.
     let last_idx = csr_der.len() - 1;
     csr_der[last_idx] = csr_der[last_idx] ^ 0x01;

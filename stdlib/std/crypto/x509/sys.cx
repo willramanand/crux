@@ -31,14 +31,16 @@ pub(std) const NID_ED25519: c_int = 949;
 /// EVP_PKEY type for EC keys.
 pub(std) const EVP_PKEY_EC: c_int = 408;
 
-/// ASN.1 ASCII string tag flag.
-pub(std) const MBSTRING_ASC: c_int = 4097;
+/// ASN.1 UTF-8 string tag flag.
+pub(std) const MBSTRING_UTF8: c_int = 4096;
 /// GENERAL_NAME type tag for DNS name.
 pub(std) const GEN_DNS: c_int = 2;
 /// GENERAL_NAME type tag for IP address.
 pub(std) const GEN_IPADD: c_int = 7;
 /// X.509 extension flag indicating `BasicConstraints` `CA:TRUE`.
 pub(std) const EXFLAG_CA: u32 = 0x10;
+/// X.509 extension flag indicating self-issued (`subject == issuer`).
+pub(std) const EXFLAG_SI: u32 = 0x20;
 
 /// AWS-LC verification success code.
 pub(std) const X509_V_OK: c_int = 0;
@@ -482,6 +484,24 @@ pub(std) fn collect_sans_from_gens(
     return ok();
 }
 
+fn cleanse_mem_bio(b: awslc::BIO*) {
+    unsafe {
+        var ptr: (const u8*)? = null;
+        var len: c_size = 0;
+        if (awslc::BIO_mem_contents(
+            b.cast_const(),
+            (&raw mut ptr).cast<(const u8*)>(),
+            &raw mut len
+        ) == 1) {
+            if let p = ptr {
+                if (len > 0) {
+                    awslc::OPENSSL_cleanse(p.cast_mut().cast<void>(), len);
+                }
+            }
+        }
+    }
+}
+
 /// Copies a memory BIO's contents into a `String`, optionally scrubbing the BIO buffer with `OPENSSL_cleanse`.
 pub(std) fn export_mem_bio_string(bio: &mut BioGuard, cleanse: bool): String fails X509Error {
     unsafe {
@@ -494,12 +514,27 @@ pub(std) fn export_mem_bio_string(bio: &mut BioGuard, cleanse: bool): String fai
                 &raw mut len
             );
             if (rc != 1 || ptr == null) {
+                if (cleanse) {
+                    if let p = ptr {
+                        if (len > 0) {
+                            awslc::OPENSSL_cleanse(p.cast_mut().cast<void>(), len);
+                        }
+                    }
+                }
                 return err(X509Error.out_of_memory);
             }
             if let p = ptr {
                 let n = len as usize;
                 var bytes = ArrayList<u8>.new();
-                bytes.reserve(n);
+                match bytes.try_reserve(n) {
+                    ok() => {},
+                    err(_) => {
+                        if (cleanse && n > 0) {
+                            awslc::OPENSSL_cleanse(p.cast_mut().cast<void>(), len);
+                        }
+                        return err(X509Error.out_of_memory);
+                    },
+                }
                 var i: usize = 0;
                 while (i < n) {
                     bytes.push(*p.add(i));
@@ -607,6 +642,7 @@ pub(std) fn export_pkey_pem(pkey: awslc::EVP_PKEY*): String fails X509Error {
                 reject_pem_password,
                 null
             ) != 1) {
+                cleanse_mem_bio(b);
                 awslc::ERR_clear_error();
                 return err(X509Error.invalid_key);
             }

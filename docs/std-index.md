@@ -1763,8 +1763,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `IssueParams.leaf` | fn | `pub fn IssueParams.leaf(valid_for: Duration): IssueParams` | Returns `IssueParams` for an end-entity leaf certificate (`CA:FALSE`). |
 | `IssueParams.ca` | fn | `pub fn IssueParams.ca(valid_for: Duration, path_len: u32?): IssueParams` | Returns `IssueParams` for an intermediate or root CA certificate (`CA:TRUE`). |
 | `generate_self_signed` | fn | `pub fn generate_self_signed(params: &SelfSignedParams): GeneratedCert fails X509Error` | Generates a fresh key pair and self-signed X.509v3 certificate according to `params`. |
-| `generate_dev_cert` | fn | `pub fn generate_dev_cert(host: StringView, valid_for: Duration): GeneratedCert fails X509Error` | Convenience one-call helper generating a self-signed ECDSA P-256 leaf certificate for `host` (automatically placing `host` in `ip_addrs` if it parses as an `IpAddr`, otherwise in `dns_names`). |
-| `sign_csr` | fn | `pub fn sign_csr(csr: &Csr, issuer_cert: &Certificate, issuer_key_pem: StringView, params: &IssueParams ): Certificate fails X509Error` | Issues an X.509v3 certificate from `csr` signed by `issuer_cert` and its matching PKCS#8 `issuer_key_pem`. |
+| `generate_dev_cert` | fn | `pub fn generate_dev_cert<ref T: Text>(host: T, valid_for: Duration): GeneratedCert fails X509Error` | Convenience one-call helper generating a self-signed ECDSA P-256 leaf certificate for `host` (automatically placing `host` in `ip_addrs` if it parses as an `IpAddr`, otherwise in `dns_names`). |
+| `sign_csr` | fn | `pub fn sign_csr<ref T: Text>(csr: &Csr, issuer_cert: &Certificate, issuer_key_pem: T, params: &IssueParams ): Certificate fails X509Error` | Issues an X.509v3 certificate from `csr` signed by `issuer_cert` and its matching PKCS#8 `issuer_key_pem`. |
 
 ## `std::crypto::x509::verify`
 
