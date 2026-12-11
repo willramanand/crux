@@ -12522,6 +12522,32 @@ fn main(): i32 {
                     "fn g<T: P>(): i32 { let r = T.mk(); return r.n; }\n"
                     "fn main(): i32 { return g<A>(); }\n", "E0204")
 
+    def test_reflect_type_name_carries_static_loan(self):
+        # `reflect::type_name<T>()` (an operand-less PointerMethod) had no loan, so a `from` call
+        # on it (`tail(type_name<T>())`) returned a loan-less view: F3 pruned the `some` edge of
+        # `if let` and the body went unchecked. A missing `move` there was accepted by `check`
+        # and reached lowering as E9000 "unchecked resource copy". Old code: accepted (E9000 on
+        # build). Now the result holds a static-text loan: the body is checked (E0205), and the
+        # view may still leave the function like a literal's.
+        head = ("module main;\nimport std::reflect;\nimport std::string::String;\n"
+                "import std::string::StringView;\n"
+                "struct Node { pub name: String; pub flag: bool; }\n"
+                "fn Node.flagged(self: Self): Self { var n = move self; n.flag = true; "
+                "return move n; }\n"
+                "fn find(want: StringView): Node? { if (want.byte_len() > 0) { "
+                "return Node { name: String.from(want), flag: false }; } return null; }\n"
+                "fn tail(full: StringView): StringView? from full { if (full.byte_len() > 1) { "
+                "return full.slice(1, full.byte_len()); } return null; }\n")
+        body = ("fn pick<T>(): Node {\n    if let inner = tail(reflect::type_name<T>()) {\n"
+                "        if let n = find(inner) {\n            return {use}.flagged();\n        }\n"
+                "    }\n    return Node { name: String.new(), flag: false };\n}\n")
+        tail_main = "fn main(): i32 { let r = pick<i32>(); if (r.flag) { return 0; } return 1; }\n"
+        self.reject(head + body.replace("{use}", "n") + tail_main, "E0205")
+        self.accept(head + body.replace("{use}", "(move n)") + tail_main)
+        self.accept(head + "fn name_tail<T>(): StringView? { return tail(reflect::type_name<T>()); }\n"
+                    "fn main(): i32 { if let t = name_tail<i32>() { return t.byte_len() as i32; } "
+                    "return 9; }\n")
+
     def test_requirement_ref_struct_result_borrows_self(self):
         # SA.7: a requirement returning a ref struct (`StringView`) borrows from `self` like the
         # impl's method; the written requirement type was read unresolved (no borrow), so every

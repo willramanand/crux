@@ -7041,6 +7041,26 @@ class BorrowChecker {
                 return expression(*e.args[0], state);
             }
             Value result = unknown(e.type);
+            // An operand-less intrinsic with a borrowed result (`reflect::type_name<T>()`,
+            // `reflect_descriptor<T>()`: compiler-emitted text) can view only static data: a
+            // shared static-text loan like a text literal's (D427) or RF1.c's no-input call
+            // result. With no loan, a `from` call on it (`strip(type_name<T>())`) had a
+            // loan-less borrowed result, so F3 pruned its `some` edge and the `if let` body
+            // went unchecked (a missing `move` there reached lowering as E9000).
+            if (e.kind == Expr::PointerMethod && e.args.empty() && e.type.contains_borrow()) {
+                std::vector<std::pair<Projection, Type::Form>> paths;
+                borrow_paths(e.type, {}, paths);
+                const Access text{{global_root(static_text_name), {}}, {}, false, true};
+                for (const auto& [at, kind] : paths) {
+                    if (kind == Type::MutableReference) {
+                        continue;
+                    }
+                    auto output = borrow(e, text, false, state);
+                    output.at = at;
+                    result.references.add(output);
+                }
+                return result;
+            }
             // H2.2c (D574, D660): a raw view borrows its anchor (a reborrow of each of the
             // anchor's loans, like a call's `from` input), else its pointer's own place (scoped
             // like `&p`), so storing or returning it past that source is E0204.
