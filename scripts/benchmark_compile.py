@@ -244,13 +244,32 @@ def frames(clang, ir, level, triple, folder, env, timeout):
                                           "-o", assembly], folder, env, timeout, None)
         if code != 0:
             return {"error": (err or "")[-500:]}
-        sizes, current = {}, None
+        # .seh_stackalloc only exists where LLVM emits unwind info: a function -O2 infers
+        # nounwind has none, so its prologue (`subq $N, %rsp`, or `movl $N, %eax` + __chkstk
+        # for a frame past a page) is read as well.
+        sizes, current, probe = {}, None, None
         for line in assembly.read_text(encoding="utf-8", errors="replace").splitlines():
             line = line.strip()
+            label = re.match(r'^"?([A-Za-z_$][\w$.@]*)"?:', line)
+            if label and not line.startswith(".L"):
+                current, probe = label.group(1), None
+                continue
             if line.startswith(".seh_proc"):
-                current = line.split()[1]
-            elif line.startswith(".seh_stackalloc") and current:
-                sizes[current] = max(sizes.get(current, 0), int(line.split()[1]))
+                current, probe = line.split()[1], None
+                continue
+            if not current:
+                continue
+            size = None
+            if line.startswith(".seh_stackalloc"):
+                size = int(line.split()[1])
+            elif match := re.match(r"^mov[lq]\s+\$(\d+), %[er]ax", line):
+                probe = int(match.group(1))
+            elif re.match(r"^callq\s+__chkstk\b", line) and probe is not None:
+                size = probe
+            elif match := re.match(r"^subq\s+\$(\d+), %rsp", line):
+                size = int(match.group(1))
+            if size is not None:
+                sizes[current] = max(sizes.get(current, 0), size)
         assembly.unlink()
     else:
         obj = folder / "frames.o"
