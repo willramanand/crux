@@ -2835,7 +2835,8 @@ class CompilerTests(unittest.TestCase):
             "}\n",
             "deep_parallel",
         )
-        exe = WORK / ("deep_parallel" + (".exe" if os.name == "nt" else ""))
+        # Not WORK / "deep_parallel": that is the fixture folder (WORK = RUN) on hosts without .exe.
+        exe = WORK / ("deep_parallel_app" + (".exe" if os.name == "nt" else ""))
         cache = WORK / "deep_parallel_cache"
         shutil.rmtree(cache, ignore_errors=True)
         res = self.envelope(self.invoke("build", src, "-o", exe, "-j", "4",
@@ -74767,7 +74768,8 @@ fn main(): i32 {
             "}\n",
             "p5b_alias",
         )
-        alias_exe = WORK / f"p5b_alias{exe_ext}"
+        # Not WORK / "p5b_alias": that is the fixture folder (WORK = RUN) on hosts without .exe.
+        alias_exe = WORK / f"p5b_alias_app{exe_ext}"
         alias_cache = WORK / "p5b_alias_cache"
         shutil.rmtree(alias_cache, ignore_errors=True)
         res = self.invoke("build", alias_src, "-o", alias_exe, "--cache-root", alias_cache,
@@ -74785,7 +74787,7 @@ fn main(): i32 {
             "}\n",
             "p5b_gen",
         )
-        gen_exe = WORK / f"p5b_gen{exe_ext}"
+        gen_exe = WORK / f"p5b_gen_app{exe_ext}"
         gen_cache = WORK / "p5b_gen_cache"
         shutil.rmtree(gen_cache, ignore_errors=True)
         res_gen = self.invoke("build", gen_src, "-o", gen_exe, "--cache-root", gen_cache)
