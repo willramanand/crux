@@ -32851,7 +32851,8 @@ fn main(): i32 {
                  if json.loads(path.read_text())["output"] == str(executable)]
         self.assertEqual(len(slots), 1)
         ir = slot_ir(slots[0])
-        for function, size in (("stat_path", 52), ("stat_path", 8), ("read_dir", 592),
+        # stat_path opens the handle; stat_open (54de6c2b5) queries it into the buffers.
+        for function, size in (("stat_open", 52), ("stat_open", 8), ("read_dir", 592),
                                ("set_permissions", 40)):
             with self.subTest(function=function, size=size):
                 body = function_body(ir, "crux_fn_std.sys.windows$" + function)
