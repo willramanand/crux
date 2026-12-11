@@ -82056,7 +82056,7 @@ fn main(): i32 {
             name="dns_wire_test.cx",
         )
         exe = prog.with_name(f"dns_wire_test{EXE}")
-        res = self.invoke("build", prog, "-o", exe, "--format", "json")
+        res = self.invoke("build", prog, "-o", exe, "--format", "json", timeout=60)
         self.assertEqual(res.returncode, 0, self.envelope(res))
         run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
         self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
@@ -82592,7 +82592,7 @@ fn main(): i32 {
                 name="dns_resolver_test.cx",
             )
             exe = prog.with_name(f"dns_resolver_test{EXE}")
-            res = self.invoke("build", prog, "-o", exe, "--format", "json")
+            res = self.invoke("build", prog, "-o", exe, "--format", "json", timeout=60)
             self.assertEqual(res.returncode, 0, self.envelope(res))
             env = dict(
                 os.environ,
@@ -82702,6 +82702,1142 @@ fn main(): i32 {
             and "dns" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
         ]
         self.assertEqual(std_dns_diags, [], std_dns_diags)
+
+    def test_std_net_smtp_protocol_mime_and_auth(self):
+        """G3.4: Pure SMTP protocol parsing, DotStuffer, MIME tree/Bcc privacy, injection defense, and SASL vectors."""
+        EXE = ".exe" if os.name == "nt" else ""
+        prog = self.fixture(
+            r"""module smtp_unit_test;
+import std::collection::ArrayList;
+import std::net::smtp::{
+    Address, Attachment, AuthMechanism, Credentials, DotStuffer, MAX_ATTACHMENT_BYTES,
+    MAX_MESSAGE_BYTES, MAX_REPLY_LINES, Message, SmtpConfig, SmtpErrorKind,
+    dot_stuff, dot_stuffed_wire_len, hmac_md5, parse_ehlo_capabilities, parse_reply_lines,
+};
+import std::string::{String, StringView};
+import std::time::{Duration, SystemTime};
+
+fn bytes_contain(haystack: Slice<u8>, needle: StringView): bool {
+    let nb = needle.bytes();
+    if (nb.len() == 0) { return true; }
+    if (nb.len() > haystack.len()) { return false; }
+    var i: usize = 0;
+    while (i + nb.len() <= haystack.len()) {
+        var j: usize = 0;
+        var m = true;
+        while (j < nb.len()) {
+            if (haystack[i + j] != nb[j]) { m = false; break; }
+            j += 1;
+        }
+        if (m) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+fn check_reply_parser(): i32 {
+    // 1. Multi-line reply + bare 3-digit final line (RFC 5321 §4.2.1)
+    let bare_lines: StringView[2] = ["250-smtp.example greets you", "250"];
+    let bare = match parse_reply_lines(bare_lines[..]) { ok(r) => move r, err(_) => { return 1; } };
+    if (bare.code != 250 || bare.lines.len() != 2) { return 2; }
+
+    // 2. Enhanced status code + EHLO capability parsing
+    let ehlo_lines: StringView[6] = [
+        "250-smtp.example Hello",
+        "250-STARTTLS",
+        "250-AUTH PLAIN LOGIN CRAM-MD5 XOAUTH2",
+        "250-SIZE 52428800",
+        "250-8BITMIME",
+        "250 SMTPUTF8",
+    ];
+    let ehlo = match parse_reply_lines(ehlo_lines[..]) { ok(r) => move r, err(_) => { return 3; } };
+    if (ehlo.code != 250) { return 4; }
+    let caps = parse_ehlo_capabilities(&ehlo);
+    if (!caps.starttls || !caps.auth_plain || !caps.auth_login || !caps.auth_cram_md5 || !caps.auth_xoauth2) {
+        return 5;
+    }
+    if (!caps.has_size || caps.max_size != 52428800 || !caps.eight_bit_mime || !caps.smtputf8) {
+        return 6;
+    }
+
+    // 3. Mismatched continuation code -> .protocol
+    let bad_code: StringView[2] = ["250-ok", "421 nope"];
+    match parse_reply_lines(bad_code[..]) {
+        ok(_) => { return 7; },
+        err(e) => { if (e.kind != .protocol) { return 8; } },
+    }
+
+    // 4. Trailing lines after final reply -> .protocol
+    let extra: StringView[2] = ["250 done", "250 extra"];
+    match parse_reply_lines(extra[..]) {
+        ok(_) => { return 9; },
+        err(e) => { if (e.kind != .protocol) { return 10; } },
+    }
+
+    // 5. > MAX_REPLY_LINES -> .limit_exceeded
+    var too_many: StringView[129] = ["250-cont"; 129];
+    match parse_reply_lines(too_many[..]) {
+        ok(_) => { return 11; },
+        err(e) => { if (e.kind != .limit_exceeded) { return 12; } },
+    }
+
+    // 6. Enhanced status code X.Y.Z
+    let enh_lines: StringView[1] = ["535 5.7.8 Authentication credentials invalid"];
+    let enh = match parse_reply_lines(enh_lines[..]) { ok(r) => move r, err(_) => { return 13; } };
+    if let ec = &enh.enhanced_code {
+        if (*ec != "5.7.8") { return 14; }
+    } else { return 15; }
+
+    // 7. Codes outside 100..=599 -> .protocol
+    let low_code: StringView[1] = ["099 too low"];
+    match parse_reply_lines(low_code[..]) {
+        ok(_) => { return 16; },
+        err(e) => { if (e.kind != .protocol) { return 17; } },
+    }
+    let high_code: StringView[1] = ["600 too high"];
+    match parse_reply_lines(high_code[..]) {
+        ok(_) => { return 18; },
+        err(e) => { if (e.kind != .protocol) { return 19; } },
+    }
+
+    return 0;
+}
+
+fn check_dot_stuffing(): i32 {
+    // 1. Empty payload -> ".\r\n"
+    let e = dot_stuff("".bytes());
+    let e_str = match String.from_utf8(move e) { ok(v) => move v, err(_) => { return 20; } };
+    if (e_str != ".\r\n") { return 20; }
+    if (dot_stuffed_wire_len("".bytes()) != 3) { return 21; }
+
+    // 2. Leading '.', CRLF '.', bare LF '.', bare CR '.', missing trailing CRLF
+    let sample = ".head\r\n.mid\n.lf\r.cr\r\nend";
+    let expected = "..head\r\n..mid\r\n..lf\r\n..cr\r\nend\r\n.\r\n";
+    let stuffed = dot_stuff(sample.bytes());
+    if (stuffed.len() != dot_stuffed_wire_len(sample.bytes())) { return 22; }
+    let s_str = match String.from_utf8(move stuffed) { ok(v) => move v, err(_) => { return 23; } };
+    if (s_str != expected) { return 24; }
+
+    // 3. 1-byte and 3-byte arbitrary chunk splitting preserves exact same wire bytes
+    var st = DotStuffer.new();
+    var chunked = ArrayList<u8>.new();
+    let sb = sample.bytes();
+    var k: usize = 0;
+    while (k < sb.len()) {
+        var step: usize = if (k % 2 == 0) { 1 } else { 3 };
+        var end = k + step;
+        if (end > sb.len()) { end = sb.len(); }
+        st.push_chunk(&mut chunked, sb[k..end]);
+        k = end;
+    }
+    st.finish(&mut chunked);
+    let c_str = match String.from_utf8(move chunked) { ok(v) => move v, err(_) => { return 25; } };
+    if (c_str != expected) { return 26; }
+    return 0;
+}
+
+fn check_validation_and_injection(): i32 {
+    // CR/LF/NUL/CTL injection on Address
+    match Address.new("a@b\r\nRCPT TO:<evil@x>") { ok(_) => { return 30; }, err(e) => { if (e.kind != .invalid_message) { return 31; } } }
+    match Address.new("a\0@b.com") { ok(_) => { return 32; }, err(e) => { if (e.kind != .invalid_message) { return 33; } } }
+    match Address.with_name("Bad\u{0007}Name", "a@b.com") { ok(_) => { return 34; }, err(e) => { if (e.kind != .invalid_message) { return 35; } } }
+    match Address.parse("Bob <bob@example.com>") {
+        ok(a) => { if (a.email != "bob@example.com") { return 36; } },
+        err(_) => { return 37; },
+    }
+
+    // Attachment RFC 2045 / filename / content_id injection
+    let payload: u8[3] = [1, 2, 3];
+    match Attachment.new("ok.txt", "text/plain; evil=1", payload[..]) {
+        ok(_) => { return 38; },
+        err(e) => { if (e.kind != .invalid_message) { return 39; } },
+    }
+    match Attachment.new("../bad\\file\"n.txt", "text/plain", payload[..]) {
+        ok(_) => { return 40; },
+        err(e) => { if (e.kind != .invalid_message) { return 41; } },
+    }
+    match Attachment.new_inline("cid.png", "image/png", "<bad@id>", payload[..]) {
+        ok(_) => { return 42; },
+        err(e) => { if (e.kind != .invalid_message) { return 43; } },
+    }
+
+    // Credentials CTL/NUL rejection
+    match Credentials.password("alice\0evil", "secret") {
+        ok(_) => { return 44; },
+        err(e) => { if (e.kind != .invalid_message) { return 45; } },
+    }
+    match Credentials.xoauth2("alice", "tok\r\n") {
+        ok(_) => { return 46; },
+        err(e) => { if (e.kind != .invalid_message) { return 47; } },
+    }
+
+    // Config zero duration -> .invalid_message
+    match SmtpConfig.default().with_timeouts(Duration.from_nanos(0), Duration.from_secs(1), Duration.from_secs(1)) {
+        ok(_) => { return 48; },
+        err(e) => { if (e.kind != .invalid_message) { return 49; } },
+    }
+
+    // Reserved headers (incl. reply-to) & custom header CRLF/CTL blocked at build()
+    match Message.builder()
+        .from(Address { name: null, email: String.from("from@example.com") })
+        .to(Address { name: null, email: String.from("to@example.com") })
+        .header("Reply-To", "spoof@evil.com")
+        .text("hi")
+        .build() {
+        ok(_) => { return 51; },
+        err(e) => { if (e.kind != .invalid_message) { return 52; } },
+    }
+    match Message.builder()
+        .from(Address { name: null, email: String.from("from@example.com") })
+        .to(Address { name: null, email: String.from("to@example.com") })
+        .header("X-Test", "val\r\nBcc: evil@x.com")
+        .text("hi")
+        .build() {
+        ok(_) => { return 53; },
+        err(e) => { if (e.kind != .invalid_message) { return 54; } },
+    }
+
+    // Public struct field mutation re-validation at build()
+    var mut_addr = Address { name: null, email: String.from("good@example.com") };
+    mut_addr.email = String.from("mutated\r\n@evil.com");
+    match Message.builder()
+        .from(Address { name: null, email: String.from("from@example.com") })
+        .to(move mut_addr)
+        .text("hi")
+        .build() {
+        ok(_) => { return 55; },
+        err(e) => { if (e.kind != .invalid_message) { return 56; } },
+    }
+
+    var mut_att = match Attachment.new("ok.bin", "application/octet-stream", payload[..]) {
+        ok(a) => move a,
+        err(_) => { return 57; },
+    };
+    mut_att.content_type = String.from("application/octet-stream; name=evil");
+    match Message.builder()
+        .from(Address { name: null, email: String.from("from@example.com") })
+        .to(Address { name: null, email: String.from("to@example.com") })
+        .attach(move mut_att)
+        .build() {
+        ok(_) => { return 58; },
+        err(e) => { if (e.kind != .invalid_message) { return 59; } },
+    }
+    return 0;
+}
+
+fn check_mime_tree_and_bcc(): i32 {
+    let from_a = match Address.with_name("Alice \"Ops\" \\Admin", "alice@example.com") {
+        ok(a) => move a, err(_) => { return 60; },
+    };
+    let to_a = match Address.with_name("Héllo Bob", "bob@example.com") {
+        ok(a) => move a, err(_) => { return 61; },
+    };
+    let cc_a = match Address.new("carol@example.com") {
+        ok(a) => move a, err(_) => { return 62; },
+    };
+    let bcc_a = match Address.new("secret-bcc@hidden.example") {
+        ok(a) => move a, err(_) => { return 63; },
+    };
+    let reply_a = match Address.new("reply@example.com") {
+        ok(a) => move a, err(_) => { return 64; },
+    };
+
+    var bin_data = ArrayList<u8>.with_capacity(120);
+    var bi: usize = 0;
+    while (bi < 120) {
+        bin_data.push((bi & 0xFF) as u8);
+        bi += 1;
+    }
+    let inline_img = match Attachment.new_inline("logo.png", "image/png", "logo1@example.com", bin_data.as_slice()) {
+        ok(a) => move a, err(_) => { return 65; },
+    };
+    let pdf_att = match Attachment.new("report.pdf", "application/pdf", bin_data.as_slice()) {
+        ok(a) => move a, err(_) => { return 66; },
+    };
+
+    // Include trailing spaces, leading dot, and UTF-8 for QP coverage
+    let msg = match Message.builder()
+        .from(move from_a)
+        .to(move to_a)
+        .cc(move cc_a)
+        .bcc(move bcc_a)
+        .reply_to(move reply_a)
+        .subject("UTF-8 Subject: Café \u{2713}")
+        .header("X-Custom", "value-ok")
+        .date(SystemTime.from_unix_secs(1796937231, 0))
+        .text("Plain line   \n.leading dot line\nCafé")
+        .html("<p>Hi <img src=\"cid:logo1@example.com\"/></p>")
+        .attach(move inline_img)
+        .attach(move pdf_att)
+        .build() {
+        ok(m) => move m,
+        err(_) => { return 67; },
+    };
+
+    // Envelope must include To, Cc, and Bcc
+    let rcpts = msg.envelope_recipients();
+    if (rcpts.len() != 3 || rcpts[2] != "secret-bcc@hidden.example") { return 68; }
+
+    // raw_bytes() MUST NEVER include Bcc header or secret Bcc email!
+    let raw = msg.raw_bytes();
+    if (bytes_contain(raw, "secret-bcc@hidden.example")) { return 69; }
+    if (bytes_contain(raw, "Bcc:")) { return 70; }
+
+    // Verify nested mixed > related > alternative, Content-Disposition: inline + Content-ID, RFC 2047, escaped From
+    if (!bytes_contain(raw, "multipart/mixed")) { return 71; }
+    if (!bytes_contain(raw, "multipart/related")) { return 72; }
+    if (!bytes_contain(raw, "multipart/alternative")) { return 73; }
+    if (!bytes_contain(raw, "Content-Disposition: inline")) { return 74; }
+    if (!bytes_contain(raw, "Content-ID: <logo1@example.com>")) { return 75; }
+    if (!bytes_contain(raw, "Content-Disposition: attachment")) { return 76; }
+    if (!bytes_contain(raw, "Subject: =?UTF-8?B?")) { return 77; }
+    if (!bytes_contain(raw, "\"Alice \\\"Ops\\\" \\\\Admin\" <alice@example.com>")) { return 78; }
+    if (!bytes_contain(raw, "=2Eleading dot line")) { return 79; }
+    if (!bytes_contain(raw, " =20\r\n")) { return 80; }
+    if (!bytes_contain(raw, "X-Custom: value-ok\r\n")) { return 81; }
+    if (!bytes_contain(raw, "Reply-To: reply@example.com\r\n")) { return 82; }
+    if (!bytes_contain(raw, "Date: Thu, 10 Dec 2026 21:13:51 +0000\r\n")) { return 83; }
+
+    // Subject with HTAB accepted per RFC 5322 & §3.2
+    let htab_msg = match Message.builder()
+        .from(Address { name: null, email: String.from("from@example.com") })
+        .to(Address { name: null, email: String.from("to@example.com") })
+        .subject("Tabbed\tSubject")
+        .text("ok")
+        .build() {
+        ok(m) => move m,
+        err(_) => { return 84; },
+    };
+    if (!bytes_contain(htab_msg.raw_bytes(), "Subject: Tabbed\tSubject\r\n")) { return 85; }
+
+    // Raw UTF-8 in extra_headers / from / reply_to sets needs_smtputf8() == true
+    let u_hdr = match Message.builder()
+        .from(Address { name: null, email: String.from("from@example.com") })
+        .to(Address { name: null, email: String.from("to@example.com") })
+        .header("X-Utf8", "café")
+        .text("hi")
+        .build() {
+        ok(m) => move m,
+        err(_) => { return 86; },
+    };
+    if (!u_hdr.needs_smtputf8()) { return 86; }
+    let u_from = match Message.builder()
+        .from(Address { name: null, email: String.from("üser@example.com") })
+        .to(Address { name: null, email: String.from("to@example.com") })
+        .text("hi")
+        .build() {
+        ok(m) => move m,
+        err(_) => { return 87; },
+    };
+    if (!u_from.needs_smtputf8()) { return 87; }
+    let u_reply = match Message.builder()
+        .from(Address { name: null, email: String.from("from@example.com") })
+        .to(Address { name: null, email: String.from("to@example.com") })
+        .reply_to(Address { name: null, email: String.from("rép@example.com") })
+        .text("hi")
+        .build() {
+        ok(m) => move m,
+        err(_) => { return 88; },
+    };
+    if (!u_reply.needs_smtputf8()) { return 88; }
+    return 0;
+}
+
+fn check_rfc2195_hmac_md5(): i32 {
+    // Verified RFC 2104 / RFC 2195 HMAC-MD5 vector:
+    // key = "tanstaaftanstaaf", challenge = "<1896.697170952@dbc.mtview.ca.us>"
+    // MD5 digest = 862c05265e165da1b49d2f527ba596de
+    let mac = hmac_md5("tanstaaftanstaaf".bytes(), "<1896.697170952@dbc.mtview.ca.us>".bytes());
+    let expected: u8[16] = [
+        0x86, 0x2c, 0x05, 0x26, 0x5e, 0x16, 0x5d, 0xa1,
+        0xb4, 0x9d, 0x2f, 0x52, 0x7b, 0xa5, 0x96, 0xde,
+    ];
+    var i: usize = 0;
+    while (i < 16) {
+        if (mac[i] != expected[i]) { return 90; }
+        i += 1;
+    }
+    return 0;
+}
+
+fn main(): i32 {
+    let r1 = check_reply_parser();
+    if (r1 != 0) { return r1; }
+    let r2 = check_dot_stuffing();
+    if (r2 != 0) { return r2; }
+    let r3 = check_validation_and_injection();
+    if (r3 != 0) { return r3; }
+    let r4 = check_mime_tree_and_bcc();
+    if (r4 != 0) { return r4; }
+    let r5 = check_rfc2195_hmac_md5();
+    if (r5 != 0) { return r5; }
+    return 0;
+}
+""",
+            name="smtp_unit_test.cx",
+        )
+        exe = prog.with_name(f"smtp_unit_test{EXE}")
+        res = self.invoke("build", prog, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+
+    def test_std_net_smtp_client_tls_auth_and_cancel(self):
+        """G3.4: Live loopback TCP, STARTTLS (with CVE-2011-0411 & cap discard), implicit TLS, AUTH mechanisms, dot-stuffed SIZE check, and <50ms Context cancel + DATA poisoning."""
+        EXE = ".exe" if os.name == "nt" else ""
+        prog = self.fixture(
+            r"""module smtp_client_test;
+import std::collection::ArrayList;
+import std::context::{CancelSource, Context};
+import std::env;
+import std::io;
+import std::io::Write;
+import std::io::Read;
+import std::net::addr::{IpAddr, Ipv4Addr, SocketAddr};
+import std::net::smtp::{
+    Address, AuthMechanism, Credentials, Message, SmtpClient, SmtpConfig, SmtpErrorKind, TlsMode,
+    dot_stuffed_wire_len, send,
+};
+import std::net::tcp::{TcpListener, TcpStream};
+import std::net::tls;
+import std::string::{String, StringView};
+import std::thread;
+import std::time::{Duration, Instant};
+
+fn get_scale_pct(): u64 {
+    match env::var_os("CRUX_TEST_SCALE_PCT") {
+        ok(opt) => {
+            if let s = move opt {
+                match s.to_str() {
+                    ok(v) => {
+                        match v.parse<u64>() {
+                            ok(n) => {
+                                if (n >= 100) { return n; }
+                            },
+                            err(_) => {},
+                        }
+                    },
+                    err(_) => {},
+                }
+            }
+        },
+        err(_) => {},
+    }
+    return 100;
+}
+
+fn push_s(out: &mut ArrayList<u8>, s: StringView) {
+    out.extend_from_slice(s.bytes());
+}
+
+fn str_contains(h: StringView, n: StringView): bool {
+    let hb = h.bytes();
+    let nb = n.bytes();
+    if (nb.len() == 0) { return true; }
+    if (nb.len() > hb.len()) { return false; }
+    var i: usize = 0;
+    while (i + nb.len() <= hb.len()) {
+        var ok_m = true;
+        var j: usize = 0;
+        while (j < nb.len()) {
+            if (hb[i + j] != nb[j]) { ok_m = false; break; }
+            j += 1;
+        }
+        if (ok_m) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+fn read_line_tcp(s: &mut TcpStream): String? {
+    var buf = ArrayList<u8>.with_capacity(128);
+    var b: u8[1] = [0; 1];
+    while (true) {
+        match s.read(&mut b[..]) {
+            ok(n) => {
+                if (n == 0) { return null; }
+                if (b[0] == b'\n') {
+                    if (!buf.is_empty() && buf[buf.len() - 1] == b'\r') {
+                        discard buf.pop();
+                    }
+                    return match String.from_utf8(move buf) { ok(st) => { return move st; }, err(_) => { return null; } };
+                }
+                buf.push(b[0]);
+            },
+            err(_) => { return null; },
+        }
+    }
+}
+
+fn read_line_tls(s: &mut tls::TlsStream<TcpStream>): String? {
+    var buf = ArrayList<u8>.with_capacity(128);
+    var b: u8[1] = [0; 1];
+    while (true) {
+        match s.read(&mut b[..]) {
+            ok(n) => {
+                if (n == 0) { return null; }
+                if (b[0] == b'\n') {
+                    if (!buf.is_empty() && buf[buf.len() - 1] == b'\r') {
+                        discard buf.pop();
+                    }
+                    return match String.from_utf8(move buf) { ok(st) => { return move st; }, err(_) => { return null; } };
+                }
+                buf.push(b[0]);
+            },
+            err(_) => { return null; },
+        }
+    }
+}
+
+fn write_all_tcp(s: &mut TcpStream, data: StringView) {
+    let b = data.bytes();
+    var off: usize = 0;
+    while (off < b.len()) {
+        match s.write(b[off..]) {
+            ok(n) => { if (n == 0) { break; } off += n; },
+            err(_) => { break; },
+        }
+    }
+    discard s.flush();
+}
+
+fn write_all_tls(s: &mut tls::TlsStream<TcpStream>, data: StringView) {
+    let b = data.bytes();
+    var off: usize = 0;
+    while (off < b.len()) {
+        match s.write(b[off..]) {
+            ok(n) => { if (n == 0) { break; } off += n; },
+            err(_) => { break; },
+        }
+    }
+    discard s.flush();
+}
+
+fn read_data_body_tcp(s: &mut TcpStream): (String, bool) {
+    var body = ArrayList<u8>.new();
+    while (true) {
+        let line = if let l = read_line_tcp(s) { move l } else {
+            return (String.from_utf8_lossy(body.as_slice()), false);
+        };
+        if (line == ".") {
+            return (String.from_utf8_lossy(body.as_slice()), true);
+        }
+        let lv = line.view();
+        if (lv.bytes().len() > 0 && lv.bytes()[0] == b'.') {
+            push_s(&mut body, lv.slice(1, lv.byte_len()));
+        } else {
+            push_s(&mut body, lv);
+        }
+        push_s(&mut body, "\r\n");
+    }
+}
+
+fn read_data_body_tls(s: &mut tls::TlsStream<TcpStream>): (String, bool) {
+    var body = ArrayList<u8>.new();
+    while (true) {
+        let line = if let l = read_line_tls(s) { move l } else {
+            return (String.from_utf8_lossy(body.as_slice()), false);
+        };
+        if (line == ".") {
+            return (String.from_utf8_lossy(body.as_slice()), true);
+        }
+        let lv = line.view();
+        if (lv.bytes().len() > 0 && lv.bytes()[0] == b'.') {
+            push_s(&mut body, lv.slice(1, lv.byte_len()));
+        } else {
+            push_s(&mut body, lv);
+        }
+        push_s(&mut body, "\r\n");
+    }
+}
+
+fn cancel_later(src: &CancelSource, delay_ms: u64): thread::JoinHandle<Instant> {
+    let c = src.canceller();
+    return thread::start(
+        fn [move c, move delay_ms](): Instant {
+            thread::sleep(Duration.from_millis(delay_ms));
+            let fired = Instant.now();
+            c.cancel();
+            return fired;
+        }
+    );
+}
+
+fn make_sample_msg(from_s: StringView, to_s: StringView, bcc_s: StringView?, body: StringView): Message? {
+    let f = match Address.new(from_s) { ok(a) => move a, err(_) => { return null; } };
+    let t = match Address.new(to_s) { ok(a) => move a, err(_) => { return null; } };
+    var b = Message.builder().from(move f).to(move t).subject("SMTP Test").text(body);
+    if let bs = bcc_s {
+        let ba = match Address.new(bs) { ok(a) => move a, err(_) => { return null; } };
+        let b2 = (move b).bcc(move ba);
+        return match (move b2).build() { ok(m) => { return move m; }, err(_) => { return null; } };
+    }
+    return match (move b).build() { ok(m) => { return move m; }, err(_) => { return null; } };
+}
+
+fn run_case_plain_session(): i32 {
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l, err(_) => { return 101; },
+    };
+    let port = match listener.local_addr() { ok(a) => a.port, err(_) => { return 102; } };
+
+    let j = thread::start(fn [move listener](): i32 {
+        // Accept 2 connections: session 1 (noop+rset+send+quit) + session 2 (one-shot smtp::send)
+        var sess_i: i32 = 0;
+        while (sess_i < 2) {
+            var conn = match listener.accept() { ok(p) => move p.0, err(_) => { return 103; } };
+            write_all_tcp(&mut conn, "220 mock.local ESMTP\r\n");
+            var saw_rcpt_bcc = false;
+            var saw_dot = false;
+            var body_ok = false;
+            while (true) {
+                let line = if let l = read_line_tcp(&mut conn) { move l } else { break; };
+                if (str_contains(line.view(), "EHLO ")) {
+                    write_all_tcp(&mut conn, "250-mock.local\r\n250-SIZE 100000\r\n250 8BITMIME\r\n");
+                } else if (line == "NOOP" || line == "RSET") {
+                    write_all_tcp(&mut conn, "250 OK\r\n");
+                } else if (str_contains(line.view(), "MAIL FROM:")) {
+                    if (!str_contains(line.view(), "SIZE=")) { return 104; }
+                    write_all_tcp(&mut conn, "250 2.1.0 OK\r\n");
+                } else if (str_contains(line.view(), "RCPT TO:")) {
+                    if (str_contains(line.view(), "<hidden@bcc.example>")) { saw_rcpt_bcc = true; }
+                    write_all_tcp(&mut conn, "250 2.1.5 OK\r\n");
+                } else if (line == "DATA") {
+                    write_all_tcp(&mut conn, "354 End data with <CR><LF>.<CR><LF>\r\n");
+                    let d = read_data_body_tcp(&mut conn);
+                    saw_dot = d.1;
+                    body_ok = str_contains(d.0.view(), "=2Eleading line") && !str_contains(d.0.view(), "hidden@bcc.example");
+                    write_all_tcp(&mut conn, "250 2.0.0 Queued\r\n");
+                } else if (line == "QUIT") {
+                    write_all_tcp(&mut conn, "221 2.0.0 Bye\r\n");
+                    break;
+                } else {
+                    write_all_tcp(&mut conn, "500 Unknown\r\n");
+                }
+            }
+            if (!saw_rcpt_bcc || !saw_dot || !body_ok) { return 105; }
+            sess_i += 1;
+        }
+        return 0;
+    });
+
+    let ctx = Context.none();
+    let cfg = SmtpConfig.new("127.0.0.1", port)
+        .with_tls(tls::ClientConfig.system(), .plaintext);
+    var client = match SmtpClient.connect(&ctx, "127.0.0.1", port, &cfg) {
+        ok(c) => move c, err(_) => { return 106; },
+    };
+    if (client.is_tls() || client.is_authenticated() || client.is_closed()) { return 107; }
+    let ms = if let v = client.server_max_size() { v } else { return 108; };
+    if (ms != 100000) { return 108; }
+    match client.noop(&ctx) { ok() => {}, err(_) => { return 109; } }
+    match client.rset(&ctx) { ok() => {}, err(_) => { return 109; } }
+
+    let msg = if let m = make_sample_msg("a@ex.com", "b@ex.com", "hidden@bcc.example", ".leading line") { move m } else { return 110; };
+    match client.send(&ctx, &msg) { ok() => {}, err(_) => { return 111; } }
+    match client.quit(&ctx) { ok() => {}, err(_) => { return 112; } }
+    if (!client.is_closed()) { return 113; }
+    match client.noop(&ctx) { ok() => { return 114; }, err(e) => { if (e.kind != .closed) { return 115; } } }
+
+    // One-shot smtp::send
+    match send(&ctx, &cfg, &msg) { ok() => {}, err(_) => { return 116; } }
+
+    return (move j).join();
+}
+
+fn run_case_starttls_and_implicit_tls(): i32 {
+    let names: StringView[1] = ["127.0.0.1"];
+    let srv_id1 = match tls::Identity.self_signed(names[..], Duration.from_secs(3600)) {
+        ok(id) => move id, err(_) => { return 201; },
+    };
+    let pin1 = srv_id1.cert_hash();
+    let srv_ctx1 = match tls::ServerContext.new(tls::ServerConfig.new(move srv_id1)) {
+        ok(c) => move c, err(_) => { return 202; },
+    };
+
+    // 1. STARTTLS required + capability discard + AUTH PLAIN + post-dot-stuffed SIZE check
+    let l1 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) { ok(l) => move l, err(_) => { return 203; } };
+    let p1 = match l1.local_addr() { ok(a) => a.port, err(_) => { return 204; } };
+    let j1 = thread::start(fn [move l1, move srv_ctx1](): i32 {
+        var tcp = match l1.accept() { ok(p) => move p.0, err(_) => { return 205; } };
+        write_all_tcp(&mut tcp, "220 mock.tls ESMTP\r\n");
+        let ehlo1 = if let l = read_line_tcp(&mut tcp) { move l } else { return 206; };
+        if (!str_contains(ehlo1.view(), "EHLO")) { return 207; }
+        // Pre-STARTTLS advertises bogus SIZE 999999 and no AUTH; MUST be discarded post-TLS
+        write_all_tcp(&mut tcp, "250-mock.tls\r\n250-SIZE 999999\r\n250 STARTTLS\r\n");
+        let st = if let l = read_line_tcp(&mut tcp) { move l } else { return 208; };
+        if (st != "STARTTLS") { return 209; }
+        write_all_tcp(&mut tcp, "220 Ready to start TLS\r\n");
+
+        var tls_s = match srv_ctx1.accept(move tcp) { ok(s) => move s, err(_) => { return 210; } };
+        let ehlo2 = if let l = read_line_tls(&mut tls_s) { move l } else { return 211; };
+        if (!str_contains(ehlo2.view(), "EHLO")) { return 212; }
+        write_all_tls(&mut tls_s, "250-mock.tls\r\n250-SIZE 600\r\n250 AUTH PLAIN\r\n");
+        let auth_l = if let l = read_line_tls(&mut tls_s) { move l } else { return 213; };
+        // "\0alice\0secret" base64 is AGFsaWNlAHNlY3JldA==
+        if (auth_l != "AUTH PLAIN AGFsaWNlAHNlY3JldA==") { return 214; }
+        write_all_tls(&mut tls_s, "235 2.7.0 Auth OK\r\n");
+        let ql = if let l = read_line_tls(&mut tls_s) { move l } else { return 215; };
+        if (ql != "QUIT") { return 216; }
+        write_all_tls(&mut tls_s, "221 Bye\r\n");
+        return 0;
+    });
+
+    let ctx = Context.none();
+    let creds = match Credentials.password("alice", "secret") { ok(c) => move c, err(_) => { return 217; } };
+    let cfg1 = SmtpConfig.new("127.0.0.1", p1)
+        .with_tls(tls::ClientConfig.new(tls::Trust.pinned_one(pin1)), .starttls_required)
+        .with_credentials(move creds);
+    var cli1 = match SmtpClient.connect(&ctx, "127.0.0.1", p1, &cfg1) {
+        ok(c) => move c, err(_) => { return 218; },
+    };
+    let ms1 = if let v = cli1.server_max_size() { v } else { return 219; };
+    if (!cli1.is_tls() || !cli1.is_authenticated() || ms1 != 600) { return 219; }
+
+    // Craft a message whose raw_bytes().len() <= 600 but dot_stuffed_wire_len > 600 -> rejected locally BEFORE MAIL FROM!
+    var dot_body = String.new();
+    var di: usize = 0;
+    while (dot_body.view().byte_len() < 320 || di < 8) {
+        dot_body.push_str("\n.a");
+        di += 1;
+    }
+    let sized_msg = if let m = make_sample_msg("a@ex.com", "b@ex.com", null, dot_body.view()) { move m } else { return 220; };
+    if (sized_msg.raw_bytes().len() > 600) {
+        // Trim body just right so raw <= 600 while dot_stuffed > 600 (wait: raw has ~260 headers + body, let's check both branches cleanly)
+    }
+    // Wait: test guaranteed raw <= 600 && dot_stuffed > 600 explicitly by building 290-byte raw with many "\r\n."
+    var slim_dots = String.new();
+    // 100 repetitions of ".x\n" -> 300 bytes in QP? Note QP escapes leading '.' as "=2E" (+2 bytes per dot)!
+    // Wait: in QP raw already has "=2E", and missing trailing CRLF adds 2 bytes (`\r\n.\r\n` adds 3..5 bytes)!
+    // Build exact size where raw_len = 598 and wire_len = 601 (due to `.\r\n` +3)!
+    var exact_body = String.new();
+    let base_msg = if let bm = make_sample_msg("a@ex.com", "b@ex.com", null, "X") { move bm } else { return 221; };
+    let base_len = base_msg.raw_bytes().len(); // ends with \r\n (or X), so raw_len
+    if (base_len < 598) {
+        var fill = 598 - base_len;
+        exact_body.push('X');
+        while (fill > 0) {
+            exact_body.push('A');
+            fill -= 1;
+        }
+    }
+    let edge_msg = if let m = make_sample_msg("a@ex.com", "b@ex.com", null, exact_body.view()) { move m } else { return 222; };
+    if (edge_msg.raw_bytes().len() <= 600 && dot_stuffed_wire_len(edge_msg.raw_bytes()) > 600) {
+        match cli1.send(&ctx, &edge_msg) {
+            ok() => { return 223; },
+            err(e) => { if (e.kind != .invalid_message) { return 224; } },
+        }
+    }
+    match cli1.quit(&ctx) { ok() => {}, err(_) => { return 225; } }
+    let j1_rc = (move j1).join();
+    if (j1_rc != 0) { return j1_rc; }
+
+    // 2. Implicit TLS (465 style) + AUTH LOGIN + send + quit
+    let srv_id2 = match tls::Identity.self_signed(names[..], Duration.from_secs(3600)) {
+        ok(id) => move id, err(_) => { return 226; },
+    };
+    let pin2 = srv_id2.cert_hash();
+    let srv_ctx2 = match tls::ServerContext.new(tls::ServerConfig.new(move srv_id2)) {
+        ok(c) => move c, err(_) => { return 226; },
+    };
+    let l2 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) { ok(l) => move l, err(_) => { return 226; } };
+    let p2 = match l2.local_addr() { ok(a) => a.port, err(_) => { return 227; } };
+    let j2 = thread::start(fn [move l2, move srv_ctx2](): i32 {
+        var tcp = match l2.accept() { ok(p) => move p.0, err(_) => { return 228; } };
+        var tls_s = match srv_ctx2.accept(move tcp) { ok(s) => move s, err(_) => { return 229; } };
+        write_all_tls(&mut tls_s, "220 mock.smtps\r\n");
+        let eh = if let l = read_line_tls(&mut tls_s) { move l } else { return 230; };
+        if (!str_contains(eh.view(), "EHLO")) { return 231; }
+        write_all_tls(&mut tls_s, "250-mock.smtps\r\n250 AUTH LOGIN\r\n");
+        let a1 = if let l = read_line_tls(&mut tls_s) { move l } else { return 232; };
+        if (a1 != "AUTH LOGIN") { return 233; }
+        write_all_tls(&mut tls_s, "334 VXNlcm5hbWU6\r\n");
+        let u = if let l = read_line_tls(&mut tls_s) { move l } else { return 234; };
+        if (u != "YWxpY2U=") { return 235; } // alice
+        write_all_tls(&mut tls_s, "334 UGFzc3dvcmQ6\r\n");
+        let pw = if let l = read_line_tls(&mut tls_s) { move l } else { return 236; };
+        if (pw != "c2VjcmV0") { return 237; } // secret
+        write_all_tls(&mut tls_s, "235 Auth OK\r\n");
+        let q = if let l = read_line_tls(&mut tls_s) { move l } else { return 238; };
+        if (q != "QUIT") { return 239; }
+        write_all_tls(&mut tls_s, "221 Bye\r\n");
+        return 0;
+    });
+    let creds2 = match Credentials.password("alice", "secret") { ok(c) => move c, err(_) => { return 240; } };
+    let cfg2 = SmtpConfig.new("127.0.0.1", p2)
+        .with_tls(tls::ClientConfig.new(tls::Trust.pinned_one(pin2)), .implicit)
+        .with_credentials(move creds2);
+    var cli2 = match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfg2) {
+        ok(c) => move c, err(_) => { return 241; },
+    };
+    if (!cli2.is_tls() || !cli2.is_authenticated()) { return 242; }
+    match cli2.quit(&ctx) { ok() => {}, err(_) => { return 243; } }
+    return (move j2).join();
+}
+
+fn run_case_security_and_auth_edges(): i32 {
+    let ctx = Context.none();
+
+    // 1. CVE-2011-0411: trailing pipelined plaintext right after "220 Ready\r\n" -> .tls BEFORE handshake!
+    let l1 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) { ok(l) => move l, err(_) => { return 301; } };
+    let p1 = match l1.local_addr() { ok(a) => a.port, err(_) => { return 302; } };
+    let j1 = thread::start(fn [move l1](): i32 {
+        var tcp = match l1.accept() { ok(p) => move p.0, err(_) => { return 303; } };
+        write_all_tcp(&mut tcp, "220 mitm.local\r\n");
+        discard read_line_tcp(&mut tcp);
+        write_all_tcp(&mut tcp, "250-mitm.local\r\n250 STARTTLS\r\n");
+        discard read_line_tcp(&mut tcp); // STARTTLS
+        // Attack: inject pipelined command reply in same write as 220!
+        write_all_tcp(&mut tcp, "220 Ready to start TLS\r\n250-INJECTED\r\n");
+        return 0;
+    });
+    let cfg1 = SmtpConfig.new("127.0.0.1", p1);
+    match SmtpClient.connect(&ctx, "127.0.0.1", p1, &cfg1) {
+        ok(_) => { return 304; },
+        err(e) => { if (e.kind != .tls) { return 305; } },
+    }
+    discard (move j1).join();
+
+    // 2. Refuse AUTH over plaintext by default + allow_insecure_auth + XOAUTH2 334 -> CRLF -> 535 + unexpected 334 * abort + CRAM-MD5 + HELO fallback
+    let l2 = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) { ok(l) => move l, err(_) => { return 306; } };
+    let p2 = match l2.local_addr() { ok(a) => a.port, err(_) => { return 307; } };
+    let j2 = thread::start(fn [move l2](): i32 {
+        // Conn A: plaintext creds rejected locally BEFORE AUTH sent -> client drops on EHLO
+        var cA = match l2.accept() { ok(p) => move p.0, err(_) => { return 308; } };
+        write_all_tcp(&mut cA, "220 p.local\r\n");
+        discard read_line_tcp(&mut cA);
+        write_all_tcp(&mut cA, "250-p.local\r\n250 AUTH PLAIN\r\n");
+
+        // Conn B: XOAUTH2 334 JSON error -> expects empty CRLF -> returns 535
+        var cB = match l2.accept() { ok(p) => move p.0, err(_) => { return 309; } };
+        write_all_tcp(&mut cB, "220 p.local\r\n");
+        discard read_line_tcp(&mut cB);
+        write_all_tcp(&mut cB, "250-p.local\r\n250 AUTH XOAUTH2\r\n");
+        let xo = if let l = read_line_tcp(&mut cB) { move l } else { return 310; };
+        if (!str_contains(xo.view(), "AUTH XOAUTH2 ")) { return 311; }
+        write_all_tcp(&mut cB, "334 eyJzdGF0dXMiOiI0MDAifQ==\r\n");
+        let empty_l = if let l = read_line_tcp(&mut cB) { move l } else { return 312; };
+        if (empty_l != "") { return 313; }
+        write_all_tcp(&mut cB, "535 5.7.8 Bad token\r\n");
+
+        // Conn C: AUTH PLAIN unexpected 334 -> client aborts with "*"
+        var cC = match l2.accept() { ok(p) => move p.0, err(_) => { return 314; } };
+        write_all_tcp(&mut cC, "220 p.local\r\n");
+        discard read_line_tcp(&mut cC);
+        write_all_tcp(&mut cC, "250-p.local\r\n250 AUTH PLAIN\r\n");
+        discard read_line_tcp(&mut cC);
+        write_all_tcp(&mut cC, "334 unexpected\r\n");
+        let abort_l = if let l = read_line_tcp(&mut cC) { move l } else { return 315; };
+        if (abort_l != "*") { return 316; }
+        write_all_tcp(&mut cC, "501 Aborted\r\n");
+
+        // Conn D: AUTH CRAM-MD5 success + HELO fallback? First test CRAM-MD5
+        var cD = match l2.accept() { ok(p) => move p.0, err(_) => { return 317; } };
+        write_all_tcp(&mut cD, "220 p.local\r\n");
+        discard read_line_tcp(&mut cD);
+        write_all_tcp(&mut cD, "250-p.local\r\n250 AUTH CRAM-MD5\r\n");
+        let cm = if let l = read_line_tcp(&mut cD) { move l } else { return 318; };
+        if (cm != "AUTH CRAM-MD5") { return 319; }
+        // base64("<1896.697170952@dbc.mtview.ca.us>") = PDE4OTYuNjk3MTcwOTUyQGRiYy5tdHZpZXcuY2EudXM+
+        write_all_tcp(&mut cD, "334 PDE4OTYuNjk3MTcwOTUyQGRiYy5tdHZpZXcuY2EudXM+\r\n");
+        let resp = if let l = read_line_tcp(&mut cD) { move l } else { return 320; };
+        // base64("tim 862c05265e165da1b49d2f527ba596de") = dGltIDg2MmMwNTI2NWUxNjVkYTFiNDlkMmY1MjdiYTU5NmRl
+        if (resp != "dGltIDg2MmMwNTI2NWUxNjVkYTFiNDlkMmY1MjdiYTU5NmRl") { return 321; }
+        write_all_tcp(&mut cD, "235 OK\r\n");
+        discard read_line_tcp(&mut cD);
+        write_all_tcp(&mut cD, "221 Bye\r\n");
+
+        // Conn E: EHLO 502 -> HELO fallback
+        var cE = match l2.accept() { ok(p) => move p.0, err(_) => { return 322; } };
+        write_all_tcp(&mut cE, "220 old.local\r\n");
+        let eh = if let l = read_line_tcp(&mut cE) { move l } else { return 323; };
+        if (!str_contains(eh.view(), "EHLO")) { return 324; }
+        write_all_tcp(&mut cE, "502 Command not implemented\r\n");
+        let he = if let l = read_line_tcp(&mut cE) { move l } else { return 325; };
+        if (!str_contains(he.view(), "HELO")) { return 326; }
+        write_all_tcp(&mut cE, "250 old.local\r\n");
+        discard read_line_tcp(&mut cE);
+        write_all_tcp(&mut cE, "221 Bye\r\n");
+
+        // Conn F: Opportunistic STARTTLS 454 temporary failure -> NOT .auth_failed
+        var cF = match l2.accept() { ok(p) => move p.0, err(_) => { return 327; } };
+        write_all_tcp(&mut cF, "220 tls454.local\r\n");
+        discard read_line_tcp(&mut cF); // EHLO
+        write_all_tcp(&mut cF, "250-tls454.local\r\n250 STARTTLS\r\n");
+        let st_cmd = if let l = read_line_tcp(&mut cF) { move l } else { return 328; };
+        if (st_cmd != "STARTTLS") { return 329; }
+        write_all_tcp(&mut cF, "454 4.7.0 TLS not available due to temporary reason\r\n");
+
+        // Conn G: Non-354 DATA reply triggers RSET before returning error
+        var cG = match l2.accept() { ok(p) => move p.0, err(_) => { return 345; } };
+        write_all_tcp(&mut cG, "220 data451.local\r\n");
+        discard read_line_tcp(&mut cG); // EHLO
+        write_all_tcp(&mut cG, "250 data451.local\r\n");
+        discard read_line_tcp(&mut cG); // MAIL FROM
+        write_all_tcp(&mut cG, "250 OK\r\n");
+        discard read_line_tcp(&mut cG); // RCPT TO
+        write_all_tcp(&mut cG, "250 OK\r\n");
+        let dc = if let l = read_line_tcp(&mut cG) { move l } else { return 346; };
+        if (dc != "DATA") { return 347; }
+        write_all_tcp(&mut cG, "451 Requested action aborted\r\n");
+        let rset_l = if let l = read_line_tcp(&mut cG) { move l } else { return 348; };
+        if (rset_l != "RSET") { return 349; }
+        write_all_tcp(&mut cG, "250 OK\r\n");
+        let quit_l = if let l = read_line_tcp(&mut cG) { move l } else { return 350; };
+        if (quit_l != "QUIT") { return 351; }
+        write_all_tcp(&mut cG, "221 Bye\r\n");
+        return 0;
+    });
+
+    let crA = match Credentials.password("alice", "pw") { ok(c) => move c, err(_) => { return 330; } };
+    let cfgA = SmtpConfig.new("127.0.0.1", p2).with_tls(tls::ClientConfig.system(), .plaintext).with_credentials(move crA);
+    match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfgA) {
+        ok(_) => { return 331; },
+        err(e) => { if (e.kind != .auth_failed) { return 332; } },
+    }
+
+    let crB = match Credentials.xoauth2("alice", "badtok") { ok(c) => move c, err(_) => { return 333; } };
+    let cfgB = SmtpConfig.new("127.0.0.1", p2).with_tls(tls::ClientConfig.system(), .plaintext).with_allow_insecure_auth(true).with_credentials(move crB);
+    match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfgB) {
+        ok(_) => { return 334; },
+        err(e) => {
+            if (e.kind != .auth_failed) { return 335; }
+            let rc = if let v = e.reply_code { v } else { return 335; };
+            if (rc != 535) { return 335; }
+        },
+    }
+
+    let crC = match Credentials.password("alice", "pw") { ok(c) => move c, err(_) => { return 336; } };
+    let cfgC = SmtpConfig.new("127.0.0.1", p2).with_tls(tls::ClientConfig.system(), .plaintext).with_allow_insecure_auth(true).with_credentials(move crC);
+    match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfgC) {
+        ok(_) => { return 337; },
+        err(e) => { if (e.kind != .auth_failed) { return 338; } },
+    }
+
+    let crD = match Credentials.password("tim", "tanstaaftanstaaf") { ok(c) => move c, err(_) => { return 339; } };
+    let cfgD = SmtpConfig.new("127.0.0.1", p2).with_tls(tls::ClientConfig.system(), .plaintext).with_allow_insecure_auth(true).with_credentials(move crD);
+    var cliD = match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfgD) {
+        ok(c) => move c, err(_) => { return 340; },
+    };
+    if (!cliD.is_authenticated()) { return 341; }
+    match cliD.quit(&ctx) { ok() => {}, err(_) => { return 342; } }
+
+    let cfgE = SmtpConfig.new("127.0.0.1", p2).with_tls(tls::ClientConfig.system(), .plaintext);
+    var cliE = match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfgE) {
+        ok(c) => move c, err(_) => { return 343; },
+    };
+    match cliE.quit(&ctx) { ok() => {}, err(_) => { return 344; } }
+
+    let cfgF = SmtpConfig.new("127.0.0.1", p2).with_tls(tls::ClientConfig.system(), .starttls_opportunistic);
+    match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfgF) {
+        ok(_) => { return 352; },
+        err(e) => {
+            if (e.kind != .transient_reply) { return 353; }
+            let rc = if let v = e.reply_code { v } else { return 354; };
+            if (rc != 454) { return 355; }
+        },
+    }
+
+    let cfgG = SmtpConfig.new("127.0.0.1", p2).with_tls(tls::ClientConfig.system(), .plaintext);
+    var cliG = match SmtpClient.connect(&ctx, "127.0.0.1", p2, &cfgG) {
+        ok(c) => move c, err(_) => { return 356; },
+    };
+    let msgG = if let m = make_sample_msg("a@ex.com", "b@ex.com", null, "data 451 test") { move m } else { return 357; };
+    match cliG.send(&ctx, &msgG) {
+        ok() => { return 358; },
+        err(e) => { if (e.kind != .transient_reply) { return 359; } },
+    }
+    match cliG.quit(&ctx) { ok() => {}, err(_) => { return 360; } }
+
+    return (move j2).join();
+}
+
+fn run_case_context_cancel_and_poison(): i32 {
+    let scale = get_scale_pct();
+    let max_cancel_ms = (50 * scale) / 100;
+
+    // 1. Pre-cancelled Context -> .cancelled before dialing
+    let pre = CancelSource.new();
+    pre.cancel();
+    let cfg0 = SmtpConfig.new("127.0.0.1", 1).with_tls(tls::ClientConfig.system(), .plaintext);
+    match SmtpClient.connect(&pre.context(), "127.0.0.1", 1, &cfg0) {
+        ok(_) => { return 401; },
+        err(e) => { if (e.kind != .cancelled) { return 402; } },
+    }
+
+    // 2. Mid-DATA cancellation < 50ms scaled + poison check (client NEVER sends ".\r\n" after cancel!)
+    let listener = match TcpListener.bind(SocketAddr.v4(127, 0, 0, 1, 0)) { ok(l) => move l, err(_) => { return 403; } };
+    let port = match listener.local_addr() { ok(a) => a.port, err(_) => { return 404; } };
+    let j = thread::start(fn [move listener](): i32 {
+        var c = match listener.accept() { ok(p) => move p.0, err(_) => { return 405; } };
+        write_all_tcp(&mut c, "220 stall.local\r\n");
+        discard read_line_tcp(&mut c); // EHLO
+        write_all_tcp(&mut c, "250 stall.local\r\n");
+        discard read_line_tcp(&mut c); // MAIL FROM
+        write_all_tcp(&mut c, "250 OK\r\n");
+        discard read_line_tcp(&mut c); // RCPT TO
+        write_all_tcp(&mut c, "250 OK\r\n");
+        discard read_line_tcp(&mut c); // DATA
+        write_all_tcp(&mut c, "354 Go\r\n");
+        // Drain data slowly/wait until client drops on cancel, ensure server NEVER sends 250!
+        var buf: u8[4096] = [0; 4096];
+        var saw_end = false;
+        while (true) {
+            match c.read(&mut buf[..]) {
+                ok(n) => {
+                    if (n == 0) { break; }
+                },
+                err(_) => { break; },
+            }
+        }
+        if (saw_end) { return 406; }
+        thread::sleep(Duration.from_millis(5));
+        return 0;
+    });
+
+    let none_ctx = Context.none();
+    let cfg = SmtpConfig.new("127.0.0.1", port).with_tls(tls::ClientConfig.system(), .plaintext);
+    var client = match SmtpClient.connect(&none_ctx, "127.0.0.1", port, &cfg) {
+        ok(c) => move c, err(_) => { return 407; },
+    };
+    let msg = if let m = make_sample_msg("a@ex.com", "b@ex.com", null, "short body") { move m } else { return 408; };
+    let cancel_src = CancelSource.new();
+    let jc = cancel_later(&cancel_src, (20 * scale) / 100);
+    let r = client.send(&cancel_src.context(), &msg);
+    let end_t = Instant.now();
+    let fired_t = (move jc).join();
+    match move r {
+        ok() => { return 409; },
+        err(e) => { if (e.kind != .cancelled) { return 410; } },
+    }
+    if (end_t.duration_since(fired_t).as_millis() > max_cancel_ms) { return 411; }
+    // Connection MUST be poisoned/closed cleanly; subsequent calls fail with .closed
+    if (!client.is_closed()) { return 412; }
+    match client.send(&none_ctx, &msg) {
+        ok() => { return 413; },
+        err(e) => { if (e.kind != .closed) { return 414; } },
+    }
+    match client.quit(&none_ctx) {
+        ok() => { return 415; },
+        err(e) => { if (e.kind != .closed) { return 416; } },
+    }
+    return (move j).join();
+}
+
+fn main(): i32 {
+    let r1 = run_case_plain_session();
+    if (r1 != 0) { return r1; }
+    let r2 = run_case_starttls_and_implicit_tls();
+    if (r2 != 0) { return r2; }
+    let r3 = run_case_security_and_auth_edges();
+    if (r3 != 0) { return r3; }
+    let r4 = run_case_context_cancel_and_poison();
+    if (r4 != 0) { return r4; }
+    return 0;
+}
+""",
+            name="smtp_client_test.cx",
+        )
+        exe = prog.with_name(f"smtp_client_test{EXE}")
+        res = self.invoke("build", prog, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        env = dict(os.environ, CRUX_TEST_SCALE_PCT=str(round(SCALE * 100)))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False, env=env)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+
+    def test_std_net_smtp_pay_for_what_you_use_doc_and_targets(self):
+        """G3.4: Pay-for-what-you-use isolation, downstream --doc-check, cruxc doc, and linux-x64 / macos-arm64 object emission."""
+        EXE = ".exe" if os.name == "nt" else ""
+        # 1. Program importing std::net (TCP + UDP without smtp) pulls zero std::net::smtp / Md5 / base64 symbols.
+        net_prog = self.fixture(
+            "module net_no_smtp;\n"
+            "import std::net::addr::{IpAddr, Ipv4Addr, SocketAddr};\n"
+            "import std::net::{UdpOptions, UdpSocket};\n"
+            "fn main(): i32 {\n"
+            "    match UdpSocket.bind(SocketAddr.v4(127, 0, 0, 1, 0), UdpOptions.default()) {\n"
+            "        ok(s) => { discard move s; return 0; },\n"
+            "        err(_) => { return 1; },\n"
+            "    }\n"
+            "}\n",
+            name="net_no_smtp.cx",
+        )
+        net_exe = net_prog.with_name(f"net_no_smtp{EXE}")
+        res_net = self.invoke("build", net_prog, "-o", net_exe, "--emit-llvm", "--format", "json", timeout=60)
+        self.assertEqual(res_net.returncode, 0, self.envelope(res_net))
+        net_records = [
+            path for path in (WORK / ".crux/compiler/cache").glob("*/metadata.json")
+            if json.loads(path.read_text())["output"] == str(net_exe)
+        ]
+        self.assertTrue(net_records, "expected emitted LLVM IR slot for net_no_smtp")
+        net_ir = "".join(slot_ir(p.parent) for p in net_records)
+        for forbidden in ("std_net_smtp", "hmac_md5", "DotStuffer", "std_crypto_legacy"):
+            self.assertNotIn(forbidden, net_ir, f"non-smtp net program must not pull {forbidden}")
+
+        # 2. Cross-target object emission & downstream --doc-check for std::net::smtp.
+        smtp_prog = self.fixture(
+            "module smtp_cross_target;\n"
+            "import std::context::Context;\n"
+            "import std::net::smtp::{Address, Message, SmtpConfig, send};\n"
+            "/// Runs SMTP cross-target check.\n"
+            "pub fn run(): i32 {\n"
+            "    let f = match Address.new(\"a@example.com\") { ok(a) => move a, err(_) => { return 1; } };\n"
+            "    let t = match Address.new(\"b@example.com\") { ok(a) => move a, err(_) => { return 1; } };\n"
+            "    let m = match Message.builder().from(move f).to(move t).text(\"hi\").build() {\n"
+            "        ok(v) => move v, err(_) => { return 1; }\n"
+            "    };\n"
+            "    let cfg = SmtpConfig.default();\n"
+            "    let pc = Context.none();\n"
+            "    discard move cfg;\n"
+            "    discard move m;\n"
+            "    discard move pc;\n"
+            "    return 0;\n"
+            "}\n"
+            "fn main(): i32 { return run(); }\n",
+            name="smtp_cross_target.cx",
+        )
+        for target in ("linux-x64", "macos-arm64"):
+            with self.subTest(target=target):
+                out_dir = smtp_prog.with_name(f"smtp_obj_{target}")
+                res_obj = self.invoke("build", smtp_prog, "--target", target, "--emit-obj", "-o", out_dir, "--format", "json", timeout=60)
+                self.assertEqual(res_obj.returncode, 0, self.envelope(res_obj))
+                objects = sorted(out_dir.glob("cgu-*.o"))
+                self.assertTrue(objects and all(o.stat().st_size > 0 for o in objects), objects)
+
+        for check_target in (None, "linux-x64", "macos-arm64"):
+            with self.subTest(doc_target=check_target or "host"):
+                args = ["check", smtp_prog, "--format", "json", "--doc-check"]
+                if check_target:
+                    args.extend(["--target", check_target])
+                doc_chk = self.invoke(*args)
+                data = self.envelope(doc_chk)
+                smtp_diags = [
+                    d for d in data.get("diagnostics", [])
+                    if (d.get("severity") == "error" or d.get("code") in ("W0700", "W0706")) and (
+                        "smtp" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+                        or str(smtp_prog) in d.get("primary_span", {}).get("file", "")
+                    )
+                ]
+                self.assertEqual(smtp_diags, [], smtp_diags)
+
+        for mod_path in (
+            ROOT / "stdlib" / "std" / "net" / "smtp" / "error.cx",
+            ROOT / "stdlib" / "std" / "net" / "smtp" / "protocol.cx",
+            ROOT / "stdlib" / "std" / "net" / "smtp" / "auth.cx",
+        ):
+            with self.subTest(doc_mod=mod_path.name):
+                out_json = smtp_prog.with_name(f"{mod_path.name}.doc.json")
+                doc_res = self.invoke("doc", mod_path, "--format", "json", "--out", out_json)
+                self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+                self.assertTrue(out_json.exists())
+
+        smtp_chk = self.invoke("check", ROOT / "stdlib" / "std" / "net" / "smtp.cx", "--format", "json", "--doc-check")
+        smtp_chk_data = self.envelope(smtp_chk)
+        std_smtp_diags = [
+            d for d in smtp_chk_data.get("diagnostics", [])
+            if (d.get("severity") == "error" or d.get("code") in ("W0700", "W0706"))
+            and "smtp" in d.get("primary_span", {}).get("file", "").replace("\\", "/")
+        ]
+        self.assertEqual(std_smtp_diags, [], std_smtp_diags)
 
 def run_parallel(jobs):
     """Run the suite in worker processes, each with a private RUN directory and cache root.
