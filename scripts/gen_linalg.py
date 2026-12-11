@@ -7,11 +7,14 @@ stdlib/std/math/linalg.cx are the source; this script rewrites everything below 
   UVec2 UVec3 UVec4              the same without negation, f32 -> u32
 Vec3A / Mat3 stay f32 only (glam has no DVec3A; DMat3 = debt).
 
-Usage: python scripts/gen_linalg.py [--check]   (--check: fail when the file is stale)
+Usage: python scripts/gen_linalg.py [--check] [--crux PATH]
+  --check: fail when the file is stale; the output always goes through `crux fmt`.
 """
 import argparse
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 PATH = os.path.join(os.path.dirname(__file__), "..", "stdlib", "std", "math", "linalg.cx")
@@ -95,13 +98,27 @@ def generate(source):
     return "\n".join(out).rstrip("\n") + "\n"
 
 
+def formatted(text, crux):
+    """`crux fmt` of the generated file: the f64 twins have longer names than their f32
+    source, so a few signatures and calls pass the line limit and wrap."""
+    run = subprocess.run([crux, "fmt", "--stdin", "--stdin-filepath", PATH], input=text.encode("utf-8"),
+                         capture_output=True)
+    if run.returncode != 0:
+        sys.exit("gen_linalg: crux fmt failed: " + run.stderr.decode("utf-8", "replace"))
+    return run.stdout.decode("utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
+    parser.add_argument("--crux", help="crux executable for `crux fmt` (default: crux on PATH)")
     args = parser.parse_args()
+    crux = args.crux or shutil.which("crux")
+    if not crux:
+        sys.exit("gen_linalg: no crux to format the output (pass --crux PATH)")
     with open(PATH, encoding="utf-8", newline="") as f:
         source = f.read()
-    text = generate(source)
+    text = formatted(generate(source), crux)
     if args.check:
         if text != source:
             sys.exit("gen_linalg: %s is stale (run scripts/gen_linalg.py)" % PATH)

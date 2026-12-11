@@ -20977,8 +20977,9 @@ fn main(): i32 {
     def test_h7m_linalg_twins(self):
         # H7.9 slice 2 (D-C396): Vec3A / Mat3 (f32, SIMD) and the generated f64 / i32 / u32
         # twins (scripts/gen_linalg.py; the file is current).
+        crux = COMPILER.with_name('crux' + COMPILER.suffix)
         check = subprocess.run([sys.executable, str(ROOT / 'scripts' / 'gen_linalg.py'),
-                                '--check'], capture_output=True, text=True)
+                                '--check', '--crux', str(crux)], capture_output=True, text=True)
         self.assertEqual(check.returncode, 0, check.stderr)
         self.native(textwrap.dedent("""\
             module main;
