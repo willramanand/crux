@@ -6284,8 +6284,10 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     std::unordered_set<std::string> std_async_ops;
     // `<op>|<Iface>` / `<op>|<Iface>.<Assoc>` written below, for the STRICT audit (review S2).
     std::unordered_set<std::string> op_tables_written;
-    for (const Structure* s : written_envs) {
-        if (s->async_fn) {
+    // keep_closures (a vector) drives the walk, not the pointer-keyed written_envs: iteration
+    // order never depends on allocation addresses.
+    for (const Structure* s : keep_closures) {
+        if (s->async_fn && written_envs.contains(s)) {
             std_async_ops.insert(s->type.name.str());
         }
     }
@@ -6634,7 +6636,12 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
             pt.associated_types.push_back({k, to_sorted_vec(deps), bw.finish_with_strings()});
             if (!has_args && std_async_ops.contains(base_target)) {
                 for (const auto& [aname, _] : mp) {
-                    op_tables_written.insert(base_target + "|" + iface->name + "." + aname);
+                    std::string table_key = base_target;
+                    table_key += '|';
+                    table_key += iface->name;
+                    table_key += '.';
+                    table_key += aname;
+                    op_tables_written.insert(std::move(table_key));
                 }
             }
         }
@@ -6643,19 +6650,35 @@ std::optional<std::string> serialize_std_snapshot(const Digest& secret,
     // warm-build type error waiting to happen; the STRICT audit names every gap.
     if (environment_value("CRUX_INTERNAL_STD_SNAPSHOT_STRICT") == std::optional<std::string>("1")) {
         std::vector<std::string> gaps;
-        for (const Structure* s : written_envs) {
-            if (!s->async_fn) {
+        for (const Structure* s : keep_closures) {
+            if (!s->async_fn || !written_envs.contains(s)) {
                 continue;
             }
             const std::string name = s->type.name.str();
             const bool gen = s->async_fn->generator;
-            const std::string iface = gen ? "Iterator" : "Operation";
-            const std::string assoc = gen ? "Item" : "Output";
-            if (!op_tables_written.contains(name + "|" + iface)) {
-                gaps.push_back(name + " (conformance " + iface + ")");
+            const std::string_view iface = gen ? "Iterator" : "Operation";
+            const std::string_view assoc = gen ? "Item" : "Output";
+            std::string conformance_key = name;
+            conformance_key += '|';
+            conformance_key += iface;
+            std::string assoc_key = conformance_key;
+            assoc_key += '.';
+            assoc_key += assoc;
+            if (!op_tables_written.contains(conformance_key)) {
+                std::string gap = name;
+                gap += " (conformance ";
+                gap += iface;
+                gap += ')';
+                gaps.push_back(std::move(gap));
             }
-            if (!op_tables_written.contains(name + "|" + iface + "." + assoc)) {
-                gaps.push_back(name + " (associated type " + iface + "." + assoc + ")");
+            if (!op_tables_written.contains(assoc_key)) {
+                std::string gap = name;
+                gap += " (associated type ";
+                gap += iface;
+                gap += '.';
+                gap += assoc;
+                gap += ')';
+                gaps.push_back(std::move(gap));
             }
         }
         if (!gaps.empty()) {
