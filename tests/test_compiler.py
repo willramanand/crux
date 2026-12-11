@@ -64413,6 +64413,23 @@ fn main(): i32 {
                 if expected_code is not None:
                     self.assertIn(expected_code, [d["code"] for d in data["diagnostics"]], (body, data))
 
+    def test_module_fn_eq_is_no_backed_enum_static_eq(self):
+        # A module function named eq (`slice::eq(a, b)`, args no hint types) stays an ordinary
+        # call; only `Type.eq(&a, &b)` on a backed enum (local or imported) is the built-in
+        # static eq. Old: E0100 unknown type 'slice' (the alias resolved as a type).
+        program = (
+            "module main;\n"
+            "import std::slice;\n"
+            "enum Op: u8 { a = 1, b = 2 }\n"
+            "fn main(): i32 {\n"
+            "    if (slice::eq(b\"ab\", b\"ac\") || !slice::eq(b\"ab\", b\"ab\")) { return 1; }\n"
+            "    if (!Op.eq(&Op.a, &Op.a) || Op.eq(&Op.a, &Op.b)) { return 2; }\n"
+            "    return 42;\n"
+            "}\n"
+        )
+        self.accept(program)
+        self.native(program, 42)
+
     def test_meta_methods_reflection(self):
         helper_src = (
             "module svc_helper;\n"

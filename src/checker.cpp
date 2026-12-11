@@ -15005,6 +15005,17 @@ class Checker {
         e->is_place = false;
         return true;
     }
+    // `X.eq(a, b)` may be a backed enum's static eq only when `X` can name a type: a module
+    // function (`slice::eq(..)`, member without a dot) is an ordinary call, and resolving its
+    // module alias as a type would fail E0100.
+    bool static_eq_candidate(const E& e) {
+        if (!e->text.ends_with(".eq") || e->text.size() <= 3 || e->type_args ||
+            local_root(e->text) || functions.contains(e->text)) {
+            return false;
+        }
+        const auto member = module_member(program, unit, e->text);
+        return !member || member->second.find('.') != std::string::npos;
+    }
     bool backed_enum_eq_method(E& e) {
         const Enumeration* backed = nullptr;
         Type enum_type;
@@ -15037,8 +15048,7 @@ class Checker {
             }
             dereference(e->args[1]);
             coerce(e->args[1], enum_type);
-        } else if (e->kind == Expr::Call && !e->type_args && !local_root(e->text) &&
-                   !functions.contains(e->text) && e->text.ends_with(".eq") && e->text.size() > 3) {
+        } else if (e->kind == Expr::Call && static_eq_candidate(e)) {
             const Type d =
                 resolve_type(program, unit, Type{e->text.substr(0, e->text.size() - 3)}, e->span);
             backed = backed_enumeration(program, d);
@@ -18698,8 +18708,7 @@ class Checker {
                 }
                 return method_hint(f, type, e->type_args.get());
             }
-            if (e->text.ends_with(".eq") && e->text.size() > 3 && !e->type_args &&
-                !local_root(e->text) && !functions.contains(e->text)) {
+            if (static_eq_candidate(e)) {
                 const Type d = resolve_type(program, unit,
                                             Type{e->text.substr(0, e->text.size() - 3)}, e->span);
                 if (backed_enumeration(program, d) && !enum_method(d, "eq", e->span) &&
