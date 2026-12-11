@@ -1,0 +1,526 @@
+// std::http::compress unit & wire integration tests (zstd, gzip, deflate, q-values, skips,
+// Vary merge, weak ETag, min_bytes cutoff) over HTTP/2 and HTTP/1.1 via http::Server, plus
+// std::http::types::mime_for_path. Exit = bitmask.
+module test_compress;
+
+import std::collection::ArrayList;
+import std::compress::Limits;
+import std::compress::gzip;
+import std::compress::zstd;
+import std::context::{CancelSource, Context};
+import std::http;
+import std::http::compress;
+import std::net::addr as addr;
+import std::net::tcp;
+import std::net::tls;
+import std::string::String;
+import std::string::StringView;
+import std::sync;
+import std::thread;
+import std::time::Duration;
+
+fn eq_sv(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
+fn eq_bytes(a: Slice<u8>, b: Slice<u8>): bool {
+    if (a.len() != b.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        if (a[i] != b[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn repeat_slice(pat: Slice<u8>, reps: usize): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < reps) {
+        out.extend_from_slice(pat);
+        i += 1;
+    }
+    return move out;
+}
+
+fn repeat_bytes(pat: StringView, reps: usize): ArrayList<u8> {
+    return repeat_slice(pat.bytes(), reps);
+}
+
+fn check_mime_types(): bool {
+    if (!eq_sv(http::mime_for_path("/a/b.html"), "text/html; charset=utf-8")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.js"), "text/javascript; charset=utf-8")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.css"), "text/css; charset=utf-8")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.png"), "image/png")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.woff2"), "font/woff2")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/b.wasm"), "application/wasm")) {
+        return false;
+    }
+    if (!eq_sv(http::mime_for_path("/a/noext"), "application/octet-stream")) {
+        return false;
+    }
+    return true;
+}
+
+fn check_compress_unit_cases(): bool {
+    let cfg = compress::CompressConfig.default();
+    let req_gz = match http::Request.new(.get, "/test") {
+        ok(r) => match (move r).with_header("Accept-Encoding", "gzip") {
+            ok(r2) => move r2,
+            err(_) => {
+                return false;
+            },
+        },
+        err(_) => {
+            return false;
+        },
+    };
+
+    // 1) Vary: Origin preserved & merged without duplicating Accept-Encoding.
+    let big_text = repeat_bytes("compressible-line-0123456789\n", 15);
+    var r_vary = http::Response.bytes(200, "text/plain; charset=utf-8", move big_text);
+    discard r_vary.headers.set("Vary", "Origin");
+    discard r_vary.headers.set("Content-Length", "999999");
+    discard r_vary.headers.set("ETag", "W/\"already-weak\"");
+    compress::compress_response(&req_gz, &mut r_vary, &cfg);
+    if let ce = r_vary.headers.get("Content-Encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if (r_vary.headers.get("Content-Length") != null) {
+        return false;
+    }
+    if let vary = r_vary.headers.get("Vary") {
+        if (!eq_sv(vary, "Origin, Accept-Encoding")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let et = r_vary.headers.get("ETag") {
+        if (!eq_sv(et, "W/\"already-weak\"")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // Calling compress_response on uncompressed response that already has Vary: Origin, Accept-Encoding doesn't duplicate.
+    var r_nodup = http::Response.text(
+        200,
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    );
+    discard r_nodup.headers.set("Vary", "Origin, Accept-Encoding");
+    let req_none = match http::Request.new(.get, "/test") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    compress::compress_response(&req_none, &mut r_nodup, &cfg);
+    if (r_nodup.headers.get_all("Vary").len() != 1) {
+        return false;
+    }
+    if let v2 = r_nodup.headers.get("Vary") {
+        if (!eq_sv(v2, "Origin, Accept-Encoding")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 2) min_bytes cutoff: 255 skipped, 256 compressed.
+    var b255 = ArrayList<u8>.new();
+    var i: usize = 0;
+    while (i < 255) {
+        b255.push(65);
+        i += 1;
+    }
+    var r255 = http::Response.bytes(200, "text/plain", move b255);
+    compress::compress_response(&req_gz, &mut r255, &cfg);
+    if (r255.headers.get("Content-Encoding") != null || r255.headers.get("Vary") != null) {
+        return false;
+    }
+    var b256 = ArrayList<u8>.new();
+    i = 0;
+    while (i < 256) {
+        b256.push(65);
+        i += 1;
+    }
+    var r256 = http::Response.bytes(200, "text/plain", move b256);
+    compress::compress_response(&req_gz, &mut r256, &cfg);
+    if let ce = r256.headers.get("Content-Encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 3) Non-expansion fallback: incompressible pseudo-random bytes stay uncompressed.
+    var rand_buf = ArrayList<u8>.new();
+    var x: u32 = 0xCAFEBABE;
+    i = 0;
+    while (i < 300) {
+        x = x ^ (x << 13);
+        x = x ^ (x >> 17);
+        x = x ^ (x << 5);
+        rand_buf.push((x & 0xFF) as u8);
+        i += 1;
+    }
+    var r_incomp = http::Response.bytes(200, "text/plain", move rand_buf);
+    discard r_incomp.headers.set("ETag", "\"strong-tag\"");
+    compress::compress_response(&req_gz, &mut r_incomp, &cfg);
+    if (r_incomp.headers.get("Content-Encoding") != null || r_incomp.body_bytes().len() != 300) {
+        return false;
+    }
+    if let et = r_incomp.headers.get("ETag") {
+        if (!eq_sv(et, "\"strong-tag\"")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    // 4) image/svg+xml compressed; image/jpeg and application/pdf skipped.
+    let svg_buf = repeat_bytes("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", 10);
+    var r_svg = http::Response.bytes(200, "image/svg+xml", move svg_buf);
+    compress::compress_response(&req_gz, &mut r_svg, &cfg);
+    if let ce = r_svg.headers.get("Content-Encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+
+    let jpg_buf = repeat_bytes("JFIF_FAKE_BYTES_", 20);
+    var r_jpg = http::Response.bytes(200, "image/jpeg; charset=utf-8", move jpg_buf);
+    compress::compress_response(&req_gz, &mut r_jpg, &cfg);
+    if (r_jpg.headers.get("Content-Encoding") != null || r_jpg.headers.get("Vary") != null) {
+        return false;
+    }
+
+    let pdf_buf = repeat_bytes("%PDF-1.7-FAKE-DATA", 20);
+    var r_pdf = http::Response.bytes(200, "application/pdf", move pdf_buf);
+    compress::compress_response(&req_gz, &mut r_pdf, &cfg);
+    if (r_pdf.headers.get("Content-Encoding") != null || r_pdf.headers.get("Vary") != null) {
+        return false;
+    }
+    return true;
+}
+
+fn run_client_checks(
+    base_url: StringView,
+    allow_h2: bool,
+    pin: u8[32],
+    html_bytes: Slice<u8>,
+    js_bytes: Slice<u8>,
+    css_bytes: Slice<u8>,
+    png_bytes: Slice<u8>
+): bool {
+    var ccfg = http::ClientConfig.default();
+    ccfg.allow_http2 = allow_h2;
+    let tcfg = tls::ClientConfig.new(tls::Trust.pinned_one(pin));
+    let client = match http::Client.with_tls(ccfg, move tcfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+
+    var url = String.new();
+    // 1) /index.html with Accept-Encoding: zstd, gzip -> zstd + weak ETag + Vary: Accept-Encoding.
+    url = String.from(base_url);
+    url.push_str("/index.html");
+    let r_idx = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "zstd, gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_idx = match client.send(&Context.none(), move r_idx) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_idx.status.code != 200) {
+        return false;
+    }
+    if let ce = resp_idx.headers.get("content-encoding") {
+        if (!eq_sv(ce, "zstd")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let vary = resp_idx.headers.get("vary") {
+        if (!eq_sv(vary, "Accept-Encoding")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    if let et = resp_idx.headers.get("etag") {
+        if (!et.starts_with("W/\"")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    var dec_z = ArrayList<u8>.new();
+    match zstd::decompress_to(resp_idx.body.as_slice(), &mut dec_z, Limits.new()) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    if (!eq_bytes(dec_z.as_slice(), html_bytes)) {
+        return false;
+    }
+
+    // 2) /app.js with Accept-Encoding: gzip -> gzip.
+    url = String.from(base_url);
+    url.push_str("/app.js");
+    let r_js = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_js = match client.send(&Context.none(), move r_js) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_js.status.code != 200) {
+        return false;
+    }
+    if let ce = resp_js.headers.get("content-encoding") {
+        if (!eq_sv(ce, "gzip")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let dec_js = match gzip::gzip_decompress(resp_js.body.as_slice(), 1048576) {
+        ok(v) => move v,
+        err(_) => {
+            return false;
+        },
+    };
+    if (!eq_bytes(dec_js.as_slice(), js_bytes)) {
+        return false;
+    }
+
+    // 3) /style.css with q=0 exclusion on zstd, higher q on deflate than gzip -> deflate.
+    url = String.from(base_url);
+    url.push_str("/style.css");
+    let r_css = match http::ClientRequest.get(url.view()).header(
+        "Accept-Encoding",
+        "zstd;q=0, gzip;q=0.4, deflate;q=0.9"
+    ) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_css = match client.send(&Context.none(), move r_css) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_css.status.code != 200) {
+        return false;
+    }
+    if let ce = resp_css.headers.get("content-encoding") {
+        if (!eq_sv(ce, "deflate")) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    let dec_css = match gzip::deflate_decompress(resp_css.body.as_slice(), 1048576) {
+        ok(v) => move v,
+        err(_) => {
+            return false;
+        },
+    };
+    if (!eq_bytes(dec_css.as_slice(), css_bytes)) {
+        return false;
+    }
+
+    // 4) PNG skipped by compression, Content-Encoding absent, exact bytes.
+    url = String.from(base_url);
+    url.push_str("/logo.png");
+    let r_png = match http::ClientRequest.get(url.view()).header("Accept-Encoding", "zstd, gzip") {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    let resp_png = match client.send(&Context.none(), move r_png) {
+        ok(r) => move r,
+        err(_) => {
+            return false;
+        },
+    };
+    if (resp_png.status.code != 200 || resp_png.headers.get("content-encoding") != null || !eq_bytes(
+        resp_png.body.as_slice(),
+        png_bytes
+    )) {
+        return false;
+    }
+    return true;
+}
+
+fn main(): i32 {
+    var bad: i32 = 0;
+    if (!check_mime_types()) {
+        bad = bad | 1;
+    }
+    if (!check_compress_unit_cases()) {
+        bad = bad | 2;
+    }
+
+    let html_buf = repeat_bytes("<!doctype html><html><body>Cairn Compress</body></html>\n", 8);
+    let js_buf = repeat_bytes("export function hello() { return 'compress-asset'; }\n", 12);
+    let css_buf = repeat_bytes("body { margin: 0; font-family: system-ui, sans-serif; }\n", 12);
+    let png_hdr: u8[16] = [
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0x46, 0x41, 0x4B, 0x45, 0x50, 0x4E, 0x47, 0x30
+    ];
+    let png_buf = repeat_slice(&png_hdr, 20);
+
+    let html_s = repeat_bytes("<!doctype html><html><body>Cairn Compress</body></html>\n", 8);
+    let js_s = repeat_bytes("export function hello() { return 'compress-asset'; }\n", 12);
+    let css_s = repeat_bytes("body { margin: 0; font-family: system-ui, sans-serif; }\n", 12);
+    let png_s = repeat_slice(&png_hdr, 20);
+    let ccfg = compress::CompressConfig.default();
+
+    var srv = http::Server.new(
+        fn [move html_s, move js_s, move css_s, move png_s, move ccfg](ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            var resp = http::Response.text(404, "not found");
+            if (eq_sv(p, "/index.html")) {
+                var body = ArrayList<u8>.new();
+                body.extend_from_slice(html_s.as_slice());
+                resp = http::Response.bytes(200, http::mime_for_path(p), move body);
+                discard resp.headers.set("ETag", "\"idx-v1\"");
+            } else if (eq_sv(p, "/app.js")) {
+                var body = ArrayList<u8>.new();
+                body.extend_from_slice(js_s.as_slice());
+                resp = http::Response.bytes(200, http::mime_for_path(p), move body);
+            } else if (eq_sv(p, "/style.css")) {
+                var body = ArrayList<u8>.new();
+                body.extend_from_slice(css_s.as_slice());
+                resp = http::Response.bytes(200, http::mime_for_path(p), move body);
+            } else if (eq_sv(p, "/logo.png")) {
+                var body = ArrayList<u8>.new();
+                body.extend_from_slice(png_s.as_slice());
+                resp = http::Response.bytes(200, http::mime_for_path(p), move body);
+            }
+            compress::compress_response(&ex.req, &mut resp, &ccfg);
+            return move resp;
+        }
+    );
+
+    let hosts: StringView[1] = ["localhost"];
+    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
+        ok(i) => move i,
+        err(_) => { return bad | 4; },
+    };
+    let pin = ident.cert_hash();
+    let srv_alpns: StringView[2] = ["h2", "http/1.1"];
+    let tls_scfg = match tls::ServerConfig.new(move ident).with_alpn(&srv_alpns[..]) {
+        ok(c) => move c,
+        err(_) => { return bad | 4; },
+    };
+    let srv_ctx = match tls::ServerContext.new(move tls_scfg) {
+        ok(c) => move c,
+        err(_) => { return bad | 4; },
+    };
+    let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
+        ok(l) => move l,
+        err(_) => { return bad | 4; },
+    };
+    let port = match listener.local_addr() {
+        ok(a) => a.port,
+        err(_) => { return bad | 4; },
+    };
+
+    let shared_srv = sync::AtomicShared.new(move srv);
+    let shared_tls = sync::AtomicShared.new(move srv_ctx);
+    let shutdown = CancelSource.new();
+    let sa = shared_srv.clone();
+    let stls = shared_tls.clone();
+    let sctx = shutdown.context();
+    let h_srv = thread::start(
+        fn [move sa, move stls, move listener, move sctx](): bool {
+            return http::Server.serve_tls_with_drain(&sa, &listener, &stls, &sctx, Duration.from_secs(5));
+        }
+    );
+
+    var base_url = String.from("https://localhost:");
+    var p_digits: u8[8] = [0; 8];
+    var pc: usize = 0;
+    var pv = port as u32;
+    while (pv > 0) {
+        p_digits[pc] = 48 + ((pv % 10) as u8);
+        pv /= 10;
+        pc += 1;
+    }
+    while (pc > 0) {
+        pc -= 1;
+        if let ch = char.from_u32(p_digits[pc] as u32) {
+            base_url.push(ch);
+        }
+    }
+
+    if (!run_client_checks(
+        base_url.view(),
+        true,
+        pin,
+        html_buf.as_slice(),
+        js_buf.as_slice(),
+        css_buf.as_slice(),
+        png_buf.as_slice()
+    )) {
+        bad = bad | 8;
+    }
+    if (!run_client_checks(
+        base_url.view(),
+        false,
+        pin,
+        html_buf.as_slice(),
+        js_buf.as_slice(),
+        css_buf.as_slice(),
+        png_buf.as_slice()
+    )) {
+        bad = bad | 16;
+    }
+
+    shutdown.cancel();
+    discard (move h_srv).join();
+    return bad;
+}

@@ -98,24 +98,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::hash` (29 items, `stdlib/std/hash.cx`)
 - `std::hash::crc32` (9 items, `stdlib/std/hash/crc32.cx`)
 - `std::hint` (1 items, `stdlib/std/hint.cx`)
-- `std::http` (78 items, `stdlib/std/http.cx`)
+- `std::http` (61 items, `stdlib/std/http.cx`)
 - `std::http::client` (25 items, `stdlib/std/http/client.cx`)
 - `std::http::compress` (3 items, `stdlib/std/http/compress.cx`)
 - `std::http::conditional` (14 items, `stdlib/std/http/conditional.cx`)
-- `std::http::controller` (91 items, `stdlib/std/http/controller.cx`)
 - `std::http::cookie` (14 items, `stdlib/std/http/cookie.cx`)
 - `std::http::events` (6 items, `stdlib/std/http/events.cx`)
 - `std::http::h2` (4 items, `stdlib/std/http/h2.cx`)
 - `std::http::h3` (40 items, `stdlib/std/http/h3.cx`)
 - `std::http::message` (36 items, `stdlib/std/http/message.cx`)
-- `std::http::middleware` (6 items, `stdlib/std/http/middleware.cx`)
 - `std::http::multipart` (17 items, `stdlib/std/http/multipart.cx`)
 - `std::http::parser` (6 items, `stdlib/std/http/parser.cx`)
 - `std::http::qpack` (16 items, `stdlib/std/http/qpack.cx`)
-- `std::http::router` (81 items, `stdlib/std/http/router.cx`)
 - `std::http::server` (61 items, `stdlib/std/http/server.cx`)
-- `std::http::static_files` (13 items, `stdlib/std/http/static_files.cx`)
-- `std::http::types` (55 items, `stdlib/std/http/types.cx`)
+- `std::http::types` (56 items, `stdlib/std/http/types.cx`)
 - `std::http::websocket` (33 items, `stdlib/std/http/websocket.cx`)
 - `std::http::websocket::client` (15 items, `stdlib/std/http/websocket/client.cx`)
 - `std::http::websocket::conn` (14 items, `stdlib/std/http/websocket/conn.cx`)
@@ -3021,10 +3017,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Request` | re-export | `pub import std::http::message::Request` |  |
 | `Response` | re-export | `pub import std::http::message::Response` |  |
 | `ResponseBody` | re-export | `pub import std::http::message::ResponseBody` |  |
-| `CorsConfig` | re-export | `pub import std::http::middleware::CorsConfig` |  |
-| `SecurityHeadersConfig` | re-export | `pub import std::http::middleware::SecurityHeadersConfig` |  |
-| `apply_cors` | re-export | `pub import std::http::middleware::apply_cors` |  |
-| `apply_security_headers` | re-export | `pub import std::http::middleware::apply_security_headers` |  |
 | `MultipartLimits` | re-export | `pub import std::http::multipart::MultipartLimits` |  |
 | `MultipartPart` | re-export | `pub import std::http::multipart::MultipartPart` |  |
 | `MultipartReader` | re-export | `pub import std::http::multipart::MultipartReader` |  |
@@ -3032,28 +3024,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `sanitize_filename` | re-export | `pub import std::http::multipart::sanitize_filename` |  |
 | `HttpReader` | re-export | `pub import std::http::parser::HttpReader` |  |
 | `ParsedHead` | re-export | `pub import std::http::parser::ParsedHead` |  |
-| `App` | re-export | `pub import std::http::router::App` |  |
-| `BodyStream` | re-export | `pub import std::http::router::BodyStream` |  |
-| `ConfigError` | re-export | `pub import std::http::router::ConfigError` |  |
-| `ConfigErrorKind` | re-export | `pub import std::http::router::ConfigErrorKind` |  |
-| `MiddlewareFn` | re-export | `pub import std::http::router::MiddlewareFn` |  |
-| `Next` | re-export | `pub import std::http::router::Next` |  |
-| `PipelineOutcome` | re-export | `pub import std::http::router::PipelineOutcome` |  |
-| `PipelineStage` | re-export | `pub import std::http::router::PipelineStage` |  |
-| `ReloadableTls` | re-export | `pub import std::http::router::ReloadableTls` |  |
-| `RequestContext` | re-export | `pub import std::http::router::RequestContext` |  |
-| `RouteMeta` | re-export | `pub import std::http::router::RouteMeta` |  |
-| `RouteTemplate` | re-export | `pub import std::http::router::RouteTemplate` |  |
 | `BodySource` | re-export | `pub import std::http::server::BodySource` |  |
+| `BodyStream` | re-export | `pub import std::http::server::BodyStream` |  |
 | `Exchange` | re-export | `pub import std::http::server::Exchange` |  |
 | `ExchangeFn` | re-export | `pub import std::http::server::ExchangeFn` |  |
 | `ExchangeHandler` | re-export | `pub import std::http::server::ExchangeHandler` |  |
+| `ReloadableTls` | re-export | `pub import std::http::server::ReloadableTls` |  |
 | `Server` | re-export | `pub import std::http::server::Server` |  |
 | `Service` | re-export | `pub import std::http::server::Service` |  |
-| `StaticAssets` | re-export | `pub import std::http::static_files::StaticAssets` |  |
-| `StaticConfig` | re-export | `pub import std::http::static_files::StaticConfig` |  |
-| `StaticDir` | re-export | `pub import std::http::static_files::StaticDir` |  |
-| `mime_for_path` | re-export | `pub import std::http::static_files::mime_for_path` |  |
 | `Header` | re-export | `pub import std::http::types::Header` |  |
 | `Headers` | re-export | `pub import std::http::types::Headers` |  |
 | `HttpError` | re-export | `pub import std::http::types::HttpError` |  |
@@ -3066,6 +3044,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `form_urlencode` | re-export | `pub import std::http::types::form_urlencode` |  |
 | `is_valid_header_name` | re-export | `pub import std::http::types::is_valid_header_name` |  |
 | `is_valid_header_value` | re-export | `pub import std::http::types::is_valid_header_value` |  |
+| `mime_for_path` | re-export | `pub import std::http::types::mime_for_path` |  |
 | `percent_decode` | re-export | `pub import std::http::types::percent_decode` |  |
 | `percent_encode` | re-export | `pub import std::http::types::percent_encode` |  |
 
@@ -3126,102 +3105,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `is_strictly_inside` | fn | `pub fn is_strictly_inside(canon_file: Slice<u8>, canon_root: Slice<u8>): bool` | Returns true when canonical path `canon_file` lies strictly below canonical directory `canon_root` (component boundary checked; case-insensitive and `/` == `\` on Windows). |
 | `validate_relative_name` | fn | `pub fn validate_relative_name(name: StringView): bool` | Returns true when `name` is a non-empty `/`-separated relative name with no empty or `..` segment and no NUL, backslash or colon byte. |
 
-## `std::http::controller`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `Controller` | ref struct | `pub ref struct Controller` | Marks a struct as an HTTP controller with a shared route `prefix`. |
-| `Route` | ref struct | `pub ref struct Route` | Declares an endpoint HTTP `method` (`"GET"`, `"POST"`, ...) and sub-`path` relative to `@Controller.prefix`. |
-| `Endpoint` | ref struct | `pub ref struct Endpoint` | Declares an endpoint with a typed `Method` (`Method.get`, `.post`, ...) and sub-`path`. |
-| `Get` | ref struct | `pub ref struct Get` | Shorthand `@Get { path: "..." }` endpoint annotation. |
-| `Post` | ref struct | `pub ref struct Post` | Shorthand `@Post { path: "..." }` endpoint annotation. |
-| `Put` | ref struct | `pub ref struct Put` | Shorthand `@Put { path: "..." }` endpoint annotation. |
-| `Patch` | ref struct | `pub ref struct Patch` | Shorthand `@Patch { path: "..." }` endpoint annotation. |
-| `Delete` | ref struct | `pub ref struct Delete` | Shorthand `@Delete { path: "..." }` endpoint annotation. |
-| `Path` | struct | `pub struct Path` | Binds an input struct field from the URL route parameter matching the field's name. |
-| `PathAs` | ref struct | `pub ref struct PathAs` | Binds an input struct field from an explicitly named URL route parameter `{name}`. |
-| `Query` | struct | `pub struct Query` | Binds an input struct field from a query string parameter matching the field's name. |
-| `QueryAs` | ref struct | `pub ref struct QueryAs` | Binds an input struct field from an explicitly named query string parameter `name`. |
-| `Header` | ref struct | `pub ref struct Header` | Binds an input struct field (`String` or `String?`) from an HTTP request header `name` (case-insensitive). |
-| `Body` | struct | `pub struct Body` | Marks an input struct field as an explicit request body placeholder (at most one permitted per input struct). |
-| `default_record` | fn | `pub fn default_record<T: meta::Record>(): T` | Synthesizes a baseline value for record `T` by setting every field to its `Bindable.default_input()`. |
-| `Bindable` | interface | `pub interface Bindable` | Provides initial/default field values for a controller endpoint input struct before request binding. |
-| `bool.default_input` | fn | `pub fn bool.default_input(): Self` | Default `bool` (`false`). |
-| `i8.default_input` | fn | `pub fn i8.default_input(): Self` | Default `i8` (`0`). |
-| `i16.default_input` | fn | `pub fn i16.default_input(): Self` | Default `i16` (`0`). |
-| `i32.default_input` | fn | `pub fn i32.default_input(): Self` | Default `i32` (`0`). |
-| `i64.default_input` | fn | `pub fn i64.default_input(): Self` | Default `i64` (`0`). |
-| `isize.default_input` | fn | `pub fn isize.default_input(): Self` | Default `isize` (`0`). |
-| `u8.default_input` | fn | `pub fn u8.default_input(): Self` | Default `u8` (`0`). |
-| `u16.default_input` | fn | `pub fn u16.default_input(): Self` | Default `u16` (`0`). |
-| `u32.default_input` | fn | `pub fn u32.default_input(): Self` | Default `u32` (`0`). |
-| `u64.default_input` | fn | `pub fn u64.default_input(): Self` | Default `u64` (`0`). |
-| `usize.default_input` | fn | `pub fn usize.default_input(): Self` | Default `usize` (`0`). |
-| `f32.default_input` | fn | `pub fn f32.default_input(): Self` | Default `f32` (`0.0`). |
-| `f64.default_input` | fn | `pub fn f64.default_input(): Self` | Default `f64` (`0.0`). |
-| `std::string::String.default_input` | fn | `pub fn std::string::String.default_input(): Self` | Default `String` (`String.new()`). |
-| `view::StringView.default_input` | fn | `pub fn view::StringView.default_input(): Self` | Default `StringView` (`""`). |
-| `Option.default_input` | fn | `pub fn Option<T: Bindable>.default_input(): Self` | Default `Option<T>` (`null`). |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: Bindable>.default_input(): Self` | Default `ArrayList<T>` (`ArrayList<T>.new()`). |
-| `EmptyInput` | struct | `pub struct EmptyInput impl Bindable` | Empty input struct for endpoints that take no bound path, query, or header parameters. |
-| `IntoResponse` | interface | `pub interface IntoResponse` | Converts a controller method return value into an HTTP `Response`. |
-| `message::Response.into_response` | fn | `pub fn message::Response.into_response(self: Self): Response` | Returns `self` unchanged. |
-| `NoContent` | struct | `pub struct NoContent impl IntoResponse` | `204 No Content` response marker type. |
-| `NoContent.into_response` | fn | `pub fn NoContent.into_response(self: Self): Response` | Converts `NoContent` into an empty `204 No Content` response. |
-| `Json` | struct | `pub struct Json<T: Encode> impl IntoResponse` | JSON response wrapper with explicit HTTP status code (defaults to `200 OK` via `Json.ok`). |
-| `Json.ok` | fn | `pub fn Json.ok(value: T): Self` | Creates a `200 OK` JSON response wrapper. |
-| `Json.with_status` | fn | `pub fn Json.with_status(status: u16, value: T): Self` | Creates a JSON response wrapper with an explicit `status` code. |
-| `Json.into_response` | fn | `pub fn Json.into_response(self: Self): Response` | Serializes `self.value` as an `application/json` response. |
-| `Created` | struct | `pub struct Created<T: Encode> impl IntoResponse` | `201 Created` JSON response wrapper setting the `Location` header. |
-| `Created.new` | fn | `pub fn Created.new(location: StringView, value: T): Self` | Creates a `201 Created` JSON response with `location`. |
-| `Created.into_response` | fn | `pub fn Created.into_response(self: Self): Response` | Serializes `self.value` as a `201 Created` `application/json` response with `Location`. |
-| `HttpProblem` | struct | `pub struct HttpProblem impl fmt::Describe, IntoHttpError` | Structured RFC 7807 HTTP problem error value returned from domain or service layers. |
-| `HttpProblem.of` | fn | `pub fn HttpProblem.of(status: u16, title: StringView): Self` | Constructs an `HttpProblem` with `(status, title)` and empty detail. |
-| `HttpProblem.with_detail` | fn | `pub fn HttpProblem.with_detail(status: u16, title: StringView, detail: StringView): Self` | Constructs an `HttpProblem` with `(status, title, detail)`. |
-| `HttpProblem.internal_redacted` | fn | `pub fn HttpProblem.internal_redacted(): Self` | Constructs a redacted `500 Internal Server Error` problem avoiding internal detail leakage. |
-| `HttpProblem.to_response` | fn | `pub fn HttpProblem.to_response(self: &Self): Response` | Converts `self` into an `application/problem+json` HTTP response. |
-| `HttpProblem.description` | fn | `pub fn HttpProblem.description(self: &Self): StringView` | Human-readable description for `fmt::Describe`. |
-| `HttpProblem.into_http_problem` | fn | `pub fn HttpProblem.into_http_problem(self: Self): HttpProblem` | Identity conversion for `IntoHttpError`. |
-| `IntoHttpError` | interface | `pub interface IntoHttpError` | Trait implemented by domain/application error types convertible into RFC 7807 `HttpProblem`. |
-| `val_mod::ValidationErrors.into_http_problem` | fn | `pub fn val_mod::ValidationErrors.into_http_problem(self: Self): HttpProblem` | Converts standalone `ValidationErrors` into an RFC 7807 `400 Bad Request` problem response. |
-| `result_to_response` | fn | `pub fn result_to_response<T: IntoResponse, E: IntoHttpError>(res: Result<T, E>): Response` | Converts `Result<T, E>` from a handler or service into a concrete `Response`. |
-| `Result.into_response` | fn | `pub fn Result<T: IntoResponse, E: IntoHttpError>.into_response(self: Self): Response` | Converts `Result<T, E>` into an HTTP `Response` via `IntoResponse` and `IntoHttpError`. |
-| `EndpointSpec` | struct | `pub struct EndpointSpec` | Metadata descriptor extracted from controller method annotations using `meta::annotation<controller::Route>(Ctrl.fn)`. |
-| `EndpointSpec.from_method` | fn | `pub fn EndpointSpec.from_method(method: Method, path: StringView): Self` | Constructs an `EndpointSpec` from a typed `Method` and sub-`path`. |
-| `EndpointSpec.of` | fn | `pub fn EndpointSpec.of(route: Route?): Self fails ConfigError` | Extracts `@controller::Route` metadata into an `EndpointSpec`. |
-| `EndpointSpec.with_tag` | fn | `pub fn EndpointSpec.with_tag(self: Self, key: StringView, value: StringView): Self` | Attaches an application-defined metadata tag `(key, value)` (visible to route checks, policies, and after-hooks). |
-| `EndpointSpec.with_policy` | fn | `pub fn EndpointSpec.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: Self, policy: F ): Self` | Attaches an additional Stage 1 `PreAuth` policy hook to this endpoint (runs before reading request bodies). |
-| `EndpointSpec.with_after_hook` | fn | `pub fn EndpointSpec.with_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: Self, hook: F ): Self` | Attaches a route-specific Stage 5 after-hook to this endpoint. |
-| `validate_input_bindings` | fn | `pub fn validate_input_bindings<Input: meta::Record>(template: &RouteTemplate, route_str: StringView ) fails ConfigError` | Validates at mount time that `Input` field bindings (`@Path`, `@PathAs`, `@Body`) match `template`. |
-| `FromParam` | interface | `pub interface FromParam` | Parses a raw HTTP parameter string (`@Path`, `@Query`, `@Header`) into `Self`. |
-| `std::string::String.from_param` | fn | `pub fn std::string::String.from_param(raw: StringView): Self fails HttpProblem` | Copies `raw` into an owned `String`. |
-| `i32.from_param` | fn | `pub fn i32.from_param(raw: StringView): Self fails HttpProblem` | Parses a signed 32-bit integer parameter. |
-| `i64.from_param` | fn | `pub fn i64.from_param(raw: StringView): Self fails HttpProblem` | Parses a signed 64-bit integer parameter. |
-| `u32.from_param` | fn | `pub fn u32.from_param(raw: StringView): Self fails HttpProblem` | Parses an unsigned 32-bit integer parameter. |
-| `u64.from_param` | fn | `pub fn u64.from_param(raw: StringView): Self fails HttpProblem` | Parses an unsigned 64-bit integer parameter. |
-| `usize.from_param` | fn | `pub fn usize.from_param(raw: StringView): Self fails HttpProblem` | Parses an unsigned pointer-sized integer parameter. |
-| `bool.from_param` | fn | `pub fn bool.from_param(raw: StringView): Self fails HttpProblem` | Parses a boolean parameter (`true`/`1`/`TRUE` or `false`/`0`/`FALSE`). |
-| `f64.from_param` | fn | `pub fn f64.from_param(raw: StringView): Self fails HttpProblem` | Parses a 64-bit floating-point parameter. |
-| `Option.is_optional_param` | fn | `pub fn Option<T: FromParam>.is_optional_param(): bool` | Marks `T?` as an optional parameter for absent `@Query`/`@Header` handling. |
-| `Option.from_param` | fn | `pub fn Option<T: FromParam>.from_param(raw: StringView): Self fails HttpProblem` | Parses an optional `T?` parameter using `T.from_param`. |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: FromParam>.is_repeated_param(): bool` | Marks `ArrayList<T>` as a repeated query parameter list. |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: FromParam>.from_param(raw: StringView): Self fails HttpProblem` | Parses a single `T` element into a 1-element `ArrayList<T>`. |
-| `array_list::ArrayList` | fn | `pub fn array_list::ArrayList<T: FromParam>.bind_repeated_param(dst: &mut Self, raw_values: &ArrayList<String> ): void fails HttpProblem` | Parses all repeated query values for a parameter into `dst`. |
-| `bind_input` | fn | `pub fn bind_input<Input: meta::Record + Bindable>(ctx: &RequestContext): Input fails Response` | Binds `@Path`, `@PathAs`, `@Query`, `@QueryAs`, and `@Header` fields of `Input` from `ctx.req` via `FromParam`, preserving defaults from `Input.default_input()` for absent optional `@Query` params... |
-| `mount` | fn | `pub fn mount<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint without a JSON body using the fixed 5-stage pipeline: `PreAuth -> Bind (Input) -> Handler -> AfterHook`. |
-| `mount_json` | fn | `pub fn mount_json<C: meta::Record + Share + Transfer, Input: meta::Record + Bindable, B: meta::Record + Decode + Validate, R: IntoResponse, F: Fn(&C, &mut RequestContext, Input, B ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint with a typed JSON body `B: Decode + Validate` using the fixed 5-stage pipeline: `PreAuth -> Bind (Input, 415 Content-Type check before body read, read_body, JSON Decode... |
-| `mount_ctx` | fn | `pub fn mount_ctx<C: meta::Record + Share + Transfer, R: IntoResponse, F: Fn(&C, &mut RequestContext ): R + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>, spec: EndpointSpec, handler: F ) fails ConfigError` | Mounts a controller endpoint receiving only `(&C, &mut RequestContext)` without a bound `Input` struct (`PreAuth -> Handler -> AfterHook`). |
-| `ControllerGroup` | struct | `pub struct ControllerGroup` | Hierarchical route prefix and Stage 1 `PreAuth` policy container shared across multiple controllers and nested sub-groups (`parent -> child -> endpoint`). |
-| `ControllerGroup.root` | fn | `pub fn ControllerGroup.root(): Self` | Creates a root `ControllerGroup` with an empty prefix (`""`) and no inherited policies. |
-| `ControllerGroup.new` | fn | `pub fn ControllerGroup.new(prefix: StringView): Self` | Creates a `ControllerGroup` rooted at the normalized `prefix` with no inherited policies. |
-| `ControllerGroup.prefix` | fn | `pub fn ControllerGroup.prefix(self: &Self): StringView from self` | Returns the normalized route prefix of `self`. |
-| `ControllerGroup.with_policy` | fn | `pub fn ControllerGroup.with_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: &mut Self, policy: F )` | Appends a Stage 1 `PreAuth` policy inherited by every endpoint registered through `self` or any child group derived from `self`. |
-| `ControllerGroup.group` | fn | `pub fn ControllerGroup.group(self: &Self, sub_prefix: StringView): ControllerGroup` | Creates a child `ControllerGroup` whose prefix is `self.prefix()` joined with `sub_prefix` and whose Stage 1 policies inherit all policies of `self` in order. |
-| `ControllerGroup.register_with` | fn | `pub fn ControllerGroup.register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec ): Result<EndpointSpec, ConfigError>>(self: &Self, app: &mut App, ctrl: &AtomicShared<C>, enrich: H ) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` under `self`, prepending `self.prefix()` before `@Controller.prefix` and... |
-| `ControllerGroup.register` | fn | `pub fn ControllerGroup.register<C: meta::Record + Share + Transfer>(self: &Self, app: &mut App, ctrl: &AtomicShared<C> ) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` under `self`, inheriting `self.prefix()` and all Stage 1 policies of `se... |
-| `register_with` | fn | `pub fn register_with<C: meta::Record + Share + Transfer, H: Fn(StringView, EndpointSpec): Result<EndpointSpec, ConfigError>>(app: &mut App, ctrl: &AtomicShared<C>, enrich: H ) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` onto `app`, invoking `enrich(method_name, base_spec)` before mounting so... |
-| `register` | fn | `pub fn register<C: meta::Record + Share + Transfer>(app: &mut App, ctrl: &AtomicShared<C>) fails ConfigError` | Discovers and registers every `@Route`, `@Endpoint`, `@Get`, `@Post`, `@Put`, `@Patch`, or `@Delete`-annotated method on `C` onto `app`. |
-
 ## `std::http::cookie`
 
 | Item | Kind | Signature | Doc |
@@ -3248,9 +3131,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServerEventKind:` | enum | `pub enum ServerEventKind: u8 impl Eq, fmt::Describe` | Categories of HTTP server connection, timeout, protocol, and saturation events. |
 | `ServerEventKind.eq` | fn | `pub fn ServerEventKind.eq(self: &Self, other: &Self): bool` | Returns `true` when both server event kinds are equal. |
 | `ServerEventKind.description` | fn | `pub fn ServerEventKind.description(self: &Self): StringView` | Canonical event kind identifier for `fmt::Describe`. |
-| `ServerEvent` | struct | `pub struct ServerEvent` | Diagnostic event emitted by `App` and HTTP/2 transport loops on connection/transport transitions. |
+| `ServerEvent` | struct | `pub struct ServerEvent` | Diagnostic event emitted by `Server` and HTTP/2 transport loops on connection/transport transitions. |
 | `ServerEvent.of` | fn | `pub fn ServerEvent.of(kind: ServerEventKind, remote_addr: StringView, detail: StringView, status_code: u16 ): Self` | Constructs a `ServerEvent`. |
-| `ServerEventFn` | type | `pub type ServerEventFn = own Fn(&ServerEvent): void` | Callback type invoked synchronously when `App.emit_server_event` fires. |
+| `ServerEventFn` | type | `pub type ServerEventFn = own Fn(&ServerEvent): void` | Callback type invoked synchronously when `emit_server_event` fires. |
 
 ## `std::http::h2`
 
@@ -3291,7 +3174,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `serve_handler_endpoint` | fn | `pub fn serve_handler_endpoint<F: Fn(Request): Response + Share + Transfer>(handler: F, limits: ServerLimits, endpoint: &mut quic::Endpoint, ctx: &Context ) fails quic::Error` | Runs the HTTP/3 server loop over `endpoint` with `handler` until `ctx` is done, draining in-flight requests for up to 10 seconds. |
 | `serve_handler_with_drain` | fn | `pub fn serve_handler_with_drain<F: Fn(Request): Response + Share + Transfer>(handler: F, limits: ServerLimits, addr: net::SocketAddr, identity: quic::Identity, ctx: &Context, drain_timeout: Duration ): bool fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `handler` concurrently until `ctx` is done, draining up to `drain_timeout`. |
 | `serve_handler` | fn | `pub fn serve_handler<F: Fn(Request): Response + Share + Transfer>(handler: F, limits: ServerLimits, addr: net::SocketAddr, identity: quic::Identity, ctx: &Context ) fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `handler` concurrently until `ctx` is done, draining up to 10 seconds. |
-| `serve_endpoint_with_drain` | fn | `pub fn serve_endpoint_with_drain<S: Service + Share + Transfer>(app: &AtomicShared<S>, endpoint: &mut quic::Endpoint, ctx: &Context, drain_timeout: Duration ): bool fails quic::Error` | Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` for `app` (any `Service`: `std::http::App`, `std::http::Server`, ...) under `app.limits()`, until `ctx` is done; then sends... |
+| `serve_endpoint_with_drain` | fn | `pub fn serve_endpoint_with_drain<S: Service + Share + Transfer>(app: &AtomicShared<S>, endpoint: &mut quic::Endpoint, ctx: &Context, drain_timeout: Duration ): bool fails quic::Error` | Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` for `app` (any `Service`: `std::http::Server`, ...) under `app.limits()`, until `ctx` is done; then sends HTTP/3 `GOAWAY` fr... |
 | `serve_endpoint` | fn | `pub fn serve_endpoint<S: Service + Share + Transfer>(app: &AtomicShared<S>, endpoint: &mut quic::Endpoint, ctx: &Context ) fails quic::Error` | Runs the HTTP/3 server loop over `endpoint` until `ctx` is done, draining in-flight requests for up to 10 seconds. |
 | `serve_with_drain` | fn | `pub fn serve_with_drain<S: Service + Share + Transfer>(app: &AtomicShared<S>, addr: net::SocketAddr, identity: quic::Identity, ctx: &Context, drain_timeout: Duration ): bool fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app` concurrently until `ctx` is done, draining up to `drain_timeout`. |
 | `serve` | fn | `pub fn serve<S: Service + Share + Transfer>(app: &AtomicShared<S>, addr: net::SocketAddr, identity: quic::Identity, ctx: &Context ) fails quic::Error` | Binds a QUIC UDP listener on `addr` using `identity` (ALPN `"h3"`) and serves `app` concurrently until `ctx` is done, draining up to 10 seconds. |
@@ -3347,17 +3230,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Response.content_length` | fn | `pub fn Response.content_length(self: &Self): u64` | Returns the content byte length declared by `self.body` (`0` for `.empty`, `.stream`, or `.upgrade`). |
 | `Response.write_to` | fn | `pub fn Response.write_to<ref W: io::Write>(self: &mut Self, w: &mut W, keep_alive: bool, is_head: bool ) fails IoError` | Serializes the HTTP/1.1 status line, sanitized headers, and response body (or headers-only for `HEAD`) to `w`. |
 
-## `std::http::middleware`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `SecurityHeadersConfig` | struct | `pub struct SecurityHeadersConfig` | Configuration for `apply_security_headers`. |
-| `SecurityHeadersConfig.default` | fn | `pub fn SecurityHeadersConfig.default(): Self` | Returns hardened default `SecurityHeadersConfig` settings. |
-| `apply_security_headers` | fn | `pub fn apply_security_headers(resp: &mut Response, cfg: &SecurityHeadersConfig)` | Applies configured security response headers (`Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options`) when not already present on `re... |
-| `CorsConfig` | struct | `pub struct CorsConfig` | Cross-Origin Resource Sharing (CORS) policy configuration for `apply_cors`. |
-| `CorsConfig.default` | fn | `pub fn CorsConfig.default(): Self` | Returns a restrictive default `CorsConfig` with no origins allowed. |
-| `apply_cors` | fn | `pub fn apply_cors(req: &Request, resp: &mut Response, cfg: &CorsConfig)` | Applies CORS headers onto `resp` according to `req`'s `Origin` header and `cfg`. |
-
 ## `std::http::multipart`
 
 | Item | Kind | Signature | Doc |
@@ -3412,92 +3284,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `encode_field_section_huffman` | fn | `pub fn encode_field_section_huffman(dst: &mut ArrayList<u8>, headers: Slice<QpackHeader>)` | Encodes `headers` into `dst` as an RFC 9204 QPACK field section using Huffman string literals when shorter. |
 | `decode_field_section` | fn | `pub fn decode_field_section(data: Slice<u8>, max_headers: usize, max_header_bytes: usize): ArrayList<QpackHeader> fails QpackErrorKind` | Decodes an RFC 9204 QPACK encoded field section in static-table mode (`Required Insert Count == 0`), enforcing `max_headers` and `max_header_bytes` (RFC 9114 §4.2.2 field-section size accounting). |
 
-## `std::http::router`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `BodyStream` | re-export | `pub import std::http::server::BodyStream` |  |
-| `ReloadableTls` | re-export | `pub import std::http::server::ReloadableTls` |  |
-| `ConfigErrorKind:` | enum | `pub enum ConfigErrorKind: u8 impl fmt::Describe` | Categories of route or controller configuration errors reported before listening. |
-| `ConfigErrorKind.description` | fn | `pub fn ConfigErrorKind.description(self: &Self): StringView` | Human-readable description for `ConfigErrorKind`. |
-| `ConfigError` | struct | `pub struct ConfigError impl fmt::Describe` | Configuration or route-registration error caught during setup or `app.validate_routes()`. |
-| `ConfigError.of` | fn | `pub fn ConfigError.of(kind: ConfigErrorKind, route: StringView, detail: StringView): Self` | Constructs a `ConfigError`. |
-| `ConfigError.description` | fn | `pub fn ConfigError.description(self: &Self): StringView` | Human-readable description for `ConfigError`. |
-| `PipelineStage:` | enum | `pub enum PipelineStage: u8 impl fmt::Describe` | Fixed request pipeline stage identifier observed by audit and telemetry after-hooks. |
-| `PipelineStage.description` | fn | `pub fn PipelineStage.description(self: &Self): StringView` | Human-readable name for `PipelineStage`. |
-| `PipelineOutcome` | struct | `pub struct PipelineOutcome` | Summary passed to after-hooks regardless of whether Stage 1 policies, binding, validation, or the handler finished. |
-| `PipelineOutcome.tag` | fn | `pub fn PipelineOutcome.tag(self: &Self, key: StringView): StringView? from self` | Returns the matched route metadata tag value for `key`, or `null` if unset. |
-| `RouteTemplate` | struct | `pub struct RouteTemplate` | Parsed URL path template supporting static segments and `{param}` captures. |
-| `RouteTemplate.join` | fn | `pub fn RouteTemplate.join(prefix: StringView, sub_path: StringView): String` | Joins a controller prefix (e.g. |
-| `RouteTemplate.parse` | fn | `pub fn RouteTemplate.parse(pattern: StringView): Self fails ConfigError` | Parses and validates a route pattern string supporting `{param}` and final `{*wildcard}` captures (for example `"/files/{*rest}"`). |
-| `RouteTemplate.pattern` | fn | `pub fn RouteTemplate.pattern(self: &Self): StringView` | Returns the canonical normalized route pattern string. |
-| `RouteTemplate.is_wildcard_route` | fn | `pub fn RouteTemplate.is_wildcard_route(self: &Self): bool` | Returns `true` if this template ends with a catch-all `{*wildcard}` segment. |
-| `RouteTemplate.param_names` | fn | `pub fn RouteTemplate.param_names(self: &Self): Slice<String> from self` | Returns the ordered slice of `{param}` names declared in this template. |
-| `RouteTemplate.has_param` | fn | `pub fn RouteTemplate.has_param(self: &Self, name: StringView): bool` | Returns `true` if `name` is declared as a `{param}` segment in this template. |
-| `RouteTemplate.matches` | fn | `pub fn RouteTemplate.matches(self: &Self, request_path: StringView): ArrayList<QueryParam>?` | Matches `request_path` against this template, returning captured `{param}` / `{*wildcard}` values or `null`. |
-| `MiddlewareFn` | type | `pub type MiddlewareFn = own Fn(&mut RequestContext, &mut Next): Response` | Composable onion middleware callback receiving `(ctx, next)` and returning a `Response`. |
-| `RequestContext` | ref struct | `pub ref struct RequestContext` | Per-request mutable execution state passed through middleware, Stage 1 policies, handlers, and after-hooks. |
-| `RequestContext.from_request` | fn | `pub fn RequestContext.from_request(req: Request, max_body_bytes: usize): Self` | Creates a `RequestContext` from an already-populated `Request` (used by `app.dispatch`). |
-| `RequestContext.body_was_read` | fn | `pub fn RequestContext.body_was_read(self: &Self): bool` | True once `read_body()` or `body_stream*()` succeeded for this request (read-only: the body state tracks it, so handler code cannot flip it). |
-| `RequestContext.read_body` | fn | `pub fn RequestContext.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`. |
-| `RequestContext.body_stream` | fn | `pub fn RequestContext.body_stream(self: &mut Self): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`. |
-| `RequestContext.body_stream_with_limit` | fn | `pub fn RequestContext.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing an explicit per-route `max_bytes` limit (allowing streaming uploads larger than `ServerLimits.max_body_bytes` over HTTP/1.1). |
-| `RequestContext.route_tag` | fn | `pub fn RequestContext.route_tag(self: &Self, key: StringView): StringView? from self` | Returns the matched route metadata tag value for `key`, or `null` if unset. |
-| `RequestContext.set_item` | fn | `pub fn RequestContext.set_item(self: &mut Self, key: StringView, value: StringView)` | Stores or replaces request-scoped item `(key, value)`. |
-| `RequestContext.get_item` | fn | `pub fn RequestContext.get_item(self: &Self, key: StringView): StringView? from self` | Returns request-scoped item `key`, or `null` if unset. |
-| `RequestContext.set` | fn | `pub fn RequestContext.set<T>(self: &mut Self, val: T)` | Stores or replaces a typed request extension value `T` on `self`. |
-| `RequestContext.get` | fn | `pub fn RequestContext.get<T>(self: &Self): &T? from self` | Returns a shared reference to the typed extension `T`, or `null` if absent. |
-| `RequestContext.get_mut` | fn | `pub fn RequestContext.get_mut<T>(self: &mut Self): &mut T? from self` | Returns a mutable reference to the typed extension `T`, or `null` if absent. |
-| `RequestContext.remove` | fn | `pub fn RequestContext.remove<T>(self: &mut Self): T?` | Removes and returns the typed extension `T`, or `null` if absent. |
-| `RouteMeta` | struct | `pub struct RouteMeta` | Generic route-level metadata tags, route onion middleware, Stage 1 policy hooks, and Stage 5 after-hooks. |
-| `RouteMeta.new` | fn | `pub fn RouteMeta.new(): Self` | Creates an empty `RouteMeta` with no tags, middleware, policies, or extra hooks. |
-| `RouteMeta.use_middleware` | fn | `pub fn RouteMeta.use_middleware<F: Fn(&mut RequestContext, &mut Next): Response + Share + Transfer>(self: &mut Self, mw: F )` | Appends a route-scoped onion middleware callback to `self`. |
-| `RouteMeta.set_tag` | fn | `pub fn RouteMeta.set_tag(self: &mut Self, key: StringView, value: StringView)` | Sets or replaces route metadata tag `(key, value)` on `self`. |
-| `RouteMeta.get_tag` | fn | `pub fn RouteMeta.get_tag(self: &Self, key: StringView): StringView? from self` | Returns route metadata tag `key`, or `null` if unset. |
-| `RouteMeta.has_tag` | fn | `pub fn RouteMeta.has_tag(self: &Self, key: StringView): bool` | Returns `true` if route metadata tag `key` is set. |
-| `RouteMeta.add_policy` | fn | `pub fn RouteMeta.add_policy<F: Fn(&mut RequestContext): Response? + Share + Transfer>(self: &mut Self, policy: F )` | Appends a Stage 1 `PreAuth` policy callback to `self`. |
-| `RouteMeta.add_after_hook` | fn | `pub fn RouteMeta.add_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: &mut Self, hook: F )` | Appends a Stage 5 route-specific after-hook callback to `self`. |
-| `App` | struct | `pub struct App impl unsafe Share, unsafe Transfer, Service, ExchangeHandler` | Cross-platform HTTP/1.1 application router, pipeline executor, and server. |
-| `App.new` | fn | `pub fn App.new(): Self` | Constructs an empty `App` with hardened default `ServerLimits`. |
-| `App.with_limits` | fn | `pub fn App.with_limits(self: Self, limits: ServerLimits): Self` | Configures resource limits (`max_header_bytes`, `max_body_bytes`, `read_timeout`, etc.) on `self`. |
-| `App.limits` | fn | `pub fn App.limits(self: &Self): ServerLimits` | Returns the configured `ServerLimits`. |
-| `Next` | ref struct | `pub ref struct Next` | Continuation cursor passed to composable onion middleware (`MiddlewareFn`). |
-| `Next.run` | fn | `pub fn Next.run(self: &mut Self, ctx: &mut RequestContext): Response` | Invokes the next middleware, Stage 1 policy, matched handler, and Stage 5 after-hooks in the pipeline. |
-| `App.use_middleware` | fn | `pub fn App.use_middleware<F: Fn(&mut RequestContext, &mut Next): Response + Share + Transfer>(self: &mut Self, mw: F )` | Registers an application-wide composable onion middleware executed around route handlers. |
-| `App.add_after_hook` | fn | `pub fn App.add_after_hook<F: Fn(&RequestContext, &PipelineOutcome, &Response): void + Share + Transfer>(self: &mut Self, hook: F )` | Registers an application-wide after-hook observed after every request outcome (2xx, 400, 403, 415, ...). |
-| `App.add_route_check` | fn | `pub fn App.add_route_check<F: Fn(Method, StringView, &RouteMeta): ConfigError? + Share + Transfer>(self: &mut Self, check: F )` | Registers a mount-time route policy check validated during `route_with_meta` and `validate_routes()`. |
-| `App.on_server_event` | fn | `pub fn App.on_server_event<F: Fn(&ServerEvent): void + Share + Transfer>(self: &mut Self, cb: F )` | Registers a server lifecycle / transport observability callback invoked on connection, timeout, TLS handshake, saturation (`503`), write, and HTTP/2 protocol events. |
-| `App.emit_server_event` | fn | `pub fn App.emit_server_event(self: &Self, event: &ServerEvent)` | Emits a `ServerEvent` to every registered `on_server_event` callback (no-op when none registered). |
-| `App.route_with_meta` | fn | `pub fn App.route_with_meta<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, method: Method, pattern: StringView, meta: RouteMeta, handler: F ) fails ConfigError` | Registers a route with explicit `RouteMeta`, failing immediately on invalid, duplicate, or check-rejected templates. |
-| `App.route` | fn | `pub fn App.route<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, method: Method, pattern: StringView, handler: F )` | Registers a plain route without extra metadata; any `ConfigError` is recorded for `validate_routes()`. |
-| `App.get` | fn | `pub fn App.get<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `GET` route. |
-| `App.post` | fn | `pub fn App.post<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `POST` route. |
-| `App.put` | fn | `pub fn App.put<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `PUT` route. |
-| `App.delete` | fn | `pub fn App.delete<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `DELETE` route. |
-| `App.patch` | fn | `pub fn App.patch<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a `PATCH` route. |
-| `App.ws` | fn | `pub fn App.ws<F: Fn(&mut RequestContext): Response + Share + Transfer>(self: &mut Self, pattern: StringView, handler: F )` | Registers a WebSocket route accepting both HTTP/1.1 `GET` upgrades and HTTP/2 Extended `CONNECT` (`RFC 8441`) upgrades on `pattern`. |
-| `App.validate_routes` | fn | `pub fn App.validate_routes(self: &Self) fails ConfigError` | Returns any configuration errors accumulated during shorthand route registration or registered `add_route_check` checks. |
-| `App.dispatch_ctx` | fn | `pub fn App.dispatch_ctx(self: &Self, ctx: &mut RequestContext): Response` | Dispatches an initialized `RequestContext` through the fixed pipeline: `match -> middleware -> Stage 1 PreAuth -> Handler -> Stage 5 AfterHook`. |
-| `App.dispatch` | fn | `pub fn App.dispatch(self: &Self, req: Request): Response` | Dispatches an in-memory `Request` without sockets (ideal for deterministic controller unit tests). |
-| `App.handle` | fn | `pub fn App.handle(self: &Self, ex: Exchange): Response` | Runs the pipeline on one transport `Exchange` (`ExchangeHandler`): wraps the request and its body state in a `RequestContext`. |
-| `App.has_server_events` | fn | `pub fn App.has_server_events(self: &Self): bool` | True when at least one `on_server_event` callback is registered. |
-| `App.serve_conn` | fn | `pub fn App.serve_conn<ref S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, ctx: &Context )` | Serves HTTP/1.1 requests over `stream` (persistent keep-alive up to `limits.max_requests_per_conn`), stopping keep-alive transitions once `ctx` is done, and lazily reading request bodies only when... |
-| `App.serve_h2_conn` | fn | `pub fn App.serve_h2_conn<S: io::Read + io::Write>(self: &Self, stream: &mut S, remote_addr: StringView, ctx: &Context )` | Serves multiplexed HTTP/2 (`h2`) requests over `stream` with cooperative `GOAWAY` shutdown when `ctx` is done. |
-| `App.serve_one` | fn | `pub fn App.serve_one(self: &Self, listener: &TcpListener, ctx: &Context) fails IoError` | Accepts and serves one plaintext TCP connection (ideal for deterministic integration tests), bounded by `ctx`. |
-| `App.serve_one_tls` | fn | `pub fn App.serve_one_tls(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext, ctx: &Context ) fails TlsError` | Accepts and serves one TLS/HTTPS connection using `tls_ctx` and shuts down TLS cleanly, bounded by `ctx`. |
-| `App.try_serve_with_drain` | fn | `pub fn App.try_serve_with_drain(app: &AtomicShared<App>, listener: &TcpListener, ctx: &Context, drain_timeout: Duration ): bool fails ConfigError` | Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 accept loop until `ctx` is done, draining up to `drain_timeout`. |
-| `App.try_serve` | fn | `pub fn App.try_serve(app: &AtomicShared<App>, listener: &TcpListener, ctx: &Context): bool fails ConfigError` | Validates routes fail-fast and runs a bounded concurrent plaintext HTTP/1.1 server loop until `ctx` is done, draining up to 10 seconds. |
-| `App.serve_with_drain` | fn | `pub fn App.serve_with_drain(app: &AtomicShared<App>, listener: &TcpListener, ctx: &Context, drain_timeout: Duration ): bool` | Runs a bounded concurrent plaintext HTTP/1.1 accept loop until `ctx` is done, then waits up to `drain_timeout` for active worker connections to finish. |
-| `App.serve` | fn | `pub fn App.serve(app: &AtomicShared<App>, listener: &TcpListener, ctx: &Context)` | Runs a bounded concurrent plaintext HTTP/1.1 server loop until `ctx` is done, draining in-flight connections for up to 10 seconds. |
-| `App.try_serve_tls_with_drain` | fn | `pub fn App.try_serve_tls_with_drain(app: &AtomicShared<App>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, ctx: &Context, drain_timeout: Duration ): bool fails ConfigError` | Validates routes fail-fast and runs a bounded concurrent HTTPS accept loop until `ctx` is done, draining up to `drain_timeout`. |
-| `App.try_serve_tls` | fn | `pub fn App.try_serve_tls(app: &AtomicShared<App>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, ctx: &Context ): bool fails ConfigError` | Validates routes fail-fast and runs a bounded concurrent HTTPS server loop until `ctx` is done, draining up to 10 seconds. |
-| `App.serve_tls_with_drain` | fn | `pub fn App.serve_tls_with_drain(app: &AtomicShared<App>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, ctx: &Context, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop until `ctx` is done, then waits up to `drain_timeout` for active worker connections to finish. |
-| `App.serve_tls` | fn | `pub fn App.serve_tls(app: &AtomicShared<App>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, ctx: &Context )` | Runs a bounded concurrent HTTPS server loop until `ctx` is done, draining in-flight connections for up to 10 seconds. |
-| `App.try_serve_tls_reloadable` | fn | `pub fn App.try_serve_tls_reloadable(app: &AtomicShared<App>, listener: &TcpListener, tls_holder: &ReloadableTls, ctx: &Context, drain_timeout: Duration ): bool fails ConfigError` | Validates routes fail-fast and runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder` on each accepted connection until `ctx` is done. |
-| `App.serve_tls_reloadable` | fn | `pub fn App.serve_tls_reloadable(app: &AtomicShared<App>, listener: &TcpListener, tls_holder: &ReloadableTls, ctx: &Context, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder` on each accepted connection until `ctx` is done, draining up to `drain_timeout`. |
-| `App.serve_listener` | fn | `pub fn App.serve_listener(self: &Self, listener: &TcpListener, ctx: &Context)` | Runs a sequential accept loop over plaintext TCP `listener` until `ctx` is done or accept fails. |
-| `App.serve_tls_listener` | fn | `pub fn App.serve_tls_listener(self: &Self, listener: &TcpListener, tls_ctx: &ServerContext, ctx: &Context )` | Runs a sequential accept loop over TLS `listener` using `tls_ctx` until `ctx` is done or accept fails. |
-
 ## `std::http::server`
 
 | Item | Kind | Signature | Doc |
@@ -3522,9 +3308,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Exchange.read_body` | fn | `pub fn Exchange.read_body(self: &mut Self): Slice<u8> fails HttpError from self` | Lazily decodes and returns the request body bytes on first call, enforcing `ServerLimits.max_body_bytes`; sends `100 Continue` first when the client asked for it. |
 | `Exchange.body_stream` | fn | `pub fn Exchange.body_stream(self: &mut Self): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing `ServerLimits.max_body_bytes`. |
 | `Exchange.body_stream_with_limit` | fn | `pub fn Exchange.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyStream fails HttpError from self` | Returns a pull-based `BodyStream` enforcing an explicit `max_bytes` limit (allowing streaming uploads larger than `ServerLimits.max_body_bytes` over HTTP/1.1; HTTP/2 buffers request frames up to `S... |
-| `ExchangeHandler` | interface | `pub interface ExchangeHandler` | What the HTTP/1.1 and HTTP/2 transport runs: `Server`, and frameworks such as `std::http::router::App`. |
+| `ExchangeHandler` | interface | `pub interface ExchangeHandler` | What the HTTP/1.1 and HTTP/2 transport runs: `Server`, and frameworks such as `Server` and external frameworks. |
 | `dispatch_request` | fn | `pub fn dispatch_request<H: ExchangeHandler>(h: &H, req: Request): Response` | Runs `h` on an in-memory `Request` without sockets (body = `req.body_buf`). |
-| `Service` | interface | `pub interface Service` | Anything that answers an in-memory `Request` under some `ServerLimits`: `Server`, and frameworks such as `std::http::router::App`. |
+| `Service` | interface | `pub interface Service` | Anything that answers an in-memory `Request` under some `ServerLimits`: `Server`, and external routers/frameworks. |
 | `ExchangeFn` | type | `pub type ExchangeFn = own Fn(&mut Exchange): Response` | Boxed `Server` request handler. |
 | `Server` | struct | `pub struct Server impl unsafe Share, unsafe Transfer, Service, ExchangeHandler` | HTTP/1.1 + HTTP/2 server: one handler, `ServerLimits`, and transport event callbacks. |
 | `Server.new` | fn | `pub fn Server.new<F: Fn(&mut Exchange): Response + Share + Transfer>(handler: F): Self` | A server running `handler` for every request, with hardened default `ServerLimits`. |
@@ -3563,24 +3349,6 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Server.serve_tls_with_drain` | fn | `pub fn Server.serve_tls_with_drain(server: &AtomicShared<Server>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, ctx: &Context, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop (ALPN `h2` / `http/1.1`) until `ctx` is done, then waits up to `drain_timeout`. |
 | `Server.serve_tls` | fn | `pub fn Server.serve_tls(server: &AtomicShared<Server>, listener: &TcpListener, tls_ctx: &AtomicShared<ServerContext>, ctx: &Context )` | Runs a bounded concurrent HTTPS server loop until `ctx` is done, draining in-flight connections for up to 10 seconds. |
 | `Server.serve_tls_reloadable` | fn | `pub fn Server.serve_tls_reloadable(server: &AtomicShared<Server>, listener: &TcpListener, tls_holder: &ReloadableTls, ctx: &Context, drain_timeout: Duration ): bool` | Runs a bounded concurrent HTTPS accept loop reading the latest `ServerContext` from `tls_holder` per connection until `ctx` is done, draining up to `drain_timeout`. |
-
-## `std::http::static_files`
-
-| Item | Kind | Signature | Doc |
-|---|---|---|---|
-| `mime_for_path` | fn | `pub fn mime_for_path(path: StringView): StringView` | Returns the MIME `Content-Type` string for `path` based on its file extension. |
-| `StaticConfig` | struct | `pub struct StaticConfig` | Configuration for `StaticDir` and `StaticAssets`. |
-| `StaticConfig.default` | fn | `pub fn StaticConfig.default(): Self` | Returns the default `StaticConfig` suitable for SPA + immutable asset hosting. |
-| `StaticDir` | struct | `pub struct StaticDir impl unsafe Share, unsafe Transfer` | Filesystem-backed static directory and SPA server. |
-| `StaticDir.new` | fn | `pub fn StaticDir.new<ref P: PathLike>(root: P, cfg: StaticConfig): Self fails IoError` | Creates a `StaticDir` rooted at `root` (verified as a directory and canonicalized). |
-| `StaticDir.serve` | fn | `pub fn StaticDir.serve(self: &Self, req: &Request): Response` | Serves `req` (`GET` or `HEAD`) from `self.root` with path traversal guards, SPA fallback, `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support. |
-| `StaticAssets` | struct | `pub struct StaticAssets impl unsafe Share, unsafe Transfer` | In-memory / `@build::embed` / `@build::embed_dir` static asset store with SPA fallback, `ETag`, `Cache-Control`, and `Range` support. |
-| `StaticAssets.new` | fn | `pub fn StaticAssets.new(cfg: StaticConfig): Self` | Creates an empty `StaticAssets` store configured with `cfg`. |
-| `StaticAssets.add` | fn | `pub fn StaticAssets.add(self: &mut Self, path: StringView, bytes: Slice<u8>)` | Registers an asset at `path` by copying `bytes`. |
-| `StaticAssets.add_owned` | fn | `pub fn StaticAssets.add_owned(self: &mut Self, path: StringView, bytes: ArrayList<u8>)` | Registers an asset at `path` taking ownership of `bytes`. |
-| `StaticAssets.add_embedded` | fn | `pub fn StaticAssets.add_embedded(self: &mut Self, entries: Slice<(StringView, Slice<u8>)> )` | Registers all `(path, bytes)` entries (such as the slice returned by `@build::embed_dir`). |
-| `StaticAssets.from_embedded` | fn | `pub fn StaticAssets.from_embedded(cfg: StaticConfig, entries: Slice<(StringView, Slice<u8>)> ): Self` | Creates a `StaticAssets` store pre-populated with `entries` (such as from `@build::embed_dir`). |
-| `StaticAssets.serve` | fn | `pub fn StaticAssets.serve(self: &Self, req: &Request): Response` | Serves `req` (`GET` or `HEAD`) from `self` with path traversal guards, SPA fallback, `ETag`/`If-None-Match`, `Cache-Control`, and single byte `Range` support. |
 
 ## `std::http::types`
 
@@ -3641,6 +3409,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Uri.query_all` | fn | `pub fn Uri.query_all(self: &Self, key: StringView): ArrayList<String>` | Returns all query parameter values matching `key` in request order. |
 | `ServerLimits` | struct | `pub struct ServerLimits` | Resource limits protecting the HTTP/1.1 server against slow/oversized inputs. |
 | `ServerLimits.default` | fn | `pub fn ServerLimits.default(): Self` | Default hardened `ServerLimits` (`16 KiB` headers, `100` header fields, `1 MiB` body, `15s` read / `10s` header / `10s` handshake / `60s` idle / `15s` write timeout, `240 B/s` min body rate, `100`... |
+| `mime_for_path` | fn | `pub fn mime_for_path(path: StringView): StringView` | Returns the MIME `Content-Type` string for `path` based on its file extension. |
 
 ## `std::http::websocket`
 

@@ -111,12 +111,10 @@ fn send_raw(port: u16, pin: u8[32], wire: Slice<u8>): u16 {
 }
 
 fn main(): i32 {
-    var app = http::App.new();
-    app.post(
-        "/echo",
-        fn(ctx: &mut http::RequestContext): http::Response {
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
             discard HITS.fetch_add_wrapping_explicit(1, .relaxed);
-            return match ctx.read_body() {
+            return match ex.read_body() {
                 ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
                 err(_) => http::Response.text(500, "read failed"),
             };
@@ -151,9 +149,9 @@ fn main(): i32 {
             return 103;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move ep, move sctx](): bool {

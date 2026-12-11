@@ -116,11 +116,9 @@ fn loopback(port: u16): addr::SocketAddr {
 
 // HTTP/1.1: chunked body with both pieces and the terminating chunk.
 fn check_h1(): bool {
-    var app = http::App.new();
-    app.get(
-        "/slow",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             return slow_response();
         }
     );
@@ -137,8 +135,8 @@ fn check_h1(): bool {
         },
     };
     let h_srv = thread::start(
-        fn [move app, move listener](): bool {
-            return match app.serve_one(&listener, &Context.none()) {
+        fn [move srv, move listener](): bool {
+            return match srv.serve_one(&listener, &Context.none()) {
                 ok() => true,
                 err(_) => false,
             };
@@ -338,27 +336,20 @@ fn check_h2(): bool {
 // old pump spun on the pending stream and never returned to the event loop), which then lets
 // `/held` finish. `/slow` covers the time-based pending producer.
 fn check_h3(bad: &mut i32): bool {
-    var app = http::App.new();
-    app.get(
-        "/slow",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return slow_response();
-        }
-    );
-    app.get(
-        "/held",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return held_response();
-        }
-    );
-    app.get(
-        "/release",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            RELEASED.store_explicit(1, .release);
-            return http::Response.text(200, "ok");
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/slow")) {
+                return slow_response();
+            }
+            if (sv_eq(p, "/held")) {
+                return held_response();
+            }
+            if (sv_eq(p, "/release")) {
+                RELEASED.store_explicit(1, .release);
+                return http::Response.text(200, "ok");
+            }
+            return http::Response.text(404, "not found");
         }
     );
     let hosts: StringView[1] = ["localhost"];
@@ -390,7 +381,7 @@ fn check_h3(bad: &mut i32): bool {
             return false;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_app = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
     let sa = shared_app.clone();
     let sctx = shutdown.context();

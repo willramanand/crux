@@ -91,49 +91,43 @@ fn send(s: &mut tcp::TcpStream, text: StringView): bool {
     };
 }
 
+fn sv_eq(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
 fn main(): i32 {
     var limits = http::ServerLimits.default();
     limits.read_timeout = Duration.from_secs(1);
     limits.idle_timeout = Duration.from_secs(1);
     // Two shards (ServerLimits.workers), so conns 0 and 2 share one.
     limits.workers = 2;
-    var app = http::App.new().with_limits(limits);
-    app.get(
-        "/fast",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "fast");
-        }
-    );
-    app.get(
-        "/slow",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            thread::sleep(Duration.from_millis(600));
-            return http::Response.text(200, "slow");
-        }
-    );
-    app.get(
-        "/big",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            var big = String.new();
-            for (i in 0..16384) {
-                discard i;
-                big.push_str("z");
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/fast")) {
+                return http::Response.text(200, "fast");
             }
-            return http::Response.text(200, big.view());
+            if (sv_eq(p, "/slow")) {
+                thread::sleep(Duration.from_millis(600));
+                return http::Response.text(200, "slow");
+            }
+            if (sv_eq(p, "/big")) {
+                var big = String.new();
+                for (i in 0..16384) {
+                    discard i;
+                    big.push_str("z");
+                }
+                return http::Response.text(200, big.view());
+            }
+            if (sv_eq(p, "/echo")) {
+                return match ex.read_body() {
+                    ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+                    err(_) => http::Response.text(500, "read failed"),
+                };
+            }
+            return http::Response.text(404, "not found");
         }
-    );
-    app.post(
-        "/echo",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            return match ctx.read_body() {
-                ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
-                err(_) => http::Response.text(500, "read failed"),
-            };
-        }
-    );
+    ).with_limits(limits);
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
         err(_) => {
@@ -146,13 +140,13 @@ fn main(): i32 {
             return 101;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move listener, move sctx](): bool {
-            return http::App.serve_with_drain(
+            return http::Server.serve_with_drain(
                 &sa,
                 &listener,
                 &sctx,

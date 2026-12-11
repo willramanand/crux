@@ -198,12 +198,10 @@ fn check_h1_read_cancel(): bool {
     }
     let lst = if let l = move lst_opt { move l } else { return false; };
 
-    var app = http::App.new();
-    app.ws(
-        "/silent",
-        fn(ctx: &mut http::RequestContext): http::Response {
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
             return websocket::upgrade_or_reject(
-                &(*ctx).req,
+                &(*ex).req,
                 websocket::WsServerConfig.new(),
                 fn(_ws: &mut websocket::WebSocket, c: &Context) {
                     discard (*c).wait(ms(3000));
@@ -211,12 +209,12 @@ fn check_h1_read_cancel(): bool {
             );
         }
     );
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let srv_stop = CancelSource.new();
     let srv_tok = srv_stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move srv_tok](): bool {
-            return http::App.serve_with_drain(&sa, &lst, &srv_tok, ms(2000));
+            return http::Server.serve_with_drain(&sa, &lst, &srv_tok, ms(2000));
         }
     );
 
@@ -272,12 +270,10 @@ fn check_h2_read_cancel(): bool {
     let sctx = sync::AtomicShared.new(move tls_pair.0);
     let pin = tls_pair.1;
 
-    var app = http::App.new();
-    app.ws(
-        "/silent",
-        fn(ctx: &mut http::RequestContext): http::Response {
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
             return websocket::upgrade_or_reject(
-                &(*ctx).req,
+                &(*ex).req,
                 websocket::WsServerConfig.new(),
                 fn(_ws: &mut websocket::WebSocket, c: &Context) {
                     discard (*c).wait(ms(3000));
@@ -285,12 +281,12 @@ fn check_h2_read_cancel(): bool {
             );
         }
     );
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let srv_stop = CancelSource.new();
     let srv_tok = srv_stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move sctx, move srv_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &srv_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &srv_tok, ms(2000));
         }
     );
 
@@ -335,7 +331,7 @@ fn check_h2_read_cancel(): bool {
 
 // Bit 4: Server shutdown cancels UpgradeCallback &Context promptly in H1 and H2 WS handlers
 fn check_server_shutdown_cancels_ws_ctx(): bool {
-    // Part A: plain H1 App.serve_with_drain
+    // Part A: plain H1 Server.serve_with_drain
     let b1 = bind_loopback();
     var lst1_opt: tcp::TcpListener? = null;
     var p1: u16 = 0;
@@ -349,14 +345,12 @@ fn check_server_shutdown_cancels_ws_ctx(): bool {
     let h1_cancelled = sync::AtomicShared.new(Atomic<bool>.new(false));
     let e1 = h1_entered.clone();
     let c1 = h1_cancelled.clone();
-    var app1 = http::App.new();
-    app1.ws(
-        "/hold",
-        fn [move e1, move c1](ctx: &mut http::RequestContext): http::Response {
+    var srv1 = http::Server.new(
+        fn [move e1, move c1](ex: &mut http::Exchange): http::Response {
             let e1_i = e1.clone();
             let c1_i = c1.clone();
             return websocket::upgrade_or_reject(
-                &(*ctx).req,
+                &(*ex).req,
                 websocket::WsServerConfig.new(),
                 fn [move e1_i, move c1_i](ws: &mut websocket::WebSocket, sc: &Context) {
                     e1_i.get().store_explicit(true, .release);
@@ -372,12 +366,12 @@ fn check_server_shutdown_cancels_ws_ctx(): bool {
             );
         }
     );
-    let sa1 = sync::AtomicShared.new(move app1);
+    let sa1 = sync::AtomicShared.new(move srv1);
     let stop1 = CancelSource.new();
     let tok1 = stop1.context();
     let th1 = thread::start(
         fn [move sa1, move lst1, move tok1](): bool {
-            return http::App.serve_with_drain(&sa1, &lst1, &tok1, ms(2000));
+            return http::Server.serve_with_drain(&sa1, &lst1, &tok1, ms(2000));
         }
     );
 
@@ -403,7 +397,7 @@ fn check_server_shutdown_cancels_ws_ctx(): bool {
         return false;
     }
 
-    // Part B: TLS H2 App.serve_tls_with_drain
+    // Part B: TLS H2 Server.serve_tls_with_drain
     let b2 = bind_loopback();
     var lst2_opt: tcp::TcpListener? = null;
     var p2: u16 = 0;
@@ -421,14 +415,12 @@ fn check_server_shutdown_cancels_ws_ctx(): bool {
     let h2_cancelled = sync::AtomicShared.new(Atomic<bool>.new(false));
     let e2 = h2_entered.clone();
     let c2 = h2_cancelled.clone();
-    var app2 = http::App.new();
-    app2.ws(
-        "/hold",
-        fn [move e2, move c2](ctx: &mut http::RequestContext): http::Response {
+    var srv2 = http::Server.new(
+        fn [move e2, move c2](ex: &mut http::Exchange): http::Response {
             let e2_i = e2.clone();
             let c2_i = c2.clone();
             return websocket::upgrade_or_reject(
-                &(*ctx).req,
+                &(*ex).req,
                 websocket::WsServerConfig.new(),
                 fn [move e2_i, move c2_i](ws: &mut websocket::WebSocket, sc: &Context) {
                     e2_i.get().store_explicit(true, .release);
@@ -444,12 +436,12 @@ fn check_server_shutdown_cancels_ws_ctx(): bool {
             );
         }
     );
-    let sa2 = sync::AtomicShared.new(move app2);
+    let sa2 = sync::AtomicShared.new(move srv2);
     let stop2 = CancelSource.new();
     let tok2 = stop2.context();
     let th2 = thread::start(
         fn [move sa2, move lst2, move sctx2, move tok2](): bool {
-            return http::App.serve_tls_with_drain(&sa2, &lst2, &sctx2, &tok2, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa2, &lst2, &sctx2, &tok2, ms(2000));
         }
     );
 

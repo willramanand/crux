@@ -903,7 +903,7 @@ pub struct ServerLimits {
     pub body_min_rate: usize;
     /// Maximum pipelined/keep-alive requests served on a single connection (default 100).
     pub max_requests_per_conn: usize;
-    /// Maximum simultaneous connections accepted by concurrent `App.serve*` loops (default 4096; 0 = unlimited).
+    /// Maximum simultaneous connections accepted by concurrent `Server.serve*` loops (default 4096; 0 = unlimited).
     pub max_connections: usize;
     /// Event-loop threads serving plain HTTP/1.1 (default 0 = one per logical CPU). Set it to
     /// the CPUs the process may use when its affinity is narrower than the machine.
@@ -926,4 +926,103 @@ pub fn ServerLimits.default(): Self {
         max_connections: 4096,
         workers: 0,
     };
+}
+
+fn eq_bytes_icase(a: Slice<u8>, b: StringView): bool {
+    let bb = b.bytes();
+    if (a.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < a.len()) {
+        var ca = a[i];
+        var cb = bb[i];
+        if (ca >= 65 && ca <= 90) {
+            ca += 32;
+        }
+        if (cb >= 65 && cb <= 90) {
+            cb += 32;
+        }
+        if (ca != cb) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Returns the MIME `Content-Type` string for `path` based on its file extension.
+pub fn mime_for_path(path: StringView): StringView {
+    let raw = path.bytes();
+    var slash: usize = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] == 47 || raw[i] == 92) {
+            slash = i + 1;
+        }
+        i += 1;
+    }
+    let name = raw[slash..raw.len()];
+    var dot: usize = name.len();
+    var j = name.len();
+    while (j > 0) {
+        j -= 1;
+        if (name[j] == 46) {
+            dot = j;
+            break;
+        }
+    }
+    if (dot == 0 || dot >= name.len() - 1) {
+        return "application/octet-stream";
+    }
+    let ext = name[(dot + 1)..name.len()];
+    if (eq_bytes_icase(ext, "html") || eq_bytes_icase(ext, "htm")) {
+        return "text/html; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "js") || eq_bytes_icase(ext, "mjs")) {
+        return "text/javascript; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "css")) {
+        return "text/css; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "json") || eq_bytes_icase(ext, "map")) {
+        return "application/json; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "svg")) {
+        return "image/svg+xml";
+    }
+    if (eq_bytes_icase(ext, "png")) {
+        return "image/png";
+    }
+    if (eq_bytes_icase(ext, "jpg") || eq_bytes_icase(ext, "jpeg")) {
+        return "image/jpeg";
+    }
+    if (eq_bytes_icase(ext, "gif")) {
+        return "image/gif";
+    }
+    if (eq_bytes_icase(ext, "webp")) {
+        return "image/webp";
+    }
+    if (eq_bytes_icase(ext, "ico")) {
+        return "image/x-icon";
+    }
+    if (eq_bytes_icase(ext, "woff2")) {
+        return "font/woff2";
+    }
+    if (eq_bytes_icase(ext, "woff")) {
+        return "font/woff";
+    }
+    if (eq_bytes_icase(ext, "wasm")) {
+        return "application/wasm";
+    }
+    if (eq_bytes_icase(ext, "pdf")) {
+        return "application/pdf";
+    }
+    if (eq_bytes_icase(ext, "txt")) {
+        return "text/plain; charset=utf-8";
+    }
+    if (eq_bytes_icase(ext, "xml")) {
+        return "application/xml; charset=utf-8";
+    }
+    return "application/octet-stream";
 }

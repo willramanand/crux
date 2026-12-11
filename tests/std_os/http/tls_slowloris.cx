@@ -35,14 +35,12 @@ fn main(): i32 {
     var limits = http::ServerLimits.default();
     limits.read_timeout = Duration.from_secs(2);
     limits.header_timeout = Duration.from_secs(1);
-    var app = http::App.new().with_limits(limits);
-    app.get(
-        "/ok",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             return http::Response.text(200, "ok");
         }
-    );
+    ).with_limits(limits);
     let hosts: StringView[1] = ["localhost"];
     let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
         ok(i) => move i,
@@ -76,15 +74,15 @@ fn main(): i32 {
             return 104;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shared_tls = sync::AtomicShared.new(move srv_ctx);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let stls = shared_tls.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move stls, move listener, move sctx](): bool {
-            return http::App.serve_tls_with_drain(
+            return http::Server.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,

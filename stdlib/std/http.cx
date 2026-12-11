@@ -1,12 +1,12 @@
-/// Cross-platform HTTP/1.1 and HTTP/2 (`h2` over TLS ALPN) foundation (`Method`, `Status`,
-/// `Headers`, `Uri`, `Request`, `Response`, `HttpReader`, `Server`, `Exchange`, `App`,
-/// `RequestContext`, `ServerLimits`, `ChunkProducer`).
+/// Cross-platform HTTP/1.1, HTTP/2 (`h2` over TLS ALPN), and HTTP/3 (`h3` over QUIC)
+/// foundation (`Method`, `Status`, `Headers`, `Uri`, `Request`, `Response`, `HttpReader`,
+/// `Server`, `Exchange`, `BodyStream`, `ReloadableTls`, `ServerLimits`, `ChunkProducer`,
+/// `Client`, `mime_for_path`).
 ///
 /// Conditional-request and safe-path helpers (`etag_from_stat`, `if_none_match_matches`,
 /// `parse_range_header`, `parse_safe_path`, `safe_join`) come from `std::http::conditional`.
 ///
 /// For HTTP response compression (`CompressConfig`, `compress_response`), import `std::http::compress`.
-/// For attribute-based controller routing and parameter binding, also import `std::http::controller`.
 /// For HTTP/3 (`h3` over QUIC) and QPACK, import `std::http::h3` and `std::http::qpack`.
 ///
 /// Layer: os.
@@ -43,10 +43,6 @@ pub import std::http::message::ChunkProducer;
 pub import std::http::message::Request;
 pub import std::http::message::Response;
 pub import std::http::message::ResponseBody;
-pub import std::http::middleware::CorsConfig;
-pub import std::http::middleware::SecurityHeadersConfig;
-pub import std::http::middleware::apply_cors;
-pub import std::http::middleware::apply_security_headers;
 pub import std::http::multipart::MultipartLimits;
 pub import std::http::multipart::MultipartPart;
 pub import std::http::multipart::MultipartReader;
@@ -54,28 +50,14 @@ pub import std::http::multipart::parse_multipart_boundary;
 pub import std::http::multipart::sanitize_filename;
 pub import std::http::parser::HttpReader;
 pub import std::http::parser::ParsedHead;
-pub import std::http::router::App;
-pub import std::http::router::BodyStream;
-pub import std::http::router::ConfigError;
-pub import std::http::router::ConfigErrorKind;
-pub import std::http::router::MiddlewareFn;
-pub import std::http::router::Next;
-pub import std::http::router::PipelineOutcome;
-pub import std::http::router::PipelineStage;
-pub import std::http::router::ReloadableTls;
-pub import std::http::router::RequestContext;
-pub import std::http::router::RouteMeta;
-pub import std::http::router::RouteTemplate;
 pub import std::http::server::BodySource;
+pub import std::http::server::BodyStream;
 pub import std::http::server::Exchange;
 pub import std::http::server::ExchangeFn;
 pub import std::http::server::ExchangeHandler;
+pub import std::http::server::ReloadableTls;
 pub import std::http::server::Server;
 pub import std::http::server::Service;
-pub import std::http::static_files::StaticAssets;
-pub import std::http::static_files::StaticConfig;
-pub import std::http::static_files::StaticDir;
-pub import std::http::static_files::mime_for_path;
 pub import std::http::types::Header;
 pub import std::http::types::Headers;
 pub import std::http::types::HttpError;
@@ -88,5 +70,6 @@ pub import std::http::types::Uri;
 pub import std::http::types::form_urlencode;
 pub import std::http::types::is_valid_header_name;
 pub import std::http::types::is_valid_header_value;
+pub import std::http::types::mime_for_path;
 pub import std::http::types::percent_decode;
 pub import std::http::types::percent_encode;

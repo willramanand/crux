@@ -56,14 +56,12 @@ fn main(): i32 {
     var limits = http::ServerLimits.default();
     limits.read_timeout = Duration.from_secs(2);
     limits.header_timeout = Duration.from_secs(1);
-    var app = http::App.new().with_limits(limits);
-    app.get(
-        "/ok",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             return http::Response.text(200, "ok");
         }
-    );
+    ).with_limits(limits);
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
         err(_) => {
@@ -76,13 +74,13 @@ fn main(): i32 {
             return 101;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move listener, move sctx](): bool {
-            return http::App.serve_with_drain(
+            return http::Server.serve_with_drain(
                 &sa,
                 &listener,
                 &sctx,

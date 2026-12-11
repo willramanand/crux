@@ -199,23 +199,21 @@ fn main(): i32 {
     var limits = http::ServerLimits.default();
     limits.max_header_bytes = 4096;
     limits.max_body_bytes = 1024;
-    var app = http::App.new().with_limits(limits);
-    app.get(
-        "/ok",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "ok");
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/ok")) {
+                return http::Response.text(200, "ok");
+            }
+            if (sv_eq(p, "/echo")) {
+                return match ex.read_body() {
+                    ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
+                    err(_) => http::Response.text(500, "read failed"),
+                };
+            }
+            return http::Response.text(404, "not found");
         }
-    );
-    app.post(
-        "/echo",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            return match ctx.read_body() {
-                ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
-                err(_) => http::Response.text(500, "read failed"),
-            };
-        }
-    );
+    ).with_limits(limits);
 
     let hosts: StringView[1] = ["localhost"];
     let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
@@ -246,9 +244,9 @@ fn main(): i32 {
             return 13;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move ep, move sctx](): bool {

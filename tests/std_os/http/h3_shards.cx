@@ -29,26 +29,27 @@ fn get(client: &mut h3::H3Client, path: StringView): bool {
     };
 }
 
+fn sv_eq(a: StringView, b: StringView): bool {
+    return a.byte_len() == b.byte_len() && a.starts_with(b);
+}
+
 fn main(): i32 {
     var limits = http::ServerLimits.default();
     limits.workers = 4;
     limits.max_connections = 2;
-    var app = http::App.new().with_limits(limits);
-    app.get(
-        "/ok",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "ok");
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/ok")) {
+                return http::Response.text(200, "ok");
+            }
+            if (sv_eq(p, "/slow")) {
+                thread::sleep(Duration.from_millis(1500));
+                return http::Response.text(200, "slow");
+            }
+            return http::Response.text(404, "not found");
         }
-    );
-    app.get(
-        "/slow",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            thread::sleep(Duration.from_millis(1500));
-            return http::Response.text(200, "slow");
-        }
-    );
+    ).with_limits(limits);
     let hosts: StringView[1] = ["localhost"];
     let ident = match quic::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
         ok(i) => move i,
@@ -78,9 +79,9 @@ fn main(): i32 {
             return 103;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move ep, move sctx](): bool {
@@ -99,13 +100,13 @@ fn main(): i32 {
             return drained && was_split;
         }
     );
-    let srv = addr::SocketAddr.v4(127, 0, 0, 1, port);
+    let srv_addr = addr::SocketAddr.v4(127, 0, 0, 1, port);
     var bad: i32 = 0;
 
     // Handoff: /ok on the slow request's connection answers long before /slow does.
     var c1 = match h3::H3Client.connect(
         &Context.none(),
-        srv,
+        srv_addr,
         "localhost",
         quic::Trust.pinned_one(pin)
     ) {
@@ -149,7 +150,7 @@ fn main(): i32 {
     // One connection budget (2) across shards: c1 + c2 fit, c3 is refused.
     var c2 = match h3::H3Client.connect(
         &Context.none(),
-        srv,
+        srv_addr,
         "localhost",
         quic::Trust.pinned_one(pin)
     ) {
@@ -164,7 +165,7 @@ fn main(): i32 {
     var refused = true;
     match h3::H3Client.connect(
         &Context.none(),
-        srv,
+        srv_addr,
         "localhost",
         quic::Trust.pinned_one(pin)
     ) {

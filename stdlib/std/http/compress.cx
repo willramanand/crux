@@ -1,4 +1,4 @@
-/// HTTP response compression middleware helper (`zstd`, `gzip`, `deflate`) with
+/// HTTP response compression helper (`zstd`, `gzip`, `deflate`) with
 /// RFC 9110 `Accept-Encoding` q-value negotiation, `Vary: Accept-Encoding`, and ETag weakening.
 ///
 /// Layer: os.

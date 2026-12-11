@@ -2,7 +2,7 @@
 /// and RFC 9204 static-table QPACK header compression (`std::http::qpack`).
 ///
 /// The server takes either a closure (`serve_handler*`: `Fn(Request): Response` + `ServerLimits`)
-/// or any `std::http::server::Service` in an `AtomicShared` (`serve*`: `App`, `Server`, ...); it
+/// or any `std::http::server::Service` in an `AtomicShared` (`serve*`: `Server`, ...); it
 /// does not depend on the router.
 ///
 /// Layer: os.
@@ -2746,7 +2746,7 @@ pub fn serve_handler<F: Fn(Request): Response + Share + Transfer>(
 }
 
 /// Runs the HTTP/3 server loop over an already-bound QUIC server `endpoint` for `app` (any
-/// `Service`: `std::http::App`, `std::http::Server`, ...) under `app.limits()`, until `ctx` is
+/// `Service`: `std::http::Server`, ...) under `app.limits()`, until `ctx` is
 /// done; then sends HTTP/3 `GOAWAY` frames and waits up to `drain_timeout` for active request
 /// streams to finish. Returns `true` if all active streams drained cleanly before `drain_timeout`.
 /// Sharding as in `serve_handler_endpoint_with_drain`.

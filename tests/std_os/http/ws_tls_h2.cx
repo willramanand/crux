@@ -212,43 +212,40 @@ fn read_h2_frame_tls(s: &mut tls::TlsStream<tcp::TcpStream>): H2RxFrame? {
     return H2RxFrame { ftype: ftype, flags: flags, sid: sid, payload: move pay };
 }
 
-fn echo_app(): http::App {
-    var app = http::App.new();
-    app.get(
-        "/hello",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
-            return http::Response.text(200, "h2-ok");
-        }
-    );
-    app.ws(
-        "/echo",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            return websocket::upgrade_or_reject(
-                &(*ctx).req,
-                websocket::WsServerConfig.new(),
-                fn(ws: &mut websocket::WebSocket, c: &Context) {
-                    while (true) {
-                        match (*ws).read_message(c) {
-                            ok(mopt) => {
-                                if let msg = move mopt {
-                                    match (*ws).write_message(c, &msg) {
-                                        ok() => {},
-                                        err(_) => { return; },
+fn echo_server(): http::Server {
+    return http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/hello")) {
+                return http::Response.text(200, "h2-ok");
+            }
+            if (sv_eq(p, "/echo")) {
+                return websocket::upgrade_or_reject(
+                    &(*ex).req,
+                    websocket::WsServerConfig.new(),
+                    fn(ws: &mut websocket::WebSocket, c: &Context) {
+                        while (true) {
+                            match (*ws).read_message(c) {
+                                ok(mopt) => {
+                                    if let msg = move mopt {
+                                        match (*ws).write_message(c, &msg) {
+                                            ok() => {},
+                                            err(_) => { return; },
+                                        }
+                                    } else {
+                                        discard (*ws).close_empty(c);
+                                        return;
                                     }
-                                } else {
-                                    discard (*ws).close_empty(c);
-                                    return;
-                                }
-                            },
-                            err(_) => { return; },
+                                },
+                                err(_) => { return; },
+                            }
                         }
                     }
-                }
-            );
+                );
+            }
+            return http::Response.text(404, "not found");
         }
     );
-    return move app;
 }
 
 // Bit 0: wss:// over HTTP/1.1 TLS (.http1_only) with large multi-record burst
@@ -266,12 +263,12 @@ fn check_wss_h1_tls(): bool {
     let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
     let sctx = sync::AtomicShared.new(move tls_pair.0);
     let pin = tls_pair.1;
-    let sa = sync::AtomicShared.new(echo_app());
+    let sa = sync::AtomicShared.new(echo_server());
     let stop = CancelSource.new();
     let stop_tok = stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move sctx, move stop_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
         }
     );
 
@@ -373,12 +370,12 @@ fn check_wss_h2_mux_and_burst(): bool {
     let tls_pair = if let p = make_self_signed(&alpns[..]) { move p } else { return false; };
     let sctx = sync::AtomicShared.new(move tls_pair.0);
     let pin = tls_pair.1;
-    let sa = sync::AtomicShared.new(echo_app());
+    let sa = sync::AtomicShared.new(echo_server());
     let stop = CancelSource.new();
     let stop_tok = stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move sctx, move stop_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
         }
     );
 
@@ -726,13 +723,13 @@ fn check_h2_idle_timeout_exemption(): bool {
     var limits = http::ServerLimits.default();
     limits.read_timeout = ms(100);
     limits.idle_timeout = ms(100);
-    var app = echo_app().with_limits(limits);
-    let sa = sync::AtomicShared.new(move app);
+    var srv = echo_server().with_limits(limits);
+    let sa = sync::AtomicShared.new(move srv);
     let stop = CancelSource.new();
     let stop_tok = stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move sctx, move stop_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
         }
     );
 
@@ -794,17 +791,15 @@ fn check_h2_mixed_case_extra_headers(): bool {
 
     let saw_hdr = sync::AtomicShared.new(Atomic<bool>.new(false));
     let saw_h2 = saw_hdr.clone();
-    var app = http::App.new();
-    app.ws(
-        "/hdrs",
-        fn [move saw_h2](ctx: &mut http::RequestContext): http::Response {
-            if let hv = (*ctx).req.headers.get("x-mixed-case") {
+    var srv = http::Server.new(
+        fn [move saw_h2](ex: &mut http::Exchange): http::Response {
+            if let hv = (*ex).req.headers.get("x-mixed-case") {
                 if (sv_eq(hv, "Val-123")) {
                     saw_h2.get().store_explicit(true, .release);
                 }
             }
             return websocket::upgrade_or_reject(
-                &(*ctx).req,
+                &(*ex).req,
                 websocket::WsServerConfig.new(),
                 fn(ws: &mut websocket::WebSocket, c: &Context) {
                     match (*ws).read_message(c) {
@@ -820,12 +815,12 @@ fn check_h2_mixed_case_extra_headers(): bool {
             );
         }
     );
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let stop = CancelSource.new();
     let stop_tok = stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move sctx, move stop_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
         }
     );
 
@@ -898,62 +893,57 @@ fn check_h2_conn_window_preserved(): bool {
     let round_cnt = sync::AtomicShared.new(Atomic<usize>.new(0));
     let rc_h = round_cnt.clone();
 
-    var app = http::App.new();
-    app.get(
-        "/hello",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
-            return http::Response.text(200, "h2-ok");
-        }
-    );
-    app.ws(
-        "/echo",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            return websocket::upgrade_or_reject(
-                &(*ctx).req,
-                websocket::WsServerConfig.new(),
-                fn(ws: &mut websocket::WebSocket, c: &Context) {
-                    match (*ws).read_message(c) {
-                        ok(mopt) => {
-                            if let msg = move mopt {
-                                discard (*ws).write_message(c, &msg);
-                            }
-                        },
-                        err(_) => {},
+    var srv = http::Server.new(
+        fn [move rc_h, move gc0, move gc1, move gc2](ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/hello")) {
+                return http::Response.text(200, "h2-ok");
+            }
+            if (sv_eq(p, "/echo")) {
+                return websocket::upgrade_or_reject(
+                    &(*ex).req,
+                    websocket::WsServerConfig.new(),
+                    fn(ws: &mut websocket::WebSocket, c: &Context) {
+                        match (*ws).read_message(c) {
+                            ok(mopt) => {
+                                if let msg = move mopt {
+                                    discard (*ws).write_message(c, &msg);
+                                }
+                            },
+                            err(_) => {},
+                        }
+                        discard (*ws).close_empty(c);
                     }
-                    discard (*ws).close_empty(c);
-                }
-            );
-        }
-    );
-    app.ws(
-        "/drop-unread",
-        fn [move rc_h, move gc0, move gc1, move gc2](ctx: &mut http::RequestContext): http::Response {
-            let k = rc_h.get().fetch_add_wrapping_explicit(1, .acq_rel);
-            let wctx = if (k == 0) {
-                gc0.clone()
-            } else if (k == 1) {
-                gc1.clone()
-            } else {
-                gc2.clone()
-            };
-            return websocket::upgrade_or_reject(
-                &(*ctx).req,
-                websocket::WsServerConfig.new(),
-                fn [move wctx](_ws: &mut websocket::WebSocket, _c: &Context) {
-                    // Exit without reading any of the queued WS DATA frames!
-                    discard wctx.wait(ms(4000));
-                }
-            );
+                );
+            }
+            if (sv_eq(p, "/drop-unread")) {
+                let k = rc_h.get().fetch_add_wrapping_explicit(1, .acq_rel);
+                let wctx = if (k == 0) {
+                    gc0.clone()
+                } else if (k == 1) {
+                    gc1.clone()
+                } else {
+                    gc2.clone()
+                };
+                return websocket::upgrade_or_reject(
+                    &(*ex).req,
+                    websocket::WsServerConfig.new(),
+                    fn [move wctx](_ws: &mut websocket::WebSocket, _c: &Context) {
+                        // Exit without reading any of the queued WS DATA frames!
+                        discard wctx.wait(ms(4000));
+                    }
+                );
+            }
+            return http::Response.text(404, "not found");
         }
     );
 
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let stop = CancelSource.new();
     let stop_tok = stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move sctx, move stop_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
         }
     );
 
@@ -1178,14 +1168,12 @@ fn check_h2_abrupt_tcp_close(): bool {
     let ent_h = entered.clone();
     let unb_h = unblocked.clone();
 
-    var app = http::App.new();
-    app.ws(
-        "/hold-eof",
-        fn [move ent_h, move unb_h](ctx: &mut http::RequestContext): http::Response {
+    var srv = http::Server.new(
+        fn [move ent_h, move unb_h](ex: &mut http::Exchange): http::Response {
             let e_i = ent_h.clone();
             let u_i = unb_h.clone();
             return websocket::upgrade_or_reject(
-                &(*ctx).req,
+                &(*ex).req,
                 websocket::WsServerConfig.new(),
                 fn [move e_i, move u_i](ws: &mut websocket::WebSocket, c: &Context) {
                     e_i.get().store_explicit(true, .release);
@@ -1198,12 +1186,12 @@ fn check_h2_abrupt_tcp_close(): bool {
             );
         }
     );
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let stop = CancelSource.new();
     let stop_tok = stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move sctx, move stop_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &stop_tok, ms(2000));
         }
     );
 

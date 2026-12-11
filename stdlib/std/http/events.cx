@@ -43,7 +43,7 @@ pub fn ServerEventKind.description(self: &Self): StringView {
     };
 }
 
-/// Diagnostic event emitted by `App` and HTTP/2 transport loops on connection/transport transitions.
+/// Diagnostic event emitted by `Server` and HTTP/2 transport loops on connection/transport transitions.
 pub struct ServerEvent {
     /// Event category.
     pub kind: ServerEventKind;
@@ -70,5 +70,5 @@ pub fn ServerEvent.of(
     };
 }
 
-/// Callback type invoked synchronously when `App.emit_server_event` fires.
+/// Callback type invoked synchronously when `emit_server_event` fires.
 pub type ServerEventFn = own Fn(&ServerEvent): void;

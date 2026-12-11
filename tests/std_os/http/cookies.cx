@@ -307,12 +307,13 @@ fn cli_flush<S: io::Write>(session: nghttp2::nghttp2_session*?, s: &mut S): bool
 }
 
 fn check_wire_h1_and_h2(): bool {
-    var app = http::App.new();
-    app.get(
-        "/login",
-        fn(ctx: &mut http::RequestContext): http::Response {
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            if (!eq_sv(ex.req.uri.path.view(), "/login")) {
+                return http::Response.text(404, "not found");
+            }
             var who = String.from("anon");
-            if let u = ctx.req.cookie("user") {
+            if let u = ex.req.cookie("user") {
                 who = String.from(u);
             }
             var resp = http::Response.text(200, who.view());
@@ -358,15 +359,15 @@ fn check_wire_h1_and_h2(): bool {
         }
     };
 
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shared_tls = sync::AtomicShared.new(move srv_ctx);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let stls = shared_tls.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move stls, move listener, move sctx](): bool {
-            return http::App.serve_tls_with_drain(
+            return http::Server.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,

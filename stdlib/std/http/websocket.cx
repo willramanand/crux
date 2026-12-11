@@ -1,5 +1,5 @@
 /// Pure-Clynx RFC 6455 and RFC 8441 (HTTP/2 Extended `CONNECT`) WebSocket client and server
-/// built directly on `std::http::{message, server, h2, router}`, `std::net::{tcp, tls}`,
+/// built directly on `std::http::{message, server, h2}`, `std::net::{tcp, tls}`,
 /// `std::crypto::legacy`, and `std::encoding::base64`.
 ///
 /// Layer: os.

@@ -1,4 +1,4 @@
-/// WebSocket server upgrade validation and `http::Server` / `http::App` adapters
+/// WebSocket server upgrade validation and `http::Server` adapters
 /// (`RFC 6455` HTTP/1.1 `101 Switching Protocols` and `RFC 8441` HTTP/2 Extended `CONNECT` `200`).
 ///
 /// Layer: os.

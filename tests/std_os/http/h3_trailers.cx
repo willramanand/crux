@@ -93,22 +93,20 @@ fn send_with_trailers(client: &mut h3::H3Client, body: &mut String): u16 {
 }
 
 fn main(): i32 {
-    var app = http::App.new();
-    app.post(
-        "/who",
-        fn(ctx: &mut http::RequestContext): http::Response {
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
             var out = String.new();
-            let users = ctx.req.headers.get_all("x-user");
+            let users = ex.req.headers.get_all("x-user");
             var i: usize = 0;
             while (i < users.len()) {
                 out.push_str(users[i].view());
                 out.push_str(";");
                 i += 1;
             }
-            if (ctx.req.headers.contains("x-extra")) {
+            if (ex.req.headers.contains("x-extra")) {
                 out.push_str("extra;");
             }
-            match ctx.read_body() {
+            match ex.read_body() {
                 ok(b) => {
                     out.push_str(String.from_utf8_lossy(b).view());
                 },
@@ -149,9 +147,9 @@ fn main(): i32 {
             return 103;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move ep, move sctx](): bool {

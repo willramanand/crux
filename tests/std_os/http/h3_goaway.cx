@@ -14,11 +14,9 @@ import std::thread;
 import std::time::Duration;
 
 fn main(): i32 {
-    var app = http::App.new();
-    app.get(
-        "/ok",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             return http::Response.text(200, "ok");
         }
     );
@@ -51,9 +49,9 @@ fn main(): i32 {
             return 103;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move ep, move sctx](): bool {

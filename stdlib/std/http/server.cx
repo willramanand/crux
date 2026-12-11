@@ -4,7 +4,7 @@
 ///
 /// A `Server` knows nothing about routes: one handler sees every request as a `&mut Exchange`
 /// (the request plus its lazy body) and returns the `Response`. Frameworks such as
-/// `std::http::router::App` implement `ExchangeHandler` and call the free `serve*` functions
+/// `ExchangeHandler` (e.g. `Server` and external routers) and call the free `serve*` functions
 /// directly (static dispatch, no boxing).
 ///
 /// `Exchange`, `BodySource` and `BodyStream` are `ref struct`s: they borrow the connection's
@@ -701,7 +701,7 @@ pub fn Exchange.body_stream_with_limit(self: &mut Self, max_bytes: usize): BodyS
 }
 
 /// What the HTTP/1.1 and HTTP/2 transport runs: `Server`, and frameworks such as
-/// `std::http::router::App`. The transport fns of this module (`serve_with_drain`, `serve_conn`,
+/// `Server` and external frameworks. The transport fns of this module (`serve_with_drain`, `serve_conn`,
 /// ...) are generic over it, so a framework's `handle` is called directly (no boxing).
 pub interface ExchangeHandler {
     /// Handles one request and returns the response.
@@ -733,7 +733,7 @@ pub(std) fn dispatch_request_with_context<H: ExchangeHandler>(
 }
 
 /// Anything that answers an in-memory `Request` under some `ServerLimits`: `Server`, and
-/// frameworks such as `std::http::router::App`. The HTTP/3 server accepts any `Service`.
+/// external routers/frameworks. The HTTP/3 server accepts any `Service`.
 pub interface Service {
     /// Handles `req` (its body is `req.body_buf`) and returns the response.
     fn dispatch(self: &Self, req: Request): Response;

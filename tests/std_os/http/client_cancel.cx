@@ -284,13 +284,11 @@ fn check_https_mid_body_cancel(allow_h2: bool): bool {
 
     let partial_sent = sync::AtomicShared.new(Atomic<bool>.new(false));
     let srv_stop = CancelSource.new();
-    var app = http::App.new();
     let ps_h = partial_sent.clone();
     let sc_h = srv_stop.context();
-    app.get(
-        "/slow-stream",
-        fn [move ps_h, move sc_h](ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
+    var srv = http::Server.new(
+        fn [move ps_h, move sc_h](ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             var step: i32 = 0;
             let ps_c = ps_h.clone();
             let sc_c = sc_h.clone();
@@ -310,7 +308,7 @@ fn check_https_mid_body_cancel(allow_h2: bool): bool {
             );
         }
     );
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let srv_tok = srv_stop.context();
     let srv_alpns: StringView[2] = ["h2", "http/1.1"];
     let t_srv_cfg = match tls::ServerConfig.new(move ident).with_alpn(&srv_alpns[..]) {
@@ -328,7 +326,7 @@ fn check_https_mid_body_cancel(allow_h2: bool): bool {
     let stls = sync::AtomicShared.new(move sctx);
     let h_srv = thread::start(
         fn [move sa, move l, move stls, move srv_tok](): bool {
-            return http::App.serve_tls_with_drain(&sa, &l, &stls, &srv_tok, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &l, &stls, &srv_tok, ms(2000));
         }
     );
 
@@ -384,13 +382,11 @@ fn check_https_mid_body_cancel(allow_h2: bool): bool {
 
 // Bit 8: Effective request deadline composes min(ctx.deadline, total_timeout).
 fn check_deadline_min_composition(): bool {
-    var app = http::App.new();
     let srv_stop = CancelSource.new();
     let sc_h = srv_stop.context();
-    app.get(
-        "/hang",
-        fn [move sc_h](ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
+    var srv = http::Server.new(
+        fn [move sc_h](ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             discard sc_h.wait(ms(4000));
             return http::Response.text(200, "late");
         }
@@ -407,11 +403,11 @@ fn check_deadline_min_composition(): bool {
             return false;
         },
     };
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let st = srv_stop.context();
     let h_srv = thread::start(
         fn [move sa, move l, move st](): bool {
-            return http::App.serve_with_drain(&sa, &l, &st, ms(2000));
+            return http::Server.serve_with_drain(&sa, &l, &st, ms(2000));
         }
     );
     let url = url_for("http", "127.0.0.1", port, "/hang");
@@ -923,50 +919,43 @@ fn check_h2_pooled_cancel_not_reused(): bool {
     let mid_sent = sync::AtomicShared.new(Atomic<bool>.new(false));
     let srv_stop = CancelSource.new();
 
-    var app = http::App.new();
     let rc_1 = req_count.clone();
-    app.get(
-        "/warm",
-        fn [move rc_1](ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
-            discard rc_1.get().fetch_add_wrapping_explicit(1, .acq_rel);
-            return http::Response.text(200, "h2-warm");
-        }
-    );
     let ms_h = mid_sent.clone();
     let ss_h = srv_stop.context();
-    app.get(
-        "/slow",
-        fn [move ms_h, move ss_h](ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
-            var step: i32 = 0;
-            let ms_c = ms_h.clone();
-            let ss_c = ss_h.clone();
-            return http::Response.chunked(
-                200,
-                "text/plain",
-                new fn [move step, move ms_c, move ss_c](buf: &mut ArrayList<u8>): http::ChunkPoll {
-                    step += 1;
-                    if (step == 1) {
-                        buf.extend_from_slice("h2-part1-".bytes());
-                        ms_c.get().store_explicit(true, .release);
-                        return .ready;
+    var srv = http::Server.new(
+        fn [move rc_1, move ms_h, move ss_h](ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/warm")) {
+                discard rc_1.get().fetch_add_wrapping_explicit(1, .acq_rel);
+                return http::Response.text(200, "h2-warm");
+            }
+            if (sv_eq(p, "/slow")) {
+                var step: i32 = 0;
+                let ms_c = ms_h.clone();
+                let ss_c = ss_h.clone();
+                return http::Response.chunked(
+                    200,
+                    "text/plain",
+                    new fn [move step, move ms_c, move ss_c](buf: &mut ArrayList<u8>): http::ChunkPoll {
+                        step += 1;
+                        if (step == 1) {
+                            buf.extend_from_slice("h2-part1-".bytes());
+                            ms_c.get().store_explicit(true, .release);
+                            return .ready;
+                        }
+                        discard ss_c.wait(ms(3000));
+                        return .done;
                     }
-                    discard ss_c.wait(ms(3000));
-                    return .done;
-                }
-            );
-        }
-    );
-    app.get(
-        "/clean",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
-            return http::Response.text(200, "h2-clean");
+                );
+            }
+            if (sv_eq(p, "/clean")) {
+                return http::Response.text(200, "h2-clean");
+            }
+            return http::Response.text(404, "not found");
         }
     );
 
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let srv_alpns: StringView[2] = ["h2", "http/1.1"];
     let t_srv_cfg = match tls::ServerConfig.new(move ident).with_alpn(&srv_alpns[..]) {
         ok(c) => move c,
@@ -984,7 +973,7 @@ fn check_h2_pooled_cancel_not_reused(): bool {
     let st = srv_stop.context();
     let h_srv = thread::start(
         fn [move sa, move l, move stls, move st](): bool {
-            return http::App.serve_tls_with_drain(&sa, &l, &stls, &st, ms(2000));
+            return http::Server.serve_tls_with_drain(&sa, &l, &stls, &st, ms(2000));
         }
     );
 
@@ -1087,15 +1076,13 @@ fn check_h2_pooled_cancel_not_reused(): bool {
 // Bit 64: H3Client `&Context` cancellation (pre-cancelled connect, await_response cancel < 50 ms
 // scaled, await_goaway cancel < 50 ms scaled).
 fn check_h3_client_cancel(): bool {
-    var app = http::App.new();
     let entered = sync::AtomicShared.new(Atomic<bool>.new(false));
     let handler_stop = CancelSource.new();
     let ent_h = entered.clone();
     let hs_h = handler_stop.context();
-    app.get(
-        "/slow",
-        fn [move ent_h, move hs_h](ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn [move ent_h, move hs_h](ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             ent_h.get().store_explicit(true, .release);
             discard hs_h.wait(ms(4000));
             return http::Response.text(200, "late");
@@ -1155,7 +1142,7 @@ fn check_h3_client_cancel(): bool {
         return false;
     }
 
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let srv_stop = CancelSource.new();
     let st = srv_stop.context();
     let h_srv = thread::start(

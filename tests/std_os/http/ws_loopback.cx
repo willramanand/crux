@@ -1,6 +1,6 @@
 // Plain ws:// loopback integration tests:
 // 1. http::Server.serve_one echo (text + binary + subprotocol + clean Close 1000).
-// 2. http::App.ws (sharded HTTP/1.1) concurrent GET + WebSocket, >100 KiB fragmented
+// 2. http::Server + websocket::upgrade_or_reject (sharded HTTP/1.1) concurrent GET + WebSocket, >100 KiB fragmented
 //    message with interleaved Ping/Pong via raw masked frames.
 // 3. Pipelined WebSocket frame sent in the same write as the HTTP/1.1 upgrade request.
 // 4. Bounded close() drain when peer floods frames without replying Close.
@@ -419,7 +419,7 @@ fn check_server_serve_one(): i32 {
     return 0;
 }
 
-// Bit 1: http::App.ws (sharded H1) + GET /hello + >100 KiB fragmented + interleaved Ping/Pong
+// Bit 1: http::Server + websocket (sharded H1) + GET /hello + >100 KiB fragmented + interleaved Ping/Pong
 fn check_app_ws_and_fragmented(): bool {
     let bound_opt = bind_loopback();
     var listener: tcp::TcpListener? = null;
@@ -430,47 +430,45 @@ fn check_app_ws_and_fragmented(): bool {
     }
     let lst = if let l = move listener { move l } else { return false; };
 
-    var app = http::App.new();
-    app.get(
-        "/hello",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard &*ctx;
-            return http::Response.text(200, "world");
-        }
-    );
-    app.ws(
-        "/echo",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            return websocket::upgrade_or_reject(
-                &(*ctx).req,
-                websocket::WsServerConfig.new(),
-                fn(ws: &mut websocket::WebSocket, c: &Context) {
-                    while (true) {
-                        match (*ws).read_message(c) {
-                            ok(mopt) => {
-                                if let msg = move mopt {
-                                    if (!write_ws_msg_ok(ws, c, &msg)) {
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (sv_eq(p, "/hello")) {
+                return http::Response.text(200, "world");
+            }
+            if (sv_eq(p, "/echo")) {
+                return websocket::upgrade_or_reject(
+                    &(*ex).req,
+                    websocket::WsServerConfig.new(),
+                    fn(ws: &mut websocket::WebSocket, c: &Context) {
+                        while (true) {
+                            match (*ws).read_message(c) {
+                                ok(mopt) => {
+                                    if let msg = move mopt {
+                                        if (!write_ws_msg_ok(ws, c, &msg)) {
+                                            return;
+                                        }
+                                    } else {
+                                        discard (*ws).close_empty(c);
                                         return;
                                     }
-                                } else {
-                                    discard (*ws).close_empty(c);
-                                    return;
-                                }
-                            },
-                            err(_) => { return; },
+                                },
+                                err(_) => { return; },
+                            }
                         }
                     }
-                }
-            );
+                );
+            }
+            return http::Response.text(404, "not found");
         }
     );
 
-    let sa = sync::AtomicShared.new(move app);
+    let sa = sync::AtomicShared.new(move srv);
     let stop = CancelSource.new();
     let stop_tok = stop.context();
     let h_srv = thread::start(
         fn [move sa, move lst, move stop_tok](): bool {
-            return http::App.serve_with_drain(&sa, &lst, &stop_tok, ms(2000));
+            return http::Server.serve_with_drain(&sa, &lst, &stop_tok, ms(2000));
         }
     );
 

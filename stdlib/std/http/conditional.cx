@@ -1,6 +1,6 @@
 /// HTTP conditional-request and safe static-path helpers: `ETag` generation, `If-None-Match`
 /// matching, single byte `Range` parsing with `206`/`416` helpers, and traversal-safe request path
-/// parsing and joining. Used by `std::http::static_files`; usable by any file or blob handler.
+/// parsing and joining, usable by any static file or blob handler.
 ///
 /// Layer: os.
 module std::http::conditional;

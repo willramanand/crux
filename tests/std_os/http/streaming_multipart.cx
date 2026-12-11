@@ -468,58 +468,35 @@ fn check_expect_100_and_417(): bool {
     limits.workers = 2;
     limits.max_body_bytes = 512;
     limits.read_timeout = Duration.from_secs(5);
-    var app = http::App.new().with_limits(limits);
-
-    var priv_meta = http::RouteMeta.new();
-    priv_meta.add_policy(
-        fn(ctx: &mut http::RequestContext): http::Response? {
-            discard move ctx;
-            return http::Response.problem(403, "Forbidden", "unauthorized expect route");
-        }
-    );
-    match app.route_with_meta(
-        .post,
-        "/private",
-        move priv_meta,
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "should-not-run");
-        }
-    ) {
-        ok() => {},
-        err(_) => {
-            return false;
-        },
-    }
-
-    app.post(
-        "/upload-expect",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            match ctx.read_body() {
-                ok(b) => {
-                    return http::Response.text(200, String.from_utf8_lossy(b).view());
-                },
-                err(e) => {
-                    if (e.kind == .body_too_large) {
-                        return http::Response.problem(
-                            413,
-                            "Payload Too Large",
-                            e.description()
-                        );
-                    }
-                    return http::Response.problem(500, "Error", e.description());
-                },
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (eq_sv(p, "/private")) {
+                return http::Response.problem(403, "Forbidden", "unauthorized expect route");
             }
+            if (eq_sv(p, "/upload-expect")) {
+                match ex.read_body() {
+                    ok(b) => {
+                        return http::Response.text(200, String.from_utf8_lossy(b).view());
+                    },
+                    err(e) => {
+                        if (e.kind == .body_too_large) {
+                            return http::Response.problem(
+                                413,
+                                "Payload Too Large",
+                                e.description()
+                            );
+                        }
+                        return http::Response.problem(500, "Error", e.description());
+                    },
+                }
+            }
+            if (eq_sv(p, "/ping")) {
+                return http::Response.text(200, "pong");
+            }
+            return http::Response.text(404, "not found");
         }
-    );
-
-    app.get(
-        "/ping",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "pong");
-        }
-    );
+    ).with_limits(limits);
 
     let ip = match addr::IpAddr.parse("127.0.0.1") {
         ok(x) => x,
@@ -539,13 +516,13 @@ fn check_expect_100_and_417(): bool {
             return false;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move listener, move sctx](): bool {
-            return http::App.serve_with_drain(
+            return http::Server.serve_with_drain(
                 &sa,
                 &listener,
                 &sctx,
@@ -745,14 +722,18 @@ fn check_50mib_streaming_multipart(): bool {
     // Keep max_body_bytes at default 1 MiB to prove body_stream_with_limit bypasses it without buffering.
     limits.read_timeout = Duration.from_secs(30);
     limits.write_timeout = Duration.from_secs(30);
-    var app = http::App.new().with_limits(limits);
-
-    let out_path = temp_upload_path();
-    app.post(
-        "/upload-50m",
-        fn [move out_path](ctx: &mut http::RequestContext): http::Response {
+    let op_h = temp_upload_path();
+    var srv = http::Server.new(
+        fn [move op_h](ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (eq_sv(p, "/ping")) {
+                return http::Response.text(200, "pong");
+            }
+            if (!eq_sv(p, "/upload-50m")) {
+                return http::Response.text(404, "not found");
+            }
             var ct_val = String.new();
-            if let ct = ctx.req.content_type() {
+            if let ct = ex.req.content_type() {
                 ct_val = String.from(ct);
             } else {
                 return http::Response.problem(400, "Bad Request", "missing content-type");
@@ -763,7 +744,7 @@ fn check_50mib_streaming_multipart(): bool {
                     return http::Response.problem(400, "Bad Request", e.description());
                 },
             };
-            var bs = match ctx.body_stream_with_limit(64 * 1024 * 1024) {
+            var bs = match ex.body_stream_with_limit(64 * 1024 * 1024) {
                 ok(s) => move s,
                 err(e) => {
                     return http::Response.problem(500, "Stream Error", e.description());
@@ -808,7 +789,7 @@ fn check_50mib_streaming_multipart(): bool {
                         if let sn = part.sanitized_filename() {
                             san_name = String.from(sn);
                         }
-                        var f = match fs::File.create(&out_path) {
+                        var f = match fs::File.create(&op_h) {
                             ok(h) => move h,
                             err(_) => {
                                 return http::Response.problem(500, "IO", "create failed");
@@ -855,15 +836,7 @@ fn check_50mib_streaming_multipart(): bool {
             out.push_str(file_hash_hex.view());
             return http::Response.text(200, out.view());
         }
-    );
-
-    app.get(
-        "/ping",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "pong");
-        }
-    );
+    ).with_limits(limits);
 
     let ip = match addr::IpAddr.parse("127.0.0.1") {
         ok(x) => x,
@@ -883,13 +856,13 @@ fn check_50mib_streaming_multipart(): bool {
             return false;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move listener, move sctx](): bool {
-            return http::App.serve_with_drain(
+            return http::Server.serve_with_drain(
                 &sa,
                 &listener,
                 &sctx,
@@ -1031,71 +1004,69 @@ fn check_h2_body_stream_and_body_form(): bool {
         },
     };
 
-    var app = http::App.new();
-    app.post(
-        "/h2-stream",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            var bs = match ctx.body_stream() {
-                ok(s) => move s,
-                err(e) => {
-                    return http::Response.problem(400, "Stream Error", e.description());
-                },
-            };
-            var collected = ArrayList<u8>.new();
-            var small: u8[7] = [0; 7];
-            while (true) {
-                let n = match bs.read(&mut small[..]) {
-                    ok(got) => got,
-                    err(_) => {
-                        return http::Response.problem(500, "IO", "stream read failed");
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (eq_sv(p, "/h2-stream")) {
+                var bs = match ex.body_stream() {
+                    ok(s) => move s,
+                    err(e) => {
+                        return http::Response.problem(400, "Stream Error", e.description());
                     },
                 };
-                if (n == 0) {
-                    break;
+                var collected = ArrayList<u8>.new();
+                var small: u8[7] = [0; 7];
+                while (true) {
+                    let n = match bs.read(&mut small[..]) {
+                        ok(got) => got,
+                        err(_) => {
+                            return http::Response.problem(500, "IO", "stream read failed");
+                        },
+                    };
+                    if (n == 0) {
+                        break;
+                    }
+                    collected.extend_from_slice((&small)[0..n]);
                 }
-                collected.extend_from_slice((&small)[0..n]);
+                var out = String.new();
+                push_u64_dec(&mut out, bs.bytes_read() as u64);
+                out.push_str(":");
+                out.push_str(String.from_utf8_lossy(collected.as_slice()).view());
+                return http::Response.text(200, out.view());
             }
-            var out = String.new();
-            push_u64_dec(&mut out, bs.bytes_read() as u64);
-            out.push_str(":");
-            out.push_str(String.from_utf8_lossy(collected.as_slice()).view());
-            return http::Response.text(200, out.view());
-        }
-    );
-
-    app.post(
-        "/form",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            if let ct = ctx.req.content_type() {
-                if (!eq_sv(ct, "application/x-www-form-urlencoded")) {
-                    return http::Response.problem(415, "Unsupported Media Type", ct);
+            if (eq_sv(p, "/form")) {
+                if let ct = ex.req.content_type() {
+                    if (!eq_sv(ct, "application/x-www-form-urlencoded")) {
+                        return http::Response.problem(415, "Unsupported Media Type", ct);
+                    }
+                } else {
+                    return http::Response.problem(415, "Unsupported Media Type", "missing");
                 }
-            } else {
-                return http::Response.problem(415, "Unsupported Media Type", "missing");
+                let raw = match ex.read_body() {
+                    ok(b) => b,
+                    err(e) => {
+                        return http::Response.problem(400, "Bad Request", e.description());
+                    },
+                };
+                var uri_s = String.from("/?");
+                uri_s.push_str(String.from_utf8_lossy(raw).view());
+                let parsed = match http::Uri.parse(uri_s.view()) {
+                    ok(u) => move u,
+                    err(e) => {
+                        return http::Response.problem(400, "Bad Request", e.description());
+                    },
+                };
+                var out = String.new();
+                if let a = parsed.query_get("grant_type") {
+                    out.push_str(a);
+                }
+                out.push_str("|");
+                if let b = parsed.query_get("scope") {
+                    out.push_str(b);
+                }
+                return http::Response.text(200, out.view());
             }
-            let raw = match ctx.read_body() {
-                ok(b) => b,
-                err(e) => {
-                    return http::Response.problem(400, "Bad Request", e.description());
-                },
-            };
-            var uri_s = String.from("/?");
-            uri_s.push_str(String.from_utf8_lossy(raw).view());
-            let parsed = match http::Uri.parse(uri_s.view()) {
-                ok(u) => move u,
-                err(e) => {
-                    return http::Response.problem(400, "Bad Request", e.description());
-                },
-            };
-            var out = String.new();
-            if let a = parsed.query_get("grant_type") {
-                out.push_str(a);
-            }
-            out.push_str("|");
-            if let b = parsed.query_get("scope") {
-                out.push_str(b);
-            }
-            return http::Response.text(200, out.view());
+            return http::Response.text(404, "not found");
         }
     );
 
@@ -1117,15 +1088,15 @@ fn check_h2_body_stream_and_body_form(): bool {
             return false;
         },
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shared_tls = sync::AtomicShared.new(move sctx);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let stls = shared_tls.clone();
     let cctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move listener, move stls, move cctx](): bool {
-            return http::App.serve_tls_with_drain(
+            return http::Server.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,

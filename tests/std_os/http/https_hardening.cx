@@ -1,9 +1,8 @@
 // P0.5 Direct HTTPS Hardening:
 // 1. Cached RFC 9110 IMF-fixdate Date header on h1 & h2 (and preserving explicit Date).
-// 2. Fail-fast route validation in App.try_serve / try_serve_tls / try_serve_tls_with_drain.
-// 3. Slow h2 stream does NOT block fast h2 stream on the same TLS socket.
-// 4. ReloadableTls serves cert A, then cert B after reload().
-// 5. Static 503 Service Unavailable on plain TCP max_connections saturation.
+// 2. Slow h2 stream does NOT block fast h2 stream on the same TLS socket.
+// 3. ReloadableTls serves cert A, then cert B after reload().
+// 4. Static 503 Service Unavailable on plain TCP max_connections saturation.
 // Exit = bitmask.
 module test_https_hardening;
 
@@ -251,90 +250,23 @@ fn cli_flush<S: io::Write>(session: nghttp2::nghttp2_session*?, s: &mut S): bool
     return true;
 }
 
-fn check_fail_fast_routes(): bool {
-    var bad_app = http::App.new();
-    bad_app.get(
-        "missing_slash",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "x");
-        }
-    );
-    let shared_bad = sync::AtomicShared.new(move bad_app);
-    let tok = CancelSource.new();
-    let tctx = tok.context();
-    let ip = match addr::IpAddr.parse("127.0.0.1") {
-        ok(x) => x,
-        err(_) => {
-            return false;
-        }
-    };
-    let listener = match tcp::TcpListener.bind(addr::SocketAddr.new(ip, 0)) {
-        ok(l) => move l,
-        err(_) => {
-            return false;
-        }
-    };
-    let r1 = match http::App.try_serve(&shared_bad, &listener, &tctx) {
-        ok(_) => false,
-        err(_) => true,
-    };
-    let hosts: StringView[1] = ["localhost"];
-    let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
-        ok(i) => move i,
-        err(_) => {
-            return false;
-        }
-    };
-    let scfg = tls::ServerConfig.new(move ident);
-    let sctx = match tls::ServerContext.new(move scfg) {
-        ok(c) => move c,
-        err(_) => {
-            return false;
-        }
-    };
-    let shared_tls = sync::AtomicShared.new(move sctx);
-    let r2 = match http::App.try_serve_tls(&shared_bad, &listener, &shared_tls, &tctx) {
-        ok(_) => false,
-        err(_) => true,
-    };
-    let r3 = match http::App.try_serve_tls_with_drain(
-        &shared_bad,
-        &listener,
-        &shared_tls,
-        &tctx,
-        Duration.from_secs(1)
-    ) {
-        ok(_) => false,
-        err(_) => true,
-    };
-    return r1 && r2 && r3;
-}
-
 fn check_h1_date_and_h2_nonblocking_and_reload(): bool {
-    var app = http::App.new();
-    app.get(
-        "/fast",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            return http::Response.text(200, "fast");
-        }
-    );
-    app.get(
-        "/custom_date",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            var r = http::Response.text(200, "custom");
-            discard r.headers.set("Date", "Wed, 21 Oct 2015 07:28:00 GMT");
-            return move r;
-        }
-    );
-    app.get(
-        "/slow",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
-            thread::sleep(Duration.from_millis(600));
-            return http::Response.text(200, "slow");
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            let p = ex.req.uri.path.view();
+            if (eq_sv(p, "/fast")) {
+                return http::Response.text(200, "fast");
+            }
+            if (eq_sv(p, "/custom_date")) {
+                var r = http::Response.text(200, "custom");
+                discard r.headers.set("Date", "Wed, 21 Oct 2015 07:28:00 GMT");
+                return move r;
+            }
+            if (eq_sv(p, "/slow")) {
+                thread::sleep(Duration.from_millis(600));
+                return http::Response.text(200, "slow");
+            }
+            return http::Response.text(404, "not found");
         }
     );
 
@@ -400,14 +332,14 @@ fn check_h1_date_and_h2_nonblocking_and_reload(): bool {
         }
     };
 
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let shutdown = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let th = tls_holder.clone();
     let sctx = shutdown.context();
     let h_srv = thread::start(
         fn [move sa, move th, move listener, move sctx](): bool {
-            return http::App.serve_tls_reloadable(
+            return http::Server.serve_tls_reloadable(
                 &sa,
                 &listener,
                 &th,
@@ -722,14 +654,12 @@ fn check_plain_saturation_503(): bool {
         return false;
     }
     limits.max_connections = 1;
-    var app = http::App.new().with_limits(limits);
-    app.get(
-        "/ok",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             return http::Response.text(200, "ok");
         }
-    );
+    ).with_limits(limits);
 
     let ip = match addr::IpAddr.parse("127.0.0.1") {
         ok(x) => x,
@@ -749,13 +679,13 @@ fn check_plain_saturation_503(): bool {
             return false;
         }
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let tok = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let tctx = tok.context();
     let h_srv = thread::start(
         fn [move sa, move listener, move tctx](): bool {
-            return http::App.serve_with_drain(
+            return http::Server.serve_with_drain(
                 &sa,
                 &listener,
                 &tctx,
@@ -840,14 +770,12 @@ fn check_tls_handshake_and_idle_timeouts(): bool {
     limits.handshake_timeout = Duration.from_millis(200);
     limits.idle_timeout = Duration.from_millis(200);
     limits.read_timeout = Duration.from_secs(5);
-    var app = http::App.new().with_limits(limits);
-    app.get(
-        "/ping",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             return http::Response.text(200, "pong");
         }
-    );
+    ).with_limits(limits);
 
     let hosts: StringView[1] = ["localhost"];
     let ident = match tls::Identity.self_signed(&hosts[..], Duration.from_secs(3600)) {
@@ -889,14 +817,14 @@ fn check_tls_handshake_and_idle_timeouts(): bool {
             return false;
         }
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let tok = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let stls = shared_tls.clone();
     let tctx = tok.context();
     let h_srv = thread::start(
         fn [move sa, move stls, move listener, move tctx](): bool {
-            return http::App.serve_tls_with_drain(
+            return http::Server.serve_tls_with_drain(
                 &sa,
                 &listener,
                 &stls,
@@ -994,14 +922,12 @@ fn check_body_min_rate_408(): bool {
     limits.header_timeout = Duration.from_secs(5);
     limits.read_timeout = Duration.from_secs(10);
     limits.idle_timeout = Duration.from_secs(10);
-    var app = http::App.new().with_limits(limits);
-    app.post(
-        "/upload",
-        fn(ctx: &mut http::RequestContext): http::Response {
-            discard move ctx;
+    var srv = http::Server.new(
+        fn(ex: &mut http::Exchange): http::Response {
+            discard &*ex;
             return http::Response.text(200, "ok");
         }
-    );
+    ).with_limits(limits);
 
     let ip = match addr::IpAddr.parse("127.0.0.1") {
         ok(x) => x,
@@ -1021,13 +947,13 @@ fn check_body_min_rate_408(): bool {
             return false;
         }
     };
-    let shared_app = sync::AtomicShared.new(move app);
+    let shared_srv = sync::AtomicShared.new(move srv);
     let tok = CancelSource.new();
-    let sa = shared_app.clone();
+    let sa = shared_srv.clone();
     let tctx = tok.context();
     let h_srv = thread::start(
         fn [move sa, move listener, move tctx](): bool {
-            return http::App.serve_with_drain(
+            return http::Server.serve_with_drain(
                 &sa,
                 &listener,
                 &tctx,
@@ -1267,9 +1193,6 @@ fn check_h2_peer_half_close_slow_stream(): bool {
 
 fn main(): i32 {
     var bad: i32 = 0;
-    if (!check_fail_fast_routes()) {
-        bad = bad | 1;
-    }
     if (!check_h1_date_and_h2_nonblocking_and_reload()) {
         bad = bad | 2;
     }

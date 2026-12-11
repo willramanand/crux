@@ -1,4 +1,4 @@
-// TLS input probe used by the h2 bulk-send loop (`tls_tcp_input_ready` in std::http::router):
+// TLS input probe used by the h2 bulk-send loop (`tls_tcp_input_ready` in std::http::server):
 // `TlsStream.has_buffered_input` must report a record the TLS layer already holds, which the
 // socket probe (`TcpStream.read_ready`) can no longer see.
 // 1. Before any read: the socket is readable, the TLS layer holds nothing yet.
