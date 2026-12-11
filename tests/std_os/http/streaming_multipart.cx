@@ -22,10 +22,6 @@ import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
-fn eq_sv(a: StringView, b: StringView): bool {
-    return a.byte_len() == b.byte_len() && a.starts_with(b);
-}
-
 fn hex_digest(digest: u8[32]): String {
     let hex = "0123456789abcdef".bytes();
     var out = ArrayList<u8>.new();
@@ -89,37 +85,34 @@ fn OneByteReader.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error
 }
 
 fn check_sanitize_filename(): bool {
-    if (!eq_sv(http::sanitize_filename("../../etc/passwd").view(), "passwd")) {
+    if (http::sanitize_filename("../../etc/passwd") != "passwd") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("C:\\dir\\CON.txt").view(), "_CON.txt")) {
+    if (http::sanitize_filename("C:\\dir\\CON.txt") != "_CON.txt") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("nul").view(), "_nul")) {
+    if (http::sanitize_filename("nul") != "_nul") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("\u{0000}bad\n").view(), "bad")) {
+    if (http::sanitize_filename("\u{0000}bad\n") != "bad") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("...").view(), "upload")) {
+    if (http::sanitize_filename("...") != "upload") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("COM1").view(), "_COM1")) {
+    if (http::sanitize_filename("COM1") != "_COM1") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("lpt9.tar.gz").view(), "_lpt9.tar.gz")) {
+    if (http::sanitize_filename("lpt9.tar.gz") != "_lpt9.tar.gz") {
         return false;
     }
-    if (!eq_sv(
-        http::sanitize_filename("/dir/a<b>c:d\"e|f?g*h.txt").view(),
-        "abcdefgh.txt"
-    )) {
+    if (http::sanitize_filename("/dir/a<b>c:d\"e|f?g*h.txt") != "abcdefgh.txt") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("  ..foo..  ").view(), "foo")) {
+    if (http::sanitize_filename("  ..foo..  ") != "foo") {
         return false;
     }
-    if (!eq_sv(http::sanitize_filename("").view(), "upload")) {
+    if (http::sanitize_filename("") != "upload") {
         return false;
     }
     return true;
@@ -135,7 +128,7 @@ fn is_boundary_err(ct: StringView): bool {
 fn check_boundary_parsing(): bool {
     match http::parse_multipart_boundary("multipart/form-data; boundary=abc123") {
         ok(b) => {
-            if (!eq_sv(b.view(), "abc123")) {
+            if (b.view() != "abc123") {
                 return false;
             }
         },
@@ -147,7 +140,7 @@ fn check_boundary_parsing(): bool {
         "MULTIPART/FORM-DATA; charset=utf-8; Boundary=\"----WebKit7MA4YWxk\""
     ) {
         ok(b) => {
-            if (!eq_sv(b.view(), "----WebKit7MA4YWxk")) {
+            if (b.view() != "----WebKit7MA4YWxk") {
                 return false;
             }
         },
@@ -182,7 +175,7 @@ fn check_boundary_parsing(): bool {
         "multipart/form-data; boundary2=\"xyz\"; boundary=\"abc\""
     ) {
         ok(b) => {
-            if (!eq_sv(b.view(), "abc")) {
+            if (b.view() != "abc") {
                 return false;
             }
         },
@@ -194,7 +187,7 @@ fn check_boundary_parsing(): bool {
         "multipart/form-data; foo=\"a;boundary=bad\"; boundary=\"abc\""
     ) {
         ok(b) => {
-            if (!eq_sv(b.view(), "abc")) {
+            if (b.view() != "abc") {
                 return false;
             }
         },
@@ -228,7 +221,7 @@ fn check_multipart_1byte_and_limits(): bool {
         };
         if let p1 = move p1_opt {
             var part1 = move p1;
-            if (!eq_sv(part1.name(), "skip") || part1.filename() != null) {
+            if (part1.name() != "skip" || part1.filename() != null) {
                 return false;
             }
             var head4: u8[4] = [0; 4];
@@ -256,25 +249,25 @@ fn check_multipart_1byte_and_limits(): bool {
         };
         if let p2 = move p2_opt {
             var part2 = move p2;
-            if (!eq_sv(part2.name(), "file")) {
+            if (part2.name() != "file") {
                 return false;
             }
             if let rf = part2.filename() {
-                if (!eq_sv(rf, "C:\\dir\\CON.txt")) {
+                if (rf != "C:\\dir\\CON.txt") {
                     return false;
                 }
             } else {
                 return false;
             }
             if let sf = part2.sanitized_filename() {
-                if (!eq_sv(sf, "_CON.txt")) {
+                if (sf != "_CON.txt") {
                     return false;
                 }
             } else {
                 return false;
             }
             if let ct = part2.content_type() {
-                if (!eq_sv(ct, "application/octet-stream")) {
+                if (ct != "application/octet-stream") {
                     return false;
                 }
             } else {
@@ -286,7 +279,7 @@ fn check_multipart_1byte_and_limits(): bool {
                     return false;
                 },
             };
-            if (!eq_sv(body2.view(), "head\r\n--b123extra\r\ntail\r\n")) {
+            if (body2.view() != "head\r\n--b123extra\r\ntail\r\n") {
                 return false;
             }
         } else {
@@ -471,10 +464,10 @@ fn check_expect_100_and_417(): bool {
     var srv = http::Server.new(
         fn(ex: &mut http::Exchange): http::Response {
             let p = ex.req.uri.path.view();
-            if (eq_sv(p, "/private")) {
+            if (p == "/private") {
                 return http::Response.problem(403, "Forbidden", "unauthorized expect route");
             }
-            if (eq_sv(p, "/upload-expect")) {
+            if (p == "/upload-expect") {
                 match ex.read_body() {
                     ok(b) => {
                         return http::Response.text(200, String.from_utf8_lossy(b).view());
@@ -491,7 +484,7 @@ fn check_expect_100_and_417(): bool {
                     },
                 }
             }
-            if (eq_sv(p, "/ping")) {
+            if (p == "/ping") {
                 return http::Response.text(200, "pong");
             }
             return http::Response.text(404, "not found");
@@ -726,10 +719,10 @@ fn check_50mib_streaming_multipart(): bool {
     var srv = http::Server.new(
         fn [move op_h](ex: &mut http::Exchange): http::Response {
             let p = ex.req.uri.path.view();
-            if (eq_sv(p, "/ping")) {
+            if (p == "/ping") {
                 return http::Response.text(200, "pong");
             }
-            if (!eq_sv(p, "/upload-50m")) {
+            if (p != "/upload-50m") {
                 return http::Response.text(404, "not found");
             }
             var ct_val = String.new();
@@ -774,7 +767,7 @@ fn check_50mib_streaming_multipart(): bool {
                 };
                 if let p = move p_opt {
                     var part = move p;
-                    if (eq_sv(part.name(), "meta")) {
+                    if (part.name() == "meta") {
                         meta_str = match part.read_to_string(4096) {
                             ok(s) => move s,
                             err(e) => {
@@ -785,7 +778,7 @@ fn check_50mib_streaming_multipart(): bool {
                                 );
                             },
                         };
-                    } else if (eq_sv(part.name(), "bigfile")) {
+                    } else if (part.name() == "bigfile") {
                         if let sn = part.sanitized_filename() {
                             san_name = String.from(sn);
                         }
@@ -1007,7 +1000,7 @@ fn check_h2_body_stream_and_body_form(): bool {
     var srv = http::Server.new(
         fn(ex: &mut http::Exchange): http::Response {
             let p = ex.req.uri.path.view();
-            if (eq_sv(p, "/h2-stream")) {
+            if (p == "/h2-stream") {
                 var bs = match ex.body_stream() {
                     ok(s) => move s,
                     err(e) => {
@@ -1034,9 +1027,9 @@ fn check_h2_body_stream_and_body_form(): bool {
                 out.push_str(String.from_utf8_lossy(collected.as_slice()).view());
                 return http::Response.text(200, out.view());
             }
-            if (eq_sv(p, "/form")) {
+            if (p == "/form") {
                 if let ct = ex.req.content_type() {
-                    if (!eq_sv(ct, "application/x-www-form-urlencoded")) {
+                    if (ct != "application/x-www-form-urlencoded") {
                         return http::Response.problem(415, "Unsupported Media Type", ct);
                     }
                 } else {
@@ -1139,7 +1132,7 @@ fn check_h2_body_stream_and_body_form(): bool {
             return false;
         },
     };
-    if (r1.status.code != 200 || !eq_sv(r1.http_version.view(), "HTTP/2")) {
+    if (r1.status.code != 200 || r1.http_version.view() != "HTTP/2") {
         shutdown.cancel();
         discard (move h_srv).join();
         return false;
@@ -1152,7 +1145,7 @@ fn check_h2_body_stream_and_body_form(): bool {
             return false;
         },
     };
-    if (!eq_sv(t1, "28:streaming-over-http2-payload")) {
+    if (t1 != "28:streaming-over-http2-payload") {
         shutdown.cancel();
         discard (move h_srv).join();
         return false;
@@ -1199,7 +1192,7 @@ fn check_h2_body_stream_and_body_form(): bool {
             return false;
         },
     };
-    if (!eq_sv(t2, "client_credentials|read write+all")) {
+    if (t2 != "client_credentials|read write+all") {
         shutdown.cancel();
         discard (move h_srv).join();
         return false;

@@ -8,6 +8,7 @@ import std::fmt;
 import std::hash::Hash;
 import std::hash::SipHash13;
 import std::ops::Eq;
+import std::slice;
 import std::string::String;
 import std::string::StringView;
 import std::string::utf8;
@@ -151,26 +152,11 @@ fn is_invalid_regname_byte(b: u8): bool {
     return b == b'/' || b == b'?' || b == b'#' || b == b'[' || b == b']' || b == b'\\' || b == b'@' || b == b':' || b == b'<' || b == b'>' || b == b'"' || b == b'`' || b == b'{' || b == b'}' || b == b'|' || b == b'^';
 }
 
-fn eq_bytes_lit(a: Slice<u8>, lit: StringView): bool {
-    let b = lit.bytes();
-    if (a.len() != b.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (a[i] != b[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn scheme_requires_host(scheme: Slice<u8>): bool {
-    return eq_bytes_lit(scheme, "http") || eq_bytes_lit(scheme, "https") || eq_bytes_lit(
+    return slice::eq<u8>(scheme, b"http") || slice::eq<u8>(scheme, b"https") || slice::eq<u8>(
         scheme,
-        "ws"
-    ) || eq_bytes_lit(scheme, "wss");
+        b"ws"
+    ) || slice::eq<u8>(scheme, b"wss");
 }
 
 fn validate_ipv6_literal(inner: Slice<u8>): bool {
@@ -920,22 +906,22 @@ pub fn Url.port_or_known_default(self: &Self): u16? {
         return p;
     }
     let s = self.scheme().bytes();
-    if (eq_bytes_lit(s, "http") || eq_bytes_lit(s, "ws")) {
+    if (slice::eq<u8>(s, b"http") || slice::eq<u8>(s, b"ws")) {
         return 80;
     }
-    if (eq_bytes_lit(s, "https") || eq_bytes_lit(s, "wss")) {
+    if (slice::eq<u8>(s, b"https") || slice::eq<u8>(s, b"wss")) {
         return 443;
     }
-    if (eq_bytes_lit(s, "ftp")) {
+    if (slice::eq<u8>(s, b"ftp")) {
         return 21;
     }
-    if (eq_bytes_lit(s, "postgres") || eq_bytes_lit(s, "postgresql")) {
+    if (slice::eq<u8>(s, b"postgres") || slice::eq<u8>(s, b"postgresql")) {
         return 5432;
     }
-    if (eq_bytes_lit(s, "mysql")) {
+    if (slice::eq<u8>(s, b"mysql")) {
         return 3306;
     }
-    if (eq_bytes_lit(s, "mssql")) {
+    if (slice::eq<u8>(s, b"mssql")) {
         return 1433;
     }
     return null;

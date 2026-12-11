@@ -1108,10 +1108,6 @@ fn parse_float_tok(tok: Slice<u8>, bytes: Slice<u8>, tok_start: usize): f64 fail
     }
 }
 
-fn eq_bytes(a: Slice<u8>, b: StringView): bool {
-    return a.len() == b.byte_len() && slice::eq<u8>(a, b.bytes());
-}
-
 fn Parser.parse_scalar_word(self: &mut Self): Value fails TomlError {
     let start = self.pos;
     if (looks_like_date_prefix(self.bytes, start) || looks_like_time_prefix(self.bytes, start)) {
@@ -1127,22 +1123,22 @@ fn Parser.parse_scalar_word(self: &mut Self): Value fails TomlError {
     if (tok.len() > self.opts.max_number_bytes) {
         return err(self.error_at(.invalid_number, start));
     }
-    if (eq_bytes(tok, "true")) {
+    if (slice::eq<u8>(tok, b"true")) {
         return ok(Value.boolean { value: true });
     }
-    if (eq_bytes(tok, "false")) {
+    if (slice::eq<u8>(tok, b"false")) {
         return ok(Value.boolean { value: false });
     }
-    if (eq_bytes(tok, "inf") || eq_bytes(tok, "+inf")) {
+    if (slice::eq<u8>(tok, b"inf") || slice::eq<u8>(tok, b"+inf")) {
         return ok(Value.float { value: memory::bitcast<f64>(F64_POS_INF_BITS) });
     }
-    if (eq_bytes(tok, "-inf")) {
+    if (slice::eq<u8>(tok, b"-inf")) {
         return ok(Value.float { value: memory::bitcast<f64>(F64_NEG_INF_BITS) });
     }
-    if (eq_bytes(tok, "nan") || eq_bytes(tok, "+nan")) {
+    if (slice::eq<u8>(tok, b"nan") || slice::eq<u8>(tok, b"+nan")) {
         return ok(Value.float { value: memory::bitcast<f64>(F64_POS_NAN_BITS) });
     }
-    if (eq_bytes(tok, "-nan")) {
+    if (slice::eq<u8>(tok, b"-nan")) {
         return ok(Value.float { value: memory::bitcast<f64>(F64_NEG_NAN_BITS) });
     }
 

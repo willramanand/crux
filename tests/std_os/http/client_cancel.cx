@@ -52,10 +52,6 @@ fn scaled_ms(base: u64): u64 {
     return (base * scale_pct() + 99) / 100;
 }
 
-fn sv_eq(a: StringView, b: StringView): bool {
-    return a.byte_len() == b.byte_len() && a.starts_with(b);
-}
-
 fn push_u16(dst: &mut String, v: u16) {
     var buf: u8[8] = [0; 8];
     var len: usize = 0;
@@ -659,7 +655,7 @@ fn check_pooled_cancel_and_timeout_not_reused(): bool {
     };
     match resp1.text() {
         ok(t) => {
-            if (!sv_eq(t, "ok")) {
+            if (t != "ok") {
                 srv_stop.cancel();
                 discard (move h_srv).join();
                 return false;
@@ -733,7 +729,7 @@ fn check_pooled_cancel_and_timeout_not_reused(): bool {
     }
     match resp3.text() {
         ok(t) => {
-            if (!sv_eq(t, "clean-1")) {
+            if (t != "clean-1") {
                 srv_stop.cancel();
                 discard (move h_srv).join();
                 return false;
@@ -784,7 +780,7 @@ fn check_pooled_cancel_and_timeout_not_reused(): bool {
     }
     match resp5.text() {
         ok(t) => {
-            if (!sv_eq(t, "clean-2")) {
+            if (t != "clean-2") {
                 return false;
             }
         },
@@ -925,11 +921,11 @@ fn check_h2_pooled_cancel_not_reused(): bool {
     var srv = http::Server.new(
         fn [move rc_1, move ms_h, move ss_h](ex: &mut http::Exchange): http::Response {
             let p = ex.req.uri.path.view();
-            if (sv_eq(p, "/warm")) {
+            if (p == "/warm") {
                 discard rc_1.get().fetch_add_wrapping_explicit(1, .acq_rel);
                 return http::Response.text(200, "h2-warm");
             }
-            if (sv_eq(p, "/slow")) {
+            if (p == "/slow") {
                 var step: i32 = 0;
                 let ms_c = ms_h.clone();
                 let ss_c = ss_h.clone();
@@ -948,7 +944,7 @@ fn check_h2_pooled_cancel_not_reused(): bool {
                     }
                 );
             }
-            if (sv_eq(p, "/clean")) {
+            if (p == "/clean") {
                 return http::Response.text(200, "h2-clean");
             }
             return http::Response.text(404, "not found");
@@ -1004,7 +1000,7 @@ fn check_h2_pooled_cancel_not_reused(): bool {
             return false;
         },
     };
-    if (r1.status.code != 200 || !sv_eq(r1.http_version.view(), "HTTP/2")) {
+    if (r1.status.code != 200 || r1.http_version.view() != "HTTP/2") {
         srv_stop.cancel();
         discard (move h_srv).join();
         return false;
@@ -1060,12 +1056,12 @@ fn check_h2_pooled_cancel_not_reused(): bool {
     srv_stop.cancel();
     discard (move h_srv).join();
 
-    if (r3.status.code != 200 || !sv_eq(r3.http_version.view(), "HTTP/2")) {
+    if (r3.status.code != 200 || r3.http_version.view() != "HTTP/2") {
         return false;
     }
     match r3.text() {
         ok(t) => {
-            return sv_eq(t, "h2-clean");
+            return t == "h2-clean";
         },
         err(_) => {
             return false;
@@ -1415,7 +1411,7 @@ fn check_pooled_mid_headers_cancel_not_reused(): bool {
     };
     match r1.text() {
         ok(t) => {
-            if (!sv_eq(t, "warm")) {
+            if (t != "warm") {
                 srv_stop.cancel();
                 discard (move h_srv).join();
                 return false;
@@ -1480,7 +1476,7 @@ fn check_pooled_mid_headers_cancel_not_reused(): bool {
     }
     match r3.text() {
         ok(t) => {
-            return sv_eq(t, "fresh");
+            return t == "fresh";
         },
         err(_) => {
             return false;

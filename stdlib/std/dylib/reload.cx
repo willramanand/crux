@@ -18,6 +18,7 @@ import std::path::PathView;
 import std::random::os as os_random;
 import std::reflect;
 import std::reflect::LayoutId;
+import std::slice;
 import std::string::String;
 import std::string::StringView;
 
@@ -122,20 +123,6 @@ fn read_stamp(stamp_path: &Path): ArrayList<u8>? {
             return null;
         },
     }
-}
-
-fn bytes_equal(a: Slice<u8>, b: Slice<u8>): bool {
-    if (a.len() != b.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (a[i] != b[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
 }
 
 fn dylib_missing(name: Slice<u8>, msg: StringView): DylibError {
@@ -532,7 +519,10 @@ unsafe fn Reloadable.stage_next(self: &mut Self): (Loaded<Api>?, ReloadInfo?, Re
     } else {
         return ok((null, null, null));
     }
-    if (self.has_stamp && bytes_equal(next_stamp.as_slice(), self.last_stamp.as_slice())) {
+    if (self.has_stamp && slice::eq<u8>(
+        next_stamp.as_slice(),
+        self.last_stamp.as_slice()
+    )) {
         return ok((null, null, null));
     }
     self.last_stamp = move next_stamp;

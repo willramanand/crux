@@ -240,25 +240,8 @@ fn map_err_packet(e: &ErrPacket): SqlError {
     return move out;
 }
 
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn is_mysql_loopback_host(host: StringView): bool {
-    return host.is_empty() || host == "127.0.0.1" || host == "::1" || host == "[::1]" || eq_ascii_ci(
-        host,
+    return host.is_empty() || host == "127.0.0.1" || host == "::1" || host == "[::1]" || host.eq_ignore_ascii_case(
         "localhost"
     );
 }

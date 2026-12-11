@@ -17,10 +17,6 @@ import std::sys::vendor::nghttp2;
 import std::thread;
 import std::time::Duration;
 
-fn eq_sv(a: StringView, b: StringView): bool {
-    return a.byte_len() == b.byte_len() && a.starts_with(b);
-}
-
 fn check_unit_parsing(): bool {
     let parsed = http::parse_cookie_header(
         "a=1; b=\"two\"; bad_no_eq; ; =empty_name; c=val=with=eq;  d = \"\" ; bad\"q=1"
@@ -28,19 +24,16 @@ fn check_unit_parsing(): bool {
     if (parsed.len() != 4) {
         return false;
     }
-    if (!eq_sv(parsed[0].name.view(), "a") || !eq_sv(parsed[0].value.view(), "1")) {
+    if (parsed[0].name.view() != "a" || parsed[0].value.view() != "1") {
         return false;
     }
-    if (!eq_sv(parsed[1].name.view(), "b") || !eq_sv(parsed[1].value.view(), "two")) {
+    if (parsed[1].name.view() != "b" || parsed[1].value.view() != "two") {
         return false;
     }
-    if (!eq_sv(parsed[2].name.view(), "c") || !eq_sv(
-        parsed[2].value.view(),
-        "val=with=eq"
-    )) {
+    if (parsed[2].name.view() != "c" || parsed[2].value.view() != "val=with=eq") {
         return false;
     }
-    if (!eq_sv(parsed[3].name.view(), "d") || !eq_sv(parsed[3].value.view(), "")) {
+    if (parsed[3].name.view() != "d" || parsed[3].value.view() != "") {
         return false;
     }
 
@@ -53,21 +46,21 @@ fn check_unit_parsing(): bool {
     discard req.headers.append("Cookie", "sid=\"s_123\"; theme=dark");
     discard req.headers.append("Cookie", "lang=en");
     if let sid = req.cookie("sid") {
-        if (!eq_sv(sid, "s_123")) {
+        if (sid != "s_123") {
             return false;
         }
     } else {
         return false;
     }
     if let th = req.cookie("theme") {
-        if (!eq_sv(th, "dark")) {
+        if (th != "dark") {
             return false;
         }
     } else {
         return false;
     }
     if let ln = req.cookie("lang") {
-        if (!eq_sv(ln, "en")) {
+        if (ln != "en") {
             return false;
         }
     } else {
@@ -94,14 +87,14 @@ fn check_set_cookie_builder_and_rejection(): bool {
         },
     };
     let expected = "sid=tok_123; Expires=Sun, 06 Dec 2026 01:37:05 GMT; Max-Age=3600; Domain=example.com; Path=/app; Secure; HttpOnly; SameSite=Strict";
-    if (!eq_sv(hdr.view(), expected)) {
+    if (hdr.view() != expected) {
         return false;
     }
 
     let sc_lax = http::SetCookie.new("prefs", "v1").same_site(.lax);
     match sc_lax.to_header_value() {
         ok(v) => {
-            if (!eq_sv(v.view(), "prefs=v1; SameSite=Lax")) {
+            if (v.view() != "prefs=v1; SameSite=Lax") {
                 return false;
             }
         },
@@ -112,7 +105,7 @@ fn check_set_cookie_builder_and_rejection(): bool {
     let sc_none = http::SetCookie.new("x", "y").same_site(.none);
     match sc_none.to_header_value() {
         ok(v) => {
-            if (!eq_sv(v.view(), "x=y; SameSite=None")) {
+            if (v.view() != "x=y; SameSite=None") {
                 return false;
             }
         },
@@ -207,7 +200,7 @@ extern C fn cli_on_header(
             let st = &mut *sp;
             let nm = str_from_raw(name, namelen as usize);
             let vl = str_from_raw(value, valuelen as usize);
-            if (eq_sv(nm.view(), "set-cookie")) {
+            if (nm.view() == "set-cookie") {
                 (*st).set_cookies.push(move vl);
             }
         }
@@ -309,7 +302,7 @@ fn cli_flush<S: io::Write>(session: nghttp2::nghttp2_session*?, s: &mut S): bool
 fn check_wire_h1_and_h2(): bool {
     var srv = http::Server.new(
         fn(ex: &mut http::Exchange): http::Response {
-            if (!eq_sv(ex.req.uri.path.view(), "/login")) {
+            if (ex.req.uri.path.view() != "/login") {
                 return http::Response.text(404, "not found");
             }
             var who = String.from("anon");
@@ -535,11 +528,8 @@ fn check_wire_h1_and_h2(): bool {
         }
         discard ts.shutdown();
         let body_s = String.from_utf8_lossy(cst.body.as_slice());
-        if (cst.closed && cst.set_cookies.len() == 2 && eq_sv(body_s.view(), "bob")) {
-            h2_ok = eq_sv(
-                cst.set_cookies[0].view(),
-                "sid=s999; Path=/; HttpOnly; SameSite=Lax"
-            ) && eq_sv(cst.set_cookies[1].view(), "csrf=c777; Path=/; Secure");
+        if (cst.closed && cst.set_cookies.len() == 2 && body_s.view() == "bob") {
+            h2_ok = cst.set_cookies[0].view() == "sid=s999; Path=/; HttpOnly; SameSite=Lax" && cst.set_cookies[1].view() == "csrf=c777; Path=/; Secure";
         }
     }
 

@@ -234,27 +234,11 @@ pub fn TdsConfig.clone(self: &Self): TdsConfig {
     };
 }
 
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn parse_bool_param(val: StringView, key: StringView): bool fails SqlError {
-    if (eq_ascii_ci(val, "true") || val == "1" || eq_ascii_ci(val, "yes")) {
+    if (val.eq_ignore_ascii_case("true") || val == "1" || val.eq_ignore_ascii_case("yes")) {
         return ok(true);
     }
-    if (eq_ascii_ci(val, "false") || val == "0" || eq_ascii_ci(val, "no")) {
+    if (val.eq_ignore_ascii_case("false") || val == "0" || val.eq_ignore_ascii_case("no")) {
         return ok(false);
     }
     var msg = String.from("invalid boolean for SQL Server parameter ");
@@ -290,16 +274,18 @@ fn parse_uint_param(val: StringView, key: StringView): usize fails SqlError {
 }
 
 fn parse_encrypt_param(val: StringView): TdsEncrypt fails SqlError {
-    if (eq_ascii_ci(val, "strict")) {
+    if (val.eq_ignore_ascii_case("strict")) {
         return ok(TdsEncrypt.strict);
     }
-    if (eq_ascii_ci(val, "mandatory") || eq_ascii_ci(val, "true") || eq_ascii_ci(val, "yes") || val == "1") {
+    if (val.eq_ignore_ascii_case("mandatory") || val.eq_ignore_ascii_case("true") || val.eq_ignore_ascii_case(
+        "yes"
+    ) || val == "1") {
         return ok(TdsEncrypt.mandatory);
     }
-    if (eq_ascii_ci(val, "optional")) {
+    if (val.eq_ignore_ascii_case("optional")) {
         return ok(TdsEncrypt.optional);
     }
-    if (eq_ascii_ci(val, "false") || eq_ascii_ci(val, "no") || val == "0") {
+    if (val.eq_ignore_ascii_case("false") || val.eq_ignore_ascii_case("no") || val == "0") {
         return err(
             SqlError.with_detail(
                 .invalid_argument,
@@ -609,13 +595,13 @@ fn has_explicit_port(conn_str: StringView, parsed_port: u16): bool {
 }
 
 fn is_sensitive_param_key(k: StringView): bool {
-    return eq_ascii_ci(k, "fedauth-token") || eq_ascii_ci(k, "fedauth_token") || eq_ascii_ci(
-        k,
+    return k.eq_ignore_ascii_case("fedauth-token") || k.eq_ignore_ascii_case("fedauth_token") || k.eq_ignore_ascii_case(
         "access-token"
-    ) || eq_ascii_ci(k, "access_token") || eq_ascii_ci(k, "accesstoken") || eq_ascii_ci(
-        k,
+    ) || k.eq_ignore_ascii_case("access_token") || k.eq_ignore_ascii_case("accesstoken") || k.eq_ignore_ascii_case(
         "password"
-    ) || eq_ascii_ci(k, "pwd") || eq_ascii_ci(k, "ssl-key") || eq_ascii_ci(k, "sslkey");
+    ) || k.eq_ignore_ascii_case("pwd") || k.eq_ignore_ascii_case("ssl-key") || k.eq_ignore_ascii_case(
+        "sslkey"
+    );
 }
 
 fn cleanse_parsed_params(parsed: &mut url::ConnParams) {
@@ -675,18 +661,18 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
     while (i < parsed.params.len()) {
         let k = parsed.params[i].key.view();
         let v = parsed.params[i].value.view();
-        if (eq_ascii_ci(k, "encrypt")) {
+        if (k.eq_ignore_ascii_case("encrypt")) {
             cfg.encrypt = try parse_encrypt_param(v);
-        } else if (eq_ascii_ci(k, "trust-cert-sha256") || eq_ascii_ci(k, "trust_cert_sha256") || eq_ascii_ci(
-            k,
-            "server-cert-sha256"
-        ) || eq_ascii_ci(k, "servercertsha256")) {
+        } else if (k.eq_ignore_ascii_case("trust-cert-sha256") || k.eq_ignore_ascii_case(
+            "trust_cert_sha256"
+        ) || k.eq_ignore_ascii_case("server-cert-sha256") || k.eq_ignore_ascii_case(
+            "servercertsha256"
+        )) {
             cfg.server_cert_sha256 = try parse_sha256_hex(v);
-        } else if (eq_ascii_ci(k, "trustservercertificate") || eq_ascii_ci(
-            k,
+        } else if (k.eq_ignore_ascii_case("trustservercertificate") || k.eq_ignore_ascii_case(
             "trust-server-certificate"
-        ) || eq_ascii_ci(k, "trust_server_certificate")) {
-            if (eq_ascii_ci(v, "true") || v == "1" || eq_ascii_ci(v, "yes")) {
+        ) || k.eq_ignore_ascii_case("trust_server_certificate")) {
+            if (v.eq_ignore_ascii_case("true") || v == "1" || v.eq_ignore_ascii_case("yes")) {
                 return err(
                     SqlError.with_detail(
                         .invalid_argument,
@@ -694,31 +680,32 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
                         "blind TrustServerCertificate=true is refused; pass SHA-256 fingerprint via trust-cert-sha256=<hex> or TrustServerCertificate=<hex>, or configure ssl-ca=<path>"
                     )
                 );
-            } else if (eq_ascii_ci(v, "false") || v == "0" || eq_ascii_ci(v, "no")) {
+            } else if (v.eq_ignore_ascii_case("false") || v == "0" || v.eq_ignore_ascii_case("no")) {
                 // Explicit TrustServerCertificate=false preserves any configured SHA-256 pin.
             } else {
                 cfg.server_cert_sha256 = try parse_sha256_hex(v);
             }
-        } else if (eq_ascii_ci(k, "ssl-ca") || eq_ascii_ci(k, "sslca") || eq_ascii_ci(
-            k,
+        } else if (k.eq_ignore_ascii_case("ssl-ca") || k.eq_ignore_ascii_case("sslca") || k.eq_ignore_ascii_case(
             "sslrootcert"
-        ) || eq_ascii_ci(k, "hostcertificate")) {
+        ) || k.eq_ignore_ascii_case("hostcertificate")) {
             cfg.ssl_ca_pem = try read_pem_text(v, "ssl-ca");
-        } else if (eq_ascii_ci(k, "ssl-cert") || eq_ascii_ci(k, "sslcert")) {
+        } else if (k.eq_ignore_ascii_case("ssl-cert") || k.eq_ignore_ascii_case("sslcert")) {
             cfg.ssl_cert_pem = try read_pem_text(v, "ssl-cert");
-        } else if (eq_ascii_ci(k, "ssl-key") || eq_ascii_ci(k, "sslkey")) {
+        } else if (k.eq_ignore_ascii_case("ssl-key") || k.eq_ignore_ascii_case("sslkey")) {
             cfg.ssl_key_pem = try read_pem_secret(v, "ssl-key");
-        } else if (eq_ascii_ci(k, "ssl-verify-hostname") || eq_ascii_ci(k, "ssl_verify_hostname")) {
+        } else if (k.eq_ignore_ascii_case("ssl-verify-hostname") || k.eq_ignore_ascii_case(
+            "ssl_verify_hostname"
+        )) {
             cfg.verify_hostname = try parse_bool_param(v, k);
-        } else if (eq_ascii_ci(k, "applicationname") || eq_ascii_ci(k, "application-name") || eq_ascii_ci(
-            k,
-            "application_name"
-        ) || eq_ascii_ci(k, "app")) {
+        } else if (k.eq_ignore_ascii_case("applicationname") || k.eq_ignore_ascii_case(
+            "application-name"
+        ) || k.eq_ignore_ascii_case("application_name") || k.eq_ignore_ascii_case("app")) {
             cfg.application_name = String.from(v);
-        } else if (eq_ascii_ci(k, "connecttimeout") || eq_ascii_ci(k, "connect-timeout") || eq_ascii_ci(
-            k,
-            "connect_timeout"
-        ) || eq_ascii_ci(k, "connectiontimeout")) {
+        } else if (k.eq_ignore_ascii_case("connecttimeout") || k.eq_ignore_ascii_case(
+            "connect-timeout"
+        ) || k.eq_ignore_ascii_case("connect_timeout") || k.eq_ignore_ascii_case(
+            "connectiontimeout"
+        )) {
             let secs = try parse_uint_param(v, k);
             if (secs == 0) {
                 return err(
@@ -730,20 +717,18 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
                 );
             }
             cfg.connect_timeout = Duration.from_secs(secs as u64);
-        } else if (eq_ascii_ci(k, "packetsize") || eq_ascii_ci(k, "packet-size") || eq_ascii_ci(
-            k,
+        } else if (k.eq_ignore_ascii_case("packetsize") || k.eq_ignore_ascii_case("packet-size") || k.eq_ignore_ascii_case(
             "packet_size"
         )) {
             cfg.packet_size = try parse_uint_param(v, k);
-        } else if (eq_ascii_ci(k, "stmtcache") || eq_ascii_ci(k, "stmt-cache") || eq_ascii_ci(
-            k,
+        } else if (k.eq_ignore_ascii_case("stmtcache") || k.eq_ignore_ascii_case("stmt-cache") || k.eq_ignore_ascii_case(
             "stmt_cache"
         )) {
             cfg.stmt_cache_capacity = try parse_uint_param(v, k);
-        } else if (eq_ascii_ci(k, "applicationintent")) {
-            if (eq_ascii_ci(v, "readonly")) {
+        } else if (k.eq_ignore_ascii_case("applicationintent")) {
+            if (v.eq_ignore_ascii_case("readonly")) {
                 cfg.read_only_intent = true;
-            } else if (eq_ascii_ci(v, "readwrite")) {
+            } else if (v.eq_ignore_ascii_case("readwrite")) {
                 cfg.read_only_intent = false;
             } else {
                 return err(
@@ -754,22 +739,20 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
                     )
                 );
             }
-        } else if (eq_ascii_ci(k, "instance")) {
+        } else if (k.eq_ignore_ascii_case("instance")) {
             cfg.instance = String.from(v);
-        } else if (eq_ascii_ci(k, "auth") || eq_ascii_ci(k, "authentication")) {
-            if (eq_ascii_ci(v, "ntlm") || eq_ascii_ci(v, "sspi") || eq_ascii_ci(v, "integrated") || eq_ascii_ci(
-                v,
-                "activedirectoryintegrated"
-            )) {
+        } else if (k.eq_ignore_ascii_case("auth") || k.eq_ignore_ascii_case("authentication")) {
+            if (v.eq_ignore_ascii_case("ntlm") || v.eq_ignore_ascii_case("sspi") || v.eq_ignore_ascii_case(
+                "integrated"
+            ) || v.eq_ignore_ascii_case("activedirectoryintegrated")) {
                 cfg.use_ntlm = true;
                 auth_mode = 2;
-            } else if (eq_ascii_ci(v, "fedauth") || eq_ascii_ci(v, "activedirectoryaccesstoken") || eq_ascii_ci(
-                v,
-                "accesstoken"
-            )) {
+            } else if (v.eq_ignore_ascii_case("fedauth") || v.eq_ignore_ascii_case(
+                "activedirectoryaccesstoken"
+            ) || v.eq_ignore_ascii_case("accesstoken")) {
                 cfg.use_ntlm = false;
                 auth_mode = 3;
-            } else if (eq_ascii_ci(v, "sql") || eq_ascii_ci(v, "sqlpassword")) {
+            } else if (v.eq_ignore_ascii_case("sql") || v.eq_ignore_ascii_case("sqlpassword")) {
                 cfg.use_ntlm = false;
                 auth_mode = 1;
             } else {
@@ -781,26 +764,26 @@ fn parse_tds_config_from_conn_params(conn_str: StringView, parsed: &mut url::Con
                     )
                 );
             }
-        } else if (eq_ascii_ci(k, "integratedsecurity") || eq_ascii_ci(k, "integrated-security") || eq_ascii_ci(
-            k,
-            "integrated_security"
-        )) {
-            if (eq_ascii_ci(v, "sspi")) {
+        } else if (k.eq_ignore_ascii_case("integratedsecurity") || k.eq_ignore_ascii_case(
+            "integrated-security"
+        ) || k.eq_ignore_ascii_case("integrated_security")) {
+            if (v.eq_ignore_ascii_case("sspi")) {
                 saw_int_sec = true;
             } else {
                 saw_int_sec = try parse_bool_param(v, k);
             }
-        } else if (eq_ascii_ci(k, "domain")) {
+        } else if (k.eq_ignore_ascii_case("domain")) {
             cfg.domain = String.from(v);
-        } else if (eq_ascii_ci(k, "workstation") || eq_ascii_ci(k, "wsid")) {
+        } else if (k.eq_ignore_ascii_case("workstation") || k.eq_ignore_ascii_case("wsid")) {
             cfg.workstation = String.from(v);
-        } else if (eq_ascii_ci(k, "fedauth-token") || eq_ascii_ci(k, "fedauth_token") || eq_ascii_ci(
-            k,
-            "access-token"
-        ) || eq_ascii_ci(k, "access_token") || eq_ascii_ci(k, "accesstoken")) {
+        } else if (k.eq_ignore_ascii_case("fedauth-token") || k.eq_ignore_ascii_case(
+            "fedauth_token"
+        ) || k.eq_ignore_ascii_case("access-token") || k.eq_ignore_ascii_case("access_token") || k.eq_ignore_ascii_case(
+            "accesstoken"
+        )) {
             var tok_bytes = memory::replace(&mut parsed.params[i].value, String.new()).into_bytes();
             cfg.access_token = Secret.from_list(move tok_bytes);
-        } else if (eq_ascii_ci(k, "browser-port") || eq_ascii_ci(k, "browser_port")) {
+        } else if (k.eq_ignore_ascii_case("browser-port") || k.eq_ignore_ascii_case("browser_port")) {
             let bp = try parse_uint_param(v, k);
             if (bp == 0 || bp > 65535) {
                 return err(

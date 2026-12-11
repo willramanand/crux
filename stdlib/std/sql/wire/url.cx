@@ -142,13 +142,6 @@ fn is_space(b: u8): bool {
     return b == 32 || b == 9 || b == 10 || b == 13;
 }
 
-fn lower(b: u8): u8 {
-    if (b >= 65 && b <= 90) {
-        return b + 32;
-    }
-    return b;
-}
-
 fn eq_icase(a: Slice<u8>, b: StringView): bool {
     let rhs = b.bytes();
     if (a.len() != rhs.len()) {
@@ -156,7 +149,7 @@ fn eq_icase(a: Slice<u8>, b: StringView): bool {
     }
     var i: usize = 0;
     while (i < a.len()) {
-        if (lower(a[i]) != lower(rhs[i])) {
+        if (a[i].to_ascii_lowercase() != rhs[i].to_ascii_lowercase()) {
             return false;
         }
         i += 1;
@@ -472,7 +465,7 @@ fn normalize_key(raw: Slice<u8>): String fails UrlError {
     var i: usize = 0;
     while (i < raw.len()) {
         if (!is_space(raw[i])) {
-            bytes.push(lower(raw[i]));
+            bytes.push(raw[i].to_ascii_lowercase());
         }
         i += 1;
     }

@@ -858,20 +858,13 @@ fn canonical_view(path: PathView): Path fails io::Error {
     return ok(Path.from_os(OsString.from_bytes(move plain)));
 }
 
-fn lower(b: u8): u8 {
-    if (b >= 65 && b <= 90) {
-        return b + 32;
-    }
-    return b;
-}
-
 fn same_ascii(name: Slice<u8>, text: StringView): bool {
     let want = text.bytes();
     if (name.len() != want.len()) {
         return false;
     }
     for (i in 0..name.len()) {
-        if (lower(name[i]) != want[i]) {
+        if (name[i].to_ascii_lowercase() != want[i]) {
             return false;
         }
     }
@@ -934,7 +927,7 @@ fn simplify_verbatim(bytes: Slice<u8>): ArrayList<u8> {
     let verbatim = n >= 4 && bytes[0] == 92 && bytes[1] == 92 && bytes[2] == 63 && bytes[3] == 92;
     if (verbatim && n >= 7 && n - 4 < 260) {
         let rest = bytes[4..n];
-        let letter = (lower(rest[0]) >= 97 && lower(rest[0]) <= 122);
+        let letter = rest[0].is_ascii_alphabetic();
         if (letter && rest[1] == 58 && rest[2] == 92 && plain_names(rest[3..rest.len()])) {
             collection::extend_from_slice(&mut out, rest);
             return move out;

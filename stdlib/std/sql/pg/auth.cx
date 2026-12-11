@@ -53,13 +53,13 @@ pub enum ChannelBinding: u8 {
 
 /// Parses `disable` / `prefer` / `require` (case-insensitive).
 pub fn ChannelBinding.parse(s: StringView): ChannelBinding fails SqlError {
-    if (eq_ascii_ci(s, "disable")) {
+    if (s.eq_ignore_ascii_case("disable")) {
         return ok(ChannelBinding.disable);
     }
-    if (eq_ascii_ci(s, "prefer")) {
+    if (s.eq_ignore_ascii_case("prefer")) {
         return ok(ChannelBinding.prefer);
     }
-    if (eq_ascii_ci(s, "require")) {
+    if (s.eq_ignore_ascii_case("require")) {
         return ok(ChannelBinding.require);
     }
     return err(SqlError.with_detail(.invalid_argument, 0, "invalid channel_binding (expected disable, prefer, or require)"));
@@ -96,7 +96,7 @@ fn safe_sv(b: Slice<u8>): StringView {
 /// `md5`, `scram-sha-256`, `scram-sha-256-plus`, or `!method` negations; no mixing `+` and `!`).
 pub fn AuthPolicy.parse(spec: StringView): AuthPolicy fails SqlError {
     let trimmed = trim_ascii(spec);
-    if (trimmed.is_empty() || eq_ascii_ci(trimmed, "any")) {
+    if (trimmed.is_empty() || trimmed.eq_ignore_ascii_case("any")) {
         return ok(AuthPolicy.any());
     }
     var has_pos = false;
@@ -142,27 +142,27 @@ pub fn AuthPolicy.parse(spec: StringView): AuthPolicy fails SqlError {
 }
 
 fn apply_method_flag(pol: &mut AuthPolicy, name: StringView, val: bool) fails SqlError {
-    if (eq_ascii_ci(name, "trust")) {
+    if (name.eq_ignore_ascii_case("trust")) {
         pol.allow_trust = val;
         return ok();
     }
-    if (eq_ascii_ci(name, "password")) {
+    if (name.eq_ignore_ascii_case("password")) {
         pol.allow_password = val;
         return ok();
     }
-    if (eq_ascii_ci(name, "md5")) {
+    if (name.eq_ignore_ascii_case("md5")) {
         pol.allow_md5 = val;
         return ok();
     }
-    if (eq_ascii_ci(name, "scram-sha-256")) {
+    if (name.eq_ignore_ascii_case("scram-sha-256")) {
         pol.allow_scram = val;
         return ok();
     }
-    if (eq_ascii_ci(name, "scram-sha-256-plus")) {
+    if (name.eq_ignore_ascii_case("scram-sha-256-plus")) {
         pol.allow_scram_plus = val;
         return ok();
     }
-    if (eq_ascii_ci(name, "any") && val) {
+    if (name.eq_ignore_ascii_case("any") && val) {
         *pol = AuthPolicy.any();
         return ok();
     }
@@ -180,22 +180,6 @@ fn trim_ascii(s: StringView): StringView {
         hi -= 1;
     }
     return safe_sv(b[lo..hi]);
-}
-
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
 }
 
 fn auth_err(kind: SqlErrorKind, detail: StringView): SqlError {

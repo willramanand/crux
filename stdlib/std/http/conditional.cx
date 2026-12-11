@@ -11,6 +11,7 @@ import std::http::message::Response;
 import std::http::types::Status;
 import std::http::types::eq_ascii_icase;
 import std::path::Path;
+import std::slice;
 import std::string::String;
 import std::string::StringView;
 
@@ -46,20 +47,6 @@ fn eq_bytes_icase(a: Slice<u8>, b: StringView): bool {
             cb += 32;
         }
         if (ca != cb) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
-fn eq_bytes_exact(a: Slice<u8>, b: Slice<u8>): bool {
-    if (a.len() != b.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (a[i] != b[i]) {
             return false;
         }
         i += 1;
@@ -373,7 +360,7 @@ fn weak_etag_match(tag_raw: Slice<u8>, server_etag: Slice<u8>): bool {
     if (srv.len() >= 2 && srv[0] == 87 && srv[1] == 47) {
         srv = srv[2..srv.len()];
     }
-    return eq_bytes_exact(tag, srv);
+    return slice::eq<u8>(tag, srv);
 }
 
 /// Returns true when any `If-None-Match` header of `req` lists `*` or a tag that weakly matches

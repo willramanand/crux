@@ -11,6 +11,7 @@ import std::env;
 import std::fmt;
 import std::io::stdio;
 import std::memory::core as memory;
+import std::slice;
 import std::sql;
 import std::sql::error::SqlCause;
 import std::sql::error::SqlError;
@@ -42,17 +43,6 @@ fn env_text(name: StringView): String {
     }
 }
 
-fn ascii_lower(s: StringView): String {
-    let b = s.bytes();
-    var out = ArrayList<u8>.with_capacity(b.len());
-    var i: usize = 0;
-    while (i < b.len()) {
-        out.push(b[i].to_ascii_lowercase());
-        i += 1;
-    }
-    return String.from_utf8_lossy(out.as_slice());
-}
-
 fn f64_bits(v: f64): u64 {
     return memory::bitcast<u64>(v);
 }
@@ -67,20 +57,6 @@ fn is_finite_f64(v: f64): bool {
 
 fn abs_f64(v: f64): f64 {
     return if (v < 0.0) { -v } else { v };
-}
-
-fn bytes_eq(a: Slice<u8>, b: Slice<u8>): bool {
-    if (a.len() != b.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (a[i] != b[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
 }
 
 fn cell_tag(v: &SqlValue): StringView {
@@ -343,8 +319,8 @@ fn values_match(
                     }
                     // Genuine ODBC driver quirk 1: psqlODBC / SQL Server ODBC format UUID in uppercase.
                     if ((dialect == .postgres || dialect == .mssql) && col_name == "c_uuid") {
-                        let lo_o = ascii_lower(ot.view());
-                        let lo_n = ascii_lower(nt.view());
+                        let lo_o = ot.view().to_ascii_lowercase();
+                        let lo_n = nt.view().to_ascii_lowercase();
                         if (lo_o.view() == lo_n.view()) {
                             return true;
                         }
@@ -383,7 +359,7 @@ fn values_match(
         .bytes_val { v: ob } => {
             match nat_val {
                 .bytes_val { v: nb } => {
-                    if (bytes_eq(ob.as_slice(), nb.as_slice())) {
+                    if (slice::eq<u8>(ob.as_slice(), nb.as_slice())) {
                         return true;
                     }
                     *why = String.from("bytes payload mismatch");

@@ -141,22 +141,6 @@ fn read_frame(s: &mut tcp::TcpStream): Frame? {
     };
 }
 
-fn sv_eq(a: StringView, b: StringView): bool {
-    let x = a.bytes();
-    let y = b.bytes();
-    if (x.len() != y.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < x.len()) {
-        if (x[i] != y[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn big_body(): String {
     var s = String.new();
     var i: usize = 0;
@@ -169,17 +153,17 @@ fn big_body(): String {
 
 fn handler(req: http::Request): http::Response {
     let path = req.uri.path.view();
-    if (sv_eq(path, "/hit")) {
+    if (path == "/hit") {
         discard HITS.fetch_add_wrapping_explicit(1, .relaxed);
         return http::Response.text(200, "hit");
     }
-    if (sv_eq(path, "/count")) {
+    if (path == "/count") {
         if (HITS.load_explicit(.relaxed) == 0) {
             return http::Response.text(200, "hits=0");
         }
         return http::Response.text(200, "hits=n");
     }
-    if (sv_eq(path, "/sse")) {
+    if (path == "/sse") {
         var polls: u64 = 0;
         return http::Response.chunked(
             200,
@@ -191,12 +175,12 @@ fn handler(req: http::Request): http::Response {
             }
         );
     }
-    if (sv_eq(path, "/aged")) {
+    if (path == "/aged") {
         STOP.store_explicit(1, .release);
         thread::sleep(Duration.from_millis(200));
         return http::Response.text(200, big_body().view());
     }
-    if (sv_eq(path, "/trickle")) {
+    if (path == "/trickle") {
         let t0 = Instant.now();
         var sent: u64 = 0;
         return http::Response.chunked(
@@ -219,7 +203,7 @@ fn handler(req: http::Request): http::Response {
             }
         );
     }
-    if (sv_eq(path, "/firehose")) {
+    if (path == "/firehose") {
         var polls: u64 = 0;
         return http::Response.chunked(
             200,
@@ -236,10 +220,10 @@ fn handler(req: http::Request): http::Response {
             }
         );
     }
-    if (sv_eq(path, "/big")) {
+    if (path == "/big") {
         return http::Response.text(200, big_body().view());
     }
-    if (sv_eq(path, "/nap")) {
+    if (path == "/nap") {
         let live = NAP_LIVE.fetch_add_wrapping_explicit(1, .acq_rel) + 1;
         discard NAP_MAX.fetch_max_explicit(live, .acq_rel);
         // Block until the round's target concurrency was reached (or give up): a rendezvous, so a
@@ -521,7 +505,7 @@ fn check_reset_not_dispatched(): bool {
     discard (move h_srv).join();
     STOP.store_explicit(0, .release);
     let text = String.from_utf8_lossy(body.as_slice());
-    return done && sv_eq(text.view(), "hits=0") && HITS.load_explicit(.relaxed) == 0;
+    return done && text.view() == "hits=0" && HITS.load_explicit(.relaxed) == 0;
 }
 
 // Case 2: /big (200 kB) stalls at the 65535-byte initial window because the client sends no

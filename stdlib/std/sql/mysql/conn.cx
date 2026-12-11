@@ -303,27 +303,11 @@ pub fn MySqlConfig.clone(self: &Self): MySqlConfig {
     };
 }
 
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn parse_bool_param(val: StringView, key: StringView): bool fails SqlError {
-    if (eq_ascii_ci(val, "true") || val == "1" || eq_ascii_ci(val, "yes")) {
+    if (val.eq_ignore_ascii_case("true") || val == "1" || val.eq_ignore_ascii_case("yes")) {
         return ok(true);
     }
-    if (eq_ascii_ci(val, "false") || val == "0" || eq_ascii_ci(val, "no")) {
+    if (val.eq_ignore_ascii_case("false") || val == "0" || val.eq_ignore_ascii_case("no")) {
         return ok(false);
     }
     var msg = String.from("invalid boolean for MySQL URL parameter ");
@@ -399,19 +383,19 @@ fn read_pem_secret(path: StringView, label: StringView): Secret fails SqlError {
 }
 
 fn parse_compress_mode_str(val: StringView): MySqlCompressMode fails SqlError {
-    if (eq_ascii_ci(val, "off") || eq_ascii_ci(val, "false") || val == "0" || eq_ascii_ci(
-        val,
-        "no"
-    )) {
+    if (val.eq_ignore_ascii_case("off")
+        || val.eq_ignore_ascii_case("false")
+        || val == "0"
+        || val.eq_ignore_ascii_case("no")) {
         return ok(MySqlCompressMode.off);
     }
-    if (eq_ascii_ci(val, "zlib") || eq_ascii_ci(val, "true") || val == "1" || eq_ascii_ci(
-        val,
-        "yes"
-    )) {
+    if (val.eq_ignore_ascii_case("zlib")
+        || val.eq_ignore_ascii_case("true")
+        || val == "1"
+        || val.eq_ignore_ascii_case("yes")) {
         return ok(MySqlCompressMode.zlib);
     }
-    if (eq_ascii_ci(val, "zstd")) {
+    if (val.eq_ignore_ascii_case("zstd")) {
         return ok(MySqlCompressMode.zstd);
     }
     return err(
@@ -424,22 +408,21 @@ fn parse_compress_mode_str(val: StringView): MySqlCompressMode fails SqlError {
 }
 
 fn parse_ssl_mode_str(val: StringView): MySqlSslMode fails SqlError {
-    if (eq_ascii_ci(val, "disabled") || eq_ascii_ci(val, "disable")) {
+    if (val.eq_ignore_ascii_case("disabled") || val.eq_ignore_ascii_case("disable")) {
         return ok(MySqlSslMode.disabled);
     }
-    if (eq_ascii_ci(val, "preferred") || eq_ascii_ci(val, "prefer")) {
+    if (val.eq_ignore_ascii_case("preferred") || val.eq_ignore_ascii_case("prefer")) {
         return ok(MySqlSslMode.preferred);
     }
-    if (eq_ascii_ci(val, "required") || eq_ascii_ci(val, "require")) {
+    if (val.eq_ignore_ascii_case("required") || val.eq_ignore_ascii_case("require")) {
         return ok(MySqlSslMode.required);
     }
-    if (eq_ascii_ci(val, "verify_ca") || eq_ascii_ci(val, "verify-ca")) {
+    if (val.eq_ignore_ascii_case("verify_ca") || val.eq_ignore_ascii_case("verify-ca")) {
         return ok(MySqlSslMode.verify_ca);
     }
-    if (eq_ascii_ci(val, "verify_identity") || eq_ascii_ci(val, "verify-identity") || eq_ascii_ci(
-        val,
-        "verify-full"
-    )) {
+    if (val.eq_ignore_ascii_case("verify_identity")
+        || val.eq_ignore_ascii_case("verify-identity")
+        || val.eq_ignore_ascii_case("verify-full")) {
         return ok(MySqlSslMode.verify_identity);
     }
     return err(
@@ -479,64 +462,56 @@ pub fn MySqlConfig.from_url(url_str: StringView): MySqlConfig fails SqlError {
     while (i < parsed.params.len()) {
         let k = parsed.params[i].key.view();
         let v = parsed.params[i].value.view();
-        if (eq_ascii_ci(k, "socket") || eq_ascii_ci(k, "unix-socket") || eq_ascii_ci(
-            k,
-            "unix_socket"
-        ) || eq_ascii_ci(k, "unixSocket")) {
+        if (k.eq_ignore_ascii_case("socket")
+            || k.eq_ignore_ascii_case("unix-socket")
+            || k.eq_ignore_ascii_case("unix_socket")
+            || k.eq_ignore_ascii_case("unixSocket")) {
             cfg.socket = String.from(v);
-        } else if (eq_ascii_ci(k, "host")) {
+        } else if (k.eq_ignore_ascii_case("host")) {
             cfg.host = String.from(v);
             if (is_unix_socket_path(v)) {
                 cfg.socket = String.from(v);
             }
-        } else if (eq_ascii_ci(k, "ssl-mode") || eq_ascii_ci(k, "sslmode") || eq_ascii_ci(
-            k,
-            "ssl_mode"
-        )) {
+        } else if (k.eq_ignore_ascii_case("ssl-mode")
+            || k.eq_ignore_ascii_case("sslmode")
+            || k.eq_ignore_ascii_case("ssl_mode")) {
             cfg.ssl_mode = try parse_ssl_mode_str(v);
-        } else if (eq_ascii_ci(k, "ssl-ca") || eq_ascii_ci(k, "sslca") || eq_ascii_ci(
-            k,
-            "sslrootcert"
-        )) {
+        } else if (k.eq_ignore_ascii_case("ssl-ca")
+            || k.eq_ignore_ascii_case("sslca")
+            || k.eq_ignore_ascii_case("sslrootcert")) {
             cfg.ssl_ca_pem = try read_pem_text(v, "ssl-ca");
-        } else if (eq_ascii_ci(k, "ssl-cert") || eq_ascii_ci(k, "sslcert")) {
+        } else if (k.eq_ignore_ascii_case("ssl-cert") || k.eq_ignore_ascii_case("sslcert")) {
             cfg.ssl_cert_pem = try read_pem_text(v, "ssl-cert");
-        } else if (eq_ascii_ci(k, "ssl-key") || eq_ascii_ci(k, "sslkey")) {
+        } else if (k.eq_ignore_ascii_case("ssl-key") || k.eq_ignore_ascii_case("sslkey")) {
             cfg.ssl_key_pem = try read_pem_secret(v, "ssl-key");
-        } else if (eq_ascii_ci(k, "allowPublicKeyRetrieval") || eq_ascii_ci(
-            k,
-            "allow-public-key-retrieval"
-        ) || eq_ascii_ci(k, "allow_public_key_retrieval")) {
+        } else if (k.eq_ignore_ascii_case("allowPublicKeyRetrieval")
+            || k.eq_ignore_ascii_case("allow-public-key-retrieval")
+            || k.eq_ignore_ascii_case("allow_public_key_retrieval")) {
             cfg.allow_public_key_retrieval = try parse_bool_param(v, k);
-        } else if (eq_ascii_ci(k, "server-public-key") || eq_ascii_ci(k, "serverPublicKey") || eq_ascii_ci(
-            k,
-            "rsa-public-key"
-        )) {
+        } else if (k.eq_ignore_ascii_case("server-public-key")
+            || k.eq_ignore_ascii_case("serverPublicKey")
+            || k.eq_ignore_ascii_case("rsa-public-key")) {
             cfg.server_rsa_public_key = try read_pem_text(v, "server-public-key");
-        } else if (eq_ascii_ci(k, "foundRows") || eq_ascii_ci(k, "found_rows")) {
+        } else if (k.eq_ignore_ascii_case("foundRows") || k.eq_ignore_ascii_case("found_rows")) {
             cfg.found_rows = try parse_bool_param(v, k);
-        } else if (eq_ascii_ci(k, "connectTimeout") || eq_ascii_ci(k, "connect_timeout") || eq_ascii_ci(
-            k,
-            "connect-timeout"
-        )) {
+        } else if (k.eq_ignore_ascii_case("connectTimeout")
+            || k.eq_ignore_ascii_case("connect_timeout")
+            || k.eq_ignore_ascii_case("connect-timeout")) {
             let secs = try parse_uint_param(v, k);
             cfg.connect_timeout = Duration.from_secs(secs as u64);
-        } else if (eq_ascii_ci(k, "stmtCache") || eq_ascii_ci(k, "stmt_cache") || eq_ascii_ci(
-            k,
-            "max_prepared_statements"
-        )) {
+        } else if (k.eq_ignore_ascii_case("stmtCache")
+            || k.eq_ignore_ascii_case("stmt_cache")
+            || k.eq_ignore_ascii_case("max_prepared_statements")) {
             cfg.stmt_cache_capacity = try parse_uint_param(v, k);
-        } else if (eq_ascii_ci(k, "maxPacket") || eq_ascii_ci(k, "max-packet") || eq_ascii_ci(
-            k,
-            "max_packet"
-        )) {
+        } else if (k.eq_ignore_ascii_case("maxPacket")
+            || k.eq_ignore_ascii_case("max-packet")
+            || k.eq_ignore_ascii_case("max_packet")) {
             cfg.max_packet = try parse_uint_param(v, k);
-        } else if (eq_ascii_ci(k, "compress")) {
+        } else if (k.eq_ignore_ascii_case("compress")) {
             cfg.compress = try parse_compress_mode_str(v);
-        } else if (eq_ascii_ci(k, "zstd-compression-level") || eq_ascii_ci(
-            k,
-            "zstd_compression_level"
-        ) || eq_ascii_ci(k, "zstdCompressionLevel")) {
+        } else if (k.eq_ignore_ascii_case("zstd-compression-level")
+            || k.eq_ignore_ascii_case("zstd_compression_level")
+            || k.eq_ignore_ascii_case("zstdCompressionLevel")) {
             let lvl = try parse_uint_param(v, k);
             if (lvl < 1 || lvl > 22) {
                 return err(
@@ -641,10 +616,7 @@ fn validate_config(cfg: &MySqlConfig) fails SqlError {
 }
 
 fn is_loopback_host(host: StringView): bool {
-    return host.byte_len() == 0 || host == "127.0.0.1" || host == "::1" || eq_ascii_ci(
-        host,
-        "localhost"
-    );
+    return host.byte_len() == 0 || host == "127.0.0.1" || host == "::1" || host.eq_ignore_ascii_case("localhost");
 }
 
 fn effective_ssl_mode(cfg: &MySqlConfig): MySqlSslMode {

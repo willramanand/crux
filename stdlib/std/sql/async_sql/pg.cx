@@ -176,22 +176,6 @@ fn AsyncPgTlsStream.has_buffered_input(self: &Self): bool {
     return self.inner.has_buffered_input();
 }
 
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn io_err(detail: StringView, code: i32): SqlError {
     return SqlError.with_detail(.io_error, code, detail);
 }
@@ -245,8 +229,7 @@ fn load_pg_tls_assets(cfg: &PgConfig, mode: SslMode): PgTlsAssets fails SqlError
         _ => false,
     };
     var ca_pem: ArrayList<u8>? = null;
-    if (verify_peer && !cfg.sslrootcert.is_empty() && !eq_ascii_ci(
-        cfg.sslrootcert.view(),
+    if (verify_peer && !cfg.sslrootcert.is_empty() && !cfg.sslrootcert.view().eq_ignore_ascii_case(
         "system"
     )) {
         match fs::read_file(cfg.sslrootcert.view(), AllocRef.heap()) {
@@ -1805,19 +1788,17 @@ fn is_ddl_or_multi(wire_sql: StringView): bool {
         ok(sv) => sv,
         err(_) => "",
     };
-    return eq_ascii_ci(kw, "CREATE") || eq_ascii_ci(kw, "DROP") || eq_ascii_ci(kw, "ALTER") || eq_ascii_ci(
-        kw,
-        "TRUNCATE"
-    ) || eq_ascii_ci(kw, "BEGIN") || eq_ascii_ci(kw, "COMMIT") || eq_ascii_ci(kw, "ROLLBACK") || eq_ascii_ci(
-        kw,
-        "SAVEPOINT"
-    ) || eq_ascii_ci(kw, "RELEASE") || eq_ascii_ci(kw, "SET") || eq_ascii_ci(kw, "RESET") || eq_ascii_ci(
-        kw,
+    return kw.eq_ignore_ascii_case("CREATE") || kw.eq_ignore_ascii_case("DROP") || kw.eq_ignore_ascii_case(
+        "ALTER"
+    ) || kw.eq_ignore_ascii_case("TRUNCATE") || kw.eq_ignore_ascii_case("BEGIN") || kw.eq_ignore_ascii_case(
+        "COMMIT"
+    ) || kw.eq_ignore_ascii_case("ROLLBACK") || kw.eq_ignore_ascii_case("SAVEPOINT") || kw.eq_ignore_ascii_case(
+        "RELEASE"
+    ) || kw.eq_ignore_ascii_case("SET") || kw.eq_ignore_ascii_case("RESET") || kw.eq_ignore_ascii_case(
         "SHOW"
-    ) || eq_ascii_ci(kw, "VACUUM") || eq_ascii_ci(kw, "REINDEX") || eq_ascii_ci(kw, "LISTEN") || eq_ascii_ci(
-        kw,
-        "UNLISTEN"
-    ) || eq_ascii_ci(kw, "NOTIFY");
+    ) || kw.eq_ignore_ascii_case("VACUUM") || kw.eq_ignore_ascii_case("REINDEX") || kw.eq_ignore_ascii_case(
+        "LISTEN"
+    ) || kw.eq_ignore_ascii_case("UNLISTEN") || kw.eq_ignore_ascii_case("NOTIFY");
 }
 
 fn should_retry_cached_stmt(e: &SqlError): bool {

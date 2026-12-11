@@ -1249,22 +1249,6 @@ fn parse_f64_strict(sv: StringView): f64 fails SqlError {
     };
 }
 
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn hex_val(b: u8): u8? {
     if (b >= b'0' && b <= b'9') {
         return b - b'0';
@@ -1350,7 +1334,7 @@ fn needs_array_quoting(s: StringView): bool {
     if (b.is_empty()) {
         return true;
     }
-    if (eq_ascii_ci(s, "NULL")) {
+    if (s.eq_ignore_ascii_case("NULL")) {
         return true;
     }
     var i: usize = 0;
@@ -1607,7 +1591,7 @@ pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails Sq
                     return err(mismatch_err("invalid UTF-8 in PostgreSQL array element"));
                 },
             };
-            if (!saw_escape && eq_ascii_ci(s.view(), "NULL")) {
+            if (!saw_escape && s.view().eq_ignore_ascii_case("NULL")) {
                 items.push(null);
             } else {
                 items.push(move s);
@@ -1754,10 +1738,10 @@ fn decode_scalar_bin_to_text(elem_oid: u32, raw: Slice<u8>): String fails SqlErr
 
 fn encode_scalar_text_to_bin(buf: &mut WriteBuf, elem_oid: u32, sv: StringView) fails SqlError {
     if (elem_oid == OID_BOOL) {
-        if (eq_ascii_ci(sv, "t") || eq_ascii_ci(sv, "true") || sv == "1") {
+        if (sv.eq_ignore_ascii_case("t") || sv.eq_ignore_ascii_case("true") || sv == "1") {
             return encode_bool_bin(buf, true);
         }
-        if (eq_ascii_ci(sv, "f") || eq_ascii_ci(sv, "false") || sv == "0") {
+        if (sv.eq_ignore_ascii_case("f") || sv.eq_ignore_ascii_case("false") || sv == "0") {
             return encode_bool_bin(buf, false);
         }
         return err(mismatch_err("invalid bool element in PostgreSQL array"));
@@ -1781,26 +1765,26 @@ fn encode_scalar_text_to_bin(buf: &mut WriteBuf, elem_oid: u32, sv: StringView) 
         return encode_f64_bin(buf, try parse_f64_strict(sv));
     }
     if (elem_oid == OID_NUMERIC) {
-        if (eq_ascii_ci(sv, "NaN")) {
+        if (sv.eq_ignore_ascii_case("NaN")) {
             return write_numeric_hdr(buf, 0, 0, PG_NUMERIC_NAN, 0);
         }
-        if (eq_ascii_ci(sv, "Infinity") || eq_ascii_ci(sv, "inf") || sv == "+Infinity") {
+        if (sv.eq_ignore_ascii_case("Infinity") || sv.eq_ignore_ascii_case("inf") || sv == "+Infinity") {
             return write_numeric_hdr(buf, 0, 0, PG_NUMERIC_PINF, 0);
         }
-        if (eq_ascii_ci(sv, "-Infinity") || eq_ascii_ci(sv, "-inf")) {
+        if (sv.eq_ignore_ascii_case("-Infinity") || sv.eq_ignore_ascii_case("-inf")) {
             return write_numeric_hdr(buf, 0, 0, PG_NUMERIC_NINF, 0);
         }
         let d = try types::parse_decimal(sv);
         return encode_decimal_bin(buf, &d);
     }
     if (elem_oid == OID_DATE) {
-        if (eq_ascii_ci(sv, "infinity")) {
+        if (sv.eq_ignore_ascii_case("infinity")) {
             return match buf.put_i32_be(2147483647) {
                 ok() => ok(),
                 err(_) => err(write_buf_err("failed to write date element")),
             };
         }
-        if (eq_ascii_ci(sv, "-infinity")) {
+        if (sv.eq_ignore_ascii_case("-infinity")) {
             return match buf.put_i32_be(-2147483647 - 1) {
                 ok() => ok(),
                 err(_) => err(write_buf_err("failed to write date element")),
@@ -1820,13 +1804,13 @@ fn encode_scalar_text_to_bin(buf: &mut WriteBuf, elem_oid: u32, sv: StringView) 
         return encode_time_bin(buf, &t);
     }
     if (elem_oid == OID_TIMESTAMP) {
-        if (eq_ascii_ci(sv, "infinity")) {
+        if (sv.eq_ignore_ascii_case("infinity")) {
             return match buf.put_i64_be(I64_MAX) {
                 ok() => ok(),
                 err(_) => err(write_buf_err("failed to write timestamp element")),
             };
         }
-        if (eq_ascii_ci(sv, "-infinity")) {
+        if (sv.eq_ignore_ascii_case("-infinity")) {
             return match buf.put_i64_be(I64_MIN) {
                 ok() => ok(),
                 err(_) => err(write_buf_err("failed to write timestamp element")),
@@ -1836,13 +1820,13 @@ fn encode_scalar_text_to_bin(buf: &mut WriteBuf, elem_oid: u32, sv: StringView) 
         return encode_timestamp_bin(buf, &ts);
     }
     if (elem_oid == OID_TIMESTAMPTZ) {
-        if (eq_ascii_ci(sv, "infinity")) {
+        if (sv.eq_ignore_ascii_case("infinity")) {
             return match buf.put_i64_be(I64_MAX) {
                 ok() => ok(),
                 err(_) => err(write_buf_err("failed to write timestamptz element")),
             };
         }
-        if (eq_ascii_ci(sv, "-infinity")) {
+        if (sv.eq_ignore_ascii_case("-infinity")) {
             return match buf.put_i64_be(I64_MIN) {
                 ok() => ok(),
                 err(_) => err(write_buf_err("failed to write timestamptz element")),
@@ -2101,7 +2085,7 @@ fn needs_range_bound_quoting(s: StringView): bool {
     if (b.is_empty()) {
         return true;
     }
-    if (eq_ascii_ci(s, "empty")) {
+    if (s.eq_ignore_ascii_case("empty")) {
         return true;
     }
     var i: usize = 0;
@@ -2279,7 +2263,7 @@ pub fn parse_pg_range_text(text: StringView): ParsedPgRange fails SqlError {
             return err(mismatch_err("invalid UTF-8 in PostgreSQL range"));
         },
     };
-    if (eq_ascii_ci(trimmed, "empty")) {
+    if (trimmed.eq_ignore_ascii_case("empty")) {
         return ok(
             ParsedPgRange {
                 is_empty: true,
@@ -2619,10 +2603,14 @@ fn encode_param_for_pg_array(p: &SqlParam): String fails SqlError {
 fn decode_pg_elem_for<T: SqlDecode>(raw_elem: String): T fails SqlError {
     let tid = type_id<T>();
     if (tid == type_id<bool>()) {
-        if (eq_ascii_ci(raw_elem.view(), "t") || eq_ascii_ci(raw_elem.view(), "true") || raw_elem.view() == "1") {
+        if (raw_elem.view().eq_ignore_ascii_case("t") || raw_elem.view().eq_ignore_ascii_case(
+            "true"
+        ) || raw_elem.view() == "1") {
             return T.from_sql(&SqlValue.bool_val { v: true });
         }
-        if (eq_ascii_ci(raw_elem.view(), "f") || eq_ascii_ci(raw_elem.view(), "false") || raw_elem.view() == "0") {
+        if (raw_elem.view().eq_ignore_ascii_case("f") || raw_elem.view().eq_ignore_ascii_case(
+            "false"
+        ) || raw_elem.view() == "0") {
             return T.from_sql(&SqlValue.bool_val { v: false });
         }
         return err(mismatch_err("invalid PostgreSQL bool element"));
@@ -2632,10 +2620,9 @@ fn decode_pg_elem_for<T: SqlDecode>(raw_elem: String): T fails SqlError {
         return T.from_sql(&SqlValue.bytes_val { v: move bytes });
     }
     if (tid == type_id<f64>() || tid == type_id<f32>()) {
-        if (eq_ascii_ci(raw_elem.view(), "NaN") || eq_ascii_ci(raw_elem.view(), "Infinity") || eq_ascii_ci(
-            raw_elem.view(),
-            "-Infinity"
-        )) {
+        if (raw_elem.view().eq_ignore_ascii_case("NaN") || raw_elem.view().eq_ignore_ascii_case(
+            "Infinity"
+        ) || raw_elem.view().eq_ignore_ascii_case("-Infinity")) {
             let fv = try parse_f64_strict(raw_elem.view());
             return T.from_sql(&SqlValue.f64_val { v: fv });
         }

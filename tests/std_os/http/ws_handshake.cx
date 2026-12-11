@@ -10,22 +10,6 @@ import std::http::websocket::WsError;
 import std::string::String;
 import std::string::StringView;
 
-fn eq_sv(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i] != bb[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn make_req(method: Method, protocol: String?, headers: Headers): Request fails HttpError {
     var req = try Request.new(method, "/chat");
     req.headers = move headers;
@@ -63,13 +47,13 @@ fn must_set_hdr(h: &mut Headers, name: StringView, val: StringView) {
 fn run_tests(): void fails WsError {
     // 1. RFC 6455 §1.3 official Sec-WebSocket-Accept vector
     let acc = websocket::compute_accept_key("dGhlIHNhbXBsZSBub25jZQ==");
-    assert(eq_sv(acc.view(), "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "RFC 6455 accept vector mismatch");
+    assert(acc.view() == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "RFC 6455 accept vector mismatch");
 
     // 2. URL parsing
     let u1 = try websocket::parse_ws_url("ws://example.com");
-    assert(!u1.is_tls && u1.port == 80 && eq_sv(u1.authority.view(), "example.com") && eq_sv(u1.path_and_query.view(), "/"), "u1 mismatch");
+    assert(!u1.is_tls && u1.port == 80 && u1.authority.view() == "example.com" && u1.path_and_query.view() == "/", "u1 mismatch");
     let u2 = try websocket::parse_ws_url("wss://[::1]:8443/chat?v=2");
-    assert(u2.is_tls && u2.is_ipv6 && u2.port == 8443 && eq_sv(u2.authority.view(), "[::1]:8443") && eq_sv(u2.path_and_query.view(), "/chat?v=2"), "u2 mismatch");
+    assert(u2.is_tls && u2.is_ipv6 && u2.port == 8443 && u2.authority.view() == "[::1]:8443" && u2.path_and_query.view() == "/chat?v=2", "u2 mismatch");
     check_url_err("http://example.com/ws");
     check_url_err("ws://user:pass@example.com/ws");
     check_url_err("ws://example.com/ws#frag");
@@ -110,12 +94,12 @@ fn run_tests(): void fails WsError {
     let resp_ok = websocket::upgrade_or_reject(&req_ok, move srv_cfg, fn(_s: &mut websocket::WebSocket, _c: &Context) {});
     assert(resp_ok.status.code == 101, "expected 101");
     if let acc_v = resp_ok.headers.get("Sec-WebSocket-Accept") {
-        assert(eq_sv(acc_v, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="), "accept header mismatch");
+        assert(acc_v == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", "accept header mismatch");
     } else {
         assert(false, "missing Sec-WebSocket-Accept");
     }
     if let sub_v = resp_ok.headers.get("Sec-WebSocket-Protocol") {
-        assert(eq_sv(sub_v, "chat"), "chosen subprotocol mismatch");
+        assert(sub_v == "chat", "chosen subprotocol mismatch");
     } else {
         assert(false, "missing Sec-WebSocket-Protocol");
     }
@@ -148,7 +132,7 @@ fn run_tests(): void fails WsError {
     let r_ver = websocket::upgrade_or_reject(&req_ver, websocket::WsServerConfig.new(), fn(_s: &mut websocket::WebSocket, _c: &Context) {});
     assert(r_ver.status.code == 426, "version 8 must return 426");
     if let ver_v = r_ver.headers.get("Sec-WebSocket-Version") {
-        assert(eq_sv(ver_v, "13"), "426 missing Sec-WebSocket-Version: 13");
+        assert(ver_v == "13", "426 missing Sec-WebSocket-Version: 13");
     } else {
         assert(false, "426 missing Sec-WebSocket-Version header");
     }

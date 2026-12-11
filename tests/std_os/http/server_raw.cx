@@ -83,26 +83,10 @@ fn send(s: &mut tcp::TcpStream, text: StringView): bool {
     };
 }
 
-fn sv_eq(a: StringView, b: StringView): bool {
-    let x = a.bytes();
-    let y = b.bytes();
-    if (x.len() != y.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < x.len()) {
-        if (x[i] != y[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 // The raw handler: no routing table, just a match on the path.
 fn handle(ex: &mut http::Exchange): http::Response {
     let path = String.from(ex.req.uri.path.view());
-    if (sv_eq(path.view(), "/echo")) {
+    if (path.view() == "/echo") {
         var t = String.from("echo:");
         match ex.read_body() {
             ok(b) => {
@@ -114,7 +98,7 @@ fn handle(ex: &mut http::Exchange): http::Response {
         }
         return http::Response.text(200, t.view());
     }
-    if (sv_eq(path.view(), "/stream")) {
+    if (path.view() == "/stream") {
         var total: usize = 0;
         var chunks: usize = 0;
         var failed = false;
@@ -153,7 +137,7 @@ fn handle(ex: &mut http::Exchange): http::Response {
         }
         return http::Response.text(200, "streamed:10");
     }
-    if (sv_eq(path.view(), "/ctx")) {
+    if (path.view() == "/ctx") {
         if (ex.context().is_done()) {
             return http::Response.text(500, "ctx:done");
         }
@@ -191,7 +175,7 @@ fn main(): i32 {
             let req = (move r).with_bytes_body("mem".bytes());
             let resp = server.dispatch(move req);
             let body = String.from_utf8_lossy(resp.body_bytes());
-            if (resp.status.code != 200 || !sv_eq(body.view(), "echo:mem")) {
+            if (resp.status.code != 200 || body.view() != "echo:mem") {
                 bad = bad | 1;
             }
         },
@@ -541,7 +525,7 @@ fn conditional_case(): i32 {
         match http::parse_range_header(&r, 10) {
             .span { start, end } => {
                 let cr = http::content_range_span(start, end, 10);
-                if (start != 2 || end != 9 || !sv_eq(cr.view(), "bytes 2-9/10")) {
+                if (start != 2 || end != 9 || cr.view() != "bytes 2-9/10") {
                     return 512;
                 }
             },
@@ -574,10 +558,7 @@ fn conditional_case(): i32 {
     }
     if let r = req_with("/a/b/", "X", "y") {
         if let p = http::parse_safe_path(&r) {
-            if (p.segments.len() != 2 || !p.trailing_slash || !sv_eq(
-                p.clean_url.view(),
-                "/a/b/"
-            )) {
+            if (p.segments.len() != 2 || !p.trailing_slash || p.clean_url.view() != "/a/b/") {
                 return 512;
             }
             let joined = http::safe_join("root", &p);
@@ -685,7 +666,7 @@ fn h3_case(via_service: bool): i32 {
                     match client.send(&Context.none(), &req, Duration.from_secs(4)) {
                         ok(resp) => {
                             let body = String.from_utf8_lossy(resp.body_bytes());
-                            if (resp.status.code != 200 || !sv_eq(body.view(), "echo:h3body")) {
+                            if (resp.status.code != 200 || body.view() != "echo:h3body") {
                                 bad = fail_bit;
                             }
                         },

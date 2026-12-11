@@ -16,22 +16,6 @@ import std::thread;
 import std::time::Duration;
 import std::time::Instant;
 
-fn sv_eq(a: StringView, b: StringView): bool {
-    let x = a.bytes();
-    let y = b.bytes();
-    if (x.len() != y.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < x.len()) {
-        if (x[i] != y[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn push_varint(dst: &mut ArrayList<u8>, v: u64) {
     discard qpack::encode_varint(dst, v);
 }
@@ -202,10 +186,10 @@ fn main(): i32 {
     var srv = http::Server.new(
         fn(ex: &mut http::Exchange): http::Response {
             let p = ex.req.uri.path.view();
-            if (sv_eq(p, "/ok")) {
+            if (p == "/ok") {
                 return http::Response.text(200, "ok");
             }
-            if (sv_eq(p, "/echo")) {
+            if (p == "/echo") {
                 return match ex.read_body() {
                     ok(b) => http::Response.text(200, String.from_utf8_lossy(b).view()),
                     err(_) => http::Response.text(500, "read failed"),
@@ -317,10 +301,7 @@ fn main(): i32 {
     push_varint(&mut w4, 300000);
     push_fill(&mut w4, 300000);
     w4.extend_from_slice(headers_frame("GET", "/ok").as_slice());
-    if (raw_status(&mut client, w4.as_slice(), true, &mut body) != 200 || !sv_eq(
-        body.view(),
-        "ok"
-    )) {
+    if (raw_status(&mut client, w4.as_slice(), true, &mut body) != 200 || body.view() != "ok") {
         bad = bad | 8;
     }
 
@@ -331,10 +312,7 @@ fn main(): i32 {
     push_varint(&mut w5, 5);
     push_fill(&mut w5, 5);
     data_frame(&mut w5, "def");
-    if (raw_status(&mut client, w5.as_slice(), true, &mut body) != 200 || !sv_eq(
-        body.view(),
-        "abcdef"
-    )) {
+    if (raw_status(&mut client, w5.as_slice(), true, &mut body) != 200 || body.view() != "abcdef") {
         bad = bad | 16;
     }
 

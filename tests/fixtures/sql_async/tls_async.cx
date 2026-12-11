@@ -21,6 +21,7 @@ import std::net::async_tls::AsyncTlsStream;
 import std::net::async_tls::TlsConnectOp;
 import std::net::tls;
 import std::shared::Shared;
+import std::slice;
 import std::string::StringView;
 import std::task;
 import std::task::local::LocalExecutor;
@@ -60,20 +61,6 @@ fn make_pattern(len: usize): ArrayList<u8> {
         i += 1;
     }
     return move out;
-}
-
-fn bytes_equal(a: Slice<u8>, b: Slice<u8>): bool {
-    if (a.len() != b.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < a.len()) {
-        if (a[i] != b[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
 }
 
 fn TlsTcpClientOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32> {
@@ -142,7 +129,7 @@ fn TlsTcpClientOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32>
                             return task::Poll<i32>.ready { value: 6 };
                         }
                         if let pder = s.peer_cert_der() {
-                            if (!bytes_equal(pder, self.expected_der.as_slice())) {
+                            if (!slice::eq<u8>(pder, self.expected_der.as_slice())) {
                                 return task::Poll<i32>.ready { value: 7 };
                             }
                         } else {
@@ -150,7 +137,7 @@ fn TlsTcpClientOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32>
                         }
                         match s.tls_server_end_point() {
                             ok(ep) => {
-                                if (!bytes_equal(
+                                if (!slice::eq<u8>(
                                     ep.as_slice(),
                                     self.expected_ep.as_slice()
                                 )) {
@@ -175,7 +162,7 @@ fn TlsTcpClientOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32>
             // Interleave writing LARGE_BYTES and reading echoed LARGE_BYTES so neither side deadlocks
             // on socket/TLS buffers.
             if (self.tx_pos >= LARGE_BYTES && self.rx_pos >= LARGE_BYTES) {
-                if (!bytes_equal(self.rx.as_slice(), self.tx.as_slice())) {
+                if (!slice::eq<u8>(self.rx.as_slice(), self.tx.as_slice())) {
                     return task::Poll<i32>.ready { value: 12 };
                 }
                 self.phase = 3;
@@ -1292,10 +1279,10 @@ fn test_fragmented_tls_pipe(): i32 {
     } else {
         return 54;
     }
-    if (!bytes_equal(rx_out.as_slice(), tx_cmp.as_slice())) {
+    if (!slice::eq<u8>(rx_out.as_slice(), tx_cmp.as_slice())) {
         return 55;
     }
-    if (!bytes_equal(tail_out.as_slice(), "tail-after-client-close".bytes())) {
+    if (!slice::eq<u8>(tail_out.as_slice(), "tail-after-client-close".bytes())) {
         return 56;
     }
     return 0;
@@ -1836,7 +1823,7 @@ async fn async_tls_client_recv_and_close(
             },
         }
     }
-    if (!bytes_equal(buf[0..got], expected)) {
+    if (!slice::eq<u8>(buf[0..got], expected)) {
         return 5;
     }
     match await s.shutdown() {

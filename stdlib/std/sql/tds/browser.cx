@@ -39,22 +39,6 @@ const MAX_BROWSER_RESP_BYTES: usize = 4096;
 const MAX_BROWSER_TOKENS: usize = 256;
 const MAX_RECV_ATTEMPTS: usize = 8;
 
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 /// Splits `host\instance` into `(host, instance)` or `(host, null)` if no `\` is present.
 /// Rejects empty host, empty instance, or multiple `\` separators.
 pub fn split_host_instance(raw_host: StringView): (String, String?) fails SqlError {
@@ -252,8 +236,7 @@ pub fn parse_browser_response(packet: Slice<u8>, wanted_instance: StringView): u
         };
         if (key.is_empty()) {
             // Empty token marks `;;` end of record.
-            if (!cur_tcp.is_empty() && !cur_inst.is_empty() && eq_ascii_ci(
-                cur_inst,
+            if (!cur_tcp.is_empty() && !cur_inst.is_empty() && cur_inst.eq_ignore_ascii_case(
                 wanted_instance
             )) {
                 return parse_browser_port(cur_tcp);
@@ -277,14 +260,16 @@ pub fn parse_browser_response(packet: Slice<u8>, wanted_instance: StringView): u
             err(_) => "",
         };
         saw_any_record = true;
-        if (eq_ascii_ci(key, "InstanceName")) {
+        if (key.eq_ignore_ascii_case("InstanceName")) {
             cur_inst = val;
-        } else if (eq_ascii_ci(key, "tcp")) {
+        } else if (key.eq_ignore_ascii_case("tcp")) {
             cur_tcp = val;
         }
         idx += 2;
     }
-    if (!cur_tcp.is_empty() && !cur_inst.is_empty() && eq_ascii_ci(cur_inst, wanted_instance)) {
+    if (!cur_tcp.is_empty() && !cur_inst.is_empty() && cur_inst.eq_ignore_ascii_case(
+        wanted_instance
+    )) {
         return parse_browser_port(cur_tcp);
     }
     if (!saw_any_record) {

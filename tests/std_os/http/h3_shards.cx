@@ -29,10 +29,6 @@ fn get(client: &mut h3::H3Client, path: StringView): bool {
     };
 }
 
-fn sv_eq(a: StringView, b: StringView): bool {
-    return a.byte_len() == b.byte_len() && a.starts_with(b);
-}
-
 fn main(): i32 {
     var limits = http::ServerLimits.default();
     limits.workers = 4;
@@ -40,10 +36,10 @@ fn main(): i32 {
     var srv = http::Server.new(
         fn(ex: &mut http::Exchange): http::Response {
             let p = ex.req.uri.path.view();
-            if (sv_eq(p, "/ok")) {
+            if (p == "/ok") {
                 return http::Response.text(200, "ok");
             }
-            if (sv_eq(p, "/slow")) {
+            if (p == "/slow") {
                 thread::sleep(Duration.from_millis(1500));
                 return http::Response.text(200, "slow");
             }

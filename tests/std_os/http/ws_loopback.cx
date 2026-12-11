@@ -26,22 +26,6 @@ fn ms(n: u64): Duration {
     return Duration.from_millis(n);
 }
 
-fn sv_eq(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i] != bb[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn push_u16(dst: &mut String, v: u16) {
     var buf: u8[8] = [0; 8];
     var len: usize = 0;
@@ -232,7 +216,7 @@ fn check_server_serve_one(): i32 {
                 move cfg,
                 fn [move flag](ws: &mut websocket::WebSocket, ctx: &Context) {
                     if let sp = (*ws).subprotocol() {
-                        if (!sv_eq(sp, "chat")) {
+                        if (sp != "chat") {
                             flag.get().store_explicit(21, .release);
                             return;
                         }
@@ -266,7 +250,7 @@ fn check_server_serve_one(): i32 {
                             if (mopt == null) {
                                 if let cf = (*ws).received_close() {
                                     if let code_v = cf.code {
-                                        if (code_v == 1000 && sv_eq(cf.reason.view(), "bye")) {
+                                        if (code_v == 1000 && cf.reason.view() == "bye") {
                                             discard (*ws).close(ctx, 1000, "bye");
                                             flag.get().store_explicit(1, .release);
                                         } else {
@@ -319,7 +303,7 @@ fn check_server_serve_one(): i32 {
         },
     };
     if let sp = ws.subprotocol() {
-        if (!sv_eq(sp, "chat")) {
+        if (sp != "chat") {
             discard (move th).join();
             return 14;
         }
@@ -337,7 +321,7 @@ fn check_server_serve_one(): i32 {
             if let m = move mopt {
                 match move m {
                     .text { data } => {
-                        if (!sv_eq(data.view(), "hello-ws")) {
+                        if (data.view() != "hello-ws") {
                             discard (move th).join();
                             return 17;
                         }
@@ -433,10 +417,10 @@ fn check_app_ws_and_fragmented(): bool {
     var srv = http::Server.new(
         fn(ex: &mut http::Exchange): http::Response {
             let p = ex.req.uri.path.view();
-            if (sv_eq(p, "/hello")) {
+            if (p == "/hello") {
                 return http::Response.text(200, "world");
             }
-            if (sv_eq(p, "/echo")) {
+            if (p == "/echo") {
                 return websocket::upgrade_or_reject(
                     &(*ex).req,
                     websocket::WsServerConfig.new(),
@@ -629,7 +613,7 @@ fn check_app_ws_and_fragmented(): bool {
         if let fr = move fr_opt {
             if (fr.0.opcode == .pong) {
                 let p_sv = String.from_utf8_lossy(fr.1.as_slice());
-                if (!sv_eq(p_sv.view(), "ping1")) {
+                if (p_sv.view() != "ping1") {
                     stop.cancel();
                     discard (move h_srv).join();
                     return false;
@@ -743,7 +727,7 @@ fn check_pipelined_upgrade_frame(): bool {
     var ok_pipe = false;
     if let fr = read_server_frame(&mut raw, &mut rx, &mut rx_pos) {
         let echo_s = String.from_utf8_lossy(fr.1.as_slice());
-        ok_pipe = fr.0.opcode == .text && sv_eq(echo_s.view(), "pipelined!");
+        ok_pipe = fr.0.opcode == .text && echo_s.view() == "pipelined!";
     }
     let f_close = encode_masked_frame(true, .close, "".bytes());
     discard io::write_all(&mut raw, f_close.as_slice());

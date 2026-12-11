@@ -166,22 +166,6 @@ pub fn ServerParams.get(self: &Self, name: StringView): StringView? from self {
     return null;
 }
 
-fn eq_ascii_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 /// Applies one `ParameterStatus` pair, enforcing caps and required session invariants.
 /// @fails SqlError (`protocol_error`) on cap overflow or unsafe parameter changes.
 pub fn ServerParams.apply(self: &mut Self, name: StringView, value: StringView) fails SqlError {
@@ -192,7 +176,7 @@ pub fn ServerParams.apply(self: &mut Self, name: StringView, value: StringView) 
         self.standard_conforming_strings = false;
         return err(proto_err("PostgreSQL server sent standard_conforming_strings != on"));
     }
-    if (name == "server_encoding" && !eq_ascii_ci(value, "UTF8")) {
+    if (name == "server_encoding" && !value.eq_ignore_ascii_case("UTF8")) {
         self.server_encoding_utf8 = false;
         return err(proto_err("PostgreSQL server_encoding must be UTF8"));
     }
