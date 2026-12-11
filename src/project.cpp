@@ -2100,7 +2100,8 @@ Graph fresh_graph(
             });
         }
         const auto sub_base = git_subdir_basename(spec.subdir);
-        if (!sub_base.empty() && std::any_of(pin.tags.begin(), pin.tags.end(), [&](const std::string& t) {
+        if (!sub_base.empty() &&
+            std::any_of(pin.tags.begin(), pin.tags.end(), [&](const std::string& t) {
                 return tag_matches_semver_reqs(t, {spec.version}, sub_base, true);
             })) {
             return true;
@@ -5545,8 +5546,7 @@ std::string update_manifest_dependency(const fs::path& manifest_path, const std:
                 if (raw.compare(pos, 3, "\"\"\"") == 0) {
                     pos += 3;
                     for (int extra = 0; extra < 2 && pos < raw.size() && raw[pos] == '"';
-                         ++extra, ++pos) {
-                    }
+                         ++extra, ++pos) {}
                     return pos;
                 }
                 ++pos;
@@ -5560,8 +5560,7 @@ std::string update_manifest_dependency(const fs::path& manifest_path, const std:
                 return raw.size();
             }
             pos = close + 3;
-            for (int extra = 0; extra < 2 && pos < raw.size() && raw[pos] == '\'';
-                 ++extra, ++pos) {
+            for (int extra = 0; extra < 2 && pos < raw.size() && raw[pos] == '\''; ++extra, ++pos) {
             }
             return pos;
         }
@@ -5773,8 +5772,7 @@ std::string update_manifest_dependency(const fs::path& manifest_path, const std:
     if (matched_span) {
         updated = raw.substr(0, matched_span->first) + formatted + raw.substr(matched_span->second);
     } else if (found_deps) {
-        updated = raw.substr(0, last_dep_line_end) + nl + formatted +
-                  raw.substr(last_dep_line_end);
+        updated = raw.substr(0, last_dep_line_end) + nl + formatted + raw.substr(last_dep_line_end);
     } else {
         updated = raw;
         if (!updated.empty() && updated.back() != '\n') {

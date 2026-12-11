@@ -283,12 +283,12 @@ void fetch_into(const fs::path& scratch, const std::string& url, const std::stri
     // The git directory sits beside the tree and no `.git` link is written into it.
 }
 bool is_ssh_user_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-           c == '.' || c == '_' || c == '-';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+           c == '_' || c == '-';
 }
 bool is_ssh_host_char(char c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
-           c == '.' || c == '-';
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' ||
+           c == '-';
 }
 bool valid_ssh_host(std::string_view host) {
     return !host.empty() && host.front() != '-' && host.front() != '.' && host.back() != '.' &&
@@ -355,8 +355,7 @@ bool valid_git_url(std::string_view url) {
             return false;
         }
         const auto end_auth = rest.find_first_of("/?#");
-        const auto authority =
-            end_auth == std::string_view::npos ? rest : rest.substr(0, end_auth);
+        const auto authority = end_auth == std::string_view::npos ? rest : rest.substr(0, end_auth);
         if (authority.empty() || authority.front() == '-') {
             return false;
         }
@@ -1193,8 +1192,8 @@ std::vector<GitTagRef> git_list_tags(const std::string& url, GitFetch fetch) {
     const auto cache = open_git_cache();
     const auto where = create_git_scratch(cache, "ls-", allow_file);
     const ScratchDir cleanup{where.repository.parent_path()};
-    const auto out = run_git(where, {"ls-remote", "--tags", "--", url},
-                             url.starts_with("file://"), git_ls_remote_limit);
+    const auto out = run_git(where, {"ls-remote", "--tags", "--", url}, url.starts_with("file://"),
+                             git_ls_remote_limit);
     if (out.exit_code != 0 || out.truncated) {
         fail("PKG0002", "git ls-remote failed for " + url + ": " + shown(out.err));
     }
@@ -1254,8 +1253,8 @@ std::string git_resolve_short_rev(const std::string& url, const std::string& rev
         fail("PKG0002", "git dependency fetch failed (exit " + std::to_string(fetched.exit_code) +
                             "): " + shown(fetched.err));
     }
-    const auto disambig =
-        run_git(where, {"rev-parse", "--disambiguate=" + rev_spec}, allow_file, git_ls_remote_limit);
+    const auto disambig = run_git(where, {"rev-parse", "--disambiguate=" + rev_spec}, allow_file,
+                                  git_ls_remote_limit);
     if (disambig.exit_code != 0 || disambig.truncated) {
         fail("PKG0002",
              "git dependency short rev lookup failed for " + url + ": " + shown(disambig.err));
