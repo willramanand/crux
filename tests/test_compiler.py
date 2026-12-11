@@ -24975,6 +24975,8 @@ fn main(): i32 {
         root=os.path.normcase(str(cache.absolute()))
         store=os.path.normcase(str((cache/"objects").absolute()))
         staging=os.path.normcase(str((slot/"staging").absolute()))
+        # The embedded panic runtime: content-addressed and re-verified per build (0b1ec09e2).
+        runtime=os.path.normcase(str((cache/"embedded-runtime").absolute()))
         # Objects under the cache root (system start-up objects such as crt1.o are not).
         inputs=[t for t in (t.replace('\\\\','\\') for t in re.findall(r'"((?:[^"\\]|\\.)*\.o)"',rsp))
                 if os.path.normcase(t).startswith(root)]
@@ -24984,7 +24986,7 @@ fn main(): i32 {
             if folder_of==store:
                 self.assertRegex(name,r"^[0-9a-f]{64}\.o$")
             else:
-                self.assertEqual(folder_of,staging,path)
+                self.assertIn(folder_of,(staging,runtime),path)
         self.assertEqual(sum(os.path.split(os.path.normcase(p))[0]==store for p in inputs),2,inputs)
         # dep's new object is in the store but not in the old manifest: rebuilt, main reused.
         self.assertEqual(built(),(False,1,1)); self.assertEqual(run(),21)
