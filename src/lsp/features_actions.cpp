@@ -657,7 +657,7 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
         } else if (diagnostic.code == "E0205" && span.start < span.end && span.end <= text.size() &&
                    (message == "an existing noncopyable value requires explicit move" ||
-                    message.starts_with("noncopyable fields/payloads require move"))) {
+                    message.starts_with("noncopyable field requires explicit `move`"))) {
             const std::string_view written(text.data() + span.start, span.end - span.start);
             const bool already_moved =
                 keyword_before(text, span.start, "move") ||
