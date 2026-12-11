@@ -28473,7 +28473,9 @@ fn main(): i32 {
         included) before free on drop / reassignment / wipe (a free-spy allocator reads the block;
         the plain-list control shows the spy sees un-wiped bytes), move-in without copying,
         redacted Describe and `$".."` holes, constant-time ==, in debug and release; the wipe is
-        volatile stores, the compare loop sits behind black_box barriers, and no AWS-LC."""
+        volatile stores (checked in the release linux-x64 disassembly: drop and wipe call
+        wipe_block, whose body keeps its zero stores), the compare loop sits behind black_box
+        barriers, and no AWS-LC."""
         EXE = ".exe" if os.name == "nt" else ""
         program = textwrap.dedent(r"""
             module main;
@@ -28490,6 +28492,7 @@ fn main(): i32 {
             struct FreeSpy impl unsafe Allocator {
                 frees: Atomic<u64>;
                 nonzero_at_free: Atomic<u64>;
+                reallocs: Atomic<u64>;
             }
 
             fn FreeSpy.alloc(self: &Self, layout: Layout): u8* fails AllocError {
@@ -28513,8 +28516,10 @@ fn main(): i32 {
                 }
             }
 
+            // A realloc would move the bytes and free the old block un-wiped: the cases below never
+            // grow past the capacity they start with, so the count must stay 0.
             unsafe fn FreeSpy.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
-                discard self;
+                discard self.reallocs.fetch_add_wrapping(1);
                 unsafe {
                     return Heap {}.realloc(block, old, new_size);
                 }
@@ -28522,7 +28527,11 @@ fn main(): i32 {
 
             fn spy(): AtomicShared<FreeSpy> {
                 return AtomicShared.new(
-                    FreeSpy { frees: Atomic<u64>.new(0), nonzero_at_free: Atomic<u64>.new(0) }
+                    FreeSpy {
+                        frees: Atomic<u64>.new(0),
+                        nonzero_at_free: Atomic<u64>.new(0),
+                        reallocs: Atomic<u64>.new(0),
+                    }
                 );
             }
 
@@ -28539,6 +28548,10 @@ fn main(): i32 {
                 return move list;
             }
 
+            fn reallocs(s: &AtomicShared<FreeSpy>): u64 {
+                return s.get().reallocs.load();
+            }
+
             fn describe<T: fmt::Describe>(v: &T): String {
                 var s = String.new();
                 s.push_str(v.description());
@@ -28553,6 +28566,7 @@ fn main(): i32 {
                     if (plain.len() != 64) { return 1; }
                 }
                 if (s0.get().frees.load() != 1 || s0.get().nonzero_at_free.load() != 64) { return 2; }
+                if (reallocs(&s0) != 0) { return 40; }
 
                 // 2. Drop wipes the whole block, spare capacity holding old bytes included.
                 let s1 = spy();
@@ -28561,6 +28575,7 @@ fn main(): i32 {
                     if (secret.len() != 16 || secret.expose()[0] != 0xA5) { return 3; }
                 }
                 if (s1.get().frees.load() != 1 || s1.get().nonzero_at_free.load() != 0) { return 4; }
+                if (reallocs(&s1) != 0) { return 41; }
 
                 // 3. Reassignment drops (and wipes) the old value.
                 let s2 = spy();
@@ -28571,6 +28586,7 @@ fn main(): i32 {
                     if (secret.len() != 5) { return 6; }
                 }
                 if (s2.get().nonzero_at_free.load() != 0) { return 7; }
+                if (reallocs(&s2) != 0) { return 42; }
 
                 // 4. SecretString.from_string moves the String's buffer (no copy) and wipes it on drop.
                 let s3 = spy();
@@ -28587,6 +28603,7 @@ fn main(): i32 {
                     if (s3.get().frees.load() != 0) { return 11; }
                 }
                 if (s3.get().frees.load() != 1 || s3.get().nonzero_at_free.load() != 0) { return 12; }
+                if (reallocs(&s3) != 0) { return 43; }
 
                 // 5. wipe zeroes the block now (read through a raw pointer) and empties the secret.
                 var w = SecretBytes.from_slice("hunter2-token".bytes());
@@ -28635,6 +28652,28 @@ fn main(): i32 {
                     if (!b.matches("abc".bytes())) { return 27; }
                 }
                 if (s4.get().frees.load() != 1 || s4.get().nonzero_at_free.load() != 0) { return 28; }
+                if (reallocs(&s4) != 0) { return 44; }
+
+                // 9. wipe then drop: wipe keeps the (zeroed) block, the drop frees it once, all zero.
+                let s5 = spy();
+                {
+                    var secret = SecretBytes.from_list(filled(&s5, 24, 40));
+                    secret.wipe();
+                    if (!secret.is_empty() || s5.get().frees.load() != 0) { return 29; }
+                }
+                if (s5.get().frees.load() != 1 || s5.get().nonzero_at_free.load() != 0) { return 30; }
+                if (reallocs(&s5) != 0) { return 45; }
+
+                // 10. wipe on empty secrets (no allocation) is a no-op, twice, then drop.
+                {
+                    var e = SecretBytes.empty();
+                    e.wipe();
+                    e.wipe();
+                    if (!e.is_empty() || e.len() != 0) { return 31; }
+                    var es = SecretString.empty();
+                    es.wipe();
+                    if (!es.is_empty() || es.expose() != "") { return 32; }
+                }
                 return 0;
             }
             """).lstrip("\n")
@@ -28664,6 +28703,35 @@ fn main(): i32 {
             with self.subTest(target=target):
                 r = self.invoke("check", source, "--target", target, "--format", "json", timeout=60)
                 self.assertEqual(r.returncode, 0, self.envelope(r))
+        # The IR above is pre-optimisation; the release object is what ships. Its wipe_block must
+        # still store zeros (8-byte loop + byte head/tail), and drop / wipe must reach it.
+        objdump = shutil.which("llvm-objdump") or next(
+            (str(p) for p in [Path("C:/Program Files/LLVM/bin/llvm-objdump.exe")] if p.exists()),
+            None)
+        if not objdump:
+            self.skipTest("needs llvm-objdump for the release wipe disassembly")
+        out = source.parent / "obj-release"
+        r = self.invoke("build", source, "--target", "linux-x64", "--emit-obj", "--release",
+                        "-o", out, "--format", "json", timeout=120)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        objects = sorted(out.glob("cgu-*.o"))
+        self.assertTrue(objects)
+        listing = "".join(subprocess.run([objdump, "-dr", "--no-show-raw-insn", str(o)],
+                                         capture_output=True, text=True).stdout for o in objects)
+
+        def body(symbol):
+            m = re.search(r"<" + re.escape(symbol) + r">:\n(.*?)(?:\nDisassembly of section|\Z)",
+                          listing, re.S)
+            self.assertIsNotNone(m, symbol)
+            return m.group(1)
+
+        wipe_block = body("crux_fn_std.memory.secret$wipe_block")
+        self.assertRegex(wipe_block, r"movq\t\$0x0, \(%\w+,%\w+\)")
+        self.assertRegex(wipe_block, r"movb\t\$0x0, ")
+        for caller in ("crux_fn_std.memory.secret$$drop.SecretBytes",
+                       "crux_fn_std.memory.secret$SecretBytes.wipe"):
+            with self.subTest(caller=caller):
+                self.assertRegex(body(caller), r"R_X86_64_PLT32\t[.\w]*secret\$wipe_block")
 
     def test_std_shared(self):
         # R5.3a (r5-alloc-collections.md): Shared<T> / Weak<T> counts, upgrade after the last
