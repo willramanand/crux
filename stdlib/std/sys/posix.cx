@@ -2398,6 +2398,15 @@ pub(std) fn process_cpu_nanos(): u64 {
     return posix_clock_nanos(process_cputime_clock_id());
 }
 
+extern C fn getpid(): c_int;
+
+/// This process's id (`getpid`; cannot fail).
+pub(std) fn process_id(): u32 {
+    unsafe {
+        return getpid() as u32; // ffi: a pid is positive
+    }
+}
+
 extern C fn crux_rt_localtime(secs: i64, out: i32*): c_int;
 
 /// Current Unix wall-clock time (`CLOCK_REALTIME`) as `(secs, nanos)`.

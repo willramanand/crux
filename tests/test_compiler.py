@@ -21657,6 +21657,26 @@ fn main(): i32 {
                              creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
+    def test_std_process_id(self):
+        """std::process::id() is the OS pid the parent sees."""
+        fixture = self.fixture(
+            "module t::process_id;\n"
+            "import std::io;\n"
+            "import std::process;\n"
+            "\n"
+            "fn main(): void fails io::Error {\n"
+            "    try io::println($\"{process::id()}\");\n"
+            "    return ok();\n"
+            "}\n"
+        )
+        exe = RUN / ("process_id.exe" if os.name == "nt" else "process_id")
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        proc = subprocess.Popen([str(exe)], stdout=subprocess.PIPE, text=True)
+        out, _ = proc.communicate(timeout=30)
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(out.strip(), str(proc.pid))
+
     def test_std_task_core(self):
         # R9 step 1 (docs/architecture/async.md 2.2): Poll / Waker / Context / Operation; a
         # hand-written counter leaf ready on its 3rd poll under block_on (busy-poll) and under a

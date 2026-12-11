@@ -2481,6 +2481,13 @@ pub(std) fn monotonic_nanos(): u64 {
     return qpc_ticks_to_nanos(raw as u64, qpc_frequency()); // ffi: range checked for C ABI / wire boundary
 }
 
+/// This process's id (`GetCurrentProcessId`; cannot fail).
+pub(std) fn process_id(): u32 {
+    unsafe {
+        return GetCurrentProcessId();
+    }
+}
+
 /// Process CPU time (kernel + user) in nanoseconds (GetProcessTimes).
 pub(std) fn process_cpu_nanos(): u64 {
     var creation: u32[2] = [0, 0];

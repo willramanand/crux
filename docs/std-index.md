@@ -190,7 +190,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::service` (11 items, `stdlib/std/os/windows/service.cx`)
 - `std::panic` (3 items, `stdlib/std/panic.cx`)
 - `std::path` (58 items, `stdlib/std/path.cx`)
-- `std::process` (13 items, `stdlib/std/process.cx`)
+- `std::process` (14 items, `stdlib/std/process.cx`)
 - `std::process::child` (20 items, `stdlib/std/process/child.cx`)
 - `std::process::command` (16 items, `stdlib/std/process/command.cx`)
 - `std::process::pipe` (6 items, `stdlib/std/process/pipe.cx`)
@@ -6619,7 +6619,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServiceError.eq` | fn | `pub fn ServiceError.eq(self: &Self, other: &Self): bool` | Structural equality on `ServiceError`. |
 | `ServiceError.description` | fn | `pub fn ServiceError.description(self: &Self): StringView` | Human-readable description of a `ServiceError`. |
 | `run_service` | fn | `pub fn run_service(service_name: StringView, main_fn: fn(&Context): i32,): i32 fails ServiceError` | Connects to the Windows Service Control Manager (`StartServiceCtrlDispatcherW`), registers `service_name` with `RegisterServiceCtrlHandlerExW`, reports `SERVICE_RUNNING`, runs `main_fn(&ctx)`, and... |
-| `run_service_with` | fn | `pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(service_name: StringView, main: F): i32 fails ServiceError` | `run_service` for a closure: `main` may borrow the caller's state (the server or host it runs). |
+| `run_service_with` | fn | `pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(service_name: StringView, main: F ): i32 fails ServiceError` | `run_service` for a closure: `main` may borrow the caller's state (the server or host it runs). |
 | `run_service_or_console` | fn | `pub fn run_service_or_console(service_name: StringView, console: bool, main_fn: fn(&Context): i32): i32 fails ServiceError` | Runs `main_fn(&ctx)` interactively in console mode when `console == true`, or via `run_service` when `console == false`. |
 | `run_service_or_console_with` | fn | `pub fn run_service_or_console_with<ref F: FnOnce(&Context): i32 + Transfer>(service_name: StringView, console: bool, main: F): i32 fails ServiceError` | `run_service_or_console` for a closure (see `run_service_with`); in console mode it runs on the calling thread. |
 
@@ -6710,6 +6710,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ChildStdin` | re-export | `pub import std::process::pipe::ChildStdin` |  |
 | `ChildStdout` | re-export | `pub import std::process::pipe::ChildStdout` |  |
 | `exit` | fn | `pub fn exit(code: i64): never` | Ends the process at once with exit status `code`. |
+| `id` | fn | `pub fn id(): u32` | This process's OS id (`getpid` / `GetCurrentProcessId`): for logs, pid files and protocols that name a process (systemd `WATCHDOG_PID`, `MAINPID`). |
 | `cpu_time` | fn | `pub fn cpu_time(): Duration` | Returns cumulative CPU time (user + system across process threads) consumed by this process. |
 
 ## `std::process::child`

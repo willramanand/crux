@@ -40,6 +40,12 @@ pub fn exit(code: i64): never {
     sys::exit_process(low as i32); // ffi: range checked for C ABI / wire boundary
 }
 
+/// This process's OS id (`getpid` / `GetCurrentProcessId`): for logs, pid files and protocols
+/// that name a process (systemd `WATCHDOG_PID`, `MAINPID`).
+pub fn id(): u32 {
+    return sys::process_id();
+}
+
 /// Returns cumulative CPU time (user + system across process threads) consumed by this process.
 pub fn cpu_time(): Duration {
     return Duration.from_nanos(sys::process_cpu_nanos());
