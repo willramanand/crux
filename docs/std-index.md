@@ -150,6 +150,12 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::net::addr` (59 items, `stdlib/std/net/addr.cx`)
 - `std::net::async_tcp` (45 items, `stdlib/std/net/async_tcp.cx`)
 - `std::net::async_tls` (25 items, `stdlib/std/net/async_tls.cx`)
+- `std::net::dns` (36 items, `stdlib/std/net/dns.cx`)
+- `std::net::dns::config` (15 items, `stdlib/std/net/dns/config.cx`)
+- `std::net::dns::error` (30 items, `stdlib/std/net/dns/error.cx`)
+- `std::net::dns::hosts` (3 items, `stdlib/std/net/dns/hosts.cx`)
+- `std::net::dns::resolver` (17 items, `stdlib/std/net/dns/resolver.cx`)
+- `std::net::dns::wire` (15 items, `stdlib/std/net/dns/wire.cx`)
 - `std::net::quic` (19 items, `stdlib/std/net/quic.cx`)
 - `std::net::quic::endpoint` (18 items, `stdlib/std/net/quic/endpoint.cx`)
 - `std::net::quic::engine` (33 items, `stdlib/std/net/quic/engine.cx`)
@@ -5683,6 +5689,152 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AsyncTlsStream.has_buffered_input` | fn | `pub fn AsyncTlsStream.has_buffered_input(self: &Self): bool` | Returns whether input is already buffered inside the TLS layer. |
 | `AsyncTlsStream.get_ref` | fn | `pub fn AsyncTlsStream.get_ref(self: &Self): &S from self` | Returns a shared reference to the underlying stream `S`. |
 | `AsyncTlsStream.get_mut` | fn | `pub fn AsyncTlsStream.get_mut(self: &mut Self): &mut S from self` | Returns a mutable reference to the underlying stream `S`. |
+
+## `std::net::dns`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_ATTEMPTS` | re-export | `pub import std::net::dns::config::DEFAULT_ATTEMPTS` |  |
+| `DEFAULT_TIMEOUT_SECS` | re-export | `pub import std::net::dns::config::DEFAULT_TIMEOUT_SECS` |  |
+| `DnsConfig` | re-export | `pub import std::net::dns::config::DnsConfig` |  |
+| `parse_resolv_conf` | re-export | `pub import std::net::dns::config::parse_resolv_conf` |  |
+| `DEFAULT_DNS_PORT` | re-export | `pub import std::net::dns::error::DEFAULT_DNS_PORT` |  |
+| `DEFAULT_EDNS_UDP_PAYLOAD` | re-export | `pub import std::net::dns::error::DEFAULT_EDNS_UDP_PAYLOAD` |  |
+| `DnsError` | re-export | `pub import std::net::dns::error::DnsError` |  |
+| `DnsErrorKind` | re-export | `pub import std::net::dns::error::DnsErrorKind` |  |
+| `MAX_CNAME_HOPS` | re-export | `pub import std::net::dns::error::MAX_CNAME_HOPS` |  |
+| `MAX_CNAME_HOPS_LIMIT` | re-export | `pub import std::net::dns::error::MAX_CNAME_HOPS_LIMIT` |  |
+| `MAX_COMPRESSION_HOPS` | re-export | `pub import std::net::dns::error::MAX_COMPRESSION_HOPS` |  |
+| `MAX_CONFIG_FILE_BYTES` | re-export | `pub import std::net::dns::error::MAX_CONFIG_FILE_BYTES` |  |
+| `MAX_HOSTS_FILE_BYTES` | re-export | `pub import std::net::dns::error::MAX_HOSTS_FILE_BYTES` |  |
+| `MAX_LABEL_BYTES` | re-export | `pub import std::net::dns::error::MAX_LABEL_BYTES` |  |
+| `MAX_NAMESERVERS` | re-export | `pub import std::net::dns::error::MAX_NAMESERVERS` |  |
+| `MAX_NAME_WIRE_BYTES` | re-export | `pub import std::net::dns::error::MAX_NAME_WIRE_BYTES` |  |
+| `MAX_NDOTS` | re-export | `pub import std::net::dns::error::MAX_NDOTS` |  |
+| `MAX_RR_COUNT` | re-export | `pub import std::net::dns::error::MAX_RR_COUNT` |  |
+| `MAX_SEARCH_DOMAINS` | re-export | `pub import std::net::dns::error::MAX_SEARCH_DOMAINS` |  |
+| `MAX_TCP_MESSAGE_BYTES` | re-export | `pub import std::net::dns::error::MAX_TCP_MESSAGE_BYTES` |  |
+| `MAX_UDP_RECV_BYTES` | re-export | `pub import std::net::dns::error::MAX_UDP_RECV_BYTES` |  |
+| `RecordType` | re-export | `pub import std::net::dns::error::RecordType` |  |
+| `HostEntry` | re-export | `pub import std::net::dns::hosts::HostEntry` |  |
+| `load_system_hosts` | re-export | `pub import std::net::dns::hosts::load_system_hosts` |  |
+| `parse_hosts` | re-export | `pub import std::net::dns::hosts::parse_hosts` |  |
+| `Resolver` | re-export | `pub import std::net::dns::resolver::Resolver` |  |
+| `CaaRecord` | re-export | `pub import std::net::dns::wire::CaaRecord` |  |
+| `MxRecord` | re-export | `pub import std::net::dns::wire::MxRecord` |  |
+| `Question` | re-export | `pub import std::net::dns::wire::Question` |  |
+| `RData` | re-export | `pub import std::net::dns::wire::RData` |  |
+| `Record` | re-export | `pub import std::net::dns::wire::Record` |  |
+| `Response` | re-export | `pub import std::net::dns::wire::Response` |  |
+| `SrvRecord` | re-export | `pub import std::net::dns::wire::SrvRecord` |  |
+| `decode_response` | re-export | `pub import std::net::dns::wire::decode_response` |  |
+| `encode_query` | re-export | `pub import std::net::dns::wire::encode_query` |  |
+| `normalize_name` | re-export | `pub import std::net::dns::wire::normalize_name` |  |
+
+## `std::net::dns::config`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_TIMEOUT_SECS:` | const | `pub const DEFAULT_TIMEOUT_SECS: u64 = 5` | Default per-attempt UDP/TCP query timeout (`5s`). |
+| `DEFAULT_ATTEMPTS:` | const | `pub const DEFAULT_ATTEMPTS: u8 = 2` | Default number of query passes across configured nameservers (`2`). |
+| `DnsConfig` | struct | `pub struct DnsConfig` | Configuration for a `Resolver` instance. |
+| `DnsConfig.defaults` | fn | `pub fn DnsConfig.defaults(): Self` | Returns empty `DnsConfig` defaults (`ndots = 1`, `timeout = 5s`, `attempts = 2`, `edns0 = true`, `use_hosts = true`, `max_cname_hops = 8`, `nameservers = []`). |
+| `DnsConfig.with_nameserver` | fn | `pub fn DnsConfig.with_nameserver(self: Self, addr: SocketAddr): Self` | Appends one upstream nameserver `addr` (up to `MAX_NAMESERVERS`). |
+| `DnsConfig.with_nameservers` | fn | `pub fn DnsConfig.with_nameservers(self: Self, addrs: Slice<SocketAddr>): Self` | Replaces `nameservers` with `addrs` (capped at `MAX_NAMESERVERS`). |
+| `DnsConfig.with_search` | fn | `pub fn DnsConfig.with_search(self: Self, domains: Slice<StringView>): Self` | Replaces search suffixes with `domains` (capped at `MAX_SEARCH_DOMAINS`). |
+| `DnsConfig.with_ndots` | fn | `pub fn DnsConfig.with_ndots(self: Self, ndots: u8): Self` | Sets `ndots` threshold (clamped to `0..=MAX_NDOTS`). |
+| `DnsConfig.with_timeout` | fn | `pub fn DnsConfig.with_timeout(self: Self, timeout: Duration): Self` | Sets per-attempt query timeout. |
+| `DnsConfig.with_attempts` | fn | `pub fn DnsConfig.with_attempts(self: Self, attempts: u8): Self` | Sets retry attempt rounds across configured nameservers. |
+| `DnsConfig.with_edns0` | fn | `pub fn DnsConfig.with_edns0(self: Self, enabled: bool): Self` | Enables or disables EDNS0 `OPT` advertisement. |
+| `DnsConfig.with_hosts` | fn | `pub fn DnsConfig.with_hosts(self: Self, enabled: bool): Self` | Enables or disables consulting `hosts` before wire queries. |
+| `DnsConfig.with_host_entries` | fn | `pub fn DnsConfig.with_host_entries(self: Self, entries: ArrayList<HostEntry>): Self` | Replaces `hosts` table entries (for deterministic offline overrides). |
+| `parse_resolv_conf` | fn | `pub fn parse_resolv_conf(raw: Slice<u8>): DnsConfig fails DnsError` | Parses POSIX `/etc/resolv.conf` contents into `DnsConfig`, enforcing `MAX_CONFIG_FILE_BYTES`. |
+| `DnsConfig.system` | fn | `pub fn DnsConfig.system(): DnsConfig fails DnsError` | Discovers OS DNS nameservers, search domains, `ndots`/retry options, and `hosts` table. |
+
+## `std::net::dns::error`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `DEFAULT_DNS_PORT:` | const | `pub const DEFAULT_DNS_PORT: u16 = 53` | Standard DNS UDP and TCP port (`53`). |
+| `DEFAULT_EDNS_UDP_PAYLOAD:` | const | `pub const DEFAULT_EDNS_UDP_PAYLOAD: u16 = 1232` | RFC 6891 / DNS Flag Day IP-fragmentation-safe EDNS0 UDP payload size (`1232`). |
+| `MAX_UDP_RECV_BYTES:` | const | `pub const MAX_UDP_RECV_BYTES: usize = 4096` | Fixed stack receive buffer size for UDP DNS responses (`4096`). |
+| `MAX_TCP_MESSAGE_BYTES:` | const | `pub const MAX_TCP_MESSAGE_BYTES: usize = 65535` | Hard cap on RFC 1035 2-byte length-prefixed TCP DNS messages (`65535`). |
+| `MAX_LABEL_BYTES:` | const | `pub const MAX_LABEL_BYTES: usize = 63` | RFC 1035 maximum single DNS label length in octets (`63`). |
+| `MAX_NAME_WIRE_BYTES:` | const | `pub const MAX_NAME_WIRE_BYTES: usize = 255` | RFC 1035 maximum wire domain name length in octets including trailing root label (`255`). |
+| `MAX_COMPRESSION_HOPS:` | const | `pub const MAX_COMPRESSION_HOPS: usize = 16` | Hard cap on RFC 1035 compression pointer dereferences per decoded domain name (`16`). |
+| `MAX_RR_COUNT:` | const | `pub const MAX_RR_COUNT: usize = 256` | Total resource records permitted across answer, authority, and additional sections (`256`). |
+| `MAX_CNAME_HOPS:` | const | `pub const MAX_CNAME_HOPS: u8 = 8` | Default maximum CNAME redirection hops followed per lookup (`8`). |
+| `MAX_CNAME_HOPS_LIMIT:` | const | `pub const MAX_CNAME_HOPS_LIMIT: u8 = 16` | Hard upper bound on `DnsConfig.max_cname_hops` (`16`). |
+| `MAX_NAMESERVERS:` | const | `pub const MAX_NAMESERVERS: usize = 8` | Maximum number of configured upstream nameservers (`8`). |
+| `MAX_SEARCH_DOMAINS:` | const | `pub const MAX_SEARCH_DOMAINS: usize = 6` | Maximum number of configured search suffixes (`6`). |
+| `MAX_NDOTS:` | const | `pub const MAX_NDOTS: u8 = 15` | Maximum `ndots` value accepted per glibc `RES_MAXNDOTS` (`15`). |
+| `MAX_CONFIG_FILE_BYTES:` | const | `pub const MAX_CONFIG_FILE_BYTES: usize = 65536` | Maximum bytes read from `/etc/resolv.conf` (`65536`). |
+| `MAX_HOSTS_FILE_BYTES:` | const | `pub const MAX_HOSTS_FILE_BYTES: usize = 1048576` | Maximum bytes read from OS `hosts` file (`1048576`). |
+| `DnsErrorKind:` | enum | `pub enum DnsErrorKind: u8 impl Eq, fmt::Describe` | Portable DNS resolution and wire-protocol error categories. |
+| `DnsErrorKind.Eq.eq` | fn | `pub fn DnsErrorKind.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `DnsErrorKind`. |
+| `DnsErrorKind.description` | fn | `pub fn DnsErrorKind.description(self: &Self): StringView` | Human-readable description for `DnsErrorKind`. |
+| `DnsError` | struct | `pub struct DnsError impl fmt::Describe` | Error returned by DNS wire parsing, OS config discovery, and `Resolver` lookups. |
+| `DnsError.of` | fn | `pub fn DnsError.of(kind: DnsErrorKind): Self` | Constructs a `DnsError` with default text for `kind`. |
+| `DnsError.with_detail` | fn | `pub fn DnsError.with_detail(kind: DnsErrorKind, detail: StringView): Self` | Constructs a `DnsError` with custom diagnostic text `detail`. |
+| `DnsError.with_rcode` | fn | `pub fn DnsError.with_rcode(kind: DnsErrorKind, rcode: u16, detail: StringView): Self` | Constructs a `DnsError` recording a wire/EDNS0 response `rcode`. |
+| `DnsError.from_io` | fn | `pub fn DnsError.from_io(e: io::Error): Self` | Converts a `std::io::Error` into a `DnsError`, preserving cancel/timeout kinds and `io_error`. |
+| `DnsError.from_reason` | fn | `pub fn DnsError.from_reason(r: Reason): Self` | Maps a `std::context::Reason` into a `DnsError`. |
+| `DnsError.description` | fn | `pub fn DnsError.description(self: &Self): StringView` | Human-readable description for `DnsError`. |
+| `RecordType` | enum | `pub enum RecordType impl Eq, fmt::Describe` | DNS resource record / query type (`TYPE` / `QTYPE`). |
+| `RecordType.code` | fn | `pub fn RecordType.code(self: &Self): u16` | Returns the 16-bit wire DNS `TYPE` code. |
+| `RecordType.from_code` | fn | `pub fn RecordType.from_code(code: u16): Self` | Converts a 16-bit wire DNS `TYPE` code into a `RecordType`. |
+| `RecordType.Eq.eq` | fn | `pub fn RecordType.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `RecordType`. |
+| `RecordType.description` | fn | `pub fn RecordType.description(self: &Self): StringView` | Human-readable name for `RecordType`. |
+
+## `std::net::dns::hosts`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `HostEntry` | struct | `pub struct HostEntry` | Single parsed entry from an OS `hosts` file or test override list. |
+| `parse_hosts` | fn | `pub fn parse_hosts(raw: Slice<u8>): ArrayList<HostEntry> fails DnsError` | Parses OS `hosts` file bytes (comments `#`, whitespace-separated `IP host [alias...]`), enforcing `MAX_HOSTS_FILE_BYTES`. |
+| `load_system_hosts` | fn | `pub fn load_system_hosts(): ArrayList<HostEntry> fails DnsError` | Resolves the OS hosts file path (`%SystemRoot%\System32\drivers\etc\hosts` on Windows, `/etc/hosts` on POSIX) and parses it cleanly. |
+
+## `std::net::dns::resolver`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `Resolver` | struct | `pub struct Resolver` | Cancellable DNS stub resolver backed by OS/custom `DnsConfig`, UDP queries with `Context`-bounded readiness waits, TCP fallback on `TC=1`, CNAME following, and `hosts`. |
+| `Resolver.system` | fn | `pub fn Resolver.system(): Self fails DnsError` | Creates a `Resolver` using OS-discovered DNS configuration (`DnsConfig.system()`). |
+| `Resolver.with_config` | fn | `pub fn Resolver.with_config(config: DnsConfig): Self fails DnsError` | Validates `config` and constructs a `Resolver`. |
+| `Resolver.config` | fn | `pub fn Resolver.config(self: &Self): &DnsConfig from self` | Returns a borrowed reference to the resolver's active `DnsConfig`. |
+| `Resolver.query` | fn | `pub fn Resolver.query<ref T: Text>(self: &Self, ctx: &Context, name: T, rtype: RecordType ): Response fails DnsError` | Sends a single wire query (with retry across configured nameservers, TCP fallback on `TC=1`, and EDNS0 fallback) without search-list expansion or CNAME chasing. |
+| `Resolver.resolve` | fn | `pub fn Resolver.resolve<ref T: Text>(self: &Self, ctx: &Context, name: T, rtype: RecordType ): ArrayList<Record> fails DnsError` | Resolves `name` for `rtype`, applying `search` / `ndots` expansion and CNAME chasing. |
+| `Resolver.lookup_ip` | fn | `pub fn Resolver.lookup_ip<ref T: Text>(self: &Self, ctx: &Context, host: T ): ArrayList<IpAddr> fails DnsError` | Resolves `host` into IPv4/IPv6 addresses, handling IP literals, `hosts`, `search`/`ndots`, and dual-stack `A` + `AAAA` merging (succeeding if either family yields >= 1 address). |
+| `Resolver.lookup_a` | fn | `pub fn Resolver.lookup_a<ref T: Text>(self: &Self, ctx: &Context, host: T ): ArrayList<Ipv4Addr> fails DnsError` | Resolves `host` into IPv4 addresses (`A` records), honoring IPv4 literals, `hosts`, `search`/`ndots`, and CNAME chains. |
+| `Resolver.lookup_aaaa` | fn | `pub fn Resolver.lookup_aaaa<ref T: Text>(self: &Self, ctx: &Context, host: T ): ArrayList<Ipv6Addr> fails DnsError` | Resolves `host` into IPv6 addresses (`AAAA` records), honoring IPv6 literals, `hosts`, `search`/`ndots`, and CNAME chains. |
+| `Resolver.lookup_cname` | fn | `pub fn Resolver.lookup_cname<ref T: Text>(self: &Self, ctx: &Context, host: T ): String fails DnsError` | Resolves the canonical `CNAME` target for `host`. |
+| `Resolver.lookup_ns` | fn | `pub fn Resolver.lookup_ns<ref T: Text>(self: &Self, ctx: &Context, host: T ): ArrayList<String> fails DnsError` | Resolves authoritative nameserver (`NS`) hostnames for `host`. |
+| `Resolver.lookup_txt` | fn | `pub fn Resolver.lookup_txt<ref T: Text>(self: &Self, ctx: &Context, host: T ): ArrayList<String> fails DnsError` | Resolves `TXT` records for `host`, concatenating each RR's `<character-string>` chunks as UTF-8. |
+| `Resolver.lookup_mx` | fn | `pub fn Resolver.lookup_mx<ref T: Text>(self: &Self, ctx: &Context, host: T ): ArrayList<MxRecord> fails DnsError` | Resolves mail exchange (`MX`) records for `host`, sorted ascending by `preference`. |
+| `Resolver.lookup_srv_name` | fn | `pub fn Resolver.lookup_srv_name<ref T: Text>(self: &Self, ctx: &Context, name: T ): ArrayList<SrvRecord> fails DnsError` | Resolves service location (`SRV`) records for a full service QNAME (`_svc._proto.domain`), sorted ascending by `priority` (then descending by `weight`). |
+| `Resolver.lookup_srv` | fn | `pub fn Resolver.lookup_srv<ref S: Text, ref P: Text, ref D: Text>(self: &Self, ctx: &Context, service: S, proto: P, domain: D ): ArrayList<SrvRecord> fails DnsError` | Resolves `SRV` records for `service`, `proto`, and `domain` (building `_<service>._<proto>.<domain>`), sorted ascending by `priority` (then descending by `weight`). |
+| `Resolver.lookup_caa` | fn | `pub fn Resolver.lookup_caa<ref T: Text>(self: &Self, ctx: &Context, domain: T ): ArrayList<CaaRecord> fails DnsError` | Resolves Certification Authority Authorization (`CAA`) records for `domain`. |
+| `Resolver.lookup_ptr` | fn | `pub fn Resolver.lookup_ptr(self: &Self, ctx: &Context, ip: IpAddr ): ArrayList<String> fails DnsError` | Performs reverse DNS (`PTR`) resolution for `ip`, checking `hosts` before querying `.in-addr.arpa` / `.ip6.arpa`. |
+
+## `std::net::dns::wire`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MxRecord` | struct | `pub struct MxRecord impl Eq` | Mail exchange (`MX`) record data (RFC 1035 §3.3.9). |
+| `MxRecord.Eq.eq` | fn | `pub fn MxRecord.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `MxRecord`. |
+| `SrvRecord` | struct | `pub struct SrvRecord impl Eq` | Service location (`SRV`) record data (RFC 2782). |
+| `SrvRecord.Eq.eq` | fn | `pub fn SrvRecord.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `SrvRecord`. |
+| `CaaRecord` | struct | `pub struct CaaRecord impl Eq` | Certification Authority Authorization (`CAA`) record data (RFC 6844 / RFC 8659). |
+| `CaaRecord.is_critical` | fn | `pub fn CaaRecord.is_critical(self: &Self): bool` | Returns `true` if the RFC 8659 issuer-critical flag (`0x80`) is set. |
+| `CaaRecord.value_str` | fn | `pub fn CaaRecord.value_str(self: &Self): StringView? from self` | Returns `self.value` as a UTF-8 `StringView` if valid UTF-8, or `null` otherwise. |
+| `CaaRecord.Eq.eq` | fn | `pub fn CaaRecord.Eq.eq(self: &Self, other: &Self): bool` | Equality check for `CaaRecord`. |
+| `RData` | enum | `pub enum RData` | Parsed DNS resource record payload (`RDATA`). |
+| `Record` | struct | `pub struct Record` | Decoded DNS resource record (`Record`). |
+| `Question` | struct | `pub struct Question` | Decoded DNS question entry. |
+| `Response` | struct | `pub struct Response` | Decoded DNS wire response message. |
+| `normalize_name` | fn | `pub fn normalize_name(name: StringView): String fails DnsError` | Validates a domain name and strips any optional trailing `.` (preserving root `"."`). |
+| `encode_query` | fn | `pub fn encode_query(id: u16, name: StringView, rtype: RecordType, edns_udp_payload: u16? ): ArrayList<u8> fails DnsError` | Encodes an RFC 1035 standard recursive DNS query (`RD=1`), optionally including an RFC 6891 EDNS0 `OPT` pseudo-record (`edns_udp_payload`). |
+| `decode_response` | fn | `pub fn decode_response(pkt: Slice<u8>): Response fails DnsError` | Decodes a DNS wire response packet into `Response`. |
 
 ## `std::net::quic`
 

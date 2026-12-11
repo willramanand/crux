@@ -1,0 +1,1317 @@
+/// Context-bounded DNS wire resolver (`Resolver`): UDP + `std::net::wait`, TCP `TC=1`
+/// fallback, EDNS0 `FORMERR`/`NOTIMP`/`BADVERS` fallback, `hosts`, `search`/`ndots`, and
+/// CNAME chasing (`docs/architecture/std-net-dns.md`).
+///
+/// Layer: os.
+module std::net::dns::resolver;
+
+import std::collection::ArrayList;
+import std::context::Context;
+import std::io;
+import std::io::stream::read_exact;
+import std::io::stream::write_all;
+import std::net::addr::IpAddr;
+import std::net::addr::Ipv4Addr;
+import std::net::addr::Ipv6Addr;
+import std::net::addr::SocketAddr;
+import std::net::dns::config::DnsConfig;
+import std::net::dns::error::DEFAULT_EDNS_UDP_PAYLOAD;
+import std::net::dns::error::DNS_CLASS_IN;
+import std::net::dns::error::DnsError;
+import std::net::dns::error::DnsErrorKind;
+import std::net::dns::error::MAX_CNAME_HOPS_LIMIT;
+import std::net::dns::error::MAX_NAME_WIRE_BYTES;
+import std::net::dns::error::MAX_NDOTS;
+import std::net::dns::error::MAX_TCP_MESSAGE_BYTES;
+import std::net::dns::error::MAX_UDP_RECV_BYTES;
+import std::net::dns::error::RCODE_BADVERS;
+import std::net::dns::error::RCODE_FORMERR;
+import std::net::dns::error::RCODE_NOERROR;
+import std::net::dns::error::RCODE_NOTIMP;
+import std::net::dns::error::RCODE_NXDOMAIN;
+import std::net::dns::error::RCODE_REFUSED;
+import std::net::dns::error::RCODE_SERVFAIL;
+import std::net::dns::error::RecordType;
+import std::net::dns::error::eq_ascii_icase;
+import std::net::dns::hosts::lookup_hosts_ips;
+import std::net::dns::hosts::lookup_hosts_ptrs;
+import std::net::dns::wire::CaaRecord;
+import std::net::dns::wire::MxRecord;
+import std::net::dns::wire::RData;
+import std::net::dns::wire::Record;
+import std::net::dns::wire::Response;
+import std::net::dns::wire::SrvRecord;
+import std::net::dns::wire::build_reverse_ptr_name;
+import std::net::dns::wire::decode_response;
+import std::net::dns::wire::encode_query;
+import std::net::dns::wire::normalize_name;
+import std::net::dns::wire::response_matches_query;
+import std::net::tcp::TcpStream;
+import std::net::udp::RecvPacket;
+import std::net::udp::UdpOptions;
+import std::net::udp::UdpSocket;
+import std::os::wait::WaitOutcome;
+import std::random::os as os_rng;
+import std::string::String;
+import std::string::StringView;
+import std::string::view::Text;
+import std::time::Duration;
+
+/// Cancellable DNS stub resolver backed by OS/custom `DnsConfig`, UDP queries with
+/// `Context`-bounded readiness waits, TCP fallback on `TC=1`, CNAME following, and `hosts`.
+pub struct Resolver {
+    cfg: DnsConfig;
+}
+
+/// Creates a `Resolver` using OS-discovered DNS configuration (`DnsConfig.system()`).
+///
+/// @fails Returns `DnsError` if OS configuration fails or yields no nameservers.
+pub fn Resolver.system(): Self fails DnsError {
+    let cfg = try DnsConfig.system();
+    return Resolver.with_config(move cfg);
+}
+
+/// Validates `config` and constructs a `Resolver`.
+///
+/// @fails Returns `DnsError` (`no_nameservers` or `limit_exceeded`) if `config` is invalid.
+pub fn Resolver.with_config(config: DnsConfig): Self fails DnsError {
+    if (config.nameservers.is_empty()) {
+        return err(DnsError.of(.no_nameservers));
+    }
+    if (config.attempts == 0) {
+        return err(DnsError.with_detail(.limit_exceeded, "DnsConfig.attempts must be >= 1"));
+    }
+    if (config.timeout <= Duration.from_nanos(0)) {
+        return err(DnsError.with_detail(.limit_exceeded, "DnsConfig.timeout must be > 0"));
+    }
+    if (config.ndots > MAX_NDOTS) {
+        return err(DnsError.with_detail(.limit_exceeded, "DnsConfig.ndots exceeds MAX_NDOTS (15)"));
+    }
+    if (config.max_cname_hops > MAX_CNAME_HOPS_LIMIT) {
+        return err(DnsError.with_detail(.limit_exceeded, "DnsConfig.max_cname_hops exceeds 16"));
+    }
+    return ok(Resolver { cfg: move config });
+}
+
+/// Returns a borrowed reference to the resolver's active `DnsConfig`.
+pub fn Resolver.config(self: &Self): &DnsConfig from self {
+    return &self.cfg;
+}
+
+fn check_ctx(ctx: &Context) fails DnsError {
+    if let r = ctx.reason() {
+        return err(DnsError.from_reason(r));
+    }
+    return ok();
+}
+
+fn random_txid(): u16 fails DnsError {
+    var b: u8[2] = [0; 2];
+    if (!os_rng::try_fill(&mut b[..])) {
+        return err(DnsError.with_detail(.io, "OS CSPRNG unavailable for DNS TXID"));
+    }
+    return ok(((b[0] as u16) << 8) | (b[1] as u16));
+}
+
+fn rcode_to_error(rcode: u16): DnsError {
+    if (rcode == RCODE_NXDOMAIN) {
+        return DnsError.with_rcode(.nxdomain, rcode, "DNS NXDOMAIN");
+    }
+    if (rcode == RCODE_SERVFAIL) {
+        return DnsError.with_rcode(.servfail, rcode, "DNS SERVFAIL");
+    }
+    if (rcode == RCODE_REFUSED) {
+        return DnsError.with_rcode(.refused, rcode, "DNS REFUSED");
+    }
+    if (rcode == RCODE_FORMERR) {
+        return DnsError.with_rcode(.format_error, rcode, "DNS FORMERR");
+    }
+    if (rcode == RCODE_NOTIMP) {
+        return DnsError.with_rcode(.not_implemented, rcode, "DNS NOTIMP");
+    }
+    if (rcode == RCODE_BADVERS) {
+        return DnsError.with_rcode(.not_implemented, rcode, "DNS BADVERS");
+    }
+    return DnsError.with_rcode(.servfail, rcode, "DNS server returned error RCODE");
+}
+
+fn query_tcp_single(
+    attempt_ctx: &Context,
+    ns: SocketAddr,
+    txid: u16,
+    qname_norm: StringView,
+    rtype: RecordType,
+    pkt: Slice<u8>
+): Response fails DnsError {
+    try check_ctx(attempt_ctx);
+    var stream = match TcpStream.connect(attempt_ctx, ns) {
+        ok(s) => move s,
+        err(e) => {
+            return err(DnsError.from_io(e));
+        },
+    };
+    match stream.set_context(attempt_ctx) {
+        ok() => {},
+        err(e) => {
+            stream.clear_context();
+            return err(DnsError.from_io(e));
+        },
+    }
+    if (pkt.len() > MAX_TCP_MESSAGE_BYTES) {
+        stream.clear_context();
+        return err(DnsError.of(.limit_exceeded));
+    }
+    var frame = ArrayList<u8>.with_capacity(2 + pkt.len());
+    frame.push(((pkt.len() >> 8) & 0xFF) as u8);
+    frame.push((pkt.len() & 0xFF) as u8);
+    var i: usize = 0;
+    while (i < pkt.len()) {
+        frame.push(pkt[i]);
+        i += 1;
+    }
+    match write_all(&mut stream, frame.as_slice()) {
+        ok() => {},
+        err(e) => {
+            stream.clear_context();
+            return err(DnsError.from_io(e));
+        },
+    }
+    var len_buf: u8[2] = [0; 2];
+    match read_exact(&mut stream, &mut len_buf[..]) {
+        ok() => {},
+        err(e) => {
+            stream.clear_context();
+            return err(DnsError.from_io(e));
+        },
+    }
+    let resp_len = (((len_buf[0] as usize) << 8) | (len_buf[1] as usize));
+    if (resp_len < 12) {
+        stream.clear_context();
+        return err(DnsError.with_detail(.malformed_packet, "TCP DNS response shorter than 12 bytes"));
+    }
+    var rbuf = ArrayList<u8>.with_capacity(resp_len);
+    var ri: usize = 0;
+    while (ri < resp_len) {
+        rbuf.push(0);
+        ri += 1;
+    }
+    match read_exact(&mut stream, rbuf.as_mut_slice()) {
+        ok() => {},
+        err(e) => {
+            stream.clear_context();
+            return err(DnsError.from_io(e));
+        },
+    }
+    stream.clear_context();
+    var resp = try decode_response(rbuf.as_slice());
+    if (!response_matches_query(&resp, txid, qname_norm, rtype)) {
+        return err(DnsError.with_detail(.malformed_packet, "TCP DNS response TXID or question mismatch"));
+    }
+    if (resp.truncated) {
+        return err(DnsError.of(.truncated));
+    }
+    return ok(move resp);
+}
+
+fn Resolver.query_udp_or_tcp_once(
+    self: &Self,
+    ctx: &Context,
+    ns: SocketAddr,
+    qname_norm: StringView,
+    rtype: RecordType,
+    edns_payload: u16?
+): Response fails DnsError {
+    try check_ctx(ctx);
+    let txid = try random_txid();
+    let pkt = try encode_query(txid, qname_norm, rtype, edns_payload);
+
+    let bind_addr = match ns.ip {
+        .v4 { addr: _ } => SocketAddr.v4(0, 0, 0, 0, 0),
+        .v6 { addr: _ } => SocketAddr.v6(Ipv6Addr.unspecified(), 0),
+    };
+    var udp_opts = UdpOptions.default();
+    udp_opts.dual_stack = false;
+    let sock = match UdpSocket.bind(bind_addr, udp_opts) {
+        ok(s) => move s,
+        err(e) => {
+            return err(DnsError.from_io(e));
+        },
+    };
+    let attempt_ctx = ctx.with_timeout(self.cfg.timeout);
+    try check_ctx(&attempt_ctx);
+    match sock.send_to(pkt.as_slice(), ns) {
+        ok(_) => {},
+        err(e) => {
+            return err(DnsError.from_io(e));
+        },
+    }
+
+    var spurious_pkts: usize = 0;
+    let max_spurious_pkts: usize = 128;
+    var recv_buf: u8[4096] = [0; 4096];
+    while (true) {
+        let outcome = match sock.wait_readable(&attempt_ctx) {
+            ok(o) => o,
+            err(e) => {
+                return err(DnsError.from_io(e));
+            },
+        };
+        match outcome {
+            .cancelled => {
+                return err(DnsError.from_reason(.cancelled));
+            },
+            .timed_out => {
+                return err(DnsError.from_reason(.deadline_exceeded));
+            },
+            .ready => {},
+        }
+        var maybe_recvd: RecvPacket? = null;
+        match sock.recv_from(&mut recv_buf[..]) {
+            ok(p) => {
+                maybe_recvd = p;
+            },
+            err(e) => {
+                match e.kind {
+                    .would_block => {
+                        continue;
+                    },
+                    _ => {
+                        return err(DnsError.from_io(e));
+                    },
+                }
+            },
+        }
+        if let recvd = maybe_recvd {
+            if (recvd.from != ns) {
+                spurious_pkts += 1;
+                if (spurious_pkts >= max_spurious_pkts) {
+                    return err(DnsError.with_detail(.malformed_packet, "spurious DNS UDP packet limit exceeded"));
+                }
+                continue;
+            }
+            let slice = recv_buf[0..recvd.len];
+            if (slice.len() < 12) {
+                spurious_pkts += 1;
+                if (spurious_pkts >= max_spurious_pkts) {
+                    return err(DnsError.with_detail(.malformed_packet, "spurious DNS UDP packet limit exceeded"));
+                }
+                continue;
+            }
+            let pkt_id = ((slice[0] as u16) << 8) | (slice[1] as u16);
+            // Ignore wrong TXID or QR=0 queries while attempt_ctx remains active.
+            if (pkt_id != txid || (slice[2] & 0x80) == 0) {
+                spurious_pkts += 1;
+                if (spurious_pkts >= max_spurious_pkts) {
+                    return err(DnsError.with_detail(.malformed_packet, "spurious DNS UDP packet limit exceeded"));
+                }
+                continue;
+            }
+            var decoded_opt: Response? = null;
+            match decode_response(slice) {
+                ok(r) => {
+                    decoded_opt = move r;
+                },
+                err(de) => {
+                    spurious_pkts += 1;
+                    if (spurious_pkts >= max_spurious_pkts) {
+                        return err(move de);
+                    }
+                    continue;
+                },
+            }
+            if let resp = move decoded_opt {
+                if (!response_matches_query(&resp, txid, qname_norm, rtype)) {
+                    spurious_pkts += 1;
+                    if (spurious_pkts >= max_spurious_pkts) {
+                        return err(DnsError.with_detail(.malformed_packet, "spurious DNS UDP packet limit exceeded"));
+                    }
+                    continue;
+                }
+                if (resp.truncated) {
+                    return query_tcp_single(&attempt_ctx, ns, txid, qname_norm, rtype, pkt.as_slice());
+                }
+                return ok(move resp);
+            }
+        }
+    }
+}
+
+fn Resolver.query_ns_with_edns_fallback(
+    self: &Self,
+    ctx: &Context,
+    ns: SocketAddr,
+    qname_norm: StringView,
+    rtype: RecordType
+): Response fails DnsError {
+    if (!self.cfg.edns0) {
+        return self.query_udp_or_tcp_once(ctx, ns, qname_norm, rtype, null);
+    }
+    let resp = try self.query_udp_or_tcp_once(ctx, ns, qname_norm, rtype, DEFAULT_EDNS_UDP_PAYLOAD);
+    if (resp.rcode == RCODE_BADVERS || resp.rcode == RCODE_FORMERR || resp.rcode == RCODE_NOTIMP) {
+        return self.query_udp_or_tcp_once(ctx, ns, qname_norm, rtype, null);
+    }
+    return ok(move resp);
+}
+
+fn Resolver.query_with_retries(
+    self: &Self,
+    ctx: &Context,
+    qname_norm: StringView,
+    rtype: RecordType
+): Response fails DnsError {
+    try check_ctx(ctx);
+    var last_err = DnsError.of(.timed_out);
+    var has_err = false;
+    var att: u8 = 0;
+    while (att < self.cfg.attempts) {
+        var ni: usize = 0;
+        while (ni < self.cfg.nameservers.len()) {
+            try check_ctx(ctx);
+            let ns = self.cfg.nameservers[ni];
+            match self.query_ns_with_edns_fallback(ctx, ns, qname_norm, rtype) {
+                ok(resp) => {
+                    if (resp.rcode == RCODE_NOERROR) {
+                        return ok(move resp);
+                    }
+                    if (resp.rcode == RCODE_NXDOMAIN) {
+                        return err(rcode_to_error(resp.rcode));
+                    }
+                    last_err = rcode_to_error(resp.rcode);
+                    has_err = true;
+                },
+                err(e) => {
+                    if (e.kind == .cancelled) {
+                        return err(move e);
+                    }
+                    if let r = ctx.reason() {
+                        return err(DnsError.from_reason(r));
+                    }
+                    if (e.kind == .invalid_name
+                        || e.kind == .malformed_packet
+                        || e.kind == .truncated
+                        || e.kind == .limit_exceeded) {
+                        return err(move e);
+                    }
+                    last_err = move e;
+                    has_err = true;
+                },
+            }
+            ni += 1;
+        }
+        att += 1;
+    }
+    if (has_err) {
+        return err(move last_err);
+    }
+    return err(DnsError.of(.no_nameservers));
+}
+
+fn clone_rdata(r: &RData): RData {
+    match r {
+        .a { addr } => {
+            return RData.a { addr: *addr };
+        },
+        .aaaa { addr } => {
+            return RData.aaaa { addr: *addr };
+        },
+        .cname { target } => {
+            return RData.cname { target: String.from(target.view()) };
+        },
+        .ptr { target } => {
+            return RData.ptr { target: String.from(target.view()) };
+        },
+        .ns { target } => {
+            return RData.ns { target: String.from(target.view()) };
+        },
+        .txt { chunks } => {
+            var out_chunks = ArrayList<ArrayList<u8>>.new();
+            out_chunks.reserve(chunks.len());
+            var i: usize = 0;
+            while (i < chunks.len()) {
+                var c = ArrayList<u8>.with_capacity(chunks[i].len());
+                var j: usize = 0;
+                while (j < chunks[i].len()) {
+                    c.push(chunks[i][j]);
+                    j += 1;
+                }
+                out_chunks.push(move c);
+                i += 1;
+            }
+            return RData.txt { chunks: move out_chunks };
+        },
+        .mx { value } => {
+            return RData.mx {
+                value: MxRecord { preference: value.preference, exchange: String.from(value.exchange.view()) },
+            };
+        },
+        .srv { value } => {
+            return RData.srv {
+                value: SrvRecord {
+                    priority: value.priority,
+                    weight: value.weight,
+                    port: value.port,
+                    target: String.from(value.target.view()),
+                },
+            };
+        },
+        .caa { value } => {
+            var vb = ArrayList<u8>.with_capacity(value.value.len());
+            var k: usize = 0;
+            while (k < value.value.len()) {
+                vb.push(value.value[k]);
+                k += 1;
+            }
+            return RData.caa {
+                value: CaaRecord { flags: value.flags, tag: String.from(value.tag.view()), value: move vb },
+            };
+        },
+        .unknown { rtype, data } => {
+            var db = ArrayList<u8>.with_capacity(data.len());
+            var k: usize = 0;
+            while (k < data.len()) {
+                db.push(data[k]);
+                k += 1;
+            }
+            return RData.unknown { rtype: *rtype, data: move db };
+        },
+    }
+}
+
+fn clone_record(r: &Record): Record {
+    return Record {
+        name: String.from(r.name.view()),
+        rtype: r.rtype,
+        rclass: r.rclass,
+        ttl: r.ttl,
+        rdata: clone_rdata(&r.rdata),
+    };
+}
+
+fn contains_icase(list: &ArrayList<String>, target: StringView): bool {
+    var i: usize = 0;
+    while (i < list.len()) {
+        if (eq_ascii_icase(list[i].view(), target)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+fn Resolver.resolve_exact_with_cname(
+    self: &Self,
+    ctx: &Context,
+    qname_norm: StringView,
+    rtype: RecordType
+): ArrayList<Record> fails DnsError {
+    var cur = String.from(qname_norm);
+    var visited = ArrayList<String>.new();
+    var hops: u8 = 0;
+    while (true) {
+        visited.push(String.from(cur.view()));
+        let resp = try self.query_with_retries(ctx, cur.view(), rtype);
+
+        var matches = ArrayList<Record>.new();
+        var chased_in_packet = false;
+        while (true) {
+            var i: usize = 0;
+            while (i < resp.answers.len()) {
+                let rec = &resp.answers[i];
+                if (rec.rclass == DNS_CLASS_IN && eq_ascii_icase(rec.name.view(), cur.view()) && rec.rtype == rtype) {
+                    matches.push(clone_record(rec));
+                }
+                i += 1;
+            }
+            if (!matches.is_empty()) {
+                return ok(move matches);
+            }
+            if (rtype == .cname) {
+                return err(DnsError.of(.no_records));
+            }
+            // Look for matching CNAME in this response packet.
+            var next_target: String? = null;
+            i = 0;
+            while (i < resp.answers.len()) {
+                let rec = &resp.answers[i];
+                if (rec.rclass == DNS_CLASS_IN && eq_ascii_icase(rec.name.view(), cur.view())) {
+                    match &rec.rdata {
+                        .cname { target } => {
+                            next_target = String.from(target.view());
+                            break;
+                        },
+                        _ => {},
+                    }
+                }
+                i += 1;
+            }
+            if let nt = move next_target {
+                let nt_norm = try normalize_name(nt.view());
+                if (contains_icase(&visited, nt_norm.view())) {
+                    return err(DnsError.of(.cname_loop));
+                }
+                if (hops >= self.cfg.max_cname_hops) {
+                    return err(DnsError.of(.cname_loop));
+                }
+                hops += 1;
+                cur = move nt_norm;
+                visited.push(String.from(cur.view()));
+                chased_in_packet = true;
+            } else {
+                break;
+            }
+        }
+        if (!chased_in_packet) {
+            return err(DnsError.of(.no_records));
+        }
+    }
+}
+
+fn count_dots(name: StringView): usize {
+    let raw = name.bytes();
+    var count: usize = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        if (raw[i] == 46) {
+            count += 1;
+        }
+        i += 1;
+    }
+    return count;
+}
+
+fn try_join_search(name_norm: StringView, suffix_norm: StringView): String? {
+    let nb = name_norm.bytes();
+    let sb = suffix_norm.bytes();
+    // Combined wire length = nb.len() + 1 + sb.len() + 2 <= MAX_NAME_WIRE_BYTES.
+    if (nb.len() + sb.len() + 3 > MAX_NAME_WIRE_BYTES) {
+        return null;
+    }
+    var combined = String.from(name_norm);
+    combined.push_str(".");
+    combined.push_str(suffix_norm);
+    return move combined;
+}
+
+fn Resolver.build_search_candidates(self: &Self, raw_name: StringView, norm: StringView): ArrayList<String> {
+    var out = ArrayList<String>.new();
+    let raw_bytes = raw_name.bytes();
+    let trailing_dot = raw_bytes.len() > 0 && raw_bytes[raw_bytes.len() - 1] == 46;
+    if (trailing_dot || norm == "." || self.cfg.search.is_empty()) {
+        out.push(String.from(norm));
+        return move out;
+    }
+    let dots = count_dots(norm);
+    if (dots >= (self.cfg.ndots as usize)) {
+        out.push(String.from(norm));
+        var i: usize = 0;
+        while (i < self.cfg.search.len()) {
+            if let joined = try_join_search(norm, self.cfg.search[i].view()) {
+                out.push(move joined);
+            }
+            i += 1;
+        }
+    } else {
+        var i: usize = 0;
+        while (i < self.cfg.search.len()) {
+            if let joined = try_join_search(norm, self.cfg.search[i].view()) {
+                out.push(move joined);
+            }
+            i += 1;
+        }
+        out.push(String.from(norm));
+    }
+    return move out;
+}
+
+fn err_precedence(ctx: &Context, kind: DnsErrorKind): u8 {
+    if (kind == .cancelled) {
+        return 0;
+    }
+    if (ctx.reason() != null && kind == .timed_out) {
+        return 1;
+    }
+    return match kind {
+        .cancelled => 0,
+        .cname_loop => 2,
+        .no_records => 3,
+        .nxdomain => 4,
+        .malformed_packet => 5,
+        .truncated => 5,
+        .limit_exceeded => 5,
+        .invalid_name => 5,
+        .servfail => 6,
+        .refused => 6,
+        .format_error => 6,
+        .not_implemented => 6,
+        .timed_out => 7,
+        .io => 7,
+        .no_nameservers => 7,
+    };
+}
+
+fn pick_better_err(ctx: &Context, current: DnsError?, next: DnsError): DnsError {
+    if let cur = move current {
+        if (err_precedence(ctx, next.kind) < err_precedence(ctx, cur.kind)) {
+            return move next;
+        }
+        return move cur;
+    }
+    return move next;
+}
+
+/// Sends a single wire query (with retry across configured nameservers, TCP fallback on `TC=1`,
+/// and EDNS0 fallback) without search-list expansion or CNAME chasing.
+///
+/// @fails Returns `DnsError` on invalid domain name, cancellation, timeout, server error RCODE, or I/O error.
+pub fn Resolver.query<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    name: T,
+    rtype: RecordType
+): Response fails DnsError {
+    return self.query_view(ctx, name.view(), rtype);
+}
+
+fn Resolver.query_view(
+    self: &Self,
+    ctx: &Context,
+    name: StringView,
+    rtype: RecordType
+): Response fails DnsError {
+    try check_ctx(ctx);
+    let norm = try normalize_name(name);
+    return self.query_with_retries(ctx, norm.view(), rtype);
+}
+
+/// Resolves `name` for `rtype`, applying `search` / `ndots` expansion and CNAME chasing.
+///
+/// @fails Returns `DnsError` on cancellation, timeout, NXDOMAIN, NODATA, CNAME loop, or I/O failure.
+pub fn Resolver.resolve<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    name: T,
+    rtype: RecordType
+): ArrayList<Record> fails DnsError {
+    return self.resolve_view(ctx, name.view(), rtype);
+}
+
+fn Resolver.resolve_view(
+    self: &Self,
+    ctx: &Context,
+    name: StringView,
+    rtype: RecordType
+): ArrayList<Record> fails DnsError {
+    try check_ctx(ctx);
+    let norm = try normalize_name(name);
+    let cands = self.build_search_candidates(name, norm.view());
+    var best_err: DnsError? = null;
+    var ci: usize = 0;
+    while (ci < cands.len()) {
+        try check_ctx(ctx);
+        match self.resolve_exact_with_cname(ctx, cands[ci].view(), rtype) {
+            ok(recs) => {
+                return ok(move recs);
+            },
+            err(e) => {
+                let kind = e.kind;
+                let prev_err = move best_err;
+                best_err = pick_better_err(ctx, move prev_err, move e);
+                if (kind == .cancelled || ctx.reason() != null) {
+                    break;
+                }
+                if (kind != .nxdomain && kind != .no_records) {
+                    break;
+                }
+            },
+        }
+        ci += 1;
+    }
+    if let err_out = move best_err {
+        return err(move err_out);
+    }
+    return err(DnsError.of(.no_records));
+}
+
+/// Resolves `host` into IPv4/IPv6 addresses, handling IP literals, `hosts`, `search`/`ndots`,
+/// and dual-stack `A` + `AAAA` merging (succeeding if either family yields >= 1 address).
+///
+/// @fails Returns `DnsError` on invalid hostname, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_ip<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    host: T
+): ArrayList<IpAddr> fails DnsError {
+    return self.lookup_ip_view(ctx, host.view());
+}
+
+fn Resolver.lookup_ip_view(
+    self: &Self,
+    ctx: &Context,
+    host: StringView
+): ArrayList<IpAddr> fails DnsError {
+    try check_ctx(ctx);
+    match IpAddr.parse(host) {
+        ok(ip) => {
+            var out = ArrayList<IpAddr>.new();
+            out.push(ip);
+            return ok(move out);
+        },
+        err(_) => {},
+    }
+    let norm = try normalize_name(host);
+    let cands = self.build_search_candidates(host, norm.view());
+    if (self.cfg.use_hosts) {
+        var hi: usize = 0;
+        while (hi < cands.len()) {
+            var hips = lookup_hosts_ips(&self.cfg.hosts, cands[hi].view());
+            if (!hips.is_empty()) {
+                return ok(move hips);
+            }
+            hi += 1;
+        }
+    }
+
+    var best_err: DnsError? = null;
+    var ci: usize = 0;
+    while (ci < cands.len()) {
+        try check_ctx(ctx);
+        let cand = cands[ci].view();
+        var merged = ArrayList<IpAddr>.new();
+        var v4_err: DnsError? = null;
+        var v6_err: DnsError? = null;
+
+        match self.resolve_exact_with_cname(ctx, cand, .a) {
+            ok(recs) => {
+                var i: usize = 0;
+                while (i < recs.len()) {
+                    match &recs[i].rdata {
+                        .a { addr } => {
+                            merged.push(IpAddr.v4 { addr: *addr });
+                        },
+                        _ => {},
+                    }
+                    i += 1;
+                }
+            },
+            err(e) => {
+                if (e.kind == .cancelled) {
+                    return err(move e);
+                }
+                v4_err = move e;
+            },
+        }
+
+        if let r = ctx.reason() {
+            if (r == .cancelled || merged.is_empty()) {
+                return err(DnsError.from_reason(r));
+            }
+        } else {
+            match self.resolve_exact_with_cname(ctx, cand, .aaaa) {
+                ok(recs) => {
+                    var i: usize = 0;
+                    while (i < recs.len()) {
+                        match &recs[i].rdata {
+                            .aaaa { addr } => {
+                                merged.push(IpAddr.v6 { addr: *addr });
+                            },
+                            _ => {},
+                        }
+                        i += 1;
+                    }
+                },
+                err(e) => {
+                    if (e.kind == .cancelled) {
+                        return err(move e);
+                    }
+                    v6_err = move e;
+                },
+            }
+        }
+
+        if (!merged.is_empty()) {
+            return ok(move merged);
+        }
+        var cand_advance = true;
+        if let e4 = move v4_err {
+            if (e4.kind != .nxdomain && e4.kind != .no_records) {
+                cand_advance = false;
+            }
+            let prev4 = move best_err;
+            best_err = pick_better_err(ctx, move prev4, move e4);
+        }
+        if let e6 = move v6_err {
+            if (e6.kind != .nxdomain && e6.kind != .no_records) {
+                cand_advance = false;
+            }
+            let prev6 = move best_err;
+            best_err = pick_better_err(ctx, move prev6, move e6);
+        }
+        if (!cand_advance || ctx.reason() != null) {
+            break;
+        }
+        ci += 1;
+    }
+    if let err_out = move best_err {
+        return err(move err_out);
+    }
+    return err(DnsError.of(.no_records));
+}
+
+/// Resolves `host` into IPv4 addresses (`A` records), honoring IPv4 literals, `hosts`,
+/// `search`/`ndots`, and CNAME chains.
+///
+/// @fails Returns `DnsError` on invalid hostname, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_a<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    host: T
+): ArrayList<Ipv4Addr> fails DnsError {
+    return self.lookup_a_view(ctx, host.view());
+}
+
+fn Resolver.lookup_a_view(
+    self: &Self,
+    ctx: &Context,
+    host: StringView
+): ArrayList<Ipv4Addr> fails DnsError {
+    try check_ctx(ctx);
+    match IpAddr.parse(host) {
+        ok(ip) => {
+            var out = ArrayList<Ipv4Addr>.new();
+            match ip {
+                .v4 { addr } => {
+                    out.push(addr);
+                    return ok(move out);
+                },
+                .v6 { addr: _ } => {
+                    return err(DnsError.of(.no_records));
+                },
+            }
+        },
+        err(_) => {},
+    }
+    let norm = try normalize_name(host);
+    if (self.cfg.use_hosts) {
+        let cands = self.build_search_candidates(host, norm.view());
+        var hi: usize = 0;
+        while (hi < cands.len()) {
+            let hips = lookup_hosts_ips(&self.cfg.hosts, cands[hi].view());
+            if (!hips.is_empty()) {
+                var out = ArrayList<Ipv4Addr>.new();
+                var k: usize = 0;
+                while (k < hips.len()) {
+                    match hips[k] {
+                        .v4 { addr } => {
+                            out.push(addr);
+                        },
+                        .v6 { addr: _ } => {},
+                    }
+                    k += 1;
+                }
+                if (!out.is_empty()) {
+                    return ok(move out);
+                }
+                return err(DnsError.of(.no_records));
+            }
+            hi += 1;
+        }
+    }
+    let recs = try self.resolve_view(ctx, host, .a);
+    var out = ArrayList<Ipv4Addr>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .a { addr } => {
+                out.push(*addr);
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    return ok(move out);
+}
+
+/// Resolves `host` into IPv6 addresses (`AAAA` records), honoring IPv6 literals, `hosts`,
+/// `search`/`ndots`, and CNAME chains.
+///
+/// @fails Returns `DnsError` on invalid hostname, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_aaaa<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    host: T
+): ArrayList<Ipv6Addr> fails DnsError {
+    return self.lookup_aaaa_view(ctx, host.view());
+}
+
+fn Resolver.lookup_aaaa_view(
+    self: &Self,
+    ctx: &Context,
+    host: StringView
+): ArrayList<Ipv6Addr> fails DnsError {
+    try check_ctx(ctx);
+    match IpAddr.parse(host) {
+        ok(ip) => {
+            var out = ArrayList<Ipv6Addr>.new();
+            match ip {
+                .v6 { addr } => {
+                    out.push(addr);
+                    return ok(move out);
+                },
+                .v4 { addr: _ } => {
+                    return err(DnsError.of(.no_records));
+                },
+            }
+        },
+        err(_) => {},
+    }
+    let norm = try normalize_name(host);
+    if (self.cfg.use_hosts) {
+        let cands = self.build_search_candidates(host, norm.view());
+        var hi: usize = 0;
+        while (hi < cands.len()) {
+            let hips = lookup_hosts_ips(&self.cfg.hosts, cands[hi].view());
+            if (!hips.is_empty()) {
+                var out = ArrayList<Ipv6Addr>.new();
+                var k: usize = 0;
+                while (k < hips.len()) {
+                    match hips[k] {
+                        .v6 { addr } => {
+                            out.push(addr);
+                        },
+                        .v4 { addr: _ } => {},
+                    }
+                    k += 1;
+                }
+                if (!out.is_empty()) {
+                    return ok(move out);
+                }
+                return err(DnsError.of(.no_records));
+            }
+            hi += 1;
+        }
+    }
+    let recs = try self.resolve_view(ctx, host, .aaaa);
+    var out = ArrayList<Ipv6Addr>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .aaaa { addr } => {
+                out.push(*addr);
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    return ok(move out);
+}
+
+/// Resolves the canonical `CNAME` target for `host`.
+///
+/// @fails Returns `DnsError` on invalid name, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_cname<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    host: T
+): String fails DnsError {
+    let recs = try self.resolve_view(ctx, host.view(), .cname);
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .cname { target } => {
+                return ok(String.from(target.view()));
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    return err(DnsError.of(.no_records));
+}
+
+/// Resolves authoritative nameserver (`NS`) hostnames for `host`.
+///
+/// @fails Returns `DnsError` on invalid name, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_ns<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    host: T
+): ArrayList<String> fails DnsError {
+    let recs = try self.resolve_view(ctx, host.view(), .ns);
+    var out = ArrayList<String>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .ns { target } => {
+                out.push(String.from(target.view()));
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    return ok(move out);
+}
+
+/// Resolves `TXT` records for `host`, concatenating each RR's `<character-string>` chunks as UTF-8.
+/// Callers needing raw non-UTF-8 TXT octets can use `query()` or `resolve()` and read `RData.txt`.
+///
+/// @fails Returns `DnsError` on invalid name, non-UTF-8 TXT payload (`malformed_packet`), cancel, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_txt<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    host: T
+): ArrayList<String> fails DnsError {
+    let recs = try self.resolve_view(ctx, host.view(), .txt);
+    var out = ArrayList<String>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .txt { chunks } => {
+                var joined = ArrayList<u8>.new();
+                var ci: usize = 0;
+                while (ci < chunks.len()) {
+                    let ch = &chunks[ci];
+                    var bi: usize = 0;
+                    while (bi < ch.len()) {
+                        joined.push(ch[bi]);
+                        bi += 1;
+                    }
+                    ci += 1;
+                }
+                match String.from_utf8(move joined) {
+                    ok(s) => {
+                        out.push(move s);
+                    },
+                    err(_) => {
+                        return err(DnsError.with_detail(.malformed_packet, "TXT record contains non-UTF-8 octets"));
+                    },
+                }
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    return ok(move out);
+}
+
+/// Resolves mail exchange (`MX`) records for `host`, sorted ascending by `preference`.
+///
+/// @fails Returns `DnsError` on invalid name, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_mx<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    host: T
+): ArrayList<MxRecord> fails DnsError {
+    let recs = try self.resolve_view(ctx, host.view(), .mx);
+    var out = ArrayList<MxRecord>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .mx { value } => {
+                out.push(MxRecord {
+                    preference: value.preference,
+                    exchange: String.from(value.exchange.view()),
+                });
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    // Insertion sort ascending by preference.
+    var a: usize = 1;
+    while (a < out.len()) {
+        let key_pref = out[a].preference;
+        var pos = a;
+        while (pos > 0 && out[pos - 1].preference > key_pref) {
+            pos -= 1;
+        }
+        if (pos != a) {
+            var item = out.remove(a);
+            out.insert(pos, move item);
+        }
+        a += 1;
+    }
+    return ok(move out);
+}
+
+fn srv_precedes(a: &SrvRecord, b: &SrvRecord): bool {
+    if (a.priority != b.priority) {
+        return a.priority < b.priority;
+    }
+    return a.weight > b.weight;
+}
+
+/// Resolves service location (`SRV`) records for a full service QNAME (`_svc._proto.domain`),
+/// sorted ascending by `priority` (then descending by `weight`).
+///
+/// @fails Returns `DnsError` on invalid name, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_srv_name<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    name: T
+): ArrayList<SrvRecord> fails DnsError {
+    let recs = try self.resolve_view(ctx, name.view(), .srv);
+    var out = ArrayList<SrvRecord>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .srv { value } => {
+                out.push(SrvRecord {
+                    priority: value.priority,
+                    weight: value.weight,
+                    port: value.port,
+                    target: String.from(value.target.view()),
+                });
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    var a: usize = 1;
+    while (a < out.len()) {
+        var pos = a;
+        while (pos > 0 && srv_precedes(&out[a], &out[pos - 1])) {
+            pos -= 1;
+        }
+        if (pos != a) {
+            var item = out.remove(a);
+            out.insert(pos, move item);
+        }
+        a += 1;
+    }
+    return ok(move out);
+}
+
+fn push_srv_label(out: &mut String, tok: StringView) fails DnsError {
+    let b = tok.bytes();
+    if (b.len() == 0 || (b.len() == 1 && b[0] == 95)) {
+        return err(DnsError.with_detail(.invalid_name, "empty or bare '_' SRV service/protocol label"));
+    }
+    var i: usize = 0;
+    while (i < b.len()) {
+        if (b[i] == 46) {
+            return err(DnsError.with_detail(.invalid_name, "SRV service/protocol label must not contain '.'"));
+        }
+        i += 1;
+    }
+    let prefix_len: usize = if (b[0] != 95) { 1 } else { 0 };
+    if (b.len() + prefix_len > 63) {
+        return err(DnsError.with_detail(.invalid_name, "SRV service/protocol label exceeds 63 octets"));
+    }
+    if (prefix_len == 1) {
+        out.push_str("_");
+    }
+    out.push_str(tok);
+    return ok();
+}
+
+/// Resolves `SRV` records for `service`, `proto`, and `domain` (building `_<service>._<proto>.<domain>`),
+/// sorted ascending by `priority` (then descending by `weight`).
+///
+/// @fails Returns `DnsError` on invalid label/name, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_srv<ref S: Text, ref P: Text, ref D: Text>(
+    self: &Self,
+    ctx: &Context,
+    service: S,
+    proto: P,
+    domain: D
+): ArrayList<SrvRecord> fails DnsError {
+    let dom = try normalize_name(domain.view());
+    if (dom == ".") {
+        return err(DnsError.with_detail(.invalid_name, "SRV domain cannot be root '.' or empty"));
+    }
+    var full = String.new();
+    try push_srv_label(&mut full, service.view());
+    full.push_str(".");
+    try push_srv_label(&mut full, proto.view());
+    full.push_str(".");
+    full.push_str(dom.view());
+    return self.lookup_srv_name(ctx, full.view());
+}
+
+/// Resolves Certification Authority Authorization (`CAA`) records for `domain`.
+///
+/// @fails Returns `DnsError` on invalid name, cancellation, timeout, NXDOMAIN, or NODATA.
+pub fn Resolver.lookup_caa<ref T: Text>(
+    self: &Self,
+    ctx: &Context,
+    domain: T
+): ArrayList<CaaRecord> fails DnsError {
+    let recs = try self.resolve_view(ctx, domain.view(), .caa);
+    var out = ArrayList<CaaRecord>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .caa { value } => {
+                var val_copy = ArrayList<u8>.with_capacity(value.value.len());
+                var k: usize = 0;
+                while (k < value.value.len()) {
+                    val_copy.push(value.value[k]);
+                    k += 1;
+                }
+                out.push(CaaRecord {
+                    flags: value.flags,
+                    tag: String.from(value.tag.view()),
+                    value: move val_copy,
+                });
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    return ok(move out);
+}
+
+/// Performs reverse DNS (`PTR`) resolution for `ip`, checking `hosts` before querying
+/// `.in-addr.arpa` / `.ip6.arpa`.
+///
+/// @fails Returns `DnsError` on cancellation, timeout, NXDOMAIN, NODATA, or I/O error.
+pub fn Resolver.lookup_ptr(
+    self: &Self,
+    ctx: &Context,
+    ip: IpAddr
+): ArrayList<String> fails DnsError {
+    try check_ctx(ctx);
+    if (self.cfg.use_hosts) {
+        var hptrs = lookup_hosts_ptrs(&self.cfg.hosts, ip);
+        if (!hptrs.is_empty()) {
+            return ok(move hptrs);
+        }
+    }
+    let ptr_name = build_reverse_ptr_name(ip);
+    let recs = try self.resolve_exact_with_cname(ctx, ptr_name.view(), .ptr);
+    var out = ArrayList<String>.new();
+    var i: usize = 0;
+    while (i < recs.len()) {
+        match &recs[i].rdata {
+            .ptr { target } => {
+                out.push(String.from(target.view()));
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    if (out.is_empty()) {
+        return err(DnsError.of(.no_records));
+    }
+    return ok(move out);
+}

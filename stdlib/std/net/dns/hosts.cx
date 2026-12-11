@@ -1,0 +1,243 @@
+/// Bounded OS `hosts` table parser and lookup helpers (`docs/architecture/std-net-dns.md`).
+///
+/// Layer: os.
+module std::net::dns::hosts;
+
+import std::collection::ArrayList;
+import std::env;
+import std::fs::File;
+import std::fs::OpenOptions;
+import std::io;
+import std::net::addr::IpAddr;
+import std::net::dns::error::DnsError;
+import std::net::dns::error::DnsErrorKind;
+import std::net::dns::error::MAX_HOSTS_FILE_BYTES;
+import std::net::dns::error::ascii_tolower;
+import std::net::dns::error::eq_ascii_icase;
+import std::path::PathView;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf8;
+
+/// Single parsed entry from an OS `hosts` file or test override list.
+pub struct HostEntry {
+    /// IPv4 or IPv6 address.
+    pub ip: IpAddr;
+    /// Canonical hostname and aliases mapped to `ip`.
+    pub names: ArrayList<String>;
+}
+
+/// Reads a regular file up to `max_bytes`, failing with `limit_exceeded` if larger.
+///
+/// @fails Returns `DnsError` (`io` or `limit_exceeded`).
+pub(std) fn read_file_capped(path: StringView, max_bytes: usize): ArrayList<u8> fails DnsError {
+    var opts = OpenOptions.new();
+    opts.read = true;
+    opts.regular_only = true;
+    var file = match File.open_with(PathView.from_bytes(path.bytes()), &opts) {
+        ok(f) => move f,
+        err(e) => {
+            return err(DnsError.from_io(e));
+        },
+    };
+    var out = ArrayList<u8>.new();
+    var buf: u8[4096] = [0; 4096];
+    while (true) {
+        let n = match file.read(&mut buf[..]) {
+            ok(k) => k,
+            err(e) => {
+                return err(DnsError.from_io(e));
+            },
+        };
+        if (n == 0) {
+            break;
+        }
+        if (out.len() + n > max_bytes) {
+            return err(DnsError.with_detail(.limit_exceeded, "DNS config or hosts file exceeds size cap"));
+        }
+        var i: usize = 0;
+        while (i < n) {
+            out.push(buf[i]);
+            i += 1;
+        }
+    }
+    return ok(move out);
+}
+
+fn is_space(b: u8): bool {
+    return b == 32 || b == 9 || b == 13;
+}
+
+fn next_token(line: Slice<u8>, pos: &mut usize): Slice<u8>? from line {
+    while (*pos < line.len() && is_space(line[*pos])) {
+        *pos += 1;
+    }
+    if (*pos >= line.len() || line[*pos] == 35) {
+        return null;
+    }
+    let start = *pos;
+    while (*pos < line.len() && !is_space(line[*pos]) && line[*pos] != 35) {
+        *pos += 1;
+    }
+    return line[start..(*pos)];
+}
+
+fn strip_ipv6_zone(tok: Slice<u8>): Slice<u8> {
+    var i: usize = 0;
+    while (i < tok.len()) {
+        if (tok[i] == 37) {
+            return tok[0..i];
+        }
+        i += 1;
+    }
+    return tok;
+}
+
+fn tok_to_lower_name(tok: Slice<u8>): String? {
+    var end = tok.len();
+    if (end > 1 && tok[end - 1] == 46) {
+        end -= 1;
+    }
+    if (end == 0 || utf8::first_error(tok[0..end]) != null) {
+        return null;
+    }
+    var out = ArrayList<u8>.new();
+    out.reserve(end);
+    var i: usize = 0;
+    while (i < end) {
+        out.push(ascii_tolower(tok[i]));
+        i += 1;
+    }
+    return String.from_utf8_lossy(out.as_slice());
+}
+
+/// Parses OS `hosts` file bytes (comments `#`, whitespace-separated `IP host [alias...]`),
+/// enforcing `MAX_HOSTS_FILE_BYTES`.
+///
+/// @fails Returns `DnsError` (`limit_exceeded`) if `raw.len() > MAX_HOSTS_FILE_BYTES`.
+pub fn parse_hosts(raw: Slice<u8>): ArrayList<HostEntry> fails DnsError {
+    if (raw.len() > MAX_HOSTS_FILE_BYTES) {
+        return err(DnsError.with_detail(.limit_exceeded, "hosts file exceeds MAX_HOSTS_FILE_BYTES"));
+    }
+    var entries = ArrayList<HostEntry>.new();
+    var line_start: usize = 0;
+    var i: usize = 0;
+    while (i <= raw.len()) {
+        if (i == raw.len() || raw[i] == 10) {
+            let line = raw[line_start..i];
+            line_start = i + 1;
+            var pos: usize = 0;
+            if let ip_tok = next_token(line, &mut pos) {
+                let ip_clean = strip_ipv6_zone(ip_tok);
+                if (utf8::first_error(ip_clean) == null) {
+                    var ip_view: StringView = "";
+                    unsafe {
+                        ip_view = StringView.from_utf8_unchecked(ip_clean);
+                    }
+                    match IpAddr.parse(ip_view) {
+                        ok(ip) => {
+                            var names = ArrayList<String>.new();
+                            while (true) {
+                                if let htok = next_token(line, &mut pos) {
+                                    if let hname = tok_to_lower_name(htok) {
+                                        names.push(move hname);
+                                    }
+                                } else {
+                                    break;
+                                }
+                            }
+                            if (!names.is_empty()) {
+                                entries.push(HostEntry { ip: ip, names: move names });
+                            }
+                        },
+                        err(_) => {},
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    return ok(move entries);
+}
+
+/// Returns all `HostEntry` IP addresses matching `name_norm` (ASCII case-insensitive).
+pub(std) fn lookup_hosts_ips(entries: &ArrayList<HostEntry>, name_norm: StringView): ArrayList<IpAddr> {
+    var out = ArrayList<IpAddr>.new();
+    var ei: usize = 0;
+    while (ei < entries.len()) {
+        let e = &entries[ei];
+        var ni: usize = 0;
+        var matched = false;
+        while (ni < e.names.len()) {
+            if (eq_ascii_icase(e.names[ni].view(), name_norm)) {
+                matched = true;
+                break;
+            }
+            ni += 1;
+        }
+        if (matched) {
+            out.push(e.ip);
+        }
+        ei += 1;
+    }
+    return move out;
+}
+
+/// Returns canonical `HostEntry` names matching `ip`.
+pub(std) fn lookup_hosts_ptrs(entries: &ArrayList<HostEntry>, ip: IpAddr): ArrayList<String> {
+    var out = ArrayList<String>.new();
+    var ei: usize = 0;
+    while (ei < entries.len()) {
+        let e = &entries[ei];
+        if (e.ip == ip && e.names.len() > 0) {
+            out.push(String.from(e.names[0].view()));
+        }
+        ei += 1;
+    }
+    return move out;
+}
+
+/// Resolves the OS hosts file path (`%SystemRoot%\System32\drivers\etc\hosts` on Windows,
+/// `/etc/hosts` on POSIX) and parses it cleanly. Missing files yield an empty list.
+///
+/// @fails Returns `DnsError` (`io` or `limit_exceeded`) on non-missing read errors or oversized files.
+pub fn load_system_hosts(): ArrayList<HostEntry> fails DnsError {
+    var path = String.from("/etc/hosts");
+    @target::os("windows") {
+        var root = String.from("C:\\Windows");
+        match env::var_os("SystemRoot") {
+            ok(maybe_os) => {
+                if let val = move maybe_os {
+                    match val.to_str() {
+                        ok(s) => {
+                            if (!s.is_empty()) {
+                                root = String.from(s);
+                            }
+                        },
+                        err(_) => {},
+                    }
+                }
+            },
+            err(_) => {},
+        }
+        var full = String.from(root.view());
+        full.push_str("\\System32\\drivers\\etc\\hosts");
+        path = move full;
+    }
+    match read_file_capped(path.view(), MAX_HOSTS_FILE_BYTES) {
+        ok(bytes) => {
+            return parse_hosts(bytes.as_slice());
+        },
+        err(e) => {
+            if let ioe = e.io_error {
+                match ioe.kind {
+                    .not_found => {
+                        return ok(ArrayList<HostEntry>.new());
+                    },
+                    _ => {},
+                }
+            }
+            return err(move e);
+        },
+    }
+}

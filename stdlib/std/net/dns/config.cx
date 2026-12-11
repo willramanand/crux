@@ -1,0 +1,910 @@
+/// DNS client configuration (`DnsConfig`), POSIX `/etc/resolv.conf` parser, and Windows
+/// System32 dynamic DNS discovery (`docs/architecture/std-net-dns.md`).
+///
+/// Layer: os.
+module std::net::dns::config;
+
+import std::collection::ArrayList;
+import std::dylib::Library;
+import std::io;
+import std::memory;
+import std::net::addr::IpAddr;
+import std::net::addr::Ipv4Addr;
+import std::net::addr::Ipv6Addr;
+import std::net::addr::SocketAddr;
+import std::net::dns::error::DEFAULT_DNS_PORT;
+import std::net::dns::error::DnsError;
+import std::net::dns::error::DnsErrorKind;
+import std::net::dns::error::MAX_CNAME_HOPS;
+import std::net::dns::error::MAX_CONFIG_FILE_BYTES;
+import std::net::dns::error::MAX_NAMESERVERS;
+import std::net::dns::error::MAX_NDOTS;
+import std::net::dns::error::MAX_SEARCH_DOMAINS;
+import std::net::dns::error::ascii_tolower;
+import std::net::dns::error::eq_ascii_icase;
+import std::net::dns::hosts::HostEntry;
+import std::net::dns::hosts::load_system_hosts;
+import std::net::dns::hosts::read_file_capped;
+import std::net::dns::wire::normalize_name;
+import std::string::String;
+import std::string::StringView;
+import std::string::utf16;
+import std::string::utf8;
+import std::time::Duration;
+
+/// Default per-attempt UDP/TCP query timeout (`5s`).
+pub const DEFAULT_TIMEOUT_SECS: u64 = 5;
+/// Default number of query passes across configured nameservers (`2`).
+pub const DEFAULT_ATTEMPTS: u8 = 2;
+
+const MAX_RESOLV_TIMEOUT_SECS: u64 = 30;
+const MAX_RESOLV_ATTEMPTS: u8 = 5;
+const MAX_ADAPTERS_RETRIES: usize = 4;
+const MAX_ADAPTERS_BUF_BYTES: usize = 4194304;
+const MAX_REG_VALUE_BYTES: u32 = 65536;
+
+/// Configuration for a `Resolver` instance.
+pub struct DnsConfig {
+    /// Ordered upstream DNS servers (`ip:port`, default port `53`).
+    pub nameservers: ArrayList<SocketAddr>;
+    /// Search domain suffixes used for relative names below `ndots` (or fallback).
+    pub search: ArrayList<String>;
+    /// Label-dot threshold at or above which a name is tried as-is before search suffixes (`1`).
+    pub ndots: u8;
+    /// Per-attempt UDP/TCP timeout (`5s` default).
+    pub timeout: Duration;
+    /// Retry rounds across `nameservers` (`2` default).
+    pub attempts: u8;
+    /// Enable EDNS0 `OPT` record (`UDP = 1232`, `true` default).
+    pub edns0: bool;
+    /// Consult `hosts` entries before sending wire queries (`true` default).
+    pub use_hosts: bool;
+    /// Parsed OS or caller-provided `hosts` table entries.
+    pub hosts: ArrayList<HostEntry>;
+    /// Maximum CNAME redirections allowed per lookup (`8` default, capped at `16`).
+    pub max_cname_hops: u8;
+}
+
+/// Returns empty `DnsConfig` defaults (`ndots = 1`, `timeout = 5s`, `attempts = 2`,
+/// `edns0 = true`, `use_hosts = true`, `max_cname_hops = 8`, `nameservers = []`).
+pub fn DnsConfig.defaults(): Self {
+    return DnsConfig {
+        nameservers: ArrayList<SocketAddr>.new(),
+        search: ArrayList<String>.new(),
+        ndots: 1,
+        timeout: Duration.from_secs(DEFAULT_TIMEOUT_SECS),
+        attempts: DEFAULT_ATTEMPTS,
+        edns0: true,
+        use_hosts: true,
+        hosts: ArrayList<HostEntry>.new(),
+        max_cname_hops: MAX_CNAME_HOPS,
+    };
+}
+
+/// Appends one upstream nameserver `addr` (up to `MAX_NAMESERVERS`).
+pub fn DnsConfig.with_nameserver(self: Self, addr: SocketAddr): Self {
+    var cfg = move self;
+    if (cfg.nameservers.len() < MAX_NAMESERVERS) {
+        cfg.nameservers.push(addr);
+    }
+    return move cfg;
+}
+
+/// Replaces `nameservers` with `addrs` (capped at `MAX_NAMESERVERS`).
+pub fn DnsConfig.with_nameservers(self: Self, addrs: Slice<SocketAddr>): Self {
+    var cfg = move self;
+    cfg.nameservers = ArrayList<SocketAddr>.new();
+    var i: usize = 0;
+    while (i < addrs.len() && cfg.nameservers.len() < MAX_NAMESERVERS) {
+        cfg.nameservers.push(addrs[i]);
+        i += 1;
+    }
+    return move cfg;
+}
+
+/// Replaces search suffixes with `domains` (capped at `MAX_SEARCH_DOMAINS`).
+pub fn DnsConfig.with_search(self: Self, domains: Slice<StringView>): Self {
+    var cfg = move self;
+    cfg.search = ArrayList<String>.new();
+    var i: usize = 0;
+    while (i < domains.len() && cfg.search.len() < MAX_SEARCH_DOMAINS) {
+        match normalize_name(domains[i]) {
+            ok(norm) => {
+                if (!(norm == ".")) {
+                    cfg.search.push(move norm);
+                }
+            },
+            err(_) => {},
+        }
+        i += 1;
+    }
+    return move cfg;
+}
+
+/// Sets `ndots` threshold (clamped to `0..=MAX_NDOTS`).
+pub fn DnsConfig.with_ndots(self: Self, ndots: u8): Self {
+    var cfg = move self;
+    if (ndots > MAX_NDOTS) {
+        cfg.ndots = MAX_NDOTS;
+    } else {
+        cfg.ndots = ndots;
+    }
+    return move cfg;
+}
+
+/// Sets per-attempt query timeout.
+pub fn DnsConfig.with_timeout(self: Self, timeout: Duration): Self {
+    var cfg = move self;
+    cfg.timeout = timeout;
+    return move cfg;
+}
+
+/// Sets retry attempt rounds across configured nameservers.
+pub fn DnsConfig.with_attempts(self: Self, attempts: u8): Self {
+    var cfg = move self;
+    cfg.attempts = attempts;
+    return move cfg;
+}
+
+/// Enables or disables EDNS0 `OPT` advertisement.
+pub fn DnsConfig.with_edns0(self: Self, enabled: bool): Self {
+    var cfg = move self;
+    cfg.edns0 = enabled;
+    return move cfg;
+}
+
+/// Enables or disables consulting `hosts` before wire queries.
+pub fn DnsConfig.with_hosts(self: Self, enabled: bool): Self {
+    var cfg = move self;
+    cfg.use_hosts = enabled;
+    return move cfg;
+}
+
+/// Replaces `hosts` table entries (for deterministic offline overrides).
+pub fn DnsConfig.with_host_entries(self: Self, entries: ArrayList<HostEntry>): Self {
+    var cfg = move self;
+    cfg.hosts = move entries;
+    return move cfg;
+}
+
+fn is_ws(b: u8): bool {
+    return b == 32 || b == 9 || b == 13;
+}
+
+fn is_comment(b: u8): bool {
+    return b == 35 || b == 59; // '#' or ';'
+}
+
+fn next_resolv_tok(line: Slice<u8>, pos: &mut usize): Slice<u8>? from line {
+    while (*pos < line.len() && is_ws(line[*pos])) {
+        *pos += 1;
+    }
+    if (*pos >= line.len() || is_comment(line[*pos])) {
+        return null;
+    }
+    let start = *pos;
+    while (*pos < line.len() && !is_ws(line[*pos]) && !is_comment(line[*pos])) {
+        *pos += 1;
+    }
+    return line[start..(*pos)];
+}
+
+fn tok_eq_ascii(tok: Slice<u8>, lit: StringView): bool {
+    let lb = lit.bytes();
+    if (tok.len() != lb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < tok.len()) {
+        if (ascii_tolower(tok[i]) != ascii_tolower(lb[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+fn parse_u64_slice(raw: Slice<u8>): u64? {
+    if (raw.len() == 0) {
+        return null;
+    }
+    var acc: u64 = 0;
+    var i: usize = 0;
+    while (i < raw.len()) {
+        let ch = raw[i];
+        if (ch < 48 || ch > 57) {
+            return null;
+        }
+        acc = acc * 10 + ((ch - 48) as u64);
+        if (acc > 1000000) {
+            return null;
+        }
+        i += 1;
+    }
+    return acc;
+}
+
+fn parse_resolv_ip(tok: Slice<u8>): IpAddr? {
+    // Strip optional link-local '%zone' suffix before IpAddr.parse.
+    var end = tok.len();
+    var i: usize = 0;
+    while (i < tok.len()) {
+        if (tok[i] == 37) {
+            end = i;
+            break;
+        }
+        i += 1;
+    }
+    if (end == 0 || utf8::first_error(tok[0..end]) != null) {
+        return null;
+    }
+    var view: StringView = "";
+    unsafe {
+        view = StringView.from_utf8_unchecked(tok[0..end]);
+    }
+    match IpAddr.parse(view) {
+        ok(ip) => {
+            return ip;
+        },
+        err(_) => {
+            return null;
+        },
+    }
+}
+
+fn add_search_token(search: &mut ArrayList<String>, tok: Slice<u8>) {
+    if (search.len() >= MAX_SEARCH_DOMAINS || utf8::first_error(tok) != null) {
+        return;
+    }
+    var view: StringView = "";
+    unsafe {
+        view = StringView.from_utf8_unchecked(tok);
+    }
+    match normalize_name(view) {
+        ok(norm) => {
+            if (norm == ".") {
+                return;
+            }
+            var i: usize = 0;
+            while (i < search.len()) {
+                if (eq_ascii_icase(search[i].view(), norm.view())) {
+                    return;
+                }
+                i += 1;
+            }
+            search.push(move norm);
+        },
+        err(_) => {},
+    }
+}
+
+fn apply_resolv_option(cfg: &mut DnsConfig, tok: Slice<u8>) {
+    var colon: usize = 0;
+    var has_colon = false;
+    while (colon < tok.len()) {
+        if (tok[colon] == 58) {
+            has_colon = true;
+            break;
+        }
+        colon += 1;
+    }
+    if (!has_colon || colon == 0 || colon + 1 >= tok.len()) {
+        return;
+    }
+    let key = tok[0..colon];
+    let val_slice = tok[(colon + 1)..tok.len()];
+    if let num = parse_u64_slice(val_slice) {
+        if (tok_eq_ascii(key, "ndots")) {
+            if (num > (MAX_NDOTS as u64)) {
+                cfg.ndots = MAX_NDOTS;
+            } else {
+                cfg.ndots = num as u8;
+            }
+        } else if (tok_eq_ascii(key, "timeout")) {
+            var secs = num;
+            if (secs < 1) {
+                secs = 1;
+            }
+            if (secs > MAX_RESOLV_TIMEOUT_SECS) {
+                secs = MAX_RESOLV_TIMEOUT_SECS;
+            }
+            cfg.timeout = Duration.from_secs(secs);
+        } else if (tok_eq_ascii(key, "attempts")) {
+            var att = num;
+            if (att < 1) {
+                att = 1;
+            }
+            if (att > (MAX_RESOLV_ATTEMPTS as u64)) {
+                att = MAX_RESOLV_ATTEMPTS as u64;
+            }
+            cfg.attempts = att as u8;
+        }
+    }
+}
+
+/// Parses POSIX `/etc/resolv.conf` contents into `DnsConfig`, enforcing `MAX_CONFIG_FILE_BYTES`.
+/// Falls back to `127.0.0.1:53` when no valid `nameserver` line is present.
+///
+/// @fails Returns `DnsError` (`limit_exceeded`) if `raw.len() > MAX_CONFIG_FILE_BYTES`.
+pub fn parse_resolv_conf(raw: Slice<u8>): DnsConfig fails DnsError {
+    if (raw.len() > MAX_CONFIG_FILE_BYTES) {
+        return err(DnsError.with_detail(.limit_exceeded, "resolv.conf exceeds MAX_CONFIG_FILE_BYTES"));
+    }
+    var cfg = DnsConfig.defaults();
+    var line_start: usize = 0;
+    var i: usize = 0;
+    while (i <= raw.len()) {
+        if (i == raw.len() || raw[i] == 10) {
+            let line = raw[line_start..i];
+            line_start = i + 1;
+            var pos: usize = 0;
+            if let key = next_resolv_tok(line, &mut pos) {
+                if (tok_eq_ascii(key, "nameserver")) {
+                    if let val = next_resolv_tok(line, &mut pos) {
+                        if (cfg.nameservers.len() < MAX_NAMESERVERS) {
+                            if let ip = parse_resolv_ip(val) {
+                                cfg.nameservers.push(SocketAddr.new(ip, DEFAULT_DNS_PORT));
+                            }
+                        }
+                    }
+                } else if (tok_eq_ascii(key, "search")) {
+                    cfg.search = ArrayList<String>.new();
+                    while (true) {
+                        if let dom = next_resolv_tok(line, &mut pos) {
+                            add_search_token(&mut cfg.search, dom);
+                        } else {
+                            break;
+                        }
+                    }
+                } else if (tok_eq_ascii(key, "domain")) {
+                    cfg.search = ArrayList<String>.new();
+                    if let dom = next_resolv_tok(line, &mut pos) {
+                        add_search_token(&mut cfg.search, dom);
+                    }
+                } else if (tok_eq_ascii(key, "options")) {
+                    while (true) {
+                        if let opt = next_resolv_tok(line, &mut pos) {
+                            apply_resolv_option(&mut cfg, opt);
+                        } else {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    if (cfg.nameservers.is_empty()) {
+        cfg.nameservers.push(SocketAddr.v4(127, 0, 0, 1, DEFAULT_DNS_PORT));
+    }
+    return ok(move cfg);
+}
+
+// ================================================================ Windows Discovery
+
+@target::os("windows")
+const WIN_AF_INET: u16 = 2;
+@target::os("windows")
+const WIN_AF_INET6: u16 = 23;
+@target::os("windows")
+const WIN_GAA_FLAG_SKIP_ANYCAST: u32 = 2;
+@target::os("windows")
+const WIN_GAA_FLAG_SKIP_MULTICAST: u32 = 4;
+@target::os("windows")
+const WIN_GAA_FLAG_SKIP_FRIENDLY_NAME: u32 = 32;
+@target::os("windows")
+const WIN_ERROR_SUCCESS: u32 = 0;
+@target::os("windows")
+const WIN_ERROR_BUFFER_OVERFLOW: u32 = 111;
+@target::os("windows")
+const WIN_IF_OPER_STATUS_UP: i32 = 1;
+@target::os("windows")
+const WIN_IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+@target::os("windows")
+const WIN_KEY_READ: u32 = 0x20019;
+
+@target::os("windows")
+c struct WinSocketAddress {
+    pub lp_sockaddr: (const u8*)?;
+    pub i_sockaddr_length: c_int;
+}
+
+@target::os("windows")
+c struct WinAdapterDnsServerAddress {
+    pub length: u32;
+    pub reserved: u32;
+    pub next: (const WinAdapterDnsServerAddress*)?;
+    pub address: WinSocketAddress;
+}
+
+@target::os("windows")
+c struct WinAdapterAddresses {
+    pub length: u32;
+    pub if_index: u32;
+    pub next: (const WinAdapterAddresses*)?;
+    pub adapter_name: (const u8*)?;
+    pub first_unicast_address: (const u8*)?;
+    pub first_anycast_address: (const u8*)?;
+    pub first_multicast_address: (const u8*)?;
+    pub first_dns_server_address: (const WinAdapterDnsServerAddress*)?;
+    pub dns_suffix: (const u16*)?;
+    pub description: (const u16*)?;
+    pub friendly_name: (const u16*)?;
+    pub physical_address: u8[8];
+    pub physical_address_length: u32;
+    pub flags: u32;
+    pub mtu: u32;
+    pub if_type: u32;
+    pub oper_status: i32;
+}
+
+@target::os("windows")
+c struct WinIpAddrString {
+    pub next: (const WinIpAddrString*)?;
+    pub ip_address: u8[16];
+    pub ip_mask: u8[16];
+    pub context: u32;
+}
+
+@target::os("windows")
+c struct WinFixedInfo {
+    pub host_name: u8[132];
+    pub domain_name: u8[132];
+    pub current_dns_server: (const WinIpAddrString*)?;
+    pub dns_server_list: WinIpAddrString;
+    pub node_type: u32;
+    pub scope_id: u8[260];
+    pub enable_routing: u32;
+    pub enable_proxy: u32;
+    pub enable_dns: u32;
+}
+
+@target::os("windows")
+struct RegKeyGuard {
+    handle: usize;
+    close_fn: extern C fn(usize): i32;
+}
+
+@target::os("windows")
+drop fn RegKeyGuard(self: &mut RegKeyGuard) {
+    if (self.handle != 0) {
+        unsafe {
+            discard (self.close_fn)(self.handle);
+        }
+        self.handle = 0;
+    }
+}
+
+@target::os("windows")
+fn win_is_deprecated_site_local_v6(ip: IpAddr): bool {
+    match ip {
+        .v6 { addr } => {
+            let o = addr.octets();
+            return o[0] == 0xFE
+                && o[1] == 0xC0
+                && o[2] == 0
+                && o[3] == 0
+                && o[4] == 0
+                && o[5] == 0
+                && o[6] == 0xFF
+                && o[7] == 0xFF;
+        },
+        .v4 { addr: _ } => {
+            return false;
+        },
+    }
+}
+
+@target::os("windows")
+fn push_unique_ns(list: &mut ArrayList<SocketAddr>, addr: SocketAddr) {
+    if (list.len() >= MAX_NAMESERVERS) {
+        return;
+    }
+    var i: usize = 0;
+    while (i < list.len()) {
+        if (list[i] == addr) {
+            return;
+        }
+        i += 1;
+    }
+    list.push(addr);
+}
+
+@target::os("windows")
+unsafe fn win_decode_sockaddr(ptr: const u8*, len: c_int): SocketAddr? {
+    if (len < 2) {
+        return null;
+    }
+    unsafe {
+        let fam = (*ptr as u16) | ((*(ptr.add(1)) as u16) << 8);
+        if (fam == WIN_AF_INET && len >= 16) {
+            var port = ((*(ptr.add(2)) as u16) << 8) | (*(ptr.add(3)) as u16);
+            if (port == 0) {
+                port = DEFAULT_DNS_PORT;
+            }
+            let ip = IpAddr.v4 {
+                addr: Ipv4Addr.new(*(ptr.add(4)), *(ptr.add(5)), *(ptr.add(6)), *(ptr.add(7))),
+            };
+            return SocketAddr.new(ip, port);
+        }
+        if (fam == WIN_AF_INET6 && len >= 28) {
+            var port = ((*(ptr.add(2)) as u16) << 8) | (*(ptr.add(3)) as u16);
+            if (port == 0) {
+                port = DEFAULT_DNS_PORT;
+            }
+            var octets: u8[16] = [0; 16];
+            var i: usize = 0;
+            while (i < 16) {
+                octets[i] = *(ptr.add(8 + i));
+                i += 1;
+            }
+            return SocketAddr.new(IpAddr.v6 { addr: Ipv6Addr.from_octets(octets) }, port);
+        }
+    }
+    return null;
+}
+
+@target::os("windows")
+unsafe fn win_wide_ptr_to_utf8(wptr: const u16*, max_units: usize): ArrayList<u8> {
+    var units = ArrayList<u16>.new();
+    var i: usize = 0;
+    unsafe {
+        while (i < max_units) {
+            let u = *(wptr.add(i));
+            if (u == 0) {
+                break;
+            }
+            units.push(u);
+            i += 1;
+        }
+    }
+    var out = ArrayList<u8>.new();
+    discard utf16::to_wtf8(units.as_slice(), &mut out);
+    return move out;
+}
+
+@target::os("windows")
+fn win_parse_delimited_search(raw: Slice<u8>, search: &mut ArrayList<String>) {
+    var start: usize = 0;
+    var i: usize = 0;
+    while (i <= raw.len()) {
+        let is_sep = i == raw.len() || raw[i] == 44 || raw[i] == 32 || raw[i] == 9 || raw[i] == 0;
+        if (is_sep) {
+            if (i > start) {
+                add_search_token(search, raw[start..i]);
+            }
+            if (i < raw.len() && raw[i] == 0) {
+                break;
+            }
+            start = i + 1;
+        }
+        i += 1;
+    }
+}
+
+@target::os("windows")
+fn win_zero_bytes(len: usize): ArrayList<u8> {
+    var out = ArrayList<u8>.with_capacity(len);
+    var i: usize = 0;
+    while (i < len) {
+        out.push(0);
+        i += 1;
+    }
+    return move out;
+}
+
+@target::os("windows")
+fn win_read_registry_search_list(search: &mut ArrayList<String>) {
+    unsafe {
+        let advapi = match Library.open("advapi32.dll") {
+            ok(lib) => move lib,
+            err(_) => {
+                return;
+            },
+        };
+        let reg_open = match advapi.symbol<extern C fn(usize, const u16*, u32, u32, usize*?): i32>("RegOpenKeyExW") {
+            ok(s) => s.get(),
+            err(_) => {
+                return;
+            },
+        };
+        let reg_query = match advapi.symbol<extern C fn(usize, const u16*, u32*?, u32*?, u8*?, u32*?): i32>("RegQueryValueExW") {
+            ok(s) => s.get(),
+            err(_) => {
+                return;
+            },
+        };
+        let reg_close = match advapi.symbol<extern C fn(usize): i32>("RegCloseKey") {
+            ok(s) => s.get(),
+            err(_) => {
+                return;
+            },
+        };
+        var subkey_u16 = ArrayList<u16>.new();
+        discard utf16::from_wtf8("SYSTEM\\CurrentControlSet\\Services\\Tcpip\\Parameters".bytes(), &mut subkey_u16);
+        subkey_u16.push(0);
+        // Win32 HKEY_LOCAL_MACHINE is (HKEY)(ULONG_PTR)(LONG)0x80000002.
+        let hklm: usize = 0xFFFFFFFF80000002;
+        var hkey: usize = 0;
+        let open_rc = reg_open(hklm, subkey_u16.as_slice().as_ptr(), 0, WIN_KEY_READ, &raw mut hkey);
+        if (open_rc != 0 || hkey == 0) {
+            return;
+        }
+        let guard = RegKeyGuard { handle: hkey, close_fn: reg_close };
+        let val_names: StringView[3] = ["SearchList", "Domain", "DhcpDomain"];
+        var vi: usize = 0;
+        while (vi < 3 && search.len() < MAX_SEARCH_DOMAINS) {
+            var vname_u16 = ArrayList<u16>.new();
+            discard utf16::from_wtf8(val_names[vi].bytes(), &mut vname_u16);
+            vname_u16.push(0);
+            var reg_type: u32 = 0;
+            var cb_data: u32 = MAX_REG_VALUE_BYTES;
+            var buf = win_zero_bytes(cb_data as usize);
+            let qrc = reg_query(
+                guard.handle,
+                vname_u16.as_slice().as_ptr(),
+                null,
+                &raw mut reg_type,
+                buf.as_mut_slice().as_mut_ptr(),
+                &raw mut cb_data
+            );
+            if (qrc == 0 && (reg_type == 1 || reg_type == 2) && cb_data >= 2 && cb_data <= MAX_REG_VALUE_BYTES) {
+                let unit_count = (cb_data as usize) / 2;
+                var units = ArrayList<u16>.new();
+                units.reserve(unit_count);
+                var ui: usize = 0;
+                while (ui < unit_count) {
+                    let lo = buf[ui * 2] as u16;
+                    let hi = buf[ui * 2 + 1] as u16;
+                    let u = lo | (hi << 8);
+                    if (u == 0) {
+                        break;
+                    }
+                    units.push(u);
+                    ui += 1;
+                }
+                var utf8_bytes = ArrayList<u8>.new();
+                discard utf16::to_wtf8(units.as_slice(), &mut utf8_bytes);
+                win_parse_delimited_search(utf8_bytes.as_slice(), search);
+            }
+            vi += 1;
+        }
+        discard move guard;
+    }
+}
+
+@target::os("windows")
+fn win_ptr_in_buf(ptr_addr: usize, need: usize, base: usize, total: usize): bool {
+    if (ptr_addr < base) {
+        return false;
+    }
+    let off = ptr_addr - base;
+    return off <= total && (total - off) >= need;
+}
+
+@target::os("windows")
+fn win_fallback_network_params(iphlpapi: &Library, cfg: &mut DnsConfig) {
+    unsafe {
+        let get_np = match iphlpapi.symbol<extern C fn(u8*?, u32*?): u32>("GetNetworkParams") {
+            ok(s) => s.get(),
+            err(_) => {
+                return;
+            },
+        };
+        var sz: u32 = 4096;
+        var buf = win_zero_bytes(sz as usize);
+        var rc = get_np(buf.as_mut_slice().as_mut_ptr(), &raw mut sz);
+        if (rc == WIN_ERROR_BUFFER_OVERFLOW && sz > 0 && (sz as usize) <= MAX_ADAPTERS_BUF_BYTES) {
+            buf = win_zero_bytes(sz as usize);
+            rc = get_np(buf.as_mut_slice().as_mut_ptr(), &raw mut sz);
+        }
+        let min_fixed = memory::size_of<WinFixedInfo>();
+        let returned_len = sz as usize;
+        if (rc != WIN_ERROR_SUCCESS || buf.len() < min_fixed || returned_len < min_fixed || returned_len > buf.len()) {
+            return;
+        }
+        let base = memory::transmute<usize>(buf.as_slice().as_ptr());
+        let info = buf.as_slice().as_ptr().cast<WinFixedInfo>();
+        win_parse_delimited_search((*info).domain_name[..], &mut cfg.search);
+        var cur: (const WinIpAddrString*)? = &raw (*info).dns_server_list;
+        var hops: usize = 0;
+        let ip_node_size = memory::size_of<WinIpAddrString>();
+        while (hops < 64 && cfg.nameservers.len() < MAX_NAMESERVERS) {
+            if let p = cur {
+                let p_addr = memory::transmute<usize>(p.cast<u8>());
+                if (!win_ptr_in_buf(p_addr, ip_node_size, base, returned_len)) {
+                    break;
+                }
+                var end: usize = 0;
+                while (end < 16 && (*p).ip_address[end] != 0) {
+                    end += 1;
+                }
+                if (end > 0) {
+                    if let ip = parse_resolv_ip((*p).ip_address[0..end]) {
+                        push_unique_ns(&mut cfg.nameservers, SocketAddr.new(ip, DEFAULT_DNS_PORT));
+                    }
+                }
+                cur = (*p).next;
+                hops += 1;
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+@target::os("windows")
+fn load_windows_dns_config(): DnsConfig fails DnsError {
+    var cfg = DnsConfig.defaults();
+    var primary_ns = ArrayList<SocketAddr>.new();
+    var loopback_ns = ArrayList<SocketAddr>.new();
+    var site_local_fallback = ArrayList<SocketAddr>.new();
+
+    unsafe {
+        let iphlpapi = match Library.open("iphlpapi.dll") {
+            ok(lib) => move lib,
+            err(de) => {
+                return err(DnsError.with_detail(.io, de.os_message.view()));
+            },
+        };
+        let get_aa = match iphlpapi.symbol<extern C fn(u32, u32, u8*?, WinAdapterAddresses*?, u32*?): u32>("GetAdaptersAddresses") {
+            ok(s) => s.get(),
+            err(de) => {
+                return err(DnsError.with_detail(.io, de.os_message.view()));
+            },
+        };
+        let flags = WIN_GAA_FLAG_SKIP_ANYCAST
+            | WIN_GAA_FLAG_SKIP_MULTICAST
+            | WIN_GAA_FLAG_SKIP_FRIENDLY_NAME;
+        var buf_len: u32 = 16384;
+        var buf = ArrayList<u8>.new();
+        var attempt: usize = 0;
+        var status: u32 = WIN_ERROR_BUFFER_OVERFLOW;
+        while (attempt < MAX_ADAPTERS_RETRIES) {
+            if ((buf_len as usize) > MAX_ADAPTERS_BUF_BYTES) {
+                return err(DnsError.with_detail(.limit_exceeded, "GetAdaptersAddresses buffer exceeds 4 MiB cap"));
+            }
+            buf = win_zero_bytes(buf_len as usize);
+            status = get_aa(0, flags, null, buf.as_mut_slice().as_mut_ptr().cast<WinAdapterAddresses>(), &raw mut buf_len);
+            if (status == WIN_ERROR_SUCCESS) {
+                break;
+            }
+            if (status != WIN_ERROR_BUFFER_OVERFLOW) {
+                break;
+            }
+            attempt += 1;
+        }
+        if (status == WIN_ERROR_BUFFER_OVERFLOW) {
+            return err(DnsError.with_detail(.limit_exceeded, "GetAdaptersAddresses overflow retry limit exceeded"));
+        }
+        let min_aa = memory::size_of<WinAdapterAddresses>();
+        let min_dns_sa = memory::size_of<WinAdapterDnsServerAddress>();
+        let valid_len = if ((buf_len as usize) > 0 && (buf_len as usize) < buf.len()) {
+            buf_len as usize
+        } else {
+            buf.len()
+        };
+        if (status == WIN_ERROR_SUCCESS && buf.len() >= min_aa && valid_len >= min_aa) {
+            let base = memory::transmute<usize>(buf.as_slice().as_ptr());
+            var cur: (const WinAdapterAddresses*)? = buf.as_slice().as_ptr().cast<WinAdapterAddresses>();
+            var adapter_hops: usize = 0;
+            while (adapter_hops < 512) {
+                if let a = cur {
+                    let a_addr = memory::transmute<usize>(a.cast<u8>());
+                    if (!win_ptr_in_buf(a_addr, min_aa, base, valid_len)) {
+                        break;
+                    }
+                    if ((*a).oper_status == WIN_IF_OPER_STATUS_UP) {
+                        let is_loop = (*a).if_type == WIN_IF_TYPE_SOFTWARE_LOOPBACK;
+                        if let suffix_ptr = (*a).dns_suffix {
+                            let s_addr = memory::transmute<usize>(suffix_ptr.cast<u8>());
+                            if (win_ptr_in_buf(s_addr, 2, base, valid_len)) {
+                                let rem_units = (valid_len - (s_addr - base)) / 2;
+                                let max_u = if (rem_units < 512) { rem_units } else { 512 };
+                                let sbytes = win_wide_ptr_to_utf8(suffix_ptr, max_u);
+                                win_parse_delimited_search(sbytes.as_slice(), &mut cfg.search);
+                            }
+                        }
+                        var dns_cur = (*a).first_dns_server_address;
+                        var dns_hops: usize = 0;
+                        while (dns_hops < 64) {
+                            if let d = dns_cur {
+                                let d_addr = memory::transmute<usize>(d.cast<u8>());
+                                if (!win_ptr_in_buf(d_addr, min_dns_sa, base, valid_len)) {
+                                    break;
+                                }
+                                if let sa_ptr = (*d).address.lp_sockaddr {
+                                    let sa_len = (*d).address.i_sockaddr_length;
+                                    if (sa_len > 0) {
+                                        let sa_addr = memory::transmute<usize>(sa_ptr);
+                                        if (win_ptr_in_buf(sa_addr, sa_len as usize, base, valid_len)) {
+                                            if let sa = win_decode_sockaddr(sa_ptr, sa_len) {
+                                                if (win_is_deprecated_site_local_v6(sa.ip)) {
+                                                    push_unique_ns(&mut site_local_fallback, sa);
+                                                } else if (is_loop) {
+                                                    push_unique_ns(&mut loopback_ns, sa);
+                                                } else {
+                                                    push_unique_ns(&mut primary_ns, sa);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                dns_cur = (*d).next;
+                                dns_hops += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                    cur = (*a).next;
+                    adapter_hops += 1;
+                } else {
+                    break;
+                }
+            }
+        }
+        var pi: usize = 0;
+        while (pi < primary_ns.len()) {
+            push_unique_ns(&mut cfg.nameservers, primary_ns[pi]);
+            pi += 1;
+        }
+        var li: usize = 0;
+        while (li < loopback_ns.len()) {
+            push_unique_ns(&mut cfg.nameservers, loopback_ns[li]);
+            li += 1;
+        }
+        if (cfg.nameservers.is_empty()) {
+            win_fallback_network_params(&iphlpapi, &mut cfg);
+        }
+        if (cfg.nameservers.is_empty()) {
+            var si: usize = 0;
+            while (si < site_local_fallback.len()) {
+                push_unique_ns(&mut cfg.nameservers, site_local_fallback[si]);
+                si += 1;
+            }
+        }
+    }
+    win_read_registry_search_list(&mut cfg.search);
+    if (cfg.nameservers.is_empty()) {
+        return err(DnsError.with_detail(.no_nameservers, "Windows network configuration reported zero DNS servers"));
+    }
+    return ok(move cfg);
+}
+
+/// Discovers OS DNS nameservers, search domains, `ndots`/retry options, and `hosts` table.
+///
+/// - **POSIX**: reads `/etc/resolv.conf` and `/etc/hosts`.
+/// - **Windows**: loads System32 `iphlpapi.dll` (`GetAdaptersAddresses` / `GetNetworkParams`)
+///   and `advapi32.dll` (`SearchList`) dynamically, plus `%SystemRoot%\System32\drivers\etc\hosts`.
+///
+/// @fails Returns `DnsError` on OS read/config failure or limit exceeded.
+pub fn DnsConfig.system(): DnsConfig fails DnsError {
+    var cfg = DnsConfig.defaults();
+    @target::family("posix") {
+        match read_file_capped("/etc/resolv.conf", MAX_CONFIG_FILE_BYTES) {
+            ok(bytes) => {
+                cfg = try parse_resolv_conf(bytes.as_slice());
+            },
+            err(e) => {
+                if let ioe = e.io_error {
+                    match ioe.kind {
+                        .not_found => {
+                            cfg.nameservers.push(SocketAddr.v4(127, 0, 0, 1, DEFAULT_DNS_PORT));
+                        },
+                        _ => {
+                            return err(move e);
+                        },
+                    }
+                } else {
+                    return err(move e);
+                }
+            },
+        }
+    }
+    @target::os("windows") {
+        cfg = try load_windows_dns_config();
+    }
+    cfg.hosts = try load_system_hosts();
+    return ok(move cfg);
+}

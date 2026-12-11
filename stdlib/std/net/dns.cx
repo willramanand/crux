@@ -1,0 +1,42 @@
+/// Cancellable, RFC-compliant pure-Clynx DNS resolver over `std::net::{udp, tcp, wait}`
+/// and `std::context::Context` (`docs/architecture/std-net-dns.md`).
+///
+/// Layer: os.
+module std::net::dns;
+
+pub import std::net::dns::config::DEFAULT_ATTEMPTS;
+pub import std::net::dns::config::DEFAULT_TIMEOUT_SECS;
+pub import std::net::dns::config::DnsConfig;
+pub import std::net::dns::config::parse_resolv_conf;
+pub import std::net::dns::error::DEFAULT_DNS_PORT;
+pub import std::net::dns::error::DEFAULT_EDNS_UDP_PAYLOAD;
+pub import std::net::dns::error::DnsError;
+pub import std::net::dns::error::DnsErrorKind;
+pub import std::net::dns::error::MAX_CNAME_HOPS;
+pub import std::net::dns::error::MAX_CNAME_HOPS_LIMIT;
+pub import std::net::dns::error::MAX_COMPRESSION_HOPS;
+pub import std::net::dns::error::MAX_CONFIG_FILE_BYTES;
+pub import std::net::dns::error::MAX_HOSTS_FILE_BYTES;
+pub import std::net::dns::error::MAX_LABEL_BYTES;
+pub import std::net::dns::error::MAX_NAMESERVERS;
+pub import std::net::dns::error::MAX_NAME_WIRE_BYTES;
+pub import std::net::dns::error::MAX_NDOTS;
+pub import std::net::dns::error::MAX_RR_COUNT;
+pub import std::net::dns::error::MAX_SEARCH_DOMAINS;
+pub import std::net::dns::error::MAX_TCP_MESSAGE_BYTES;
+pub import std::net::dns::error::MAX_UDP_RECV_BYTES;
+pub import std::net::dns::error::RecordType;
+pub import std::net::dns::hosts::HostEntry;
+pub import std::net::dns::hosts::load_system_hosts;
+pub import std::net::dns::hosts::parse_hosts;
+pub import std::net::dns::resolver::Resolver;
+pub import std::net::dns::wire::CaaRecord;
+pub import std::net::dns::wire::MxRecord;
+pub import std::net::dns::wire::Question;
+pub import std::net::dns::wire::RData;
+pub import std::net::dns::wire::Record;
+pub import std::net::dns::wire::Response;
+pub import std::net::dns::wire::SrvRecord;
+pub import std::net::dns::wire::decode_response;
+pub import std::net::dns::wire::encode_query;
+pub import std::net::dns::wire::normalize_name;

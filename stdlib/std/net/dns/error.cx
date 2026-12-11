@@ -1,0 +1,356 @@
+/// Error types, record type identifiers, and DoS trust-boundary constants for `std::net::dns`
+/// (`docs/architecture/std-net-dns.md`).
+///
+/// Layer: core.
+module std::net::dns::error;
+
+import std::collection::ArrayList;
+import std::context::Reason;
+import std::fmt;
+import std::io;
+import std::ops::Eq;
+import std::string::String;
+import std::string::StringView;
+
+/// Standard DNS UDP and TCP port (`53`).
+pub const DEFAULT_DNS_PORT: u16 = 53;
+/// RFC 6891 / DNS Flag Day IP-fragmentation-safe EDNS0 UDP payload size (`1232`).
+pub const DEFAULT_EDNS_UDP_PAYLOAD: u16 = 1232;
+/// Fixed stack receive buffer size for UDP DNS responses (`4096`).
+pub const MAX_UDP_RECV_BYTES: usize = 4096;
+/// Hard cap on RFC 1035 2-byte length-prefixed TCP DNS messages (`65535`).
+pub const MAX_TCP_MESSAGE_BYTES: usize = 65535;
+/// RFC 1035 maximum single DNS label length in octets (`63`).
+pub const MAX_LABEL_BYTES: usize = 63;
+/// RFC 1035 maximum wire domain name length in octets including trailing root label (`255`).
+pub const MAX_NAME_WIRE_BYTES: usize = 255;
+/// Hard cap on RFC 1035 compression pointer dereferences per decoded domain name (`16`).
+pub const MAX_COMPRESSION_HOPS: usize = 16;
+/// Total resource records permitted across answer, authority, and additional sections (`256`).
+pub const MAX_RR_COUNT: usize = 256;
+/// Default maximum CNAME redirection hops followed per lookup (`8`).
+pub const MAX_CNAME_HOPS: u8 = 8;
+/// Hard upper bound on `DnsConfig.max_cname_hops` (`16`).
+pub const MAX_CNAME_HOPS_LIMIT: u8 = 16;
+/// Maximum number of configured upstream nameservers (`8`).
+pub const MAX_NAMESERVERS: usize = 8;
+/// Maximum number of configured search suffixes (`6`).
+pub const MAX_SEARCH_DOMAINS: usize = 6;
+/// Maximum `ndots` value accepted per glibc `RES_MAXNDOTS` (`15`).
+pub const MAX_NDOTS: u8 = 15;
+/// Maximum bytes read from `/etc/resolv.conf` (`65536`).
+pub const MAX_CONFIG_FILE_BYTES: usize = 65536;
+/// Maximum bytes read from OS `hosts` file (`1048576`).
+pub const MAX_HOSTS_FILE_BYTES: usize = 1048576;
+
+/// DNS `IN` record class (`1`).
+pub(std) const DNS_CLASS_IN: u16 = 1;
+/// EDNS0 `OPT` pseudo-record type (`41`).
+pub(std) const DNS_OPT_TYPE: u16 = 41;
+/// DNS RCODE `NOERROR` (`0`).
+pub(std) const RCODE_NOERROR: u16 = 0;
+/// DNS RCODE `FORMERR` (`1`).
+pub(std) const RCODE_FORMERR: u16 = 1;
+/// DNS RCODE `SERVFAIL` (`2`).
+pub(std) const RCODE_SERVFAIL: u16 = 2;
+/// DNS RCODE `NXDOMAIN` (`3`).
+pub(std) const RCODE_NXDOMAIN: u16 = 3;
+/// DNS RCODE `NOTIMP` (`4`).
+pub(std) const RCODE_NOTIMP: u16 = 4;
+/// DNS RCODE `REFUSED` (`5`).
+pub(std) const RCODE_REFUSED: u16 = 5;
+/// EDNS0 extended RCODE `BADVERS` (`16`).
+pub(std) const RCODE_BADVERS: u16 = 16;
+
+/// Portable DNS resolution and wire-protocol error categories.
+pub enum DnsErrorKind: u8 impl Eq, fmt::Describe {
+    /// Server responded with RCODE 3 (`NXDOMAIN`).
+    nxdomain = 0,
+    /// Server responded with RCODE 2 (`SERVFAIL`).
+    servfail,
+    /// Server responded with RCODE 5 (`REFUSED`).
+    refused,
+    /// Server rejected the query format (`RCODE 1`, `FORMERR`).
+    format_error,
+    /// Server does not implement the requested query or EDNS version (`RCODE 4` / `BADVERS 16`).
+    not_implemented,
+    /// Query succeeded (`NOERROR`) with zero matching resource records (`NODATA`).
+    no_records,
+    /// Input domain name violated RFC 1035 label or total wire length bounds.
+    invalid_name,
+    /// Wire packet header, compression pointer, or RDATA was truncated or malformed.
+    malformed_packet,
+    /// Response remained truncated (`TC=1`) even after TCP fallback.
+    truncated,
+    /// Operation was cancelled via `std::context::Context`.
+    cancelled,
+    /// Context deadline expired or upstream query retries timed out.
+    timed_out,
+    /// Underlying socket, filesystem, or OS configuration I/O error.
+    io,
+    /// No upstream nameservers were configured or discovered.
+    no_nameservers,
+    /// CNAME chain revisited a target or exceeded `max_cname_hops`.
+    cname_loop,
+    /// Packet RR count, TCP length, or OS configuration size exceeded a hard safety limit.
+    limit_exceeded,
+}
+
+fn kind_id(k: DnsErrorKind): u8 {
+    return match k {
+        .nxdomain => 0,
+        .servfail => 1,
+        .refused => 2,
+        .format_error => 3,
+        .not_implemented => 4,
+        .no_records => 5,
+        .invalid_name => 6,
+        .malformed_packet => 7,
+        .truncated => 8,
+        .cancelled => 9,
+        .timed_out => 10,
+        .io => 11,
+        .no_nameservers => 12,
+        .cname_loop => 13,
+        .limit_exceeded => 14,
+    };
+}
+
+/// Equality check for `DnsErrorKind`.
+pub fn DnsErrorKind.Eq.eq(self: &Self, other: &Self): bool {
+    return kind_id(*self) == kind_id(*other);
+}
+
+fn kind_summary(k: DnsErrorKind): StringView {
+    return match k {
+        .nxdomain => "DNS name does not exist (NXDOMAIN)",
+        .servfail => "DNS server failure (SERVFAIL)",
+        .refused => "DNS query refused (REFUSED)",
+        .format_error => "DNS query format error (FORMERR)",
+        .not_implemented => "DNS operation or EDNS version not supported",
+        .no_records => "DNS query returned no matching records",
+        .invalid_name => "invalid DNS domain name",
+        .malformed_packet => "malformed DNS wire packet",
+        .truncated => "DNS response truncated",
+        .cancelled => "DNS lookup cancelled",
+        .timed_out => "DNS lookup timed out",
+        .io => "DNS I/O or OS configuration error",
+        .no_nameservers => "no DNS nameservers configured",
+        .cname_loop => "DNS CNAME chain loop or hop limit exceeded",
+        .limit_exceeded => "DNS trust-boundary limit exceeded",
+    };
+}
+
+/// Human-readable description for `DnsErrorKind`.
+pub fn DnsErrorKind.description(self: &Self): StringView {
+    return kind_summary(*self);
+}
+
+/// Error returned by DNS wire parsing, OS config discovery, and `Resolver` lookups.
+pub struct DnsError impl fmt::Describe {
+    /// Portable error category.
+    pub kind: DnsErrorKind;
+    /// Raw wire or EDNS0 extended RCODE when failure came from a DNS response.
+    pub rcode: u16?;
+    /// Underlying `std::io::Error` cause when originated by socket or OS I/O.
+    pub io_error: io::Error?;
+    /// Human-readable error context.
+    pub detail: String;
+}
+
+/// Constructs a `DnsError` with default text for `kind`.
+pub fn DnsError.of(kind: DnsErrorKind): Self {
+    return DnsError {
+        kind: kind,
+        rcode: null,
+        io_error: null,
+        detail: String.from(kind_summary(kind)),
+    };
+}
+
+/// Constructs a `DnsError` with custom diagnostic text `detail`.
+pub fn DnsError.with_detail(kind: DnsErrorKind, detail: StringView): Self {
+    return DnsError {
+        kind: kind,
+        rcode: null,
+        io_error: null,
+        detail: String.from(detail),
+    };
+}
+
+/// Constructs a `DnsError` recording a wire/EDNS0 response `rcode`.
+pub fn DnsError.with_rcode(kind: DnsErrorKind, rcode: u16, detail: StringView): Self {
+    return DnsError {
+        kind: kind,
+        rcode: rcode,
+        io_error: null,
+        detail: String.from(detail),
+    };
+}
+
+/// Converts a `std::io::Error` into a `DnsError`, preserving cancel/timeout kinds and `io_error`.
+pub fn DnsError.from_io(e: io::Error): Self {
+    let k = match e.kind {
+        .cancelled => DnsErrorKind.cancelled,
+        .timed_out => DnsErrorKind.timed_out,
+        _ => DnsErrorKind.io,
+    };
+    return DnsError {
+        kind: k,
+        rcode: null,
+        io_error: e,
+        detail: String.from(e.description()),
+    };
+}
+
+/// Maps a `std::context::Reason` into a `DnsError`.
+pub fn DnsError.from_reason(r: Reason): Self {
+    return match r {
+        .cancelled => DnsError {
+            kind: .cancelled,
+            rcode: null,
+            io_error: r.to_io_error(),
+            detail: String.from(kind_summary(.cancelled)),
+        },
+        .deadline_exceeded => DnsError {
+            kind: .timed_out,
+            rcode: null,
+            io_error: r.to_io_error(),
+            detail: String.from(kind_summary(.timed_out)),
+        },
+    };
+}
+
+/// Human-readable description for `DnsError`.
+pub fn DnsError.description(self: &Self): StringView {
+    if (!self.detail.is_empty()) {
+        return self.detail.view();
+    }
+    return kind_summary(self.kind);
+}
+
+/// DNS resource record / query type (`TYPE` / `QTYPE`).
+pub enum RecordType impl Eq, fmt::Describe {
+    /// Host IPv4 address (`1`).
+    a,
+    /// Authoritative name server (`2`).
+    ns,
+    /// Canonical name alias (`5`).
+    cname,
+    /// Domain name pointer for reverse lookups (`12`).
+    ptr,
+    /// Mail exchange (`15`).
+    mx,
+    /// Text record (`16`).
+    txt,
+    /// Host IPv6 address (`28`).
+    aaaa,
+    /// Service location (`33`).
+    srv,
+    /// Certification Authority Authorization (`257`).
+    caa,
+    /// Unrecognized numeric RR type code.
+    other { pub code: u16 },
+}
+
+/// Returns the 16-bit wire DNS `TYPE` code.
+pub fn RecordType.code(self: &Self): u16 {
+    return match *self {
+        .a => 1,
+        .ns => 2,
+        .cname => 5,
+        .ptr => 12,
+        .mx => 15,
+        .txt => 16,
+        .aaaa => 28,
+        .srv => 33,
+        .caa => 257,
+        .other { code } => code,
+    };
+}
+
+/// Converts a 16-bit wire DNS `TYPE` code into a `RecordType`.
+pub fn RecordType.from_code(code: u16): Self {
+    return match code {
+        1 => .a,
+        2 => .ns,
+        5 => .cname,
+        12 => .ptr,
+        15 => .mx,
+        16 => .txt,
+        28 => .aaaa,
+        33 => .srv,
+        257 => .caa,
+        _ => .other { code: code },
+    };
+}
+
+/// Equality check for `RecordType`.
+pub fn RecordType.Eq.eq(self: &Self, other: &Self): bool {
+    return self.code() == other.code();
+}
+
+/// Human-readable name for `RecordType`.
+pub fn RecordType.description(self: &Self): StringView {
+    return match *self {
+        .a => "A",
+        .ns => "NS",
+        .cname => "CNAME",
+        .ptr => "PTR",
+        .mx => "MX",
+        .txt => "TXT",
+        .aaaa => "AAAA",
+        .srv => "SRV",
+        .caa => "CAA",
+        .other { code: _ } => "OTHER",
+    };
+}
+
+/// Lowercases ASCII uppercase letters (`A..Z` -> `a..z`).
+pub(std) fn ascii_tolower(b: u8): u8 {
+    if (b >= 65 && b <= 90) {
+        return b + 32;
+    }
+    return b;
+}
+
+/// ASCII case-insensitive equality check for domain names.
+pub(std) fn eq_ascii_icase(a: StringView, b: StringView): bool {
+    let ab = a.bytes();
+    let bb = b.bytes();
+    if (ab.len() != bb.len()) {
+        return false;
+    }
+    var i: usize = 0;
+    while (i < ab.len()) {
+        if (ascii_tolower(ab[i]) != ascii_tolower(bb[i])) {
+            return false;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Copies byte slice `src` into a newly allocated `ArrayList<u8>`.
+pub(std) fn clone_bytes(src: Slice<u8>): ArrayList<u8> {
+    var out = ArrayList<u8>.new();
+    out.reserve(src.len());
+    var i: usize = 0;
+    while (i < src.len()) {
+        out.push(src[i]);
+        i += 1;
+    }
+    return move out;
+}
+
+/// Clones every string in `src` into a new `ArrayList<String>`.
+pub(std) fn clone_string_list(src: &ArrayList<String>): ArrayList<String> {
+    var out = ArrayList<String>.new();
+    out.reserve(src.len());
+    var i: usize = 0;
+    while (i < src.len()) {
+        out.push(String.from(src[i].view()));
+        i += 1;
+    }
+    return move out;
+}
