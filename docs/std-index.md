@@ -188,7 +188,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
 - `std::os::windows::eventlog` (6 items, `stdlib/std/os/windows/eventlog.cx`)
 - `std::os::windows::ole` (3 items, `stdlib/std/os/windows/ole.cx`)
-- `std::os::windows::service` (11 items, `stdlib/std/os/windows/service.cx`)
+- `std::os::windows::service` (15 items, `stdlib/std/os/windows/service.cx`)
 - `std::panic` (3 items, `stdlib/std/panic.cx`)
 - `std::path` (58 items, `stdlib/std/path.cx`)
 - `std::process` (14 items, `stdlib/std/process.cx`)
@@ -6623,6 +6623,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
+| `ServiceOptions` | struct | `pub struct ServiceOptions` | How the SCM host reports stopping (see the module doc). |
+| `ServiceOptions.new` | fn | `pub fn ServiceOptions.new(): Self` | Default options: 5 s stop wait hint, no preshutdown. |
 | `ServiceErrorKind:` | enum | `pub enum ServiceErrorKind: u8 impl Eq, fmt::Describe` | Category of Windows Service Control Manager / host failure. |
 | `ServiceErrorKind.eq` | fn | `pub fn ServiceErrorKind.eq(self: &Self, other: &Self): bool` | Returns `true` when both service error kinds are equal. |
 | `ServiceErrorKind.description` | fn | `pub fn ServiceErrorKind.description(self: &Self): StringView` | Human-readable summary of a `ServiceErrorKind`. |
@@ -6630,8 +6632,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ServiceError.of` | fn | `pub fn ServiceError.of(kind: ServiceErrorKind, code: u32, detail: StringView): ServiceError` | Constructs a `ServiceError` with `kind`, Win32 `code`, and diagnostic `detail`. |
 | `ServiceError.eq` | fn | `pub fn ServiceError.eq(self: &Self, other: &Self): bool` | Structural equality on `ServiceError`. |
 | `ServiceError.description` | fn | `pub fn ServiceError.description(self: &Self): StringView` | Human-readable description of a `ServiceError`. |
+| `set_preshutdown_timeout` | fn | `pub fn set_preshutdown_timeout(service_name: StringView, timeout: Duration): void fails ServiceError` | Sets how long Windows waits for `service_name` after `SERVICE_CONTROL_PRESHUTDOWN` before shutting down (`ChangeServiceConfig2W`, `SERVICE_CONFIG_PRESHUTDOWN_INFO`; the default is 10 s since Window... |
 | `run_service` | fn | `pub fn run_service(service_name: StringView, main_fn: fn(&Context): i32,): i32 fails ServiceError` | Connects to the Windows Service Control Manager (`StartServiceCtrlDispatcherW`), registers `service_name` with `RegisterServiceCtrlHandlerExW`, reports `SERVICE_RUNNING`, runs `main_fn(&ctx)`, and... |
 | `run_service_with` | fn | `pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(service_name: StringView, main: F): i32 fails ServiceError` | `run_service` for a closure: `main` may borrow the caller's state (the server or host it runs). |
+| `run_service_with_options` | fn | `pub fn run_service_with_options<ref F: FnOnce(&Context): i32 + Transfer>(service_name: StringView, options: ServiceOptions, main: F): i32 fails ServiceError` | `run_service_with` with `options`: the stop wait hint (how long stopping may take) and the optional preshutdown timeout (see the module doc). |
 | `run_service_or_console` | fn | `pub fn run_service_or_console(service_name: StringView, console: bool, main_fn: fn(&Context): i32): i32 fails ServiceError` | Runs `main_fn(&ctx)` interactively in console mode when `console == true`, or via `run_service` when `console == false`. |
 | `run_service_or_console_with` | fn | `pub fn run_service_or_console_with<ref F: FnOnce(&Context): i32 + Transfer>(service_name: StringView, console: bool, main: F): i32 fails ServiceError` | `run_service_or_console` for a closure (see `run_service_with`); in console mode it runs on the calling thread. |
 

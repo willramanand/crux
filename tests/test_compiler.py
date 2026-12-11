@@ -21732,6 +21732,52 @@ fn main(): i32 {
                              creationflags=subprocess.CREATE_NO_WINDOW)
         self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
+    def test_std_os_windows_service_options(self):
+        """ServiceOptions (stop wait hint, preshutdown) reach the SCM host; outside the SCM it
+        refuses like run_service_with. set_preshutdown_timeout reports the Win32 error of
+        ChangeServiceConfig2W's chain (1060: no such service) and rejects a bad name."""
+        if os.name != "nt":
+            self.skipTest("Windows-only test")
+        code = (
+            "module t::win_service_options;\n"
+            "import std::context::Context;\n"
+            "import std::os::windows::service as svc;\n"
+            "import std::time::Duration;\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    var runs = 0;\n"
+            "    var opts = svc::ServiceOptions.new();\n"
+            "    if (opts.stop_wait_hint.as_millis() != 5000) { return 1; }\n"
+            "    if let _t = opts.preshutdown_timeout { return 2; }\n"
+            "    opts.stop_wait_hint = Duration.from_secs(45);\n"
+            "    opts.preshutdown_timeout = Duration.from_secs(60);\n"
+            '    match svc::run_service_with_options("CruxTestService", move opts, fn(_ctx: &Context): i32 {\n'
+            "        runs += 1;\n"
+            "        return 0;\n"
+            "    }) {\n"
+            "        ok(_) => { return 3; },\n"
+            "        err(e) => { if (e.kind != .not_in_service_context) { return 4; } },\n"
+            "    }\n"
+            "    if (runs != 0) { return 5; }\n"
+            '    match svc::set_preshutdown_timeout("CruxNoSuchService-7f3a9c", Duration.from_secs(10)) {\n'
+            "        ok() => { return 6; },\n"
+            "        err(e) => { if (e.kind != .os_error || e.code != 1060) { return 7; } },\n"
+            "    }\n"
+            '    match svc::set_preshutdown_timeout("", Duration.from_secs(10)) {\n'
+            "        ok() => { return 8; },\n"
+            "        err(e) => { if (e.kind != .register_failed) { return 9; } },\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        exe = RUN / "win_svc_options.exe"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+
     def test_std_process_id(self):
         """std::process::id() is the OS pid the parent sees."""
         fixture = self.fixture(

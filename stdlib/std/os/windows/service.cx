@@ -6,6 +6,12 @@
 /// shutdown, or in console mode Ctrl+C / console close, cancels it. The `_with` forms take a
 /// closure instead of a fn pointer, so the main can borrow the server or host it runs.
 ///
+/// Stopping: the host reports `SERVICE_STOP_PENDING` with `ServiceOptions.stop_wait_hint` as
+/// the wait hint and advances the checkpoint about every second while the main drains, for at
+/// most that long (a hung main then times out at the SCM as usual). With
+/// `ServiceOptions.preshutdown_timeout` the service also takes `SERVICE_CONTROL_PRESHUTDOWN`,
+/// so system shutdown waits for the drain like a stop (up to that timeout).
+///
 /// Layer: os.
 @target::os("windows")
 module std::os::windows::service;
@@ -22,6 +28,9 @@ import std::string::String;
 import std::string::StringView;
 import std::string::utf16;
 import std::sync::Mutex;
+import std::thread;
+import std::time::duration::Duration;
+import std::time::instant::Instant;
 
 const SERVICE_WIN32_OWN_PROCESS: u32 = 0x00000010;
 const SERVICE_STOPPED: u32 = 0x00000001;
@@ -31,10 +40,24 @@ const SERVICE_RUNNING: u32 = 0x00000004;
 
 const SERVICE_ACCEPT_STOP: u32 = 0x00000001;
 const SERVICE_ACCEPT_SHUTDOWN: u32 = 0x00000004;
+const SERVICE_ACCEPT_PRESHUTDOWN: u32 = 0x00000100;
 
 const SERVICE_CONTROL_STOP: u32 = 0x00000001;
 const SERVICE_CONTROL_INTERROGATE: u32 = 0x00000004;
 const SERVICE_CONTROL_SHUTDOWN: u32 = 0x00000005;
+const SERVICE_CONTROL_PRESHUTDOWN: u32 = 0x0000000F;
+
+const SC_MANAGER_CONNECT: u32 = 0x0001;
+const SERVICE_CHANGE_CONFIG: u32 = 0x0002;
+const SERVICE_CONFIG_PRESHUTDOWN_INFO: u32 = 7;
+
+// Wait hint while starting (START_PENDING lasts only until RUNNING, before the main runs).
+const START_WAIT_HINT_MS: u32 = 3000;
+// Default stop wait hint when the caller gives none (`ServiceOptions.new`).
+const DEFAULT_STOP_WAIT_HINT_MS: u64 = 5000;
+// Checkpoint ticks while stopping: at most this far apart, at least 50 ms.
+const MAX_TICK_MS: u64 = 1000;
+const MIN_TICK_MS: u64 = 50;
 
 const NO_ERROR: u32 = 0;
 const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
@@ -65,6 +88,49 @@ extern C fn RegisterServiceCtrlHandlerExW(
 ): c_size;
 extern C fn SetServiceStatus(hServiceStatus: c_size, lpServiceStatus: const ServiceStatus*): c_int;
 extern C fn GetLastError(): u32;
+
+c struct ServicePreshutdownInfo {
+    dw_preshutdown_timeout: u32;
+}
+
+extern C fn OpenSCManagerW(
+    machine: (const u16*)?,
+    database: (const u16*)?,
+    access: u32
+): c_size;
+extern C fn OpenServiceW(scm: c_size, name: (const u16*)?, access: u32): c_size;
+extern C fn ChangeServiceConfig2W(service: c_size, level: u32, info: void*?): c_int;
+extern C fn CloseServiceHandle(handle: c_size): c_int;
+
+/// How the SCM host reports stopping (see the module doc).
+pub struct ServiceOptions {
+    /// Time the main needs to stop after an SCM stop / shutdown / preshutdown (drain plus
+    /// cleanup): the `SERVICE_STOP_PENDING` wait hint, and how long the host keeps advancing
+    /// the checkpoint. Default 5 s.
+    pub stop_wait_hint: Duration;
+    /// When set, the service accepts `SERVICE_CONTROL_PRESHUTDOWN` and its preshutdown timeout
+    /// is set to this at start (best effort: `set_preshutdown_timeout`). Default `null`.
+    pub preshutdown_timeout: Duration?;
+}
+
+/// Default options: 5 s stop wait hint, no preshutdown.
+pub fn ServiceOptions.new(): Self {
+    return ServiceOptions {
+        stop_wait_hint: Duration.from_millis(DEFAULT_STOP_WAIT_HINT_MS),
+        preshutdown_timeout: null,
+    };
+}
+
+// Largest wait hint / timeout passed to the SCM (INFINITE - 1).
+const MAX_SCM_MS: u32 = 0xFFFF_FFFE;
+
+fn duration_ms_u32(d: Duration): u32 {
+    let ms = d.as_millis();
+    if (ms > MAX_SCM_MS as u64) {
+        return MAX_SCM_MS;
+    }
+    return ms as u32;
+}
 
 /// Category of Windows Service Control Manager / host failure.
 pub enum ServiceErrorKind: u8 impl Eq, fmt::Describe {
@@ -124,10 +190,16 @@ pub fn ServiceError.description(self: &Self): StringView {
 struct ServiceStatusState {
     handle: c_size;
     stopped_reported: bool;
+    // Set by the first stop / shutdown / preshutdown control; the ticker advances `checkpoint`.
+    stopping: bool;
+    checkpoint: u32;
 }
 
 struct ServiceHostContext {
     wname_ptr: (const u16*)?;
+    // Read-only after setup.
+    stop_wait_hint_ms: u32;
+    preshutdown_ms: u32?;
     // Taken (run once) on the SCM's service thread.
     main: (own FnOnce(&Context): i32)?;
     // SCM stop / shutdown cancels it; `main` gets its context.
@@ -190,6 +262,96 @@ fn report_status(
     }
 }
 
+/// The stop ticker thread: idle until `wake`; if a stop control (not the main's own return)
+/// woke it, advances the STOP_PENDING checkpoint every tick until `finish` or the wait hint
+/// passed. `service_main_entry` joins it before SERVICE_STOPPED, so `ctx` outlives it.
+fn stop_ticker(ptr: usize, wake: &Context, finish: &Context) {
+    discard wake.wait(null);
+    if (finish.is_done()) {
+        return;
+    }
+    var hint_ms: u64 = 0;
+    unsafe {
+        let ctx = memory::transmute<ServiceHostContext*>(ptr);
+        hint_ms = (*ctx).stop_wait_hint_ms as u64;
+    }
+    var tick_ms = hint_ms / 4;
+    if (tick_ms > MAX_TICK_MS) {
+        tick_ms = MAX_TICK_MS;
+    }
+    if (tick_ms < MIN_TICK_MS) {
+        tick_ms = MIN_TICK_MS;
+    }
+    let tick = Duration.from_millis(tick_ms);
+    let started = Instant.now();
+    while (true) {
+        discard finish.wait(tick);
+        if (finish.is_done() || started.elapsed().as_millis() >= hint_ms) {
+            return;
+        }
+        unsafe {
+            let ctx = memory::transmute<ServiceHostContext*>(ptr);
+            var guard = (*ctx).status.lock();
+            let st = guard.get_mut();
+            if (st.stopping && !st.stopped_reported) {
+                st.checkpoint = st.checkpoint +% 1;
+                report_status(
+                    st.handle,
+                    SERVICE_STOP_PENDING,
+                    0,
+                    NO_ERROR,
+                    0,
+                    st.checkpoint,
+                    (*ctx).stop_wait_hint_ms
+                );
+            }
+        }
+    }
+}
+
+/// Sets the preshutdown timeout of service `wname`: 0 on success, else the Win32 error.
+fn preshutdown_config(wname: (const u16*)?, timeout_ms: u32): u32 {
+    unsafe {
+        let scm = OpenSCManagerW(null, null, SC_MANAGER_CONNECT);
+        if (scm == 0) {
+            return GetLastError();
+        }
+        let svc = OpenServiceW(scm, wname, SERVICE_CHANGE_CONFIG);
+        if (svc == 0) {
+            let code = GetLastError();
+            discard CloseServiceHandle(scm);
+            return code;
+        }
+        var info = ServicePreshutdownInfo { dw_preshutdown_timeout: timeout_ms };
+        var code: u32 = NO_ERROR;
+        let info_ptr = memory::transmute<void*?>(&raw mut info);
+        if (ChangeServiceConfig2W(svc, SERVICE_CONFIG_PRESHUTDOWN_INFO, info_ptr) == 0) {
+            code = GetLastError();
+        }
+        discard CloseServiceHandle(svc);
+        discard CloseServiceHandle(scm);
+        return code;
+    }
+}
+
+/// Sets how long Windows waits for `service_name` after `SERVICE_CONTROL_PRESHUTDOWN` before
+/// shutting down (`ChangeServiceConfig2W`, `SERVICE_CONFIG_PRESHUTDOWN_INFO`; the default is
+/// 10 s since Windows 10 1703). The host calls it at start when `ServiceOptions` has
+/// `preshutdown_timeout`; installers may call it once instead. Needs the right to change the
+/// service's config (the LocalSystem default has it).
+/// @fails ServiceError `.register_failed` for an invalid name, `.os_error` with the Win32
+/// code (e.g. 1060 when no such service is installed, 5 when access is denied).
+pub fn set_preshutdown_timeout(service_name: StringView, timeout: Duration): void fails ServiceError {
+    let wname = try encode_wide_nul(service_name);
+    let code = preshutdown_config(wname.as_slice().as_ptr(), duration_ms_u32(timeout));
+    if (code != NO_ERROR) {
+        return err(
+            ServiceError.of(.os_error, code, "ChangeServiceConfig2W (preshutdown) failed")
+        );
+    }
+    return ok();
+}
+
 extern C fn service_ctrl_handler(
     control: u32,
     event_type: u32,
@@ -198,7 +360,7 @@ extern C fn service_ctrl_handler(
 ): u32 {
     discard event_type;
     discard event_data;
-    if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
+    if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN || control == SERVICE_CONTROL_PRESHUTDOWN) {
         // Runs on the dispatcher thread, which cannot return (and free `ctx`) while this
         // handler runs; after SERVICE_STOPPED it touches nothing but the status flag.
         if let raw_ctx = context {
@@ -207,9 +369,12 @@ extern C fn service_ctrl_handler(
                 var live = false;
                 {
                     var guard = (*ctx).status.lock();
-                    let st = guard.get();
+                    let st = guard.get_mut();
                     live = !st.stopped_reported;
-                    if (live) {
+                    // A repeated stop control keeps the ticker's checkpoint (no regression).
+                    if (live && !st.stopping) {
+                        st.stopping = true;
+                        st.checkpoint = 1;
                         report_status(
                             st.handle,
                             SERVICE_STOP_PENDING,
@@ -217,7 +382,7 @@ extern C fn service_ctrl_handler(
                             NO_ERROR,
                             0,
                             1,
-                            5000
+                            (*ctx).stop_wait_hint_ms
                         );
                     }
                 }
@@ -257,26 +422,54 @@ extern C fn service_main_entry(argc: u32, argv: void*?) {
             );
             return;
         }
+        var controls = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
         {
             var guard = (*ctx).status.lock();
             let st = guard.get_mut();
             st.handle = h;
-            report_status(h, SERVICE_START_PENDING, 0, NO_ERROR, 0, 1, 3000);
-            report_status(
-                h,
-                SERVICE_RUNNING,
-                SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN,
-                NO_ERROR,
-                0,
-                0,
-                0,
-            );
+            report_status(h, SERVICE_START_PENDING, 0, NO_ERROR, 0, 1, START_WAIT_HINT_MS);
+        }
+        if let pre_ms = (*ctx).preshutdown_ms {
+            // Best effort: without the config the SCM's default preshutdown timeout applies.
+            discard preshutdown_config((*ctx).wname_ptr, pre_ms);
+            controls = controls | SERVICE_ACCEPT_PRESHUTDOWN;
+        }
+        {
+            var guard = (*ctx).status.lock();
+            let st = guard.get();
+            if (!st.stopping) {
+                report_status(h, SERVICE_RUNNING, controls, NO_ERROR, 0, 0, 0);
+            }
         }
         let scope = (*ctx).stop.context();
+        // `wake` fires on a stop control (child of `scope`) or once the main returned;
+        // `finish` only on the latter.
+        let wake = CancelSource.child_of(&scope);
+        let finish = CancelSource.new();
+        let wake_ctx = wake.context();
+        let finish_ctx = finish.context();
+        // A failed start only loses the checkpoint ticks: the stop still works.
+        let starter = thread::Builder.new().name("service-stop-ticker");
+        let ticker: thread::JoinHandle<i32>? = match (move starter).start(
+            fn [move ptr, move wake_ctx, move finish_ctx](): i32 {
+                stop_ticker(ptr, &wake_ctx, &finish_ctx);
+                return 0;
+            }
+        ) {
+            ok(t) => move t,
+            err(_) => null,
+        };
         var code: i32 = 0;
         if let main = memory::replace(&mut (*ctx).main, null) {
             code = main(&scope);
         }
+        finish.cancel();
+        wake.cancel();
+        if let t = move ticker {
+            discard (move t).join();
+        }
+        discard move wake;
+        discard move finish;
         discard move scope;
         (*ctx).exit_code = code;
         let win_exit = if (code == 0) { NO_ERROR } else { ERROR_SERVICE_SPECIFIC_ERROR };
@@ -348,6 +541,17 @@ pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(
     service_name: StringView,
     main: F,
 ): i32 fails ServiceError {
+    return run_service_with_options(service_name, ServiceOptions.new(), move main);
+}
+
+/// `run_service_with` with `options`: the stop wait hint (how long stopping may take) and the
+/// optional preshutdown timeout (see the module doc).
+/// @fails ServiceError as `run_service`.
+pub fn run_service_with_options<ref F: FnOnce(&Context): i32 + Transfer>(
+    service_name: StringView,
+    options: ServiceOptions,
+    main: F,
+): i32 fails ServiceError {
     var held: F? = move main;
     // This frame outlives the run (StartServiceCtrlDispatcherW returns after it), and the
     // box is dropped inside `run_service_boxed`, before `held`.
@@ -356,7 +560,7 @@ pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(
         boxed = erase_borrowed_once(&raw mut held);
     }
     if let b = move boxed {
-        return run_service_boxed(service_name, move b);
+        return run_service_boxed(service_name, &options, move b);
     }
     return ok(0);
 }
@@ -399,7 +603,11 @@ pub(std) unsafe fn erase_borrowed_once<ref F: FnOnce(&Context): i32 + Transfer>(
     };
 }
 
-fn run_service_boxed(service_name: StringView, main: own FnOnce(&Context): i32): i32 fails ServiceError {
+fn run_service_boxed(
+    service_name: StringView,
+    options: &ServiceOptions,
+    main: own FnOnce(&Context): i32,
+): i32 fails ServiceError {
     match SERVICE_ACTIVE.compare_exchange(0 as u64, 1 as u64) {
         ok(_) => {},
         err(_) => {
@@ -414,12 +622,23 @@ fn run_service_boxed(service_name: StringView, main: own FnOnce(&Context): i32):
     }
     var host_guard = ActiveHostGuard { armed: true };
     let wname = try encode_wide_nul(service_name);
+    var preshutdown_ms: u32? = null;
+    if let t = options.preshutdown_timeout {
+        preshutdown_ms = duration_ms_u32(t);
+    }
     var ctx = ServiceHostContext {
         wname_ptr: wname.as_slice().as_ptr(),
+        stop_wait_hint_ms: duration_ms_u32(options.stop_wait_hint),
+        preshutdown_ms: preshutdown_ms,
         main: move main,
         stop: CancelSource.new(),
         status: Mutex<ServiceStatusState>.new(
-            ServiceStatusState { handle: 0, stopped_reported: false }
+            ServiceStatusState {
+                handle: 0,
+                stopped_reported: false,
+                stopping: false,
+                checkpoint: 0,
+            }
         ),
         exit_code: 0,
         reg_error: null,
