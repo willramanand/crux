@@ -101,21 +101,25 @@ def check_code(cruxc: str, llvm_bin: Path, work: Path) -> int:
     # lines.cx (line tables), vars.cx (H1.2a: types + variable records at full), enums.cx (H1.2b).
     for source in (SOURCE, HERE / "debugger" / "vars.cx", HERE / "debugger" / "enums.cx",
                    HERE / "debugger" / "arrays.cx"):
-        for level in ("", "--release"):
+        # O0 `--debug=full` always takes LLVM (fast_x64 emits line tables only, 0875e7359), so the
+        # O0 default (fast_x64 where it applies) compares none vs lines and LLVM compares all three.
+        for level, backend, levels in (("", "", ("none", "lines")),
+                                       ("", "--backend=llvm", ("none", "lines", "full")),
+                                       ("--release", "", ("none", "lines", "full"))):
             sets = {}
-            for debug in ("none", "lines", "full"):
-                cache = work / f"code-{source.stem}-{debug}{level}"
+            for debug in levels:
+                cache = work / f"code-{source.stem}-{debug}{level}{backend}"
                 shutil.rmtree(cache, ignore_errors=True)
-                flags = [f"--debug={debug}"] + ([level] if level else [])
+                flags = [f"--debug={debug}"] + [f for f in (level, backend) if f]
                 build(cruxc, source, work / f"code-{debug}{EXE}", cache, *flags)
                 sets[debug] = sorted(disassembly(llvm_bin, obj) for obj in objects(cache))
-            name = f"{source.name} " + ("O2" if level else "O0")
+            name = f"{source.name} " + ("O2" if level else "O0") + (f" {backend}" if backend else "")
             if not any(sets["none"]):
                 failures += fail(f"{name}: no disassembly")
-            for debug in ("lines", "full"):
+            for debug in levels[1:]:
                 if sets["none"] != sets[debug]:
                     failures += fail(f"{name}: executable sections differ between --debug=none and --debug={debug}")
-            print(f"code {name}: {len(sets['none'])} objects compared none vs lines vs full")
+            print(f"code {name}: {len(sets['none'])} objects compared " + " vs ".join(levels))
     return failures
 
 
