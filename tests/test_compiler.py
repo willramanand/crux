@@ -21598,6 +21598,65 @@ fn main(): i32 {
             run2 = subprocess.run([str(exe), "--or-console"], capture_output=True, text=True, timeout=60, check=False)
             self.assertEqual(run2.returncode, 0, (fe, "or-console", run2.returncode, run2.stdout, run2.stderr))
 
+    def test_std_os_windows_service_closure(self):
+        """run_service_with / run_service_or_console_with take a closure that borrows the caller's
+        state (a host): it runs once with the stop Context, never when the SCM refuses."""
+        if os.name != "nt":
+            self.skipTest("Windows-only test")
+        code = (
+            "module t::win_service_closure;\n"
+            "import std::context::Context;\n"
+            "import std::context::Reason;\n"
+            "import std::os::windows::service as svc;\n"
+            "import std::thread;\n"
+            "import std::time::Duration;\n"
+            "\n"
+            "extern C fn GenerateConsoleCtrlEvent(event: u32, group: u32): c_int;\n"
+            "extern C fn SetConsoleCtrlHandler(handler: (extern C fn(u32): c_int)?, add: c_int): c_int;\n"
+            "\n"
+            "struct Host {\n"
+            "    runs: i32;\n"
+            "    saw_cancel: bool;\n"
+            "}\n"
+            "\n"
+            "fn Host.run(self: &mut Self, ctx: &Context): i32 {\n"
+            "    self.runs += 1;\n"
+            "    let h = thread::start(fn (): i32 {\n"
+            "        thread::sleep(Duration.from_millis(15));\n"
+            "        unsafe { discard GenerateConsoleCtrlEvent(0, 0); }\n"
+            "        return 0;\n"
+            "    });\n"
+            "    let r = ctx.wait(Duration.from_secs(10));\n"
+            "    discard (move h).join();\n"
+            "    self.saw_cancel = (r ?? Reason.deadline_exceeded) == Reason.cancelled;\n"
+            "    return 40 + self.runs;\n"
+            "}\n"
+            "\n"
+            "fn main(): i32 {\n"
+            "    unsafe { discard SetConsoleCtrlHandler(null, 0); }\n"
+            "    var host = Host { runs: 0, saw_cancel: false };\n"
+            '    match svc::run_service_with("CruxTestService", fn(ctx: &Context): i32 => host.run(ctx)) {\n'
+            "        ok(_) => { return 1; },\n"
+            "        err(e) => { if (e.kind != .not_in_service_context) { return 2; } },\n"
+            "    }\n"
+            "    if (host.runs != 0) { return 3; }\n"
+            '    match svc::run_service_or_console_with("CruxTestService", true, fn(ctx: &Context): i32 => host.run(ctx)) {\n'
+            "        ok(rc) => { if (rc != 41) { return 4; } },\n"
+            "        err(_) => { return 5; },\n"
+            "    }\n"
+            "    if (host.runs != 1 || !host.saw_cancel) { return 6; }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        exe = RUN / "win_svc_closure.exe"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        # Console mode sends itself a Ctrl-C: a console of its own (no window), never ours.
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+
     def test_std_task_core(self):
         # R9 step 1 (docs/architecture/async.md 2.2): Poll / Waker / Context / Operation; a
         # hand-written counter leaf ready on its 3rd poll under block_on (busy-poll) and under a

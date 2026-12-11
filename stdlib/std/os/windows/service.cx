@@ -3,7 +3,8 @@
 /// Importing this module on Windows links `advapi32` automatically. Use `run_service` when
 /// launched by the Windows SCM, or `run_service_or_console` to support both SCM service mode and
 /// interactive console mode. The service's main fn takes a `&context::Context`: an SCM stop /
-/// shutdown, or in console mode Ctrl+C / console close, cancels it.
+/// shutdown, or in console mode Ctrl+C / console close, cancels it. The `_with` forms take a
+/// closure instead of a fn pointer, so the main can borrow the server or host it runs.
 ///
 /// Layer: os.
 @target::os("windows")
@@ -127,8 +128,9 @@ struct ServiceStatusState {
 
 struct ServiceHostContext {
     wname_ptr: (const u16*)?;
-    main_fn: fn(&Context): i32;
-    // SCM stop / shutdown cancels it; `main_fn` gets its context.
+    // Taken (run once) on the SCM's service thread.
+    main: (own FnOnce(&Context): i32)?;
+    // SCM stop / shutdown cancels it; `main` gets its context.
     stop: CancelSource;
     status: Mutex<ServiceStatusState>;
     exit_code: i32;
@@ -265,7 +267,10 @@ extern C fn service_main_entry(argc: u32, argv: void*?) {
             );
         }
         let scope = (*ctx).stop.context();
-        let code = ((*ctx).main_fn)(&scope);
+        var code: i32 = 0;
+        if let main = memory::replace(&mut (*ctx).main, null) {
+            code = main(&scope);
+        }
         (*ctx).exit_code = code;
         let win_exit = if (code == 0) { NO_ERROR } else { ERROR_SERVICE_SPECIFIC_ERROR };
         let svc_exit = if (code == 0) { 0 as u32 } else { code as u32 };
@@ -315,6 +320,55 @@ fn encode_wide_nul(name: StringView): ArrayList<u16> fails ServiceError {
 /// @fails ServiceError `.not_in_service_context` when started outside SCM, `.already_running`,
 /// `.register_failed`, or `.os_error`.
 pub fn run_service(service_name: StringView, main_fn: fn(&Context): i32,): i32 fails ServiceError {
+    return run_service_with(service_name, main_fn);
+}
+
+/// Spelling for the `transmute` type argument (fmt-cx cannot parse a pointer type argument).
+type MainSlotPtr<ref F> = (F?)*;
+type ConstMainSlotPtr<ref F> = const (F?)*;
+
+/// `run_service` for a closure: `main` may borrow the caller's state (the server or host it
+/// runs). It runs once, on the SCM's service thread, while this call blocks, so its loans stay
+/// valid for the whole run (`Transfer` lets them cross to that thread). Not run (and dropped
+/// here) when the dispatcher fails, e.g. `.not_in_service_context`.
+/// @fails ServiceError as `run_service`.
+pub fn run_service_with<ref F: FnOnce(&Context): i32 + Transfer>(
+    service_name: StringView,
+    main: F
+): i32 fails ServiceError {
+    var held: F? = move main;
+    var slot: usize = 0;
+    unsafe {
+        slot = memory::transmute<usize>(&raw mut held);
+    }
+    // Type erasure: `main` may borrow, so it cannot be boxed; the box takes it out of `held`
+    // (this frame outlives the run: StartServiceCtrlDispatcherW returns after it) and leaves
+    // null behind, so `held` drops nothing it already ran.
+    let boxed: own FnOnce(&Context): i32 = new fn [move slot](scope: &Context): i32 {
+        var taken: F? = null;
+        let empty: F? = null;
+        unsafe {
+            memory::copy_nonoverlapping(
+                memory::transmute<ConstMainSlotPtr<F>>(slot),
+                &raw mut taken,
+                1
+            );
+            memory::copy_nonoverlapping(
+                &raw empty,
+                memory::transmute<MainSlotPtr<F>>(slot),
+                1
+            );
+        }
+        memory::forget(move empty);
+        if let f = move taken {
+            return f(scope);
+        }
+        return 0;
+    };
+    return run_service_boxed(service_name, move boxed);
+}
+
+fn run_service_boxed(service_name: StringView, main: own FnOnce(&Context): i32): i32 fails ServiceError {
     match SERVICE_ACTIVE.compare_exchange(0 as u64, 1 as u64) {
         ok(_) => {},
         err(_) => {
@@ -331,7 +385,7 @@ pub fn run_service(service_name: StringView, main_fn: fn(&Context): i32,): i32 f
     let wname = try encode_wide_nul(service_name);
     var ctx = ServiceHostContext {
         wname_ptr: wname.as_slice().as_ptr(),
-        main_fn: main_fn,
+        main: move main,
         stop: CancelSource.new(),
         status: Mutex<ServiceStatusState>.new(
             ServiceStatusState { handle: 0, stopped_reported: false }
@@ -398,8 +452,19 @@ pub fn run_service_or_console(
     console: bool,
     main_fn: fn(&Context): i32,
 ): i32 fails ServiceError {
+    return run_service_or_console_with(service_name, console, main_fn);
+}
+
+/// `run_service_or_console` for a closure (see `run_service_with`); in console mode it runs on
+/// the calling thread.
+/// @fails ServiceError as `run_service_or_console`.
+pub fn run_service_or_console_with<ref F: FnOnce(&Context): i32 + Transfer>(
+    service_name: StringView,
+    console: bool,
+    main: F,
+): i32 fails ServiceError {
     if (!console) {
-        return run_service(service_name, main_fn);
+        return run_service_with(service_name, move main);
     }
     match CONSOLE_ACTIVE.compare_exchange(0 as u64, 1 as u64) {
         ok(_) => {},
@@ -429,7 +494,7 @@ pub fn run_service_or_console(
         },
     };
     let scope = stop.context();
-    let code = main_fn(&scope);
+    let code = main(&scope);
     discard move hook;
     discard move host_guard;
     return ok(code);
