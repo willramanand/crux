@@ -5860,6 +5860,65 @@ fn main(): i32 {
         ok = self.invoke('build', '--manifest-path', manifest, '--priority=high', '--offline')
         self.assertEqual(ok['status'], 'success', ok)
 
+    def test_test_programs_run_at_normal_priority(self):
+        # `--priority=below-normal` lowers the compiler and linker only: the unit-test binary and
+        # tests/*.cx programs it runs are the user's code and keep this process's priority (a
+        # lowered test program starves under host load, and its timing tests then fail).
+        if os.name == 'nt':
+            import ctypes
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            kernel32.GetPriorityClass.argtypes = [ctypes.c_void_p]
+            if kernel32.GetPriorityClass(kernel32.GetCurrentProcess()) in (0x4000, 0x40):
+                self.skipTest('the harness itself runs below normal priority')
+            baseline = 0
+        else:
+            baseline = os.getpriority(os.PRIO_PROCESS, 0)
+        probe = (
+            '@target::os("windows")\n'
+            'extern C fn GetCurrentProcess(): usize;\n'
+            '@target::os("windows")\n'
+            'extern C fn GetPriorityClass(process: usize): u32;\n'
+            '@target::family("posix")\n'
+            'extern C fn getpriority(which: i32, who: u32): i32;\n'
+            '@target::os("windows")\n'
+            'fn lowered(): bool {\n'
+            '    var class: u32 = 0;\n'
+            '    unsafe { class = GetPriorityClass(GetCurrentProcess()); }\n'
+            '    return class == 16384 || class == 64; // BELOW_NORMAL / IDLE_PRIORITY_CLASS\n'
+            '}\n'
+            '@target::family("posix")\n'
+            'fn lowered(): bool {\n'
+            '    var nice: i32 = 0;\n'
+            '    unsafe { nice = getpriority(0, 0); } // PRIO_PROCESS, this thread on Linux\n'
+            f'    return nice > {baseline};\n'
+            '}\n'
+        )
+        app = self.new('prio-tests')
+        manifest = app / 'crux.toml'
+        (app / 'tests').mkdir()
+        for name in ('prio_a', 'prio_b'):
+            (app / 'tests' / f'{name}.cx').write_text(
+                f'module {name};\n' + probe +
+                'fn main(): i32 { if (lowered()) { return 3; } return 0; }\n',
+                encoding='utf-8',
+            )
+        # Standalone tests/*.cx programs alone, then with a unit test (whose failure would stop
+        # the run before the standalone programs).
+        for unit in (False, True):
+            with self.subTest(unit_test=unit):
+                (app / 'src/main.cx').write_text(
+                    'module main;\n' + probe + 'fn main(): i32 { return 0; }\n' +
+                    ('test "unit_priority" { assert(!lowered()); }\n' if unit else ''),
+                    encoding='utf-8',
+                )
+                res = self.invoke('test', '--priority=below-normal', '--manifest-path', manifest,
+                                  '--offline', timeout=120)
+                if unit:
+                    self.assertEqual(res['test_summary']['passed'], 1, res)
+                self.assertEqual([(t['path'], t['exit_code']) for t in res['tests']],
+                                 [('tests/prio_a.cx', 0), ('tests/prio_b.cx', 0)], res)
+
     def test_unit_test_headroom_and_jobs_overrides(self):
         app = self.new('unit-jobs-app')
         manifest = app / 'crux.toml'

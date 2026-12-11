@@ -957,7 +957,7 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                 run.push_back(std::move(index));
             }
             auto result = crux::capture_process(run, program_output_limit, false, 0, nullptr,
-                                                nullptr, nullptr, live ? &watch : nullptr, true);
+                                                nullptr, nullptr, live ? &watch : nullptr);
             const auto run_ended = Clock::now();
             std::optional<size_t> current;
             std::optional<std::string> skip_reason; // of `current`
@@ -3601,9 +3601,7 @@ int run_project(int argc, char** argv) {
             }
             if (report.command == "run" || report.command == "test") {
                 phase_start = std::chrono::steady_clock::now();
-                out.program = crux::capture_process({destination.string()}, program_output_limit,
-                                                    false, 0, nullptr, nullptr, nullptr, nullptr,
-                                                    report.command == "test");
+                out.program = crux::capture_process({destination.string()}, program_output_limit);
                 out.phases.push_back({"execution", elapsed(phase_start), std::nullopt});
                 // H1.6 (D85): a panic trace in stderr is symbolized against the exe just run.
                 if (out.program->err.find("crux-frame ") != std::string::npos) {

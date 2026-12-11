@@ -350,8 +350,10 @@ struct ProcessOutput {
 // alone so this process's environment is never mutated (safe under parallel worker threads).
 // `watch` (when given) sees the child's stdout as it is written, in chunks, on a helper thread
 // (polled every 50 ms; the last chunk before this returns): live progress (`crux test`).
-// `tune_priority`: apply the active `--priority` / EcoQoS policy to the child via `tune_child`
-// (used for test runner children in `crux test`; never set for `crux run` / `crux bench`).
+// `tune_priority`: apply the active `--priority` / EcoQoS policy to the child via `tune_child`;
+// for toolchain children only (the linker). Never set for the user's programs (`crux run` /
+// `test` / `bench`, the unit-test binary): a lowered test program starves under host load and
+// its timing tests fail.
 ProcessOutput
 capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX,
                 bool tail = false, unsigned timeout_ms = 0, const std::string* input = nullptr,
