@@ -21677,6 +21677,96 @@ fn main(): i32 {
         self.assertEqual(proc.returncode, 0)
         self.assertEqual(out.strip(), str(proc.pid))
 
+    def test_std_os_systemd_notify(self):
+        """std::os::systemd: sd_notify datagrams to NOTIFY_SOCKET (path and @abstract) on Linux,
+        WATCHDOG_USEC / WATCHDOG_PID; a no-op answering false / null without a supervisor."""
+        code = (
+            "module t::systemd_notify;\n"
+            "import std::env;\n"
+            "import std::os::systemd;\n"
+            "import std::time::Duration;\n"
+            "\n"
+            "fn main(): i32 {\n"
+            '    match systemd::notify("") {\n'
+            "        ok(_) => { return 1; },\n"
+            "        err(e) => { match e.kind { .invalid_input => {}, _ => { return 2; } } },\n"
+            "    }\n"
+            "    let mode = env::args();\n"
+            "    if (mode.len() < 2) {\n"
+            "        match systemd::notify_ready() {\n"
+            "            ok(sent) => { if (sent) { return 3; } },\n"
+            "            err(_) => { return 4; },\n"
+            "        }\n"
+            "        if (systemd::watchdog_interval() != null) { return 5; }\n"
+            "        return 0;\n"
+            "    }\n"
+            "    match systemd::notify_ready() {\n"
+            "        ok(sent) => { if (!sent) { return 10; } },\n"
+            "        err(_) => { return 11; },\n"
+            "    }\n"
+            '    match systemd::notify("STATUS=draining\\nX=1") {\n'
+            "        ok(sent) => { if (!sent) { return 12; } },\n"
+            "        err(_) => { return 13; },\n"
+            "    }\n"
+            "    match systemd::notify_stopping() {\n"
+            "        ok(sent) => { if (!sent) { return 14; } },\n"
+            "        err(_) => { return 15; },\n"
+            "    }\n"
+            "    let wd = systemd::watchdog_interval();\n"
+            "    if (mode.len() > 2) {\n"
+            "        if ((wd ?? Duration.from_secs(0)).as_micros() != 1500000) { return 16; }\n"
+            "    } else if (wd != null) {\n"
+            "        return 17;\n"
+            "    }\n"
+            "    return 0;\n"
+            "}\n"
+        )
+        fixture = self.fixture(code)
+        exe = RUN / ("systemd_notify.exe" if os.name == "nt" else "systemd_notify")
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        base_env = {k: v for k, v in os.environ.items()
+                    if k not in ("NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID")}
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, env=base_env)
+        self.assertEqual(run.returncode, 0, ("no supervisor", run.returncode, run.stderr))
+        for other in ("linux-x64", "macos-arm64", "windows-x64"):
+            checked = self.invoke("check", fixture, "--target", other, "--format", "json")
+            self.assertEqual(checked.returncode, 0, (other, self.envelope(checked)))
+        if not sys.platform.startswith("linux"):
+            return
+        import socket
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path_name = os.path.join(tmp, "notify.sock")
+            abstract_name = f"crux-sd-{os.getpid()}"
+            cases = [
+                (path_name, path_name, {}, ["sup"]),
+                ("@" + abstract_name, "\0" + abstract_name, {}, ["sup"]),
+                (path_name, path_name, {"WATCHDOG_USEC": "1500000"}, ["sup", "wd"]),
+                # WATCHDOG_PID naming another process: the watchdog is not ours.
+                (path_name, path_name, {"WATCHDOG_USEC": "1500000", "WATCHDOG_PID": "1"}, ["sup"]),
+            ]
+            for env_value, bind_to, extra, args in cases:
+                with self.subTest(socket=env_value, extra=extra):
+                    sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+                    try:
+                        if os.path.exists(path_name):
+                            os.unlink(path_name)
+                        sock.bind(bind_to)
+                        sock.settimeout(10)
+                        env = dict(base_env, NOTIFY_SOCKET=env_value, **extra)
+                        run = subprocess.run([str(exe), *args], capture_output=True, text=True,
+                                             timeout=30, env=env)
+                        self.assertEqual(run.returncode, 0, (run.returncode, run.stderr))
+                        got = [sock.recv(8192) for _ in range(3)]
+                        self.assertEqual(got, [b"READY=1", b"STATUS=draining\nX=1", b"STOPPING=1"])
+                    finally:
+                        sock.close()
+            # A relative NOTIFY_SOCKET is refused (invalid_input), never sent.
+            env = dict(base_env, NOTIFY_SOCKET="relative.sock")
+            run = subprocess.run([str(exe), "sup"], capture_output=True, text=True, timeout=30, env=env)
+            self.assertEqual(run.returncode, 11, (run.returncode, run.stderr))
+
     def test_std_task_core(self):
         # R9 step 1 (docs/architecture/async.md 2.2): Poll / Waker / Context / Operation; a
         # hand-written counter leaf ready on its 3rd poll under block_on (busy-poll) and under a

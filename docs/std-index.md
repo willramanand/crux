@@ -182,6 +182,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::option` (10 items, `stdlib/std/option.cx`)
 - `std::os` (8 items, `stdlib/std/os.cx`)
 - `std::os::signal` (12 items, `stdlib/std/os/signal.cx`)
+- `std::os::systemd` (6 items, `stdlib/std/os/systemd.cx`)
 - `std::os::wait` (12 items, `stdlib/std/os/wait.cx`)
 - `std::os::windows::bstr` (14 items, `stdlib/std/os/windows/bstr.cx`)
 - `std::os::windows::com` (42 items, `stdlib/std/os/windows/com.cx`)
@@ -6504,6 +6505,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SignalListener.next` | fn | `pub fn SignalListener.next(self: &mut Self): SignalNext from self` | Returns an async `task::Operation` resolving to the next signal. |
 | `SignalCancel` | struct | `pub struct SignalCancel` | Cancels a `context` scope when a signal from a set arrives (`cancel_on`). |
 | `cancel_on` | fn | `pub fn cancel_on(signals: Slice<Signal>, canceller: Canceller): SignalCancel fails io::Error` | Cancels `canceller`'s scope when a signal in `signals` arrives; the other signals keep their behaviour. |
+
+## `std::os::systemd`
+
+| Item | Kind | Signature | Doc |
+|---|---|---|---|
+| `MAX_STATE_LEN:` | const | `pub const MAX_STATE_LEN: usize = 4096` | Longest notification state sent (bytes): systemd reads one datagram of at most a page. |
+| `notify` | fn | `pub fn notify(state: StringView): bool fails io::Error` | Sends `state` (newline-separated `KEY=VALUE` assignments, e.g. |
+| `notify_ready` | fn | `pub fn notify_ready(): bool fails io::Error` | `notify("READY=1")`: startup finished, the service is serving. |
+| `notify_stopping` | fn | `pub fn notify_stopping(): bool fails io::Error` | `notify("STOPPING=1")`: the service began its shutdown (drain). |
+| `notify_watchdog` | fn | `pub fn notify_watchdog(): bool fails io::Error` | `notify("WATCHDOG=1")`: the watchdog keep-alive; send it every `watchdog_interval() / 2`. |
+| `watchdog_interval` | fn | `pub fn watchdog_interval(): Duration?` | The watchdog period systemd expects keep-alives within (`WATCHDOG_USEC`), or null when the watchdog is off: unset, zero, unreadable, not Linux, or `WATCHDOG_PID` names another process (a child that... |
 
 ## `std::os::wait`
 

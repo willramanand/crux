@@ -3382,6 +3382,80 @@ pub(std) fn unix_connect(path: Slice<u8>): i32 fails i32 {
     return ok(fd);
 }
 
+@target::os("linux")
+extern C fn sendto(
+    fd: c_int,
+    buf: (const u8*)?,
+    len: c_size,
+    flags: c_int,
+    addr: (const u8*)?,
+    addr_len: u32
+): c_ptrdiff;
+
+@target::os("linux")
+const SOCK_DGRAM_LINUX: c_int = 2;
+
+/// Sends `bytes` as one `AF_UNIX` `SOCK_DGRAM` datagram to `path` (Linux) from a fresh
+/// close-on-exec socket: a filesystem path, or with `abstract_name` a Linux abstract-namespace
+/// name (`path` without the leading NUL). Fails with the errno.
+@target::os("linux")
+pub(std) fn unix_dgram_send_to(path: Slice<u8>, abstract_name: bool, bytes: Slice<u8>) fails i32 {
+    var sa = PosixSockAddrUn { data: [0; 110] };
+    var salen: u32 = 0;
+    if (abstract_name) {
+        // sun_path[0] = NUL, then the name; the length counts no trailing NUL.
+        if (path.len() == 0 || path.len() + 1 > unix_max_path_len()) {
+            return err(SOCK_EINVAL);
+        }
+        sa.data[0] = (AF_UNIX & 0xFF) as u8;
+        sa.data[1] = ((AF_UNIX >> 8) & 0xFF) as u8;
+        var i: usize = 0;
+        while (i < path.len()) {
+            sa.data[3 + i] = path[i];
+            i += 1;
+        }
+        salen = (3 + path.len()) as u32; // bounded: <= 110
+    } else {
+        salen = try fill_sockaddr_un(path, &mut sa);
+    }
+    var fd: c_int = -1;
+    unsafe {
+        fd = socket(AF_UNIX, SOCK_DGRAM_LINUX | sock_type_cloexec(), 0);
+    }
+    if (fd < 0) {
+        return err(errno());
+    }
+    var code: i32 = 0;
+    while (true) {
+        var n: c_ptrdiff = -1;
+        unsafe {
+            n = sendto(
+                fd,
+                bytes.as_ptr(),
+                bytes.len(),
+                sock_msg_nosignal(),
+                &raw sa.data[0],
+                salen
+            );
+        }
+        if (n >= 0) {
+            break;
+        }
+        code = errno();
+        if (code != EINTR) {
+            break;
+        }
+        code = 0;
+    }
+    unsafe {
+        discard close(fd);
+    }
+    if (code != 0) {
+        return err(code);
+    }
+    return ok();
+}
+
 /// What one non-blocking `AF_UNIX` connect step left to do (`unix_connect_step`).
 pub(std) enum UnixConnectStep {
     /// Connected (also `EISCONN`: an earlier step finished it).
