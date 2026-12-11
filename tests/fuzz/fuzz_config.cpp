@@ -52,6 +52,7 @@ namespace cp = crux::project;
 
 struct Scratch {
     fs::path base, root;
+    fs::path manifest_file, lock_file; // clynx.toml / clynx.lock (`crux new` names them)
     std::string manifest, lock;
 };
 
@@ -66,8 +67,10 @@ const Scratch& scratch() {
         result.root = result.base / "app";
         cp::create(result.root, false);
         result.root = fs::canonical(result.root);
-        result.manifest = crux::read_file(result.root / "crux.toml");
-        result.lock = crux::read_file(result.root / "crux.lock");
+        result.manifest_file = cp::find_manifest_file(result.root).value();
+        result.lock_file = cp::lock_path(result.root);
+        result.manifest = crux::read_file(result.manifest_file);
+        result.lock = crux::read_file(result.lock_file);
         return result;
     }();
     return made;
@@ -92,8 +95,8 @@ template <class Body> void guarded(const char* stage, const Body& body) {
 
 void exercise(std::string_view bytes) {
     const auto& s = scratch();
-    const auto manifest = s.root / "crux.toml";
-    const auto lock = s.root / "crux.lock";
+    const auto& manifest = s.manifest_file;
+    const auto& lock = s.lock_file;
     // crux.toml, no lock: parse + declaration checks (path dependencies are read, not prepared).
     guarded("manifest", [&] {
         std::error_code ignored;
