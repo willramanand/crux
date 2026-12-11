@@ -20028,7 +20028,9 @@ fn main(): i32 {
                         [objdump, "-d", "-t", "--no-show-raw-insn", str(o)],
                         capture_output=True, text=True).stdout for o in objects)
                     self.assertIn("file format " + expected, listing)
-                    self.assertRegex(listing, r"(?m)\bg\b.* _?main$|\) 0x0+ main$")
+                    # ELF / Mach-O: a global `g` main. COFF: an external (scl 2) main; the
+                    # fast_x64 O0 backend packs every fn in one .text, so main's offset is not 0.
+                    self.assertRegex(listing, r"(?m)\bg\b.* _?main$|\(scl +2\) \(nx \d+\) 0x[0-9a-f]+ main$")
                     if not mode:  # O2 folds add + its panic path into main
                         self.assertRegex(listing, r"crux_fn_cross\$main")
                         self.assertIn("crux_panic", listing)  # referenced, never defined
