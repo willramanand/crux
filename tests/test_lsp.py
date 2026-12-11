@@ -1167,7 +1167,7 @@ class LspTests(unittest.TestCase):
         text=('module main;\n'
               'enum Picked {\n    @target::os("linux") vk { version: i32 },\n    none,\n}\n'
               'fn main(): i32 {\n'
-              '    @target::os("linux") {\n        return 3;\n    }\n'
+              '    @target::os("linux") {\n        let _v = 3;\n    }\n'
               '    let p: Picked = .none;\n'
               '    return match p {\n'
               '        @target::os("linux") .vk { version } => version,\n'
@@ -3051,7 +3051,10 @@ class LspTests(unittest.TestCase):
 
     def test_hover_is_capped(self):
         params=', '.join(f'p{i:05}: u8' for i in range(8000))
-        text=f'module main;\n\nfn wide({params}): i32 {{\n    return 0;\n}}\n\nfn main(): i32 {{\n    return 0;\n}}\n'
+        # The comment marks wide and its parameters unused on purpose (no W0927/W0924 lint
+        # explain text appended after the capped signature).
+        text=(f'module main;\n\n// unused stub: only its signature matters\nfn wide({params}): i32 {{\n'
+              '    return 0;\n}\n\nfn main(): i32 {\n    return 0;\n}\n')
         path=self.write('main.cx',text)
         client=self.client()
         client.open(path,text)
@@ -4879,8 +4882,8 @@ class LspTests(unittest.TestCase):
         # D347: the open file's doc checks publish as warnings with their codes (E07xx too);
         # W0700 missing docs stays a CI lint; the imported module's doc problems stay its own.
         self.write('docs9/util.cx','module util;\n/// U.\n/// @bogus x\npub fn u() {}\n')
-        text=('module main;\nimport util;\n/// F.\n/// @param y none\nfn f(x: i32) {}\n'
-              'pub fn bare() {}\n/// G.\n/// @bogus z\nfn g() {}\nfn main() { util::u(); }\n')
+        text=('module main;\nimport util;\n/// F.\n/// @param y none\nfn f(x: i32): i32 { return x; }\n'
+              'pub fn bare() {}\n/// G.\n/// @bogus z\nfn g() {}\nfn main() { util::u(); g(); let _r = f(1); }\n')
         main=self.write('docs9/main.cx',text)
         client=self.client()
         client.open(main,text)
@@ -4898,7 +4901,7 @@ class LspTests(unittest.TestCase):
         self.change(client,main,3,again)
         self.assertEqual([d['code'] for d in client.diagnostics(main,3)['diagnostics']],['W0707'])
         # A type error stops checking: no doc warnings beside it.
-        broken=fixed.replace('fn main() { util::u(); }','fn main() {\n    util::u();\n    let a: i32 = true;\n}')+'/// H.\n/// @bogus\nfn h() {}\n'
+        broken=fixed.replace('fn main() { util::u(); g(); let _r = f(1); }','fn main() {\n    util::u();\n    let a: i32 = true;\n}')+'/// H.\n/// @bogus\nfn h() {}\n'
         self.change(client,main,4,broken)
         self.assertEqual([d['code'] for d in client.diagnostics(main,4)['diagnostics']],['E0102'])
         self.assertEqual(client.stop(),0)
@@ -4906,7 +4909,7 @@ class LspTests(unittest.TestCase):
     def test_doc_warning_code_description_and_hover_explain(self):
         # D348: a doc warning links its manual section and its range hovers the explain text.
         self.write('docsw/docs/manual/13-diagnostics.md','# stub\n')
-        text='module main;\n/// G.\n/// @bogus z\nfn g() {}\nfn main() {}\n'
+        text='module main;\n/// G.\n/// @bogus z\nfn g() {}\nfn main() { g(); }\n'
         path=self.write('docsw/main.cx',text)
         supports={'textDocument':{'publishDiagnostics':{'codeDescriptionSupport':True}}}
         client=self.client(extra={'capabilities':supports})
@@ -5069,18 +5072,19 @@ class LspTests(unittest.TestCase):
     def test_code_action_fixes_doc_warnings(self):
         # D377 (hardening-debt D348 quick fixes): a stray `///` block becomes `//` comments; a
         # rejected tag goes with its continuation lines, up to the next tag.
+        # main uses g / f (and f uses x): no W0927 / W0924 lint beside the doc warning.
         cases=(('W0701','Make it a plain comment',
-                'module main;\n\nfn main() {}\n    /// stray\n    /// note\n\nfn g() {}\n',
-                'module main;\n\nfn main() {}\n    // stray\n    // note\n\nfn g() {}\n'),
+                'module main;\n\nfn main() { g(); }\n    /// stray\n    /// note\n\nfn g() {}\n',
+                'module main;\n\nfn main() { g(); }\n    // stray\n    // note\n\nfn g() {}\n'),
                ('W0707','Remove the @bogus tag',
-                'module main;\n/// G.\n/// @bogus z\n///   more z\n/// @since 0.4\nfn g() {}\nfn main() {}\n',
-                'module main;\n/// G.\n/// @since 0.4\nfn g() {}\nfn main() {}\n'),
+                'module main;\n/// G.\n/// @bogus z\n///   more z\n/// @since 0.4\nfn g() {}\nfn main() { g(); }\n',
+                'module main;\n/// G.\n/// @since 0.4\nfn g() {}\nfn main() { g(); }\n'),
                ('W0703','Remove the @returns tag',
-                'module main;\n/// G.\n/// @returns a value\nfn g() {}\nfn main() {}\n',
-                'module main;\n/// G.\nfn g() {}\nfn main() {}\n'),
+                'module main;\n/// G.\n/// @returns a value\nfn g() {}\nfn main() { g(); }\n',
+                'module main;\n/// G.\nfn g() {}\nfn main() { g(); }\n'),
                ('E0702','Remove the @param tag',
-                'module main;\n/// F.\n/// @param y none\nfn f(x: i32) {}\nfn main() {}\n',
-                'module main;\n/// F.\nfn f(x: i32) {}\nfn main() {}\n'))
+                'module main;\n/// F.\n/// @param y none\nfn f(x: i32): i32 { return x; }\nfn main() { let _r = f(1); }\n',
+                'module main;\n/// F.\nfn f(x: i32): i32 { return x; }\nfn main() { let _r = f(1); }\n'))
         for i,(code,title,text,expected) in enumerate(cases):
             with self.subTest(code=code):
                 main=self.write(f'docfix{i}/main.cx',text)
@@ -5500,7 +5504,9 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.stop(),0)
 
     def test_code_action_from_name(self):
-        text=('module main;\n\nfn pick(first: &i32, second: &i32): &i32 {\n    return first;\n}\n\n'
+        # The comment keeps W0927 / W0924 (unused pick / second) and their quick fix out.
+        text=('module main;\n\n// unused: second only makes the returned borrow ambiguous\n'
+              'fn pick(first: &i32, second: &i32): &i32 {\n    return first;\n}\n\n'
               'fn main(): i32 {\n    return 0;\n}\n')
         main=self.write('main.cx',text)
         client=self.client()
@@ -6017,8 +6023,8 @@ class LspTests(unittest.TestCase):
     def test_generic_parameter_uses_hover_and_tokens(self):
         # c3 slice 3 (D468): uses of a checked fn's type parameter (signature + body) hover like
         # the declaration and get typeParameter tokens; a member named like it does not.
-        text=('module main;\n\nstruct S { T: i32; }\n'
-              'fn id<T>(x: T, s: &S): T { let y: T = move x; let n = s.T; return move y; }\n'
+        text=('module main;\n\nstruct S { T: i32; }\n// unused: only the uses of T matter\n'
+              'fn id<T>(x: T, s: &S): T { let y: T = move x; let _n = s.T; return move y; }\n'
               'fn main(): i32 { return 0; }\n')
         main=self.write('main.cx',text)
         client=self.client()
