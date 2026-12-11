@@ -1,6 +1,6 @@
 # Async v2 (G5.A): structured tasks, ambient cancel, async cleanup, pinned frames, reactor timers
 
-Owner: G5.A (clynx-packages `ROADMAP.md` "G5 — std: async serving"). Successor to R9 v1 (design removed in
+Owner: G5.A (`clynx-packages/ROADMAP.md` "G5 — std: async serving"). Successor to R9 v1 (design removed in
 `76cfb9886` docs consolidation; its calls D1057-D1091 stay valid unless a call below replaces them).
 Main consumer: G5.1 std http server (one async-native server, per-core shards, one `LocalExecutor` per shard; own
 doc). Inputs: spec §12 (`docs/Crux_Language_Spec.md:757-809`), rule 11 feature filter (spec line 25), manual
@@ -387,7 +387,7 @@ Benches (paired A/B in the quiet window):
 | other leaves: `fs/watch`, `net/{tcp,udp,quic/endpoint}`, `os/signal`, `process/child`, `sql/async_sql*`, `sql/pool` | `Cx` rename + leaf rule |
 | `tests/test_compiler.py`, `tests/std_os/**`, `tests/fixtures/sql_*`, `examples/async/frame_loop.cx` | new / converted tests |
 | `docs/manual/26-async.md`, `13-diagnostics.md`, `07-cleanup.md`; spec §12 (`:790-808`); `docs/std-index.md` (regen) | docs |
-| clynx-packages `docs/std-migration.md`; rhift (14 files) | migration rows |
+| `clynx-packages/docs/std-migration.md`; rhift (14 files) | migration rows |
 
 ## 6. Steps
 
