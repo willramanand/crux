@@ -11,6 +11,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <mutex>
 #include <optional>
@@ -240,6 +241,19 @@ bool ensure_safe_lock_dir(const fs::path& dir) {
 #endif
 }
 
+// True when `dir` is our own directory that stays group / other writable after chmod 0700:
+// a filesystem without POSIX modes (WSL /mnt/c, some network mounts) reports 0777 whatever chmod
+// sets, so ensure_safe_lock_dir refuses it and the jobserver is off.
+bool lock_dir_not_private([[maybe_unused]] const fs::path& dir) {
+#ifdef _WIN32
+    return false;
+#else
+    struct stat st{};
+    return !dir.empty() && ::lstat(dir.c_str(), &st) == 0 && S_ISDIR(st.st_mode) &&
+           st.st_uid == ::geteuid() && (st.st_mode & 0022) != 0;
+#endif
+}
+
 #ifdef _WIN32
 using LockHandle = HANDLE;
 inline LockHandle invalid_lock_handle() noexcept {
@@ -429,6 +443,25 @@ Jobserver& default_jobserver() {
         const size_t cap = max_global_jobs(custom);
         return Jobserver(default_jobserver_dir(custom, cap), cap, custom);
     }();
+    static const bool warned = [] {
+        if (jobserver_disabled() || instance.enabled() || instance.capacity() == 0) {
+            return false;
+        }
+        bool custom = false;
+        const size_t cap = max_global_jobs(custom);
+        const fs::path dir = default_jobserver_dir(custom, cap);
+        if (!lock_dir_not_private(dir)) {
+            return false;
+        }
+        // Refusing a shared dir is right (another user could hold every slot), but silently
+        // dropping the global job cap surprises: say why, once per process.
+        std::fprintf(stderr,
+                     "warning: jobserver directory %s stays writable by others after chmod 0700 "
+                     "(filesystem without POSIX modes?); the cross-process job limit is off\n",
+                     dir.string().c_str());
+        return true;
+    }();
+    (void)warned;
     return instance;
 }
 } // namespace
