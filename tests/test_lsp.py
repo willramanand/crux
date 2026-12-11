@@ -7801,7 +7801,7 @@ class LspTests(unittest.TestCase):
         )
         self.assertEqual(
             complete_at(main_text.replace('    @net::Bits { bits: 5 }', '    @json::\n    @net::Bits { bits: 5 }'), '@json::\n', 7),
-            ['Default', 'Member', 'Skip'],
+            ['Default', 'Member', 'Skip', 'SkipIfNull'],
         )
         self.assertEqual(
             complete_at(main_text.replace('@net::Wire', '@json::\n@net::Wire'), '@json::\n', 7),
