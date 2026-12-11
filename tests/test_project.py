@@ -1719,9 +1719,9 @@ class ProjectTests(unittest.TestCase):
         self.assertIn('pkga',failed['diagnostics'][0]['message'])
 
     def test_git_dependency_ssh_url_and_terminal_prompt(self):
-        # Review 3 item 3: `ssh://` URLs pass validation and invoke git with GIT_TERMINAL_PROMPT=0,
-        # failing cleanly with PKG0002 rather than prompting, while SCP-like `git@host:path` is
-        # rejected upfront with PKG0001 without invoking git.
+        # G0.1: `ssh://` and SCP `user@host:path` URLs pass validation and invoke git with
+        # GIT_TERMINAL_PROMPT=0, `--`, protocol.ssh.allow=always, and protocol.file.allow=never;
+        # malformed SSH / option-injection / bracket / backslash / `..` URLs fail PKG0001 upfront.
         home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
         bin_dir=Path(tempfile.mkdtemp(prefix='sshgit-',dir=WORK))
         log_file=bin_dir/'git.log'
@@ -1754,19 +1754,47 @@ class ProjectTests(unittest.TestCase):
                  GIT_TERMINAL_PROMPT='1',GIT_ALLOW_PROTOCOL='ext')
         app=self.new('app')
 
-        self.set_dependency(app,f'{{ git = "git@example.com:org/repo.git", tag = "v1.0.0" }}')
-        rejected=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
-        self.assertEqual(self.code(rejected),'PKG0001',rejected)
-        self.assertFalse(log_file.exists(),'SCP-like URL must be rejected before running git')
+        for bad_url in (
+            '-oProxyCommand=git@example.com:org/repo.git',
+            'ssh://-example.com/org/repo.git',
+            'ssh://user@-example.com/org/repo.git',
+            'ssh://[::1]/org/repo.git',
+            'ssh://./org/repo.git',
+            'ssh://../org/repo.git',
+            'ssh://.example.com/org/repo.git',
+            'ssh://example.com./org/repo.git',
+            'ssh://a..b.com/org/repo.git',
+            'ssh://git@example.com:0/org/repo.git',
+            'ssh://git@example.com:022/org/repo.git',
+            'ssh://git@example.com:65536/org/repo.git',
+            'git@-example.com:org/repo.git',
+            'git@.:org/repo.git',
+            'git@..:org/repo.git',
+            'git@.example.com:org/repo.git',
+            'git@example.com.:org/repo.git',
+            'git@a..b.com:org/repo.git',
+            'git@[::1]:org/repo.git',
+            'git@example.com:org\\repo.git',
+            'git@example.com:-repo.git',
+            'git@example.com:../escape',
+            'ext::sh -c x',
+        ):
+            self.set_dependency(app,json.dumps({'git':bad_url,'tag':'v1.0.0'}) if '\\' in bad_url else f'{{ git = "{bad_url}", tag = "v1.0.0" }}')
+            rejected=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+            self.assertEqual(self.code(rejected),'PKG0001',(bad_url,rejected))
+            self.assertFalse(log_file.exists(),f'invalid URL must be rejected before running git: {bad_url}')
 
-        ssh_url='ssh://git@example.com/org/repo.git'
-        self.set_dependency(app,f'{{ git = "{ssh_url}", tag = "v1.0.0" }}')
-        failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
-        self.assertEqual(self.code(failed),'PKG0002',failed)
-        logged=log_file.read_text()
-        self.assertIn('prompt=0 allow= ',logged)
-        self.assertIn('protocol.ssh.allow=always',logged)
-        self.assertIn(ssh_url,logged)
+        for good_url in ('ssh://git@example.com/org/repo.git','ssh://git@example.com:2222/org/repo.git','git@example.com:org/repo.git'):
+            if log_file.exists():
+                log_file.unlink()
+            self.set_dependency(app,f'{{ git = "{good_url}", tag = "v1.0.0" }}')
+            failed=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+            self.assertEqual(self.code(failed),'PKG0002',(good_url,failed))
+            logged=log_file.read_text()
+            self.assertIn('prompt=0 allow= ',logged)
+            self.assertIn('protocol.ssh.allow=always',logged)
+            self.assertIn('protocol.file.allow=never',logged)
+            self.assertIn(good_url,logged)
 
     def test_git_dependency_unification_order_independent_and_multi_group(self):
         # G0.1 review FIX3 finding 1: non-nested unification runs before nested/same-key commit
@@ -1930,6 +1958,287 @@ class ProjectTests(unittest.TestCase):
         weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
         self.assertEqual(weft_row['tags'],['v0.1.5','weft-v0.1.0'])
         self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+    def test_git_dependency_bare_repo_annotated_tag_branch_and_subdir_prefix(self):
+        # G0.1 bare-repo acceptance: lightweight & annotated tag peeling (lock always pins commit OID,
+        # never tag object OID), branch pinning across new upstream pushes until `update`, moved
+        # annotated tag refusal on `--locked` + warning on `update`, and `subdir`-basename prefix tags.
+        bare=Path(tempfile.mkdtemp(prefix='bare-',dir=WORK))
+        work=Path(tempfile.mkdtemp(prefix='barework-',dir=WORK))
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        url=bare.as_uri()
+        self.git(bare,'init','--bare','-q')
+        self.git(work,'init','-q')
+        self.git(work,'remote','add','origin',url)
+        (work/'packages/weft/src').mkdir(parents=True)
+        (work/'packages/weft/crux.toml').write_text('[package]\nname = "weft"\nversion = "0.3.1"\nentry = "src/lib.cx"\n')
+        (work/'packages/weft/src/lib.cx').write_text('module lib; pub fn val():i32{return 31;}')
+        self.git(work,'add','-A')
+        self.git(work,'commit','-q','-m','weft-v0.3.1')
+        commit1=self.git(work,'rev-parse','HEAD')
+        self.git(work,'tag','weft-v0.3.1')
+        self.git(work,'tag','v0.4.0')
+        self.git(work,'tag','-a','v1.2.0','-m','annotated release 1.2.0')
+        tag_obj_oid=self.git(work,'rev-parse','refs/tags/v1.2.0')
+        self.assertNotEqual(tag_obj_oid,commit1)
+
+        (work/'packages/weft/src/lib.cx').write_text('module lib; pub fn val():i32{return 99;}')
+        self.git(work,'add','-A')
+        self.git(work,'commit','-q','-m','branch advance')
+        commit2=self.git(work,'rev-parse','HEAD')
+        branch=self.git(work,'rev-parse','--abbrev-ref','HEAD')
+        self.git(work,'push','-q','origin',branch,'--tags')
+
+        app=self.new('app')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'weft = {{ git = "{url}", version = "^0.3", subdir = "packages/weft" }}\n')
+        (app/'src/main.cx').write_text('module main; import weft; fn main():i32{if(weft::val()==31){return 0;}return 1;}')
+        self.invoke('run','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        # `subdir = "packages/weft"` picks `weft-v0.3.1` over bare `v0.4.0` and pins commit1.
+        self.assertEqual((weft_row['rev'],weft_row['tag']),(commit1,'weft-v0.3.1'))
+        self.invoke('run','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+        # Annotated tag selector must pin commit OID, NOT tag object OID!
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'weft = {{ git = "{url}", tag = "v1.2.0", subdir = "packages/weft" }}\n')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['rev'],commit1)
+        self.assertNotEqual(weft_row['rev'],tag_obj_oid)
+
+        # Move annotated tag on bare repo -> --locked refuses PKG0007, update warns and updates.
+        self.git(work,'tag','-fa','v1.2.0','-m','moved release',commit2)
+        self.git(work,'push','-q','-f','origin','refs/tags/v1.2.0')
+        locked_moved=self.invoke('build','--manifest-path',app/'crux.toml','--locked',env=env,expected=1)
+        self.assertEqual(self.code(locked_moved),'PKG0007',locked_moved)
+        updated=self.invoke('update','weft','--manifest-path',app/'crux.toml',env=env)
+        self.assertTrue(any('moved' in w and 'v1.2.0' in w for w in updated.get('warnings',[])),updated)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['rev'],commit2)
+
+        # Branch remains pinned on plain build even after pushing commit3, until `update`.
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     f'weft = {{ git = "{url}", branch = "{branch}", subdir = "packages/weft" }}\n')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=env)
+        (work/'packages/weft/src/lib.cx').write_text('module lib; pub fn val():i32{return 100;}')
+        self.git(work,'add','-A')
+        self.git(work,'commit','-q','-m','commit3')
+        commit3=self.git(work,'rev-parse','HEAD')
+        self.git(work,'push','-q','origin',branch)
+        self.invoke('build','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['rev'],commit2)
+        self.invoke('update','weft','--manifest-path',app/'crux.toml',env=env)
+        weft_row=[r for r in tomllib.loads((app/'crux.lock').read_text())['packages'] if r['name']=='weft'][0]
+        self.assertEqual(weft_row['rev'],commit3)
+        self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline',env=env)
+
+        # Round-1 regression (#3): 3-way monorepo `subdir` semver conflict attribution (`weft-v0.3.1` vs `weft-v0.4.0`).
+        (work/'packages/weft/src/lib.cx').write_text('module lib; pub fn val():i32{return 40;}')
+        self.git(work,'add','-A')
+        self.git(work,'commit','-q','-m','weft-v0.4.0')
+        self.git(work,'tag','weft-v0.4.0')
+        self.git(work,'push','-q','origin',branch,'--tags')
+        mid1=self.new('mid1',True)
+        (mid1/'crux.toml').write_text('[package]\nname = "mid1"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                      f'[dependencies]\nweft = {{ git = "{url}", version = "^0.3", subdir = "packages/weft" }}\n')
+        (mid1/'src/lib.cx').write_text('module lib; import weft; pub fn m1():i32{return weft::val();}')
+        mid2=self.new('mid2',True)
+        (mid2/'crux.toml').write_text('[package]\nname = "mid2"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+                                      f'[dependencies]\nweft = {{ git = "{url}", version = "^0.4", subdir = "packages/weft" }}\n')
+        (mid2/'src/lib.cx').write_text('module lib; import weft; pub fn m2():i32{return weft::val();}')
+        (app/'crux.toml').write_text('[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\n'
+                                     'mid1 = { path = "../mid1" }\n'
+                                     'mid2 = { path = "../mid2" }\n'
+                                     f'weft = {{ git = "{url}", version = ">=0.3, <1.0", subdir = "packages/weft" }}\n')
+        if (app/'crux.lock').exists():
+            (app/'crux.lock').unlink()
+        conflict=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(conflict),'PKG0001',conflict)
+        cmsg=conflict['diagnostics'][0]['message']
+        self.assertIn("package 'mid1'",cmsg,cmsg)
+        self.assertIn("package 'mid2'",cmsg,cmsg)
+
+    def test_git_dependency_ambiguous_short_rev_and_ref_collision(self):
+        # G0.1 short-rev safety: a branch/tag sharing a 7-hex name never resolves as a commit prefix
+        # (ref collision), and multiple commits matching `--disambiguate` emit an ambiguous diagnostic.
+        bare=Path(tempfile.mkdtemp(prefix='revbare-',dir=WORK))
+        work=Path(tempfile.mkdtemp(prefix='revwork-',dir=WORK))
+        home=Path(tempfile.mkdtemp(prefix='home-',dir=WORK))
+        env=dict(os.environ,CRUX_HOME=str(home))
+        url=bare.as_uri()
+        self.git(bare,'init','--bare','-q')
+        self.git(work,'init','-q')
+        self.git(work,'remote','add','origin',url)
+        (work/'crux.toml').write_text('[package]\nname = "common"\nversion = "0.1.0"\nentry = "src/lib.cx"\n')
+        (work/'src').mkdir()
+        (work/'src/lib.cx').write_text('module lib; pub fn val():i32{return 1;}')
+        self.git(work,'add','-A')
+        self.git(work,'commit','-q','-m','init')
+        real_rev=self.git(work,'rev-parse','HEAD')
+        fake_hex='deadbeef' if not real_rev.startswith('deadbeef') else 'cafebabe'
+        self.git(work,'branch',fake_hex)
+        self.git(work,'push','-q','origin','--all')
+
+        app=self.new('app')
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{fake_hex}" }}')
+        ref_collision=self.invoke('fetch','--manifest-path',app/'crux.toml',env=env,expected=1)
+        self.assertEqual(self.code(ref_collision),'PKG0002',ref_collision)
+
+        # Simulated ambiguous commit prefix via CRUX_GIT wrapper delegating everything else to real git.
+        real_git=shutil.which('git')
+        self.assertIsNotNone(real_git)
+        bin_dir=Path(tempfile.mkdtemp(prefix='ambgit-',dir=WORK))
+        helper=bin_dir/'git_proxy.py'
+        helper.write_text(
+            'import os, subprocess, sys\n'
+            'args = sys.argv[1:]\n'
+            'for a in args:\n'
+            '    if a.startswith("--disambiguate="):\n'
+            '        p = a.split("=", 1)[1]\n'
+            '        sys.stdout.write(p + "0"*(40-len(p)) + "\\n" + p + "1"*(40-len(p)) + "\\n")\n'
+            '        sys.exit(0)\n'
+            'if "cat-file" in args and "-t" in args:\n'
+            '    sys.stdout.write("commit\\n")\n'
+            '    sys.exit(0)\n'
+            f'sys.exit(subprocess.call([{json.dumps(real_git)}, *args]))\n'
+        )
+        if os.name=='nt':
+            wrapper=bin_dir/'git.bat'
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{helper}" %*\r\n')
+        else:
+            wrapper=bin_dir/'git'
+            wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{helper}" "$@"\n')
+            wrapper.chmod(0o755)
+        amb_env=dict(env,CRUX_GIT=str(wrapper))
+        self.set_dependency(app,f'{{ git = "{url}", rev = "{real_rev[:7]}" }}')
+        amb=self.invoke('fetch','--manifest-path',app/'crux.toml',env=amb_env,expected=1)
+        self.assertEqual(self.code(amb),'PKG0002',amb)
+        self.assertIn('ambiguous',amb['diagnostics'][0]['message'].lower(),amb)
+
+    def test_git_dependency_add_preserves_comments_and_rejects_non_inline(self):
+        # G0.1 CLI `add`: preserves comments, formatting, and unrelated sections; skips commented
+        # `# [dependencies]` headers; updates quoted keys; rejects `[dependencies.<alias>]` & dotted keys.
+        repo,url,rev,home,env,app=self.git_fixture()
+        self.git(repo,'tag','v1.0.0')
+        other=self.new('other',True)
+        (other/'src/lib.cx').write_text('module lib; pub fn o():i32{return 1;}')
+        manifest=app/'crux.toml'
+        initial=(
+            '# Top manifest comment\n'
+            '[package]\n'
+            'name = "app"\n'
+            'version = "0.1.0"\n'
+            'description = """"\n'
+            '[dependencies]\n'
+            'fake = "ignore"\n'
+            '""""\n'
+            '# [dependencies]\n\n'
+            '[tool]\n'
+            'dependencies.common = "kept-in-tool-table"\n\n'
+            '[dependencies] # real dependencies table\n'
+            '# keep comment above other\n'
+            '"other" = { path = "../other" } # keep inline comment\n\n'
+            '[features]\n'
+            'default = [] # keep features comment\n'
+        )
+        manifest.write_text(initial)
+        self.invoke('add','common','--git',url,'--tag','v1.0.0','--manifest-path',manifest,env=env)
+        after_add=manifest.read_text()
+        self.assertIn('# Top manifest comment',after_add)
+        self.assertIn('dependencies.common = "kept-in-tool-table"',after_add)
+        self.assertIn('# [dependencies]',after_add)
+        self.assertIn('# keep comment above other',after_add)
+        self.assertIn('"other" = { path = "../other" } # keep inline comment',after_add)
+        self.assertIn('# real dependencies table',after_add)
+        self.assertIn('# keep features comment',after_add)
+        self.assertEqual(tomllib.loads(after_add)['dependencies']['common'],{'git':url,'tag':'v1.0.0'})
+
+        # Quoted existing key replacement keeps trailing comment and updates selector cleanly.
+        quoted_initial=initial.replace('"other" = { path = "../other" } # keep inline comment',
+                                       '"common" = { path = "../other" } # preserve common comment\n'
+                                       '"other" = { path = "../other" } # keep inline comment')
+        manifest.write_text(quoted_initial)
+        self.invoke('add','common','--git',url,'--rev',rev[:8],'--manifest-path',manifest,env=env)
+        after_replace=manifest.read_text()
+        self.assertIn(f'common = {{ git = "{url}", rev = "{rev[:8]}" }} # preserve common comment',after_replace)
+        self.assertIn('# keep features comment',after_replace)
+
+        # Reject `[dependencies.<alias>]` subtable and dotted keys before modifying files.
+        for bad_toml in (
+            '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\nother = { path = "../other" }\n\n[dependencies.common]\npath = "../other"\n',
+            '[package]\nname = "app"\nversion = "0.1.0"\n\n[dependencies]\ncommon.path = "../other"\n',
+        ):
+            manifest.write_text(bad_toml)
+            rejected=self.invoke('add','common','--git',url,'--tag','v1.0.0','--manifest-path',manifest,env=env,expected=1)
+            self.assertEqual(self.code(rejected),'PKG0001',rejected)
+            self.assertEqual(manifest.read_text(),bad_toml)
+
+    def test_git_dependency_remote_blocks_file_protocol_and_smuggling(self):
+        # G0.1 security: direct `file://` URLs pass `protocol.file.allow=always`, while remote
+        # (`ssh://` / SCP) URLs pass `protocol.file.allow=never` and remote manifests cannot declare `file://`.
+        local_dep,local_url,local_rev,home,env,app=self.git_fixture()
+        remote_bare=Path(tempfile.mkdtemp(prefix='remotebare-',dir=WORK))
+        remote_work=Path(tempfile.mkdtemp(prefix='remotework-',dir=WORK))
+        self.git(remote_bare,'init','--bare','-q')
+        self.git(remote_work,'init','-q')
+        (remote_work/'crux.toml').write_text(
+            '[package]\nname = "remote_pkg"\nversion = "0.1.0"\nentry = "src/lib.cx"\n\n'
+            f'[dependencies]\nlocal = {{ git = "{local_url}", rev = "{local_rev}" }}\n'
+        )
+        (remote_work/'src').mkdir()
+        (remote_work/'src/lib.cx').write_text('module lib; import local; pub fn v():i32{return local::value();}')
+        self.git(remote_work,'add','-A')
+        self.git(remote_work,'commit','-q','-m','remote smuggle')
+        branch=self.git(remote_work,'rev-parse','--abbrev-ref','HEAD')
+        self.git(remote_work,'push','-q',remote_bare.as_uri(),branch)
+
+        real_git=shutil.which('git')
+        self.assertIsNotNone(real_git)
+        bin_dir=Path(tempfile.mkdtemp(prefix='proto-',dir=WORK))
+        log_file=bin_dir/'proto.log'
+        helper=bin_dir/'git_proxy.py'
+        remote_uri=remote_bare.as_uri()
+        helper.write_text(
+            'import os, subprocess, sys\n'
+            'args = sys.argv[1:]\n'
+            'if args and args[0] == "--version":\n'
+            f'    sys.exit(subprocess.call([{json.dumps(real_git)}, *args]))\n'
+            f'log_path = {json.dumps(str(log_file))}\n'
+            'with open(log_path, "a", encoding="utf-8") as f:\n'
+            '    f.write(" ".join(args) + "\\n")\n'
+            'has_fake_ssh = "ssh://git@remote.example/org/pkg.git" in args\n'
+            'rewritten = [\n'
+            f'    {json.dumps(remote_uri)} if a == "ssh://git@remote.example/org/pkg.git"\n'
+            '    else ("protocol.file.allow=always" if (has_fake_ssh and a == "protocol.file.allow=never") else a)\n'
+            '    for a in args\n'
+            ']\n'
+            f'sys.exit(subprocess.call([{json.dumps(real_git)}, *rewritten]))\n'
+        )
+        if os.name=='nt':
+            wrapper=bin_dir/'git.bat'
+            wrapper.write_text(f'@echo off\r\n"{sys.executable}" "{helper}" %*\r\n')
+        else:
+            wrapper=bin_dir/'git'
+            wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{helper}" "$@"\n')
+            wrapper.chmod(0o755)
+
+        proxy_env=dict(env,CRUX_GIT=str(wrapper))
+        # Direct `file://` uses protocol.file.allow=always.
+        self.set_dependency(app,f'{{ git = "{local_url}", rev = "{local_rev}" }}')
+        self.invoke('fetch','--manifest-path',app/'crux.toml',env=proxy_env)
+        self.assertIn('protocol.file.allow=always',log_file.read_text())
+
+        # Remote `ssh://` uses protocol.file.allow=never AND rejects transitive `file://` smuggling!
+        log_file.unlink()
+        self.set_dependency(app,f'{{ git = "ssh://git@remote.example/org/pkg.git", branch = "{branch}" }}')
+        smuggled=self.invoke('fetch','--manifest-path',app/'crux.toml',env=proxy_env,expected=1)
+        self.assertEqual(self.code(smuggled),'PKG0001',smuggled)
+        self.assertIn('cannot depend on a file://',smuggled['diagnostics'][0]['message'])
+        self.assertIn('protocol.file.allow=never',log_file.read_text())
+        self.assertNotIn('protocol.file.allow=always',log_file.read_text())
 
     def test_lib_table_builds_a_library(self):
         # RF2.a2 (library-output.md): `[lib] kind` makes `crux build` link the library; the
