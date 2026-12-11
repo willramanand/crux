@@ -280,6 +280,35 @@ def main():
             else:
                 os.environ["CRUX_CLANG"] = saved
 
+    # Without $CRUX_CLANG, an LLVM tool that is on PATH only as a versioned name (llvm-ar-23)
+    # is found in the real directory of the clang on PATH (a link into /usr/lib/llvm-23/bin).
+    if os.name != "nt":
+        fake = work / "fake-llvm"
+        llvm_bin, path_bin = fake / "llvm-23" / "bin", fake / "path-bin"
+        llvm_bin.mkdir(parents=True)
+        path_bin.mkdir()
+        for name in ("clang", "llvm-ar"):
+            (llvm_bin / name).write_text("#!/bin/sh\n")
+            (llvm_bin / name).chmod(0o755)
+        (path_bin / "clang").symlink_to(llvm_bin / "clang")
+        (path_bin / "llvm-ar-23").symlink_to(llvm_bin / "llvm-ar")
+        saved_env = {key: os.environ.get(key) for key in ("PATH", "CRUX_CLANG", "CRUX_LLVM_AR")}
+        os.environ.pop("CRUX_CLANG", None)
+        os.environ.pop("CRUX_LLVM_AR", None)
+        os.environ["PATH"] = str(path_bin)
+        try:
+            try:
+                found = vendor_c.find_tool(None, ["llvm-ar"])
+            except vendor_c.Refused as error:
+                found = str(error)
+            expect("llvm-ar next to the clang on PATH", found == str(llvm_bin.resolve() / "llvm-ar"), found)
+        finally:
+            for key, value in saved_env.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
     if failures:
         print(f"test_vendor_c: {len(failures)} failed")
         return 1

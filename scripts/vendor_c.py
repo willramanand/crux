@@ -366,6 +366,10 @@ def find_tool(explicit, names):
         return configured
     hints = [Path(r"C:\Program Files\LLVM\bin")] if os.name == "nt" else []
     configured_clang = clang_dir()
+    if not configured_clang and names[0] != "clang":
+        # No $CRUX_CLANG (a test run outside ctest): the clang on PATH stands in for it.
+        on_path = shutil.which("clang")
+        configured_clang = Path(on_path).resolve().parent if on_path else None
     if configured_clang:
         # Linux packages name tools llvm-nm-23 etc.; the configured clang's real directory
         # (/usr/lib/llvm-23/bin) holds the plain names, so ctest needs no extra variable.
