@@ -960,8 +960,9 @@ int run_unit_tests(Report& report, Compile& compile, bool& unit_tests, const fs:
                 length += index.size() + 3; // quotes + separator
                 run.push_back(std::move(index));
             }
-            auto result = crux::capture_process(run, program_output_limit, false, 0, nullptr,
-                                                nullptr, nullptr, live ? &watch : nullptr);
+            auto result =
+                crux::capture_process(run, program_output_limit, false, 0, nullptr, nullptr,
+                                      nullptr, live ? &watch : nullptr, false, true);
             const auto run_ended = Clock::now();
             std::optional<size_t> current;
             std::optional<std::string> skip_reason; // of `current`
@@ -1144,10 +1145,10 @@ std::vector<BenchEntry> list_bench_entries(const fs::path& binary) {
 }
 BenchSampleRun run_bench_process(const fs::path& binary, size_t index, size_t warmup_ms,
                                  size_t samples) {
-    auto res = crux::capture_process({binary.string(), "--crux-bench-run", std::to_string(index),
-                                      "--warmup-ms", std::to_string(warmup_ms), "--samples",
-                                      std::to_string(samples)},
-                                     program_output_limit);
+    auto res = crux::capture_process(
+        {binary.string(), "--crux-bench-run", std::to_string(index), "--warmup-ms",
+         std::to_string(warmup_ms), "--samples", std::to_string(samples)},
+        program_output_limit, false, 0, nullptr, nullptr, nullptr, nullptr, false, true);
     if (res.exit_code != 0) {
         throw cp::Error("PKG0010", "bench #" + std::to_string(index) + " failed: " + res.err);
     }
@@ -3616,7 +3617,9 @@ int run_project(int argc, char** argv) {
             }
             if (report.command == "run" || report.command == "test") {
                 phase_start = std::chrono::steady_clock::now();
-                out.program = crux::capture_process({destination.string()}, program_output_limit);
+                out.program =
+                    crux::capture_process({destination.string()}, program_output_limit, false, 0,
+                                          nullptr, nullptr, nullptr, nullptr, false, true);
                 out.phases.push_back({"execution", elapsed(phase_start), std::nullopt});
                 // H1.6 (D85): a panic trace in stderr is symbolized against the exe just run.
                 if (out.program->err.find("crux-frame ") != std::string::npos) {
@@ -3653,7 +3656,8 @@ int run_project(int argc, char** argv) {
                 phase_start = std::chrono::steady_clock::now();
                 if (report.json) {
                     // The envelope carries the output; keep its tail (the final crash report).
-                    out.program = crux::capture_process(run, program_output_limit, true);
+                    out.program = crux::capture_process(run, program_output_limit, true, 0, nullptr,
+                                                        nullptr, nullptr, nullptr, false, true);
                     out.phases.push_back({"execution", elapsed(phase_start), std::nullopt});
                     out.exit_code = out.program->exit_code;
                     return out.exit_code;

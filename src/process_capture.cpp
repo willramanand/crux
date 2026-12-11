@@ -485,12 +485,14 @@ std::mutex& spawn_mutex() {
     return mu;
 }
 } // namespace
-ProcessOutput
-capture_process(const std::vector<std::string>& arguments, size_t limit, bool tail,
-                unsigned timeout_ms, const std::string* input,
-                const std::vector<std::string>* unset_environment,
-                const std::vector<std::pair<std::string, std::string>>* set_environment,
-                const std::function<void(std::string_view)>* watch, bool tune_priority) {
+ProcessOutput capture_process(
+    const std::vector<std::string>& arguments, size_t limit, bool tail, unsigned timeout_ms,
+    const std::string* input, const std::vector<std::string>* unset_environment,
+    const std::vector<std::pair<std::string, std::string>>* set_environment,
+    const std::function<void(std::string_view)>* watch, bool tune_priority, bool user_program) {
+#if defined(_WIN32)
+    (void)user_program; // a child's priority class follows the process, not the thread
+#endif
     if (arguments.empty()) {
         throw std::runtime_error("cannot launch empty command");
     }
@@ -643,10 +645,10 @@ capture_process(const std::vector<std::string>& arguments, size_t limit, bool ta
             _exit(127);
         }
     };
-    if (tune_priority) {
-        spawn();
-    } else {
+    if (user_program && !tune_priority) {
         run_at_process_priority(spawn); // not the lowered nice of a pool worker thread
+    } else {
+        spawn(); // toolchain child: inherits this thread's (possibly lowered) nice
     }
     if (pid < 0) {
         throw std::runtime_error("fork failed");

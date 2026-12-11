@@ -2,9 +2,11 @@
 // a stream had more. The test re-runs itself as the chatty child (`--emit OUT ERR` writes OUT
 // bytes to stdout and ERR bytes to stderr, then exits 7).
 #include "crux.hpp"
+#include "process_tuning.hpp"
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdio>
 #include <stdexcept>
 #include <string>
@@ -13,6 +15,8 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#else
+#include <sys/resource.h>
 #endif
 
 namespace {
@@ -63,6 +67,15 @@ int main(int argc, char** argv) {
             std::fflush(nullptr);
             return 0;
         }
+#if defined(__linux__)
+        if (argc == 2 && std::string(argv[1]) == "--print-nice") {
+            errno = 0;
+            const int nice = getpriority(PRIO_PROCESS, 0);
+            std::printf("%d", errno == 0 ? nice : -100);
+            std::fflush(nullptr);
+            return 0;
+        }
+#endif
         const std::string self = crux::executable_path().string();
         auto run = [&](size_t out, size_t err, size_t limit) {
             return crux::capture_process({self, "--emit", std::to_string(out), std::to_string(err)},
@@ -149,6 +162,36 @@ int main(int argc, char** argv) {
         require(!crux::environment_value("CRUX_CAP_A_B").has_value() &&
                     !crux::environment_value("CRUX_CAP_AA").has_value(),
                 "capture_process must not mutate parent environment");
+#if defined(__linux__)
+        // --priority=below-normal: from a pool worker lowered to nice 10 (tune_worker_thread), a
+        // toolchain child inherits the lowered nice, while a `user_program` child (the user's
+        // test / run / bench binary) keeps this process's own nice (run_at_process_priority).
+        errno = 0;
+        const int base_nice = getpriority(PRIO_PROCESS, 0);
+        require(errno == 0, "getpriority failed");
+        if (base_nice < 10) {
+            crux::set_process_priority(crux::ProcessPriority::BelowNormal);
+            std::string tool_nice, user_nice, failure;
+            std::thread worker([&] {
+                try {
+                    crux::tune_worker_thread();
+                    tool_nice = crux::capture_process({self, "--print-nice"}).out;
+                    user_nice =
+                        crux::capture_process({self, "--print-nice"}, SIZE_MAX, false, 0, nullptr,
+                                              nullptr, nullptr, nullptr, false, true)
+                            .out;
+                } catch (const std::exception& e) {
+                    failure = e.what();
+                }
+            });
+            worker.join();
+            require(failure.empty(), failure);
+            require(tool_nice == "10", "toolchain child from a lowered worker: nice " + tool_nice);
+            require(user_nice == std::to_string(base_nice),
+                    "user program from a lowered worker: nice " + user_nice + ", want " +
+                        std::to_string(base_nice));
+        }
+#endif
         std::puts("Process capture tests passed.");
         return 0;
     } catch (const std::exception& error) {

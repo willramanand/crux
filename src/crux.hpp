@@ -354,13 +354,17 @@ struct ProcessOutput {
 // for toolchain children only (the linker). Never set for the user's programs (`crux run` /
 // `test` / `bench`, the unit-test binary): a lowered test program starves under host load and
 // its timing tests fail.
+// `user_program`: the child is the user's own program (run / test / bench / fuzz binary): it is
+// started at this process's own priority even from a lowered pool worker thread
+// (run_at_process_priority). Other children (clang, git, llvm-symbolizer, ...) inherit the
+// calling thread's priority as before, so --priority keeps lowering them.
 ProcessOutput
 capture_process(const std::vector<std::string>& arguments, size_t limit = SIZE_MAX,
                 bool tail = false, unsigned timeout_ms = 0, const std::string* input = nullptr,
                 const std::vector<std::string>* unset_environment = nullptr,
                 const std::vector<std::pair<std::string, std::string>>* set_environment = nullptr,
                 const std::function<void(std::string_view)>* watch = nullptr,
-                bool tune_priority = false);
+                bool tune_priority = false, bool user_program = false);
 // Two FNV-1a lanes: a deterministic partition parameter (CGU buckets, D36), not a security hash.
 std::pair<uint64_t, uint64_t> fnv_pair(std::string_view text);
 // BLAKE3 of `text` as 64 lower-case hex digits (hash.hpp, D39): content identity for caches.
