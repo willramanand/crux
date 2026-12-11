@@ -3687,6 +3687,19 @@ template <typename Fields> void settle_traits(TypeTraits& traits, const Fields& 
         traits.interior = traits.interior || t.contains_interior_mut();
     });
 }
+// Struct-instance traits the fields alone do not tell, applied after every settle_traits of an
+// instance (make_instance and the signature-phase fixpoint alike): a once-closure env never
+// copies; an operation (R9 s5) never copies and drops its frame, whose fields are only the
+// borrowed parameters until it is laid out.
+static void apply_instance_overrides(TypeTraits& traits, const Structure& template_struct) {
+    if (template_struct.closure_once) {
+        traits.copyable = false;
+    }
+    if (template_struct.async_fn) {
+        traits.copyable = false;
+        traits.cleanup = true;
+    }
+}
 // DF.4a (spec 9 Linear): an instance of a `linear struct` (`declared_linear`), or one whose
 // `<linear T>` argument is linear whether or not a field holds it (D869), is itself linear.
 template <typename Instance>
@@ -4821,14 +4834,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                         visit(f.type);
                     }
                 });
-                if (structure->closure_once) {
-                    instance.type.traits->copyable = false;
-                }
-                if (structure->async_fn) {
-                    // R9 s5: like its template, an operation never copies and drops its frame.
-                    instance.type.traits->copyable = false;
-                    instance.type.traits->cleanup = true;
-                }
+                apply_instance_overrides(*instance.type.traits, *structure);
             });
         copy_instance_annotations(instance, *structure);
         return instance.type;
@@ -30508,6 +30514,11 @@ class Phases {
                         visit(f.type);
                     }
                 });
+                // Same overrides as make_instance: the fields alone (an operation's borrowed
+                // parameters before its frame is laid out) do not tell. G5.0: std.cxmod brings
+                // operation instances in before this loop, so without this a warm build's
+                // `read$op<AsyncTcpStream>` settled as no-cleanup and was never dropped.
+                apply_instance_overrides(*instance->type.traits, *instance->instance_of);
                 const auto& after = *instance->type.traits;
                 // linear_root follows the `<linear T>` arguments, which settle in this loop too.
                 changed = changed || before.copyable != after.copyable ||
