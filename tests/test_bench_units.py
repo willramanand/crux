@@ -999,22 +999,6 @@ class ReferenceCacheTests(CacheFixture):
             cache._sources.clear()
 
 
-def budget_table(text):
-    """{(size, opt, scenario): int} from the fast-builds.md Budgets table (leading integer of each cell)."""
-    lines = text.splitlines()
-    start = next(i for i, line in enumerate(lines) if line.startswith("| Scenario | 10k O0"))
-    columns = [tuple(cell.split()) for cell in [c.strip() for c in lines[start].strip("|").split("|")][1:]]
-    names = {"no-op": "noop", "one-body": "one-body", "public": "public", "cold": "cold", "link-only": "link-only"}
-    table = {}
-    for line in lines[start + 2:]:
-        if not line.startswith("|"):
-            break
-        cells = [c.strip() for c in line.strip("|").split("|")]
-        for (size, opt), cell in zip(columns, cells[1:]):
-            table[(size, opt, names[cells[0]])] = int(cell.split()[0])
-    return table
-
-
 class NearBudgetTests(unittest.TestCase):
     """T1.3 (D93): rows at >= 95% of budget are re-run paired."""
 
@@ -1043,11 +1027,11 @@ class NearBudgetTests(unittest.TestCase):
         self.assertEqual([r["scenario"] for r in rows], ["cold", "public"], "a cached baseline row is no live pair")
         self.assertEqual(cache.near_rows([cached_row("crux", "cold", median=2000.0, status="failed")], budgets), [])
 
-    def test_budgets_json_equals_the_fast_builds_table(self):
-        text = (ROOT / "docs" / "architecture" / "fast-builds.md").read_text(encoding="utf-8")
-        table = budget_table(text)
+    def test_budgets_json_holds_the_fast_builds_table(self):
+        # docs/architecture/fast-builds.md (the table's old twin) went in 76cfb9886: the JSON is
+        # the only copy now, so its shape and the values the doc used to pin are checked here.
+        table = cache.load_budgets(cache.DEFAULT_BUDGETS)
         self.assertEqual(len(table), 35, "3 sizes x O0 / O2 + 100k O1 (P2 a6), 5 scenarios each")
-        self.assertEqual(cache.load_budgets(cache.DEFAULT_BUDGETS), table)
         self.assertEqual(table[("100k", "O1", "one-body")], table[("100k", "O2", "one-body")])
         self.assertEqual(table[("100k", "O0", "cold")], 1000)
         self.assertEqual(table[("100k", "O2", "one-body")], 400, "leading integer: `400 (was 600)`")
