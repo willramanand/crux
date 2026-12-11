@@ -25176,9 +25176,13 @@ fn main(): i32 {
         self.assertFalse(noop_lto["llvm_loaded"])
         self.assertEqual(set(noop_lto["milliseconds"]),{"input_manifest"})
 
-        # Vendor archives (> 256 KiB, e.g. aws-lc-5.12.0.a ~5.4 MiB) still hit check_noop even
+        # Vendor archives (> 2 MiB, e.g. aws-lc-5.12.0.a ~5.4 MiB) still hit check_noop even
         # when CRUX_INTERNAL_SOURCE_LIMIT is lowered below archive size (only .cx/notices use it).
-        low_limit_env={**os.environ,"CRUX_INTERNAL_SOURCE_LIMIT":str(256*1024)}
+        # The limit stays above every std source (std::time::zone::tzdb_data is ~1.3 MiB).
+        low_limit=2*1024*1024
+        biggest=max((ROOT/"stdlib").rglob("*.cx"),key=lambda p:p.stat().st_size)
+        self.assertLess(biggest.stat().st_size,low_limit,biggest)
+        low_limit_env={**os.environ,"CRUX_INTERNAL_SOURCE_LIMIT":str(low_limit)}
         out_lim=folder/("app_lim"+exe)
         _,cold_lim,_=run_build(out_lim,env=low_limit_env)
         self.assertFalse(cold_lim["cache_hit"])
