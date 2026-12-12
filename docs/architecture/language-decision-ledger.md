@@ -24,11 +24,11 @@ events. Historical D numbers in investigator notes refer to earlier design recor
 ## User decisions on 2026-12-12
 
 **Scope of approval.** Fix soundness first, including unsafe handoff, instance identity, std privilege and
-cancellation (LD-008–010). Proceed with narrow shared reborrows at known expected types and whole-binding
-return moves (M-07), and with contextual closure typing (the typing part of LD-019). The four additional decisions below
-resolve field moves, closure bindings, buffered output and capability promises. Capture changes and general
-cleanup syntax remain proposals. Neither the exact diagnostics
-nor the proposed specification text have been adopted.
+cancellation (LD-008–010). Proceed with narrow shared reborrows at known expected types, return moves
+including owned fields (M-07, revised LD-031) and contextual closure typing (the typing part of LD-019).
+The four additional decisions below resolve field moves, closure bindings, buffered output and capability
+promises. Capture changes and general cleanup syntax remain proposals. This review leaves exact diagnostics
+and specification wording to the individual changes.
 
 | ID | Approved direction | Boundary or evidence required |
 |---|---|---|
@@ -68,7 +68,7 @@ These conclusions are proposed. The matrix records benefits as well as safety, r
 
 | ID | Alternative | Reason and replacement |
 |---|---|---|
-| LD-020 | Last-use moves throughout a body | M-23. A later edit would change whether a call consumes its argument. Limit elision to a binding that ends at a visible exit |
+| LD-020 | Last-use moves throughout a body | M-23. A later edit would change whether a call consumes its argument. Limit implicit moves to returned values |
 | LD-021 | Ambient global spawn | M-24. A freestanding caller cannot assume an executor. Use scoped children or an explicit executor |
 | LD-022 | Always allocate frames on the heap | M-25. The cost would be implicit even for a leaf. Accept explicit boxing where recursion needs storage |
 | LD-023 | Expose `Pin<P>` throughout APIs | M-26. Stable projections still need proof. Track places and mark the few parameters that need pinning |
@@ -86,17 +86,22 @@ after discussing their alternatives. Adoption of these choices leaves the specif
 
 | ID | Decision | Acceptance evidence |
 |---|---|---|
-| LD-031 | A. Keep partial moves explicit, including fields of by-value `self` | L-DX.2 elides whole-binding moves only. Test remaining-field cleanup, destructors and deferred reads |
+| LD-031 | Revised 2026-12-12. Allow implicit moves of returned owned bindings and fields, including fields of by-value `self` | L-DX.2 requires the same legality, evaluation count, remaining-field cleanup and deferred-use checks as an explicit move |
 | LD-032 | A. Use immediate type context or require typed parameters and infer the expression result | L7.3 diagnoses missing types at the literal, never infers from later uses and never silently defaults the expression to void |
 | LD-035 | B. Require linear BufWriter completion with recoverable `finish` or explicit `abort` | D4.6 preserves the unwritten tail after partial writes. No implicit retry on error, cancellation or drop. Durability stays separate |
 | LD-041 | C. Check opt-in public Copy and Plain promises. Infer privately, allow conditional generic promises and forbid unsafe overrides | LC6 previews migration before making any incidental capability a public guarantee. Reject an invalid promise at its declaration |
 
 ### Options considered
 
-**LD-031 — Partial moves.** Keep `return move self.field;` explicit. Returning a whole binding ends
-one ownership obligation. Taking one field leaves the other fields to clean up and may interact with a destructor
-or deferred read. A special rule for by-value `self` saves little and distinguishes receivers from otherwise
-identical parameters. Eliding a move from any owned field is more uniform, but obscures more partial moves.
+**LD-031 — Return moves, revised 2026-12-12.** The user superseded option A later the same day.
+Return position determines where the keyword can be omitted. The ordinary move rules determine
+what can transfer. A by-value receiver follows the same rule as a by-value parameter, so
+`return self.field;` can replace `return move self.field;` whenever the move is legal.
+Other fields keep their cleanup obligations. See D2.5 for the exact return positions.
+
+**Original decision on 2026-12-12 (superseded).** Option A allowed whole bindings and required
+explicit field moves because partial cleanup, destructors and deferred reads need special care.
+A receiver-only exception would have distinguished otherwise identical parameters.
 A search for `^\s*return move self\.\w+;` in Clynx sources found 9 lines in std, 0 in packages and 1 in Vortex,
 excluding output and reference trees. This narrow count omits wrapped returns and other formatting.
 

@@ -7,7 +7,7 @@ appendices; design detail in [language-simplification-design.md](language-simpli
 [language-decision-matrix.md](language-decision-matrix.md) and [language-decision-ledger.md](language-decision-ledger.md).
 Appendix refs: A1–A8 = `lang-review/01..08-*.md`.
 
-**Approved direction.** Fix soundness first. Allow narrow shared reborrows and whole-binding return moves,
+**Approved direction.** Fix soundness first. Allow narrow shared reborrows and moves of returned bindings and fields,
 infer closure types from context, infer receiver views within packages with explicit external contracts and
 replay compiler effects only with clean and warm parity. Prototype borrowed generics subject to an audit,
 proof of loan containment and at most 5% additional borrow work.
@@ -22,7 +22,8 @@ AsyncFn kinds only if existing bounds fall short. Preserve explicit `new T` allo
 including the SQL interface and pool, in std. Move database drivers including SQLite and ODBC, SMTP and policy
 helpers to first-party packages. Measure QUIC/H3 after link-demand fixes before deciding placement.
 
-**Four follow-up choices.** Keep field moves explicit (LD-031). Use immediate context or typed parameters
+**Four follow-up choices.** Revised LD-031 allows a legal move from an owned field at return, including
+a field of by-value `self`. Explicit `move` stays valid. Use immediate context or typed parameters
 and infer closure expression results without consulting later calls (LD-032). Require linear BufWriter completion
 with recoverable `finish` or explicit `abort`, without implicit retries (LD-035). Infer privately and check
 opt-in public Copy and Plain promises, including conditional generic promises. Forbid unsafe overrides and preview
@@ -35,7 +36,7 @@ migration (LD-041). All twelve choices have a direction. Other recommendations b
 | 1 | Resolve four correctness risks including async op Transfer from the frame, instance cache keyed by scope id, std trust by sealed provenance, cancel × linear rule | reject invalid handoffs and fake std privileges, enforce rollback | probes async/p14b, ownership/p07, capabilities/p01–p02; lowering/async.cpp:282 | L10.0, L-OWN.1, LC2, L10.0b |
 | 2 | Effect log + replay instead of per-unit taint, then instance verdict cache | incremental builds work on generic code (vortex: 1,500/1,512 likely tainted in the generated workload) | A6 §1 | L4.2, L4.3 |
 | 3 | `&mut T → &T` coercion at known non-generic expected types | 774 `&*` candidates in vortex | A8 C1 | L-DX.1 |
-| 4 | Implicit move on `return local` / `ok(local)` / tail expression | 3,110 direct return candidates (audit §3) | A8 C2 | L-DX.2 |
+| 4 | Allow implicit moves of returned owned bindings and fields, including built-in `ok` and `err` payloads | 3,110 direct return candidates (audit §3) | A8 C2 | L-DX.2 |
 | 5 | Prototype generic parameters that admit borrows and require `Owned` at escapes | deletes ~590 `<ref T>`, twin std types; unlocks `ArrayList<StringView>` | A1 §1–§2 | L-OWN.5, L-OWN.6 |
 | 6 | One spelling family for capability facts + memoized derivation | five spellings → one; 2^n marker check → linear | A7 §2.2, A3 C9, probe capabilities/p06 | LC1, LC3, LC5 |
 | 7 | Structured diagnostics: notes, fix-its, registry, LSP on structure | every friction fix above can ship a mechanical fix-it | A7 §3 | L1.3, L3.3, L3.7 |
@@ -73,7 +74,7 @@ restarts it.
 
 ## 4. Keep unchanged
 
-Four ownership forms + two loan rules; no lifetime parameters; explicit `own`/`move` outside return/scope-end;
+Four ownership forms, two loan rules, no lifetime parameters and explicit ownership transfers at ordinary calls,
 `linear` with explicit completion obligations; explicit Fn kinds in signatures; Result + `try`, no exceptions; panic = process termination;
 `impl unsafe X` as the single trust point; executor-free async ops; no preprocessor; C ABI + freestanding; HTTP in std
 (user decision).

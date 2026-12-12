@@ -69,7 +69,7 @@ Everything else in this document is inference, sugar, or library over these.
 
 | Concept | Rule | Kept from today? |
 |---|---|---|
-| `T` | value, owned by its binding; moves on explicit transfer and the proposed D2.5 exits, otherwise drops at scope end | return elision new |
+| `T` | A binding owns its value until transfer or scope exit. D2.5 allows an implicit move at return | Return spelling changes |
 | `own T` | unique heap owner; transfer always visible at the call site | yes |
 | `&T` | shared loan | yes |
 | `&mut T` | exclusive loan; coerces to `&T` where a non-generic `&T` is expected (D2.4) | coercion new |
@@ -289,18 +289,18 @@ for a decision on adoption.
 | Migration | optional sweep of `&*` |
 | Acceptance | `fail_no_mut_to_shared_coercion.cx` compiles; write-while-shared → E0202; vortex suite green |
 
-### D2.5 Implicit move at scope end (L-DX.2)
+### D2.5 Implicit moves at return (L-DX.2)
 
 | Field | Content |
 |---|---|
-| Existing | `return move x` required: vortex 1,294, weft 411, std 482 (audit §3 counts 3,110 direct return candidates including `ok`) |
-| Rule | the operand of `return`, `return ok(..)`/`err(..)`, and a tail expression moves implicitly when it is a **whole local or by-value param**. Approval covers whole-binding returns. The `discard x` extension remains proposed. LD-031 keeps field moves explicit (`return move self.f`). |
-| Alternatives | last-use implicit move everywhere (Swift): hidden transfer mid-scope — rejected (N4) |
-| Safety | allow elision only if the binding ends at this exit and the explicit move would pass every loan and deferred-use check. Preserve drop timing |
-| NN | N4: no hidden transfer — the scope ends at that token |
-| Compiler | checker move rule for return operands |
-| Migration | sweep `return move local` → `return local` (optional) |
-| Acceptance | local passes; field still E0205; drop-order test |
+| Audit baseline | `return move x` was required. Vortex had 1,294, weft 411 and std 482. Audit §3 counts 3,110 direct return candidates including `ok` |
+| Rule | Revised LD-031 allows an implicit move of a returned noncopyable local, by-value parameter or owned field, including a field of by-value `self`. Explicit `move` remains valid |
+| Return positions | Start at `return` or the result of an expression-bodied function or closure. Follow parentheses, transparent compiler coercions, built-in `ok` and `err` payloads and the selected value of a returned `if` or `match`. Blocks gain no implicit tail |
+| Boundary | Ordinary calls, even ones with similar names, assignments, aggregate construction, captures and `discard` keep their rules. Conditions and scrutinees keep theirs. Last use alone never implies a move |
+| Safety | Require a legal explicit move at the same place. Respect loans, statics, element and destructor restrictions, deferred reads, partial moves and linear obligations. Copyable values still copy |
+| Compiler | Apply the existing move checks to the selected value. Evaluate it once and preserve borrowing origins, generic bounds and cleanup order |
+| Migration | Optional. Keep `return move local;` or spell it `return local;`. Leave consuming calls explicit |
+| Acceptance | Compare implicit and explicit forms for both allowed and forbidden transfers. Check branch selection, exactly-once drops of remaining fields, forced instances, both backends and editor diagnostics |
 
 ### D2.6 Borrow-checker bugs (L-OWN.3, L-OWN.4)
 
@@ -555,7 +555,7 @@ records options considered, including four follow-up choices.
 
 | ID | Accepted direction | Design |
 |---|---|---|
-| LD-031 | Keep partial moves explicit even for fields returned from by-value `self` | D2.5 |
+| LD-031 | Revised 2026-12-12. Allow legal moves of owned bindings and fields at return, including fields of by-value `self` | D2.5 |
 | LD-032 | Use immediate context or require typed parameters and infer the expression result | D4.1 |
 | LD-035 | Use linear, recoverable completion or explicit abandonment with no implicit retry | D4.6 |
 | LD-041 | Infer privately. Check opt-in public Copy and Plain guarantees, including conditional generic promises. Reject unsafe overrides and preview migration before publication | D1.2, LC6 |
