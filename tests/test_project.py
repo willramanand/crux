@@ -6350,6 +6350,20 @@ fn main(): i32 {
             subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
                            capture_output=True, text=True, timeout=15, env=env)
 
+    def test_bare_compiler_override_uses_selected_executable(self):
+        env = compiler_pair.daemon_environment(f"override-{os.getpid()}-{time.monotonic_ns()}")
+        original = subprocess.run([str(COMPILER), '--daemon-status', '--format', 'json'],
+                                  env=env, capture_output=True, timeout=15 * SLOW)
+        selected = self.root / COMPILER.name
+        expected = compiler_pair.alternate_compiler(COMPILER, selected, json.loads(original.stdout)['build_id'])
+        # CreateProcessW searches the driver's directory first for a bare name,
+        # even when the driver has already checked the file in cwd.
+        env['CLYNX_COMPILER'] = selected.name
+        status = subprocess.run([str(TOOL), 'daemon', 'status', '--format', 'json'],
+                                cwd=self.root, env=env, capture_output=True, timeout=15 * SLOW)
+        self.assertEqual(status.returncode, 1, status.stdout)
+        self.assertEqual(json.loads(status.stdout)['build_id'], expected)
+
     def test_compiler_swap_keeps_metadata_but_invalidates_driver_and_worker(self):
         for shared in (False, True):
             with self.subTest(shared_socket=shared):

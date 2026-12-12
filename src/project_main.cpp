@@ -1370,7 +1370,9 @@ fs::path resolve_build_root(const fs::path& root, const std::string& cli_build_d
 }
 fs::path find_compiler_binary() {
     if (const auto configured = crux::clynx_env("COMPILER"); configured && !configured->empty()) {
-        const fs::path path(*configured);
+        // Keep the checked path when spawning. A bare executable name would
+        // trigger a second search in CreateProcessW.
+        const fs::path path = fs::absolute(*configured);
         if (fs::is_regular_file(path)) {
             return path;
         }
