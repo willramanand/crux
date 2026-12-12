@@ -22541,6 +22541,9 @@ async fn held() {
     discard await Pending {};
     (move t).finish();
 }
+fn erase<T>(x: T): own FnOnce(): void {
+    return new fn [move x]() { let kept = move x; };
+}
 gen fn tickets(): u32 {
     let t = Ticket { id: 1 };
     yield t.id;
@@ -22552,28 +22555,37 @@ fn main() {
 """
         for setup in ["var op = held(); discard op.poll(&mut cx);",
                       "var op = tickets(); discard op.next();",
-                      "let op = wrap(wrap(one()));"]:
+                      "let op = wrap(wrap(one()));",
+                      "var x = held(); discard x.poll(&mut cx);"
+                      " let op: own FnOnce(): void = new fn [move x]() { task::block_on(move x); };",
+                      "var x = held(); discard x.poll(&mut cx); let op = wrap(erase(move x));",
+                      "let x: u32 = 1; let op: own Fn(): u32 = new fn [move x](): u32 => x;",
+                      "var x: u32 = 1; let op: own FnMut(): void = new fn [move x]() { x += 1; };"]:
             with self.subTest(setup=setup):
                 self.reject(prelude + setup + "memory::forget(move op); }", "E0102")
                 self.reject(prelude + setup + "var u = slot(&op); u.write(move op); }", "E0830")
         # T is ordinary until the concrete frame is substituted at build time.
         for sink, code in [("memory::forget(move x);", "E0102"),
                            ("var u = memory::Uninit<T>.new(); u.write(move x);", "E0830")]:
-            with self.subTest(sink=sink):
-                source = self.fixture(prelude + """
+            for owner in ("wrap(move op)", "erase(move op)"):
+                with self.subTest(sink=sink, owner=owner):
+                    source = self.fixture(prelude + """
     var op = held();
     discard op.poll(&mut cx);
-    sink(wrap(move op));
+    sink(""" + owner + """);
 }
 fn sink<T>(x: T) { """ + sink + " }")
-                data = self.envelope(self.invoke("build", source, "-o", source.parent / "bad.exe",
-                                                 "--format", "json"))
-                self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+                    data = self.envelope(self.invoke("build", source, "-o", source.parent / "bad.exe",
+                                                     "--format", "json"))
+                    self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
         self.native(prelude + """
     let box = wrap(wrap(held()));
     let job = wrap(round_trip(one()));
     let value = task::block_on(move job.item);
     memory::forget(Pending {});
+    let dropped = erase(held());
+    let callback = erase(one());
+    callback();
 }
 fn round_trip<T>(x: T): T {
     var u = memory::Uninit<T>.new();
@@ -22621,6 +22633,12 @@ fn main(): i32 {
         var op = outer(Txn { id: 1 });
         if (op.poll(&mut cx).is_ready()) { return 1; }
     }
+    discard io::println("boxed");
+    {
+        var op = outer(Txn { id: 1 });
+        if (op.poll(&mut cx).is_ready()) { return 5; }
+        let f: own FnOnce(): u32 = new fn [move op](): u32 => task::block_on(move op);
+    }
     discard io::println("second");
     {
         var op = outer(Txn { id: 1 });
@@ -22640,7 +22658,7 @@ fn main(): i32 {
     return 0;
 }
 """
-        expected = ["unpolled", "rollback 1", "first", "rollback 1", "second",
+        expected = ["unpolled", "rollback 1", "first", "rollback 1", "boxed", "rollback 1", "second",
                     "rollback 2", "rollback 1", "complete", "commit", "commit",
                     "iterator", "rollback 1", "rollback 2"]
         for mode in ("debug", "release"):

@@ -925,11 +925,11 @@ struct Type {
                ((traits && traits->linear) || (element && element->contains_linear()) ||
                 (error && error->contains_linear()));
     }
-    // D1092: whether a value of this type holds a linear value its `drop fn` can release
-    // (`TypeTraits::released_linear`): not linear itself, but it must not end without drop glue.
+    // D1092: cleanup may release a linear value. An erased callback can
+    // capture a suspended frame even when the signature reveals no owner.
     bool contains_released_linear() const {
         return !reference() && !pointer() && !fn_pointer() &&
-               ((traits && traits->released_linear) ||
+               (owned_closure() || (traits && traits->released_linear) ||
                 (element && element->contains_released_linear()) ||
                 (error && error->contains_released_linear()));
     }

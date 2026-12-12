@@ -438,6 +438,12 @@ a capture out (`FnOnce` by its body) boxes only as `own FnOnce` (`E0423` as `own
 FnMut`). A closure calling a captured `own FnMut` is itself `FnMut`; calling a captured `own FnOnce`
 moves it out, so list it as `[move f]` (`E0205` otherwise) and the closure becomes `FnOnce`.
 
+An owned callback can hide a suspended operation in its captures. Every
+`own Fn`, `own FnMut` and `own FnOnce` therefore keeps its cleanup, including a
+callback with trivial captures. Move it, call it or let it drop. Passing it to
+`memory::forget` gives E0102 and a safe `Uninit.write` gives E0830. Borrowed
+callbacks and function pointers own no captures.
+
 ```crux run expect-exit=42
 module closures::owned;
 

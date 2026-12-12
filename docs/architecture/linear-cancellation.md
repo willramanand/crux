@@ -49,6 +49,18 @@ function gets a concrete type. An unsafe write still requires the caller to
 recover the initialized value. Ordinary generic containers and executors can
 own the frame. Hand-written operations keep their ordinary field rules.
 
+An owned callback can erase the type of a capture. A native probe boxed a
+polled operation in an `own FnOnce` and skipped rollback by forgetting the
+box. The same happened with a generic helper and a safe `Uninit.write`.
+Treat all owned callback interfaces as potentially releasing linear values.
+The callback can still be stored, called or dropped. Borrowed callbacks
+and function pointers own no environment. The compiler rejects other
+owned interfaces with E0901.
+
+The scoped thread and job APIs move the closure into a raw slot before the
+worker takes it. Write the value into the slot directly so that a scoped
+worker can receive a frame without using `memory::forget` on a second copy.
+
 ## Verification
 
 In `tests/test_compiler.py`, demonstrate the old compiler accepting a missing

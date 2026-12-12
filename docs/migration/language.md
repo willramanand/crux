@@ -115,6 +115,13 @@ owners and frames passed through generic helpers. Replace `memory::forget(move o
 (E0102) with a scope that drops `op`. Replace a safe `Uninit.write` (E0830)
 with an optional or another owner that drops its contents.
 
+Check stored callbacks as well. Converting a closure to `own Fn`, `own FnMut`
+or `own FnOnce` hides its captures. The same restrictions apply even if the
+callback only captures an integer. For example, replace
+`memory::forget(move callback)` with ordinary scope exit. To hand off work,
+move the callback to its next owner. Borrowed callbacks and function pointers
+keep their existing rules.
+
 Check the entry point, rebuild each concrete generic call and exercise
 dropping the operation before polling and after each pending poll. Check
 that each live transaction rolls back exactly once and completed work
