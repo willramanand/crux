@@ -73,6 +73,7 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
              settings.cpu_method names it; less sensitive to host contention than wall), cpu_median_ms,
              sample_contended (per sample: load before or after it was contended, or lease lapsed),
              lease_lapsed (per sample),
+             counters (optional, one --timings counters object per live Crux sample with --crux-counters),
              rebuilt (per sample; crux: cache entries whose objects were rewritten, ninja: compile steps,
              cargo: crates compiled, go: packages built, c3: null = always full), salts, exits, errors,
              load (sampled between builds: before each sample + after the last), contended}]
@@ -201,6 +202,7 @@ class Completed:
     def __init__(self, returncode, stdout, stderr, wall_ms, cpu_ms):
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
         self.wall_ms, self.cpu_ms = wall_ms, cpu_ms
+        self.counters = None
 
 
 if os.name == "nt":
@@ -451,8 +453,9 @@ class Tool:
 class Crux(Tool):
     twin = "crux"
 
-    def __init__(self, name, crux, extra_env=None, extra_args=None):
+    def __init__(self, name, crux, extra_env=None, extra_args=None, record_counters=False):
         super().__init__(name)
+        self.record_counters = record_counters
         self.extra_env = dict(extra_env or {})  # --crux-env: this tool only (A/B test hook)
         self.extra_args = list(extra_args or [])  # --crux-arg: this tool only (e.g. -j 1)
         self.debug_flag = False
@@ -484,9 +487,14 @@ class Crux(Tool):
     def app(self):
         return self.project / "crux" / "app"
 
+    def timings(self):
+        return (self.project / "crux-timings.json").absolute()
+
     def command(self):
         command = [str(self.crux), "test" if self.tests else "build", "--manifest-path", str(self.app() / "crux.toml"),
                    "--offline"]
+        if self.record_counters:
+            command.extend(["--timings", str(self.timings())])
         # D506: dev builds default to debug full since H1.4 (D298); rows stay debug off (comparable
         # with cached / older baselines) unless a --crux-arg names a level.
         if self.debug_flag and not any(arg.startswith("--debug") for arg in self.extra_args):
@@ -520,9 +528,20 @@ class Crux(Tool):
         return found
 
     def before(self):
+        if self.record_counters:
+            self.timings().unlink(missing_ok=True)
         return self.entries()
 
     def rebuilt(self, marker, run):
+        if self.record_counters:
+            try:
+                counters = json.loads(self.timings().read_text())["counters"]
+                if not isinstance(counters, dict) or not counters or not all(
+                        type(n) is int and n >= 0 for n in counters.values()):
+                    raise ValueError("expected nonnegative integer counters")
+                run.counters = counters
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                raise Failure("failed", f"{self.name}: invalid --timings report: {error}") from error
         return sum(1 for name, stamp in self.entries().items() if marker.get(name) != stamp)
 
     def describe(self):
@@ -531,6 +550,8 @@ class Crux(Tool):
             info["extra_env"] = self.extra_env
         if self.extra_args:
             info["extra_args"] = self.extra_args
+        if self.record_counters:
+            info["record_counters"] = True
         if self.status != "unavailable":
             info |= {"paths": {"crux": str(self.crux), "cruxc": str(self.cruxc)},
                      "sha256": {"crux": sha256(self.crux), "cruxc": sha256(self.cruxc)}}
@@ -1232,6 +1253,8 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                     record["samples_ms"].append(round(run.wall_ms, 3))
                     record["cpu_ms"].append(None if run.cpu_ms is None else round(run.cpu_ms, 3))
                     record["rebuilt"].append(rebuilt)
+                    if run.counters is not None:
+                        record.setdefault("counters", []).append(run.counters)
                     record["salts"].append(salt if scenario in EDIT_OPS else None)
                     if scenario in EDIT_OPS and rebuilt == 0:
                         raise Failure("cache-hit", f"{label}: edit build rebuilt nothing (stale cache hit)")
@@ -1587,6 +1610,8 @@ def rerun_argv(args, size, opt, scenarios, out, baseline):
         argv.append("--allow-no-windows-load")
     if args.keep_work:
         argv.append("--keep-work")
+    if args.crux_counters:
+        argv.append("--crux-counters")
     argv += [f"--crux-env={item}" for item in args.crux_env]
     argv += [f"--crux-arg={item}" for item in args.crux_arg]
     argv += [f"--baseline-crux-arg={item}" for item in args.baseline_crux_arg]
@@ -1611,6 +1636,9 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--crux", type=Path, required=True, help="crux executable (cruxc beside it)")
     parser.add_argument("--baseline-crux", type=Path, help="A/B: baseline crux (cruxc beside it)")
+    parser.add_argument("--crux-counters", action="store_true",
+                        help="include --timings counters for each live Crux sample, including a live baseline. "
+                             "Writing the report is part of the measured time.")
     parser.add_argument("--baseline-cache", nargs="?", type=Path, const=bench_baselines.DEFAULT_INDEX, metavar="INDEX",
                         help="reference rows from committed result JSONs through this index instead of measuring "
                              "them (D92; default index benchmarks/performance/baselines.json): the crux baseline "
@@ -1717,6 +1745,8 @@ def main(argv=None):
     args.opts_1m = args.opts_1m.split(",")
     args.scenarios = args.scenarios.split(",")
     selected = args.tools.split(",")
+    if args.crux_counters and "--timings" in args.crux_arg + args.baseline_crux_arg:
+        parser.error("--crux-counters supplies its own --timings path")
     if args.command == "test" and not vortex:
         parser.error("--command test needs --shape vortex (the classic project has no tests)")
     if "test-body" in args.scenarios and not tests:
@@ -1783,8 +1813,9 @@ def main(argv=None):
     ninja = find_ninja(args.ninja)
     include, lib = paths_arg(args.include), paths_arg(args.lib)
     makers = {
-        "crux": lambda: [Crux("crux", args.crux, crux_env, args.crux_arg)] + (
-            [Crux("crux-baseline", args.baseline_crux, extra_args=args.baseline_crux_arg)] if args.baseline_crux else []),
+        "crux": lambda: [Crux("crux", args.crux, crux_env, args.crux_arg, record_counters=args.crux_counters)] + (
+            [Crux("crux-baseline", args.baseline_crux, extra_args=args.baseline_crux_arg,
+                  record_counters=args.crux_counters)] if args.baseline_crux else []),
         "c": lambda: [Ninja("c", clang, ninja, "c11", include, lib, args.jobs)],
         "cpp": lambda: [Ninja("cpp", cxx_for(clang), ninja, "c++20", include, lib, args.jobs)],
         "rust": lambda: [Cargo("rust", args.cargo)],

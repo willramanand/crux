@@ -515,6 +515,27 @@ class RunBlockTests(unittest.TestCase):
 
 
 class CruxEnvTests(unittest.TestCase):
+    def test_sample_counters_require_a_fresh_report(self):
+        with tempfile.TemporaryDirectory() as work:
+            tool = bench.Crux("crux", "missing-crux", record_counters=True)
+            tool.setup(Path(work), Path(work) / "build", "O0")
+            cmd = tool.command()
+            path = Path(cmd[cmd.index("--timings") + 1])
+            counters = {"object_bytes_reused": 200, "object_digest_hits": 1, "object_bytes_streamed": 60}
+            report = json.dumps({"counters": counters})
+            path.write_text(report)
+            marker = tool.before()
+            run = bench.Completed(0, "", "", 0, None)
+            with self.assertRaises(bench.Failure):
+                tool.rebuilt(marker, run)
+            path.write_text(json.dumps({"counters": {"bad": -1}}))
+            with self.assertRaises(bench.Failure):
+                tool.rebuilt(marker, run)
+            path.write_text(report)
+            self.assertEqual(tool.rebuilt(marker, run), 0)
+            self.assertEqual(run.counters, counters)
+            self.assertTrue(tool.describe()["record_counters"])
+
     def test_extra_env_reaches_the_candidate_only(self):
         candidate = bench.Crux("crux", "missing-crux", {"CRUX_INTERNAL_SLOW_LLVM_IR_MS": "5"})
         baseline = bench.Crux("crux-baseline", "missing-crux")
@@ -1083,7 +1104,7 @@ class NearBudgetTests(unittest.TestCase):
             crux=Path("c.exe"), work=Path("w"), label="L", seed=1, order_seed=7, quiet_cpu=25.0, lease_minutes=60.0,
             lease_margin=10.0, lease_poll=60.0, timeout=None, wait_idle=25.0, max_wait=600.0, lease=Path("lease.json"),
             lease_owner="me", allow_no_windows_load=False, keep_work=False, crux_env=["A=1"], crux_arg=["-j", "1"],
-            baseline_crux_arg=[], jobs=4, shape="vortex", command="test")
+            baseline_crux_arg=[], jobs=4, shape="vortex", command="test", crux_counters=True)
         argv = bench.rerun_argv(args, "1M", "O0", ["cold", "public"], Path("out.json"), Path("b.exe"))
         self.assertEqual(argv[argv.index("--baseline-crux") + 1], "b.exe")
         self.assertEqual((argv[argv.index("--sizes") + 1], argv[argv.index("--opts") + 1],
@@ -1091,7 +1112,7 @@ class NearBudgetTests(unittest.TestCase):
                          ("1M", "O0", "O0", "cold,public"))
         self.assertEqual((argv[argv.index("--samples") + 1], argv[argv.index("--samples-1m") + 1]), ("7", "7"))
         self.assertEqual((argv[argv.index("--shape") + 1], argv[argv.index("--command") + 1]), ("vortex", "test"))
-        for flag in ("--update", "--crux-env=A=1", "--crux-arg=-j", "--crux-arg=1"):
+        for flag in ("--update", "--crux-env=A=1", "--crux-arg=-j", "--crux-arg=1", "--crux-counters"):
             self.assertIn(flag, argv)
         self.assertEqual(argv[argv.index("--lease-owner") + 1], "me")
         for flag in ("--baseline-cache", "--baseline-version", "--budgets", "--check"):
@@ -1102,7 +1123,7 @@ class NearBudgetTests(unittest.TestCase):
             crux=Path("c"), work=Path("w"), label="L", seed=1, order_seed=7, quiet_cpu=25.0, lease_minutes=60.0,
             lease_margin=10.0, lease_poll=60.0, timeout=None, wait_idle=None, max_wait=None, lease=None,
             lease_owner="me", allow_no_windows_load=False, keep_work=False, crux_env=[], crux_arg=[],
-            baseline_crux_arg=[], jobs=4, shape="classic", command="build")
+            baseline_crux_arg=[], jobs=4, shape="classic", command="build", crux_counters=False)
         near = [{"size": "100k", "opt": "O0", "scenario": "cold"}, {"size": "100k", "opt": "O2", "scenario": "cold"},
                 {"size": "100k", "opt": "O0", "scenario": "public"}]
         calls = []

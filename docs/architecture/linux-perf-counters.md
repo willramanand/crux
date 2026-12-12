@@ -34,7 +34,7 @@ additional bytes.
 ## Incremental builds
 
 The no-op, single-body edit and public edit build zero, one and two units respectively.
-Forcing LLVM restores the old object rehash counts on both edits. Each LLVM relink
+Forcing LLVM restores the old counts of reused object bytes on both edits. Each LLVM relink
 retains the same 1,456-byte runtime increase. The default and forced fast counters agree
 in all four scenarios. `fast_cgus` and `llvm_cgus` identify the emitter in each run.
 `std_snapshot_hit` remains zero because the gate disables the std cache.
@@ -43,6 +43,10 @@ These byte counts apply to the pinned Linux x64 toolchain. Compiler updates or c
 to the runtime and its system headers can change object sizes. Recheck the affected
 inputs before recording a new baseline. The gate measures compilation work and link
 inputs. It places no bound on executable size or elapsed time.
+
+The [object validation counters](object-validation-counters.md) now separate
+reused bytes, stat index hits and bytes read. The exact gate bypasses the stat
+index so that object age cannot change the expected work.
 
 Use `scripts/perf_gate.py` with separate scratch `--work` and `--expected` paths and
 `--record --reason` to repeat the comparison. Set `CLYNX_BACKEND` to `auto`, `fast` and
