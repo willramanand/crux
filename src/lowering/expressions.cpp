@@ -1014,7 +1014,7 @@ void Backend::construct(const Expr& e, const Addr& dest) {
         return;
     }
     case Expr::Match:
-        matching(e, dest);
+        match_expression(e, dest);
         return;
     case Expr::Await:
         throw std::logic_error("internal error: await outside its suspension statement");
@@ -1138,7 +1138,7 @@ Value Backend::expression_value(const Expr& e) {
     case Expr::Try:
         return attempt(e);
     case Expr::Match:
-        return matching(e);
+        return match_expression(e);
     case Expr::New: {
         // The payload is fully built before allocation, so nested `new` allocates first.
         const auto& payload = *e.type.element;
@@ -2707,6 +2707,23 @@ Value Backend::matching_struct(const Expr& e, const Addr& dest) {
         scopes.pop_back();
     }
     return result;
+}
+Value Backend::match_expression(const Expr& e, const Addr& dest) {
+    const auto result = matching(e, dest);
+    if (e.statement_match || !e.terminates) {
+        return result;
+    }
+    if (!fn.ended()) {
+        throw std::logic_error("internal error: terminating match expression fell through");
+    }
+    // All arms left. Lower the rest of the enclosing expression in a block
+    // with no incoming edges. Only this dead path sees the placeholder value.
+    // Other paths (e.g. a short-circuit edge) can still reach their own join.
+    begin(label());
+    if (!dest && e.type.name != "void") {
+        return fn.poison(ir(e.type));
+    }
+    return {};
 }
 Value Backend::matching(const Expr& e, const Addr& dest) {
     // D1107: an `if` expression is a value match on its bool condition.

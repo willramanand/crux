@@ -987,6 +987,27 @@ class CompilerTests(unittest.TestCase):
         self.reject("module main; fn main(): i32 { return match 0 {"
                     " 0 => { return 42; }, _ => { let n = 1; }, }; }", "E0102")
 
+    def test_terminating_match_inside_expression(self):
+        # A value context still has to lower after the match, but none of
+        # those operations can run. Other branches must keep their results.
+        leave = "match n { 0 => { return 2; }, _ => { return 40; }, }"
+        right = "match n { 0 => { return 100; }, _ => { return 40; }, }"
+        cases = (
+            (f"fn f(n: i32): i32 {{ let k: i32 = {leave}; return k; }}", []),
+            (f"fn f(n: i32): i32 {{ return 100 + {leave}; }}", []),
+            ("struct Item { x: i32; } fn g(item: own Item, k: i32): i32 { return item.x; } "
+             f"fn f(n: i32): i32 {{ return g(new Item{{x:100}}, {leave}); }}", [1, 2]),
+            ("fn f(n: i32): i32 { return match n { 0 => 2, _ => " + right + ", }; }", []),
+            ("fn f(n: i32): i32 { if (n == 0 || " + right + ") { return 2; } return 1; }", []),
+            ("struct Item { x: i32; } struct Box { p: own Item; } "
+             f"fn f(n: i32): i32 {{ let b: Box = {leave}; return b.p.x; }}", []),
+        )
+        for mode in ("debug", "release"):
+            for body, frees in cases:
+                with self.subTest(mode=mode, body=body):
+                    self.resources(body + " fn main(): i32 { return f(0) + f(1); }",
+                                   frees=frees, mode=mode)
+
     def test_enum_owned_matching_cleanup(self):
         programs=[
             # A return inside every arm leaves no outer aggregate to materialize.
