@@ -163,3 +163,18 @@ The inventory test compares the registered modules and names with the shipped
 definitions. The compiler tests copy each signature into a user module and
 check that the marker is rejected there. Ordinary local implementations of
 the same functions run their own bodies.
+
+## Generated architecture intrinsics
+
+The x86-64 and AArch64 tables contain generated rows without individual
+function declarations. The NEON module has no declarations beyond its header.
+`src/arch_intrinsics.hpp` names the shipped module for each table. The checker
+binds that module when building the unit index for a full check or a recheck,
+including units restored from a snapshot. It keeps the binding only for that
+check.
+
+A call selects a row through the resolved module. A local module with the
+same short name keeps its own functions. A function written into an editor
+buffer also takes precedence over a generated row. The x86 rows take their
+nominal vector types from the bound module. A missing declaration or a
+mismatched vector representation reports E0801 at the call.

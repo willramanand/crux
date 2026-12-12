@@ -1567,6 +1567,33 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(errors(client.diagnostics(path, 2)), [])
                 self.assertEqual(client.stop(), 0)
 
+    def test_vendor_intrinsic_overlay_rebinds(self):
+        import platform
+        if platform.machine().lower() not in ('x86_64', 'amd64'):
+            self.skipTest('x86-64 host only')
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'arch' / 'x86_64.cx'
+        caller = stdlib / 'std' / 'test.cx'
+        source = path.read_text(encoding='utf-8')
+        client = self.client(folders=[stdlib])
+        client.open(path, source)
+        self.assertEqual(errors(client.diagnostics(path, 1)), [])
+        code = 'module std::test; import std::arch::x86_64 as hw; fn call() { discard hw::_mm_set1_ps(2.0); }'
+        client.open(caller, code)
+        self.assertEqual(errors(client.diagnostics(caller, 1)), [])
+        self.change(client, path, 2, source.replace('M128: f32x4;', 'M128: i32;'))
+        self.assertEqual(errors(client.diagnostics(path, 2)), [])
+        diagnostics = errors(client.diagnostics(caller))
+        self.assertTrue(any(d['code'] == 'E0801' and 'M128' in d['message'] for d in diagnostics),
+                        diagnostics)
+        self.change(client, path, 3, 'module std::arch::x86_64; pub fn _mm_set1_ps(x: f32): f32 { return x; }')
+        self.assertEqual(errors(client.diagnostics(path, 3)), [])
+        self.assertEqual(errors(client.diagnostics(caller)), [])
+        self.change(client, path, 4, source)
+        self.assertEqual(errors(client.diagnostics(path, 4)), [])
+        self.assertEqual(errors(client.diagnostics(caller)), [])
+        self.assertEqual(client.stop(), 0)
+
     def test_bencher_requires_c_layout(self):
         stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
         path = stdlib / 'std' / 'test.cx'

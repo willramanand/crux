@@ -49,6 +49,7 @@ struct CheckIndex {
         const Unit* unit;
     };
     StringUnorderedMap<std::vector<Unit*>> units_by_name;
+    std::array<const Module*, arch_modules.size()> arch_owners{};
     std::unordered_map<const Module*, Unit*> module_to_unit;
     std::vector<FnRange> fn_ranges;
     std::unordered_map<const Module*, ModuleFnIndex> mod_fns;
@@ -58,6 +59,7 @@ struct CheckIndex {
 
     void build_units(Program& program) {
         units_by_name.clear();
+        arch_owners.fill(nullptr);
         module_to_unit.clear();
         fn_ranges.clear();
         units_by_name.reserve(program.units.size());
@@ -65,6 +67,13 @@ struct CheckIndex {
         fn_ranges.reserve(program.units.size());
         for (auto& u : program.units) {
             units_by_name[u->module.name].push_back(u.get());
+            if (u->shipped_std) {
+                for (size_t i = 0; i < arch_modules.size(); ++i) {
+                    if (u->module.name == arch_modules[i].path) {
+                        arch_owners[i] = &u->module;
+                    }
+                }
+            }
             module_to_unit.emplace(&u->module, u.get());
             if (!u->module.functions.empty()) {
                 fn_ranges.push_back({u->module.functions.data(),
@@ -8115,27 +8124,37 @@ class Checker {
     // vendor table (arch_intrinsics.hpp) named through `std::arch::x86_64`, which declares only
     // the vendor vector types. Feature tags follow the E0851 rule; pointer parameters need
     // `unsafe` (E0830). Lowering replays the row's clang IR (lowering/arch.cpp).
-    const ArchIntrinsic* vendor_row(const Expr& e) {
-        if (e.kind != Expr::Call || e.type_args || local_root(e.text) ||
+    struct VendorRow {
+        const Module& owner;
+        const ArchIntrinsic& row;
+    };
+    std::optional<VendorRow> vendor_row(const Expr& e) {
+        if (!program.check_index || e.kind != Expr::Call || e.type_args || local_root(e.text) ||
             functions.contains(e.text)) {
-            return nullptr;
+            return {};
         }
         const auto selected = module_member(program, unit, e.text);
         if (!selected || selected->second.find('.') != std::string::npos) {
-            return nullptr;
+            return {};
         }
-        // H7.5 slice 3: `aarch64::vaddq_f32(a, b)` through `std::arch::aarch64` (NEON).
-        const auto& module_name = selected->first->name;
-        if (module_name == "std.arch.x86_64") {
-            return find_arch_intrinsic("x86_64", selected->second);
+        for (size_t i = 0; i < arch_modules.size(); ++i) {
+            if (program.check_index->arch_owners[i] != selected->first) {
+                continue;
+            }
+            // An actual function in an edited module is an ordinary declaration.
+            for (const auto& f : selected->first->functions) {
+                if (f.name == selected->second) {
+                    return {};
+                }
+            }
+            if (const auto* row = find_arch_intrinsic(arch_modules[i].arch, selected->second)) {
+                return VendorRow{*selected->first, *row};
+            }
         }
-        if (module_name == "std.arch.aarch64") {
-            return find_arch_intrinsic("aarch64", selected->second);
-        }
-        return nullptr;
+        return {};
     }
     // A row's Crux spelling (`M128`, `const f32*`, `u32`, NEON `f32x4`) as a type.
-    static Type vendor_type(std::string_view spelled) {
+    Type vendor_type(const Module& owner, std::string_view spelled, Span span) {
         bool is_const = false;
         if (spelled.starts_with("const ")) {
             is_const = true;
@@ -8145,9 +8164,24 @@ class Checker {
         if (pointer) {
             spelled.remove_suffix(1);
         }
-        Type t = spelled.starts_with('M') ? Type{"std.arch.x86_64." + std::string(spelled)}
-                                          : Type{std::string(spelled)};
-        if (const auto alias = simd_alias(std::string(spelled))) {
+        Type t{std::string(spelled)};
+        if (spelled.starts_with('M')) {
+            const auto spec = std::find_if(arch_vectors.begin(), arch_vectors.end(),
+                                           [&](const auto& v) { return v.name == spelled; });
+            const auto decl = std::find_if(owner.structures.begin(), owner.structures.end(),
+                                           [&](const auto& d) { return d.name == spelled; });
+            const auto repr =
+                spec == arch_vectors.end() ? std::nullopt : simd_alias(std::string(spec->repr));
+            if (!repr || decl == owner.structures.end() || !decl->public_symbol ||
+                !decl->distinct || decl->poisoned || decl->fields.size() != 1 ||
+                decl->fields.front().type !=
+                    Type::simd_of(canonical_type(repr->first), repr->second)) {
+                s.fail("E0801",
+                       "missing or invalid shipped vendor vector '" + std::string(spelled) + "'",
+                       span);
+            }
+            t = decl->type;
+        } else if (const auto alias = simd_alias(std::string(spelled))) {
             t = Type::simd_of(canonical_type(alias->first), alias->second); // D-C394
         }
         return pointer ? Type::compose(is_const ? Type::ConstPointer : Type::Pointer, t) : t;
@@ -8170,10 +8204,11 @@ class Checker {
                arg.span);
     }
     bool vendor_intrinsic(E& e) {
-        const auto* row = vendor_row(*e);
-        if (!row) {
+        const auto selected = vendor_row(*e);
+        if (!selected) {
             return false;
         }
+        const auto* row = &selected->row;
         const std::string arch(row->arch); // the vendor module, set per table
         const std::string name = arch + "::" + std::string(row->name);
         if (std::string_view{program.target->arch} != arch) {
@@ -8195,7 +8230,7 @@ class Checker {
         }
         bool pointer_taking = false;
         for (size_t i = 0; i < e->args.size() && i < params.size(); ++i) {
-            const Type want = vendor_type(params[i]);
+            const Type want = vendor_type(selected->owner, params[i], e->span);
             pointer_taking = pointer_taking || want.pointer();
             expression(e->args[i], want);
             if (static_cast<int>(i) == row->imm) {
@@ -8216,7 +8251,7 @@ class Checker {
         target_feature_need(features, name, e->span, "call to");
         e->kind = Expr::PointerMethod;
         e->text = "arch.vendor." + std::string(row->name);
-        e->type = vendor_type(row->result);
+        e->type = vendor_type(selected->owner, row->result, e->span);
         e->is_place = false;
         return true;
     }
@@ -19143,8 +19178,8 @@ class Checker {
         if (e->kind == Expr::Boolean) {
             return Type{"bool"};
         }
-        if (const auto* row = vendor_row(*e)) {
-            return vendor_type(row->result); // H7.5 `x86_64::_mm_add_ps(a, b).repr()`
+        if (const auto selected = vendor_row(*e)) {
+            return vendor_type(selected->owner, selected->row.result, e->span);
         }
         if (fast_math_arity(*e) > 0) {
             Type t = fast_math_type(e); // H7.8 `fast::sin(v).reduce_add()`

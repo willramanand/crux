@@ -1,11 +1,41 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace crux {
+
+// Generated intrinsics have no individual source declarations. Each table
+// belongs to exactly one shipped module, including the empty NEON namespace.
+struct ArchModule {
+    std::string_view path;
+    std::string_view arch;
+};
+inline constexpr auto arch_modules = std::to_array<ArchModule>({
+    {"std.arch.x86_64", "x86_64"},
+    {"std.arch.aarch64", "aarch64"},
+});
+
+// The x86 rows use nominal vector types. Match their ABI even in a partial
+// editor buffer before accepting one of these declarations as a row operand.
+struct ArchVector {
+    std::string_view name;
+    std::string_view repr;
+};
+inline constexpr auto arch_vectors = std::to_array<ArchVector>({
+    {"M128", "f32x4"},
+    {"M128d", "f64x2"},
+    {"M128i", "i64x2"},
+    {"M256", "f32x8"},
+    {"M256d", "f64x4"},
+    {"M256i", "i64x4"},
+    {"M512", "f32x16"},
+    {"M512d", "f64x8"},
+    {"M512i", "i64x8"},
+});
 
 // H7.5 (simd.md D-H7.7): one vendor intrinsic of `std::arch::x86_64`, a row of the table
 // scripts/gen_arch_intrinsics.py generates from the pinned clang (codegen/arch_intrinsics.inc).

@@ -1,5 +1,4 @@
 """LC2. Check sealed declarations and prevent new name-based dispatch."""
-from collections import Counter
 from pathlib import Path
 import re
 import unittest
@@ -105,23 +104,27 @@ class LangItemInventory(unittest.TestCase):
             for match in shortcut.finditer(text):
                 self.fail(f'{source} dispatches by builtin spelling: {match[0]}')
 
-    def test_remaining_module_dispatch(self):
-        # These uses still serve other roles. Remove each entry with its caller
-        # when migrating that family. A new use in any file fails the inventory.
-        expected = {
-            'checker.cpp': {
-                'std.arch.x86_64': 1, 'std.arch.aarch64': 1,
-            },
-        }
+    def test_generated_intrinsic_modules(self):
+        text = (SOURCE / 'arch_intrinsics.hpp').read_text(encoding='utf-8')
+        owners = re.findall(r'\{"std\.arch\.(\w+)", "(\w+)"\}', text)
+        self.assertCountEqual(owners, [('x86_64', 'x86_64'), ('aarch64', 'aarch64')])
+        vectors = re.findall(r'\{"(M\w+)", "(\w+)"\}', text)
+        self.assertTrue(vectors)
+        for module, arch in owners:
+            source = (ROOT / 'stdlib' / 'std' / 'arch' / (module + '.cx')).read_text(encoding='utf-8')
+            self.assertIn(f'module std::arch::{module};', source)
+            declared = re.findall(r'^pub distinct (\w+): (\w+);', source, re.M)
+            self.assertCountEqual(declared, vectors if arch == 'x86_64' else [])
+        for source, body in sources():
+            if source != 'arch_intrinsics.hpp':
+                self.assertNotRegex(body, r'"std\.arch\.(?:x86_64|aarch64)\b', source)
+
+    def test_no_module_name_dispatch(self):
         pattern = re.compile(r'\bmodule_name\s*(?:==|!=)\s*"(std\.[\w.]+)"|'
                              r'"(std\.[\w.]+)"\s*(?:==|!=)\s*(?:\w+(?:\.|->))*module_name\b|'
                              r'\b(is_(?:memory|atomic)_module)\s*\(')
-        actual = {}
         for source, text in sources():
-            matches = Counter(a or b or c for a, b, c in pattern.findall(text))
-            if matches:
-                actual[source] = dict(matches)
-        self.assertEqual(actual, expected)
+            self.assertNotRegex(text, pattern, source)
 
 
 if __name__ == '__main__':

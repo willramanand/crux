@@ -39904,6 +39904,69 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
         }
         """)
 
+    def test_vendor_intrinsic_declaration_identity(self):
+        # A module alias selects the generated table. Its nominal operands
+        # still follow the declaration through a public symbol re-export.
+        files = {
+            'facade.cx': 'module facade; pub import std::arch::x86_64::M128 as Register;',
+            'main.cx': ('module main; import std::arch::x86_64 as hw; import facade; '
+                        'fn add(a: facade::Register): facade::Register { return hw::_mm_add_ps(a, a); } '
+                        'fn main() {}'),
+        }
+        def check(target):
+            result = self.invoke('check', self.module_fixture(files), '--target', target, '--format', 'json')
+            return self.envelope(result)['diagnostics']
+        self.assertEqual(check('linux-x64'), [])
+        self.assertIn('E0802', [d['code'] for d in check('linux-arm64')])
+        files['main.cx'] = ('module main; import std::arch::x86_64 as hw; '
+                            'fn read(p: f32*) { discard hw::_mm_loadu_ps(p); } fn main() {}')
+        self.assertIn('E0830', [d['code'] for d in check('linux-x64')])
+
+        # Both spellings are ordinary user functions even when the real
+        # modules are loaded, including a re-export of a local function.
+        files = {
+            'x86_64.cx': ('module x86_64; pub distinct M128: f32x4; '
+                          'pub fn _mm_add_ps(a: M128, b: M128): M128 { return a; }'),
+            'aarch64.cx': ('module aarch64; '
+                           'pub fn vaddq_f32(a: f32x4, b: f32x4): f32x4 { return a; }'),
+            'facade.cx': 'module facade; pub import x86_64::_mm_add_ps as add;',
+            'main.cx': ('module main; import x86_64; import aarch64; import facade; '
+                        'import std::arch::x86_64 as hw; import std::arch::aarch64 as neon; '
+                        'fn f(a: x86_64::M128, v: f32x4) { discard facade::add(a, a); '
+                        'discard x86_64::_mm_add_ps(a, a); discard aarch64::vaddq_f32(v, v); } '
+                        'fn main() {}'),
+        }
+        self.assertEqual(check('linux-x64'), [])
+        self.assertEqual(check('linux-arm64'), [])
+        files['main.cx'] = files['main.cx'].replace('discard facade::add', 'discard hw::_mm_add_ps')
+        self.assertIn('E0102', [d['code'] for d in check('linux-x64')])
+        files['main.cx'] = ('module main; import x86_64 as hw; import std::arch::x86_64 as hw; '
+                            'fn main() {}')
+        self.assertIn('E0101', [d['code'] for d in check('linux-x64')])
+        for arch in ('x86_64', 'aarch64'):
+            self.reject(f'module std::arch::{arch}; fn main() {{}}', 'E0116')
+
+    def test_vendor_intrinsic_snapshot_identity(self):
+        for target, arch, vector, op, bad in [
+                ('linux-x64', 'x86_64', 'hw::M128', '_mm_add_ps', '_mm_sqrt_ps'),
+                ('linux-arm64', 'aarch64', 'f32x4', 'vaddq_f32', 'vabsq_f32')]:
+            root = Path(tempfile.mkdtemp(dir=RUN, prefix='snap_arch_'))
+            env = {'CLYNX_STD_CACHE': str(root / 'std_cache'), 'CLYNX_DAEMON': '0', 'CRUX_DAEMON': '0',
+                   'CRUX_INTERNAL_STD_SNAPSHOT_STRICT': '1'}
+            program = (f'module main; import std::arch::{arch} as hw; '
+                       f'fn add(v: {vector}): {vector} {{ return hw::{op}(v, v); }} fn main() {{}}')
+            for mode, hit in [('on', 0), ('on', 1), ('off', 0)]:
+                with self.subTest(target=target, snapshot=mode, hit=hit):
+                    source = self.fixture(program)
+                    timings = source.parent / 'timings.json'
+                    env['CLYNX_STD_SNAPSHOT'] = mode
+                    result = self.invoke('check', source, '--target', target, '--timings', timings, env=env)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(timings.read_text())['counters']['std_snapshot_hit'], hit)
+                    invalid = self.fixture(program.replace(op, bad))
+                    result = self.invoke('check', invalid, '--target', target, '--format', 'json', env=env)
+                    self.assertIn('E0127', [d['code'] for d in self.envelope(result)['diagnostics']])
+
     def test_vendor_intrinsics_run(self):
         # H7.5 (spec 15 SIMD rule 9): generated x86_64 rows run with clang's semantics, debug and
         # release: SSE add / min / cmplt+movemask, SSE2 epi32 add, SSE4.2 crc32c (2651215084 =
