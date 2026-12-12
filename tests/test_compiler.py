@@ -1237,7 +1237,6 @@ class CompilerTests(unittest.TestCase):
             "fn other(x:&i32):i32 fails &i32{return err(x);}fn f(a:&i32,b:&i32):i32 fails &i32 from a{let n=try other(b);return ok(n);}",
             "fn other(x:&i32):i32 fails &i32{return err(x);}fn f(a:&i32):i32 fails &i32{let local=1;let n=try other(&local);return ok(n);}",
             "enum E{bad,}fn f(x:&i32):Result<i32,Result<&i32,E>>{let local=1;return err(ok(&local));}",
-            "enum E{bad,}fn f(a:&i32,b:&i32):Result<&i32,E>{return ok(a);}",
             "enum E{bad,}fn f(x:&i32):Result<&mut i32,E>{return err(.bad);}",
             "enum E{bad,}struct View{value:Result<&i32,E>;}",
             "enum E{bad,}fn get(x:&i32):&i32 fails E{return ok(x);}fn main(){let outer=1;var r:Result<&i32,E>=ok(&outer);discard r;{let inner=2;r=get(&inner);}discard r;}",
@@ -1246,6 +1245,8 @@ class CompilerTests(unittest.TestCase):
             with self.subTest(body=body):
                 complete = body if "fn main" in body else body + "fn main(){}"
                 self.reject("module result_borrow_bad; " + complete, "E0204")
+        self.reject("module result_borrow_bad; enum E{bad,}"
+                    "fn f(a:&i32,b:&i32):Result<&i32,E>{return ok(a);}fn main(){}", "E0212")
         self.reject("module result_borrow_effect;struct D{n:i32;}enum E{bad,}fn replace(r:Result<&mut D,E>){match move r{ok(d)=>{*d=D{n:1};}err(_)=>{}}}drop fn D(self:&mut D){replace(ok(&mut *self));}fn main(){}", "E0210")
 
     def test_result_borrow_conflicts(self):
@@ -2327,7 +2328,12 @@ class CompilerTests(unittest.TestCase):
                     continue
                 expected = case["expected"]
                 if expected["status"] == "compile_error":
-                    self.reject(text, expected["diagnostic_code"])
+                    code = expected["diagnostic_code"]
+                    if case["id"] == "generic_cannot_hide_borrowed_storage":
+                        # The archived seed predates the dedicated generic admission diagnostic.
+                        self.assertEqual(code, "E0204")
+                        code = "E0213"
+                    self.reject(text, code)
                 else:
                     for mode in ("debug", "release"):
                         self.native(text, expected.get("exit_code"), expected.get("diagnostic_code"), mode)
@@ -17710,7 +17716,7 @@ fn main(): i32 {
                    "c union Ub{a:u8[5];b:u16;}"
                    "enum E{one{a:u8},two{b:u32,c:u8}}"
                    # `<ref T>`: the twins include borrowed types (Slice<u8>, views), which a
-                   # plain `<T>` rejects since DF.3a (D760, E0204).
+                   # plain `<T>` rejects since DF.3a (D760, E0213).
                    "fn sz<ref T>():usize{return memory::size_of<T>();}"
                    "fn al<ref T>():usize{return memory::align_of<T>();}"
                    "fn st<ref T>():usize{unsafe{let z=memory::without_provenance<T>(4096);"
@@ -19309,7 +19315,7 @@ fn main(): i32 {
         self.reject("module main; const N: u8 = (200 as u8).next_power_of_two();"
                     " fn main(): i32 { return 0; }", "E0501")
         self.reject("module main; fn main(): i32 { let x: u32 = 1; return x.rotate_left() as i32; }",
-                    "E0102")
+                    "E0127")
 
     HALF_EXAMPLE = """module main;
 fn add(a: f16, b: f16): f16 { return a + b; }
@@ -20600,7 +20606,7 @@ fn main(): i32 {
     def test_fast_math_simd_lanes(self):
         # H7.8: lane i of fast::f(v) == fast::f(v[i]) bit for bit (one IR sequence over a scalar
         # or <N x float>); the per-lane CR Simd methods == the scalar CR method on each lane
-        # (f32 and f64); operand errors are E0102.
+        # (f32 and f64). Wrong arity is E0127 and wrong operand types are E0102.
         unary = ("sin", "cos", "tan", "atan", "exp", "exp2", "ln", "log2", "rsqrt", "recip")
         lines = ["module fastlanes;", "import std::io;", "import std::math::fast;",
                  "import std::memory;",
@@ -20639,7 +20645,8 @@ fn main(): i32 {
                 self.assertEqual(result.returncode, 0, result.stderr[-2000:])
                 self.assertEqual(result.stdout.split(), ["0"])
         head = "module bad;\nimport std::math::fast;\nfn main(): i32 {\n    "
-        for body in ("let y = fast::sin(1.0 as f64);", "let y = fast::pow(1.0 as f32);",
+        self.reject(head + "let y = fast::pow(1.0 as f32);\n    return 0;\n}\n", "E0127")
+        for body in ("let y = fast::sin(1.0 as f64);",
                      "let v: f64x2 = [1.0, 2.0];\n    let y = fast::exp(v);",
                      "let v: f32x4 = [1.0, 2.0, 3.0, 4.0];\n    let y = fast::atan2(v, 1.0 as f32);",
                      "let v: i32x4 = [1, 2, 3, 4];\n    let y = v.sin();",
