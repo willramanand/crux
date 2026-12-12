@@ -6196,7 +6196,7 @@ fn main():i32{
                       "struct Holder { w: WStr; } fn main() { }"):
             with self.subTest(wrong=wrong):
                 self.reject("module c; import std::ffi::WStr; " + wrong,
-                            "E0204" if "id<T>" in wrong else "E0207")
+                            "E0213" if "id<T>" in wrong else "E0207")
         leaf = ROOT / "stdlib" / "std" / "ffi" / "cstr.cx"
         text = leaf.read_text(encoding="utf-8").replace("\r\n", "\n")
         for name, element in (("CStr", "u8"), ("WStr", "u16")):
@@ -23361,7 +23361,7 @@ fn main(): i32 { return task::block_on(frame(1)) as i32; }""")
                     "fn main() {}\n", "E0102")
         self.reject(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
                     "(s: &thread::Scope, g: F) { sink(s.start<T, F>(move g)); }\n"
-                    "fn main() {}\n", "E0102")
+                    "fn main() {}\n", "E0126")
         self.accept(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
                     "(s: &thread::Scope, g: F): T { return (s.start<T, F>(move g)).join(); }\n"
                     "fn main() {}\n")
@@ -23496,7 +23496,7 @@ fn main(): i32 { return task::block_on(frame(1)) as i32; }""")
                     "fn main() {}\n", "E0102")
         self.reject(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
                     "(s: &jobs::Scope, g: F) { sink(s.start<T, F>(move g)); }\n"
-                    "fn main() {}\n", "E0102")
+                    "fn main() {}\n", "E0126")
         self.accept(head + "fn f<linear T: Transfer, F: FnOnce(): T + Transfer>"
                     "(s: &jobs::Scope, g: F): T { return (s.start<T, F>(move g)).join(); }\n"
                     "fn main() {}\n")
