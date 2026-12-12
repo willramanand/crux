@@ -136,7 +136,14 @@ fn new_noop_server(): sync::AtomicShared<http::Server> {
     return sync::AtomicShared.new(move srv);
 }
 
-// Bit 1: 20 runs of idle plaintext Server.serve_with_drain shutdown, median < 5 ms scaled.
+const PLAIN_DRAIN_SECS: u64 = 2;
+
+fn report_plain_bind_failure(run: usize, e: io::Error): i32 {
+    discard io::println($"plaintext shutdown run {run} bind failed with {e} (OS code {e.code})");
+    return 1;
+}
+
+// Bit 1: 20 runs of idle plaintext Server.serve_with_drain shutdown, median <= 5 ms scaled.
 fn check_plain_shutdown_latency(): i32 {
     var samples = ArrayList<u64>.new();
     var run: usize = 0;
@@ -144,8 +151,8 @@ fn check_plain_shutdown_latency(): i32 {
         run += 1;
         let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
             ok(l) => move l,
-            err(_) => {
-                return 1;
+            err(e) => {
+                return report_plain_bind_failure(run, e);
             },
         };
         let shared = new_noop_server();
@@ -158,7 +165,7 @@ fn check_plain_shutdown_latency(): i32 {
                     &ss,
                     &listener,
                     &sctx,
-                    Duration.from_secs(2)
+                    Duration.from_secs(PLAIN_DRAIN_SECS)
                 );
             }
         );
@@ -169,13 +176,20 @@ fn check_plain_shutdown_latency(): i32 {
         let drained = (move h_srv).join();
         let us = t0.elapsed().as_micros();
         if (!drained) {
+            discard io::println(
+                $"plaintext run {run} drain failed ({us} us cancel to join, {PLAIN_DRAIN_SECS} s timeout)"
+            );
             return 1;
         }
         samples.push(us);
     }
     sort_u64(&mut samples);
     let median_us = samples[samples.len() / 2];
-    if (median_us > scaled_ms(5) * 1000) {
+    let limit_us = scaled_ms(5) * 1000;
+    if (median_us > limit_us) {
+        discard io::println(
+            $"plaintext shutdown median {median_us} us exceeds limit {limit_us} us"
+        );
         return 1;
     }
     return 0;
@@ -447,19 +461,26 @@ fn check_exchange_context_cancel(): i32 {
     return 0;
 }
 
+const DEADLINE_DRAIN_MS: u64 = 300;
+
+fn report_deadline_io_failure(operation: StringView, e: io::Error): i32 {
+    discard io::println($"deadline drain {operation} failed with {e} (OS code {e.code})");
+    return 16;
+}
+
 // Bit 16: Graceful drain after an expired Context.timeout with an open non-idle connection must
 // not busy-spin poller.wait(..., 0) in shard_drive.
 fn check_deadline_drain_no_spin(): i32 {
     let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
         ok(l) => move l,
-        err(_) => {
-            return 16;
+        err(e) => {
+            return report_deadline_io_failure("bind", e);
         },
     };
     let port = match listener.local_addr() {
         ok(a) => a.port,
-        err(_) => {
-            return 16;
+        err(e) => {
+            return report_deadline_io_failure("local_addr", e);
         },
     };
     let shared = new_noop_server();
@@ -471,7 +492,7 @@ fn check_deadline_drain_no_spin(): i32 {
                 &ss,
                 &listener,
                 &sctx,
-                Duration.from_millis(300)
+                Duration.from_millis(DEADLINE_DRAIN_MS)
             );
         }
     );
@@ -480,9 +501,9 @@ fn check_deadline_drain_no_spin(): i32 {
         addr::SocketAddr.v4(127, 0, 0, 1, port)
     ) {
         ok(c) => move c,
-        err(_) => {
+        err(e) => {
             discard (move h_srv).join();
-            return 16;
+            return report_deadline_io_failure("connect", e);
         },
     };
     // Partial request head keeps the connection non-idle in the shard throughout drain_timeout.
@@ -493,11 +514,18 @@ fn check_deadline_drain_no_spin(): i32 {
     let cpu_after = process::cpu_time().as_micros();
     discard move conn;
     if (drained) {
+        discard io::println(
+            $"deadline drain returned true with a partial request (timeout {DEADLINE_DRAIN_MS} ms)"
+        );
         return 16;
     }
     if (cpu_after >= cpu_before) {
         let delta_us = cpu_after - cpu_before;
-        if (delta_us > scaled_ms(40) * 1000) {
+        let limit_us = scaled_ms(40) * 1000;
+        if (delta_us > limit_us) {
+            discard io::println(
+                $"deadline drain CPU time {delta_us} us exceeds limit {limit_us} us"
+            );
             return 16;
         }
     }
