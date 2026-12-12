@@ -83,7 +83,7 @@ root rechecks can reuse imported declarations. Editing a generic provider
 invalidates its dependent checks. Standard library snapshot version 9
 serializes the bit and rejects older snapshots.
 
-## Boundaries
+## Boundaries and follow-up issues
 
 The bit describes a function's declared type parameter. An associated
 type such as `I.Item` can carry results even when `I` stores none. It needs
@@ -104,6 +104,19 @@ fn main() { let s = S {}; lose(&s); }
 Separately, forced checking of `iter::count(iter::once(1))` already
 reports E9000 enclosing E0902 for the receiver loan. There is no
 result-bearing value in that example.
+
+Code generation also has an independent issue with a struct matched by
+value when the only arm is a catch-all. Checking succeeds, then building
+reports E9000 with an invalid map key. This also happens without a
+generic parameter or a result. Keep the following reproducer for the
+lowering fix.
+
+```crux
+module main;
+struct B { n: i32; }
+fn lose(x: B) { match move x { _ => {}, } }
+fn main() { lose(B { n: 1 }); }
+```
 
 ## Verification
 
