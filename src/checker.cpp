@@ -6713,7 +6713,7 @@ TypeFacts& type_facts(const Program& program, const Type& type, TypeFacts& ephem
                             (type.form == Type::Result || (type.traits && type.traits->results) ||
                              (element && element->contains_result));
     facts.contains_linear =
-        !type.reference() && !type.pointer() && !type.fn_pointer() &&
+        !type.reference() && !type.pointer() && !type.signature_leaf() &&
         ((type.traits && type.traits->linear) || (element && element->contains_linear) ||
          (error && error->contains_linear));
     facts.parameter_free = type.form != Type::Parameter && (!element || element->parameter_free) &&
@@ -6917,7 +6917,7 @@ namespace {
 // walked each time, since the same spelling `T` names other parameters elsewhere.
 bool holds_linear_parameter(const Program& program, const Type& type,
                             std::optional<std::unordered_set<std::string_view>>& seen) {
-    if (type.pointer() || type.reference()) {
+    if (type.pointer() || type.reference() || type.signature_leaf()) {
         return false;
     }
     if (program.type_facts) {
@@ -6971,7 +6971,8 @@ bool holds_linear_parameter(const Program& program, const Type& type,
     if (program.structures) {
         if (auto structure = program.structures->find(type.name);
             structure != program.structures->end()) {
-            if (linear_argument(*structure->second)) {
+            // Only capture fields own values in a generated closure.
+            if (!structure->second->closure && linear_argument(*structure->second)) {
                 return true;
             }
             for (const auto& field : structure->second->fields) {
@@ -16592,7 +16593,7 @@ class Checker {
     }
     bool holds_linear(const Type& t,
                       std::optional<std::unordered_set<std::string_view>>& seen) const {
-        if (t.pointer() || t.reference()) {
+        if (t.pointer() || t.reference() || t.signature_leaf()) {
             return false;
         }
         if (t.contains_linear()) {
@@ -16624,7 +16625,7 @@ class Checker {
         }
         if (auto structure = program.structures->find(t.name);
             structure != program.structures->end()) {
-            if (linear_argument(*structure->second, seen)) {
+            if (!structure->second->closure && linear_argument(*structure->second, seen)) {
                 return true;
             }
             for (const auto& field : structure->second->fields) {

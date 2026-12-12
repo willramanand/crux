@@ -39,6 +39,14 @@ retains that restriction. A generated closure inherits all parameters in
 scope, so its obligations come from the fields it captures. An unused
 parameter in the enclosing declaration supplies no storage.
 
+A callback returning a linear value acquires no obligation from the
+signature alone. Calling it creates a value that the caller must consume.
+An unboxed closure still owns each value moved into its environment.
+Boxing a closure with a live linear capture is E0208 under the same
+section 9 rule as other heap allocations. A suspended operation already
+owns its rollback and can still move into a callback. The restrictions
+on bypassing cleanup of erased callbacks remain in force.
+
 ## Optional fields in consuming methods
 
 Under D1092 the destructor can release a direct optional linear field.

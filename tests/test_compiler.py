@@ -1481,6 +1481,47 @@ class CompilerTests(unittest.TestCase):
                 data = self.reject(prefix + "    let r = " + ignored + ";\n    return 0;\n}", "E0301")
                 self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 9)
 
+    def test_callback_linear_return_obligations(self):
+        head = """module main;
+import std::memory;
+linear struct Ticket { n: i32; }
+fn Ticket.finish(self: Ticket): i32 { return self.n; }
+fn get(): Ticket { return Ticket { n: 21 }; }
+struct Box<T> { item: T; }
+fn sink<T>(x: T) {}
+"""
+        # A callback signature carries no value. Both admission checks and
+        # the borrow checker must still see any real move into the closure.
+        for sig in ("fn(): T", "own Fn(): T", "own FnMut(): T", "own FnOnce(): T"):
+            with self.subTest(sig=sig):
+                self.accept(head + f"fn ignore<linear T>(f: {sig}) {{}} "
+                            f"fn store<linear T>(f: ({sig})[1], b: Box<{sig}>) {{}} "
+                            f"fn pass<linear T>(f: {sig}) {{ sink(move f); }} fn main() {{}}")
+                self.reject(head + f"fn lose<linear T>(var f: {sig}) {{ let x = f(); }} "
+                            "fn main() {}", "E0208")
+        self.accept(head + "fn pass<linear T>(x: T, n: i32): T { "
+                    "let f = fn [move n](): i32 => n; sink(move f); return move x; } fn main() {}")
+        self.reject(head + "fn lose<linear T>(x: T) { "
+                    "let f = fn [move x](): T => move x; sink(move f); } fn main() {}", "E0126")
+        self.reject(head + "fn lose<linear T>(f: own Fn(): T) { discard f(); } fn main() {}",
+                    "E0208")
+        self.reject(head + "fn lose<linear T>(f: own Fn(): T) { memory::forget(move f); } "
+                    "fn main() {}", "E0102")
+        body = """fn main(): i32 {
+    let f: (fn(): Ticket)[1] = [get];
+    var n = 20;
+    var g: (own FnMut(): Ticket)[1] =
+        [new fn [move n](): Ticket { n += 1; return Ticket { n: n }; }];
+"""
+        self.native(head + body + """
+    let a = f[0]();
+    let b = g[0]();
+    return (move a).finish() + (move b).finish();
+}""", 42)
+        for call in ("f[0]()", "g[0]()"):
+            with self.subTest(call=call):
+                self.reject(head + body + "let lost = " + call + "; return 0; }", "E0208")
+
     def test_result_obligation_rejections(self):
         prefix="module result_obligations; enum E{bad,} fn read():i32 fails E{return ok(1);} "
         cases=[

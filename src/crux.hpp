@@ -926,7 +926,8 @@ struct Type {
         return contains_linear_walk();
     }
     bool contains_linear_walk() const {
-        return !reference() && !pointer() && !fn_pointer() &&
+        // The callback owns its captures. A linear return belongs to the caller.
+        return !reference() && !pointer() && !signature_leaf() &&
                ((traits && traits->linear) || (element && element->contains_linear()) ||
                 (error && error->contains_linear()));
     }
