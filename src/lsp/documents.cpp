@@ -1017,6 +1017,9 @@ bool Server::submit_prewarm(std::chrono::steady_clock::time_point now,
         for (auto& [key, other] : documents) {
             if (key != document.key && other.probe_base == earlier) {
                 other.probe_base.reset();
+                // Closing the new active document can reactivate this version
+                // without an edit. Its evicted probe must be eligible again.
+                other.prewarmed_version = -1;
             }
         }
     }

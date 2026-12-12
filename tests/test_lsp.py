@@ -2087,13 +2087,15 @@ class LspTests(unittest.TestCase):
         # D342 (C bench 7 carry): closing the active document hands the prewarm to the open
         # document active before it (old: the closed key stayed active, nothing more ran).
         client,path=self.completion_client(prewarm=True)
+        kept=self.prewarm_kept(client,0,'main.cx never prewarmed')['prewarms_kept']
         lib=self.root/'shapes'/'geometry.cx'
         client.open(lib,self.COMPLETION_LIBRARY)
         client.diagnostics(lib)
+        # Wait for the library to replace the main probe. Closing it can finish
+        # the next prewarm before the client gets to send another stats request.
+        kept=self.prewarm_kept(client,kept,'geometry.cx never prewarmed')['prewarms_kept']
         client.notify('textDocument/didClose',{'textDocument':{'uri':uri(lib)}})
-        kept=client.result('crux/stats',{})['prewarms_kept']
-        self.prewarm_kept(client,kept,'main.cx never prewarmed after the close')
-        before=client.result('crux/stats',{})
+        before=self.prewarm_kept(client,kept,'main.cx never prewarmed after the close')
         self.complete(client,path,'    let r = pt.|;')
         after=client.result('crux/stats',{})
         self.assertEqual(after['probe_rechecks']-before['probe_rechecks'],1)
