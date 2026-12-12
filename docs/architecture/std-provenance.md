@@ -134,6 +134,21 @@ one-bit meaning. Aliasing the import preserves that behavior. Declaring a
 local struct with the same fields leaves it subject to ordinary type checking.
 Snapshot format 8 already carries these struct annotations.
 
+## C layout roles
+
+Benchmark signatures require a mutable reference to the registered
+`std::test::Bencher`. A local declaration with the same eight fields fails
+with E0880. Both initial checking and body rechecks use this rule.
+
+The GPU layout checker recognizes the padded `Vec3A` and `Mat3` declarations
+from `std::math::linalg` and suggests compatible alternatives in E0841.
+It checks local types by their fields, so a local copy of a padded SIMD field
+still fails the general GPU vector rule.
+
+These three roles require a public `c struct`. Snapshot format 9 preserves
+that declaration kind and its annotation. Reading a snapshot rebinds the
+roles before checking benchmark signatures or GPU fields.
+
 ## Builtin functions
 
 The parser records `@runtime::builtin` on a bodiless function. The checker

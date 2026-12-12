@@ -55,9 +55,12 @@ enum class LangItem {
     Range,
     RangeInclusive,
     Flags,
+    Bencher,
+    Vec3A,
+    Mat3,
     Count
 };
-enum class LangItemKind { Struct, RefStruct, Enum, Interface };
+enum class LangItemKind { Struct, RefStruct, CStruct, Enum, Interface };
 // Stable tags in the verified std snapshot. Ordinary declarations have no role.
 enum class LiteralRole : uint8_t { None, Text, CText, WText };
 
@@ -124,6 +127,9 @@ inline constexpr std::array<LangItemSpec, static_cast<size_t>(LangItem::Count)> 
     {LangItem::Range, "std.ops.Range", LangItemKind::Struct, 1},
     {LangItem::RangeInclusive, "std.ops.RangeInclusive", LangItemKind::Struct, 1},
     {LangItem::Flags, "std.flags.Flags", LangItemKind::Struct, 1},
+    {LangItem::Bencher, "std.test.Bencher", LangItemKind::CStruct, 0},
+    {LangItem::Vec3A, "std.math.linalg.Vec3A", LangItemKind::CStruct, 0},
+    {LangItem::Mat3, "std.math.linalg.Mat3", LangItemKind::CStruct, 0},
 }};
 
 // Parser-only import aliases for range values. Neither is a source identifier.

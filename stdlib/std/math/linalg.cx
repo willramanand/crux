@@ -844,6 +844,7 @@ pub fn Mat4.abs_diff_eq(self: Mat4, other: Mat4, eps: f32): bool {
 
 /// A 3D vector in a SIMD register (`Simd<f32, 3>`: 16 bytes, the fourth lane unused; glam `Vec3A`).
 /// Faster than `Vec3` for math, not a GPU type: write `@layout::vec Vec3` in GPU records.
+@runtime::lang_item("Vec3A")
 pub c struct Vec3A impl ops::Add, ops::Sub, ops::Mul<Vec3A>, ops::Mul<f32>, ops::Div<f32>, ops::Neg, ops::Eq {
     v: Simd<f32, 3>;
 }
@@ -989,6 +990,7 @@ pub fn Vec3A.abs_diff_eq(self: Vec3A, other: Vec3A, eps: f32): bool {
 
 /// A 3x3 matrix of three `Vec3A` columns (48 bytes; glam `Mat3`). Not a GPU type (a GLSL `mat3`
 /// column is 16 bytes but std430 packs the last); upload a `Mat4` or three padded columns.
+@runtime::lang_item("Mat3")
 pub c struct Mat3 impl ops::Mul<Mat3>, ops::Mul<Vec3A>, ops::Mul<Vec3>, ops::Eq {
     /// The first column.
     pub x_axis: Vec3A;

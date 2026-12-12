@@ -38,7 +38,8 @@ class LangItemInventory(unittest.TestCase):
             text = path.read_text(encoding='utf-8')
             for match in re.finditer(r'^\s*@runtime::lang_item\("(\w+)"\)', text, re.M):
                 module = re.search(r'^module ([\w:]+);', text, re.M)
-                declaration = re.match(r'\s*pub (ref struct|struct|enum|interface) (\w+)', text[match.end():])
+                declaration = re.match(r'\s*pub (ref struct|c struct|struct|enum|interface) (\w+)',
+                                       text[match.end():])
                 self.assertIsNotNone(module, path)
                 self.assertIsNotNone(declaration, path)
                 kind = declaration[1].title().replace(' ', '')
@@ -74,7 +75,7 @@ class LangItemInventory(unittest.TestCase):
 
     def test_no_role_lookup_by_module(self):
         # Only the registry for builtin functions needs the std.meta spelling.
-        module = re.compile(r'"(std\.(?:iter|task|ops|hash|meta|flags))"')
+        module = re.compile(r'"(std\.(?:iter|task|ops|hash|meta|flags|test|math\.linalg))"')
         found = [(source, name) for source, text in sources() for name in module.findall(text)]
         self.assertCountEqual(found, [('builtin_roles.hpp', 'std.meta')])
 
@@ -109,10 +110,8 @@ class LangItemInventory(unittest.TestCase):
         # when migrating that family. A new use in any file fails the inventory.
         expected = {
             'checker.cpp': {
-                'std.test': 2,
                 'std.arch.x86_64': 1, 'std.arch.aarch64': 1,
             },
-            'layout.cpp': {'std.math.linalg': 1},
         }
         pattern = re.compile(r'\bmodule_name\s*(?:==|!=)\s*"(std\.[\w.]+)"|'
                              r'"(std\.[\w.]+)"\s*(?:==|!=)\s*(?:\w+(?:\.|->))*module_name\b|'

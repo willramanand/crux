@@ -23,6 +23,7 @@ pub fn skip(reason: StringView): never {
 
 /// Iteration handle for `bench "name" (b: &mut test::Bencher) { ... }` (VG, G1b).
 /// Layout matches `CruxBencher` in `runtime/panic.c`.
+@runtime::lang_item("Bencher")
 pub c struct Bencher {
     /// Iterations left in the current batch.
     pub remaining: u64;

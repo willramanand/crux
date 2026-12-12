@@ -1026,6 +1026,9 @@ It also uses sealed declarations for `Type`, `Field`, `Variant` and `Method` in 
 Range values and iteration over them use the registered `std::ops::Range` and
 `std::ops::RangeInclusive` templates. One-bit flag literals require the registered
 `std::flags::Flags` template.
+The registered `c struct` declarations are `std::test::Bencher` for benchmark
+parameters and `std::math::linalg::Vec3A` and `std::math::linalg::Mat3` for the
+CPU-only layout rules.
 Generic instances use the identity of their template. Imports and re-exports preserve declaration
 identity even when renamed. Using a marker outside shipped std, placing it on another declaration
 or omitting it from the designated declaration gives E0801. A local struct, enum or interface with

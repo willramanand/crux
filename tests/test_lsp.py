@@ -1543,11 +1543,12 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
-    def test_lang_item_templates_require_shipped_markers(self):
+    def test_lang_item_declarations_require_shipped_markers(self):
         stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
         for module, names in [('meta', ('Record', 'Enum', 'Field', 'Variant', 'Type', 'Method')),
                               ('reflect', ('LayoutId', 'TypeId')), ('ops', ('Range', 'RangeInclusive')),
-                              ('flags', ('Flags',))]:
+                              ('flags', ('Flags',)), ('test', ('Bencher',)),
+                              ('math/linalg', ('Vec3A', 'Mat3'))]:
             with self.subTest(module=module):
                 path = stdlib / 'std' / (module + '.cx')
                 source = path.read_text(encoding='utf-8')
@@ -1565,6 +1566,20 @@ class LspTests(unittest.TestCase):
                 self.change(client, path, 2, source)
                 self.assertEqual(errors(client.diagnostics(path, 2)), [])
                 self.assertEqual(client.stop(), 0)
+
+    def test_bencher_requires_c_layout(self):
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'test.cx'
+        source = path.read_text(encoding='utf-8')
+        client = self.client(folders=[stdlib])
+        client.open(path, source.replace('pub c struct Bencher', 'pub struct Bencher'))
+        diagnostics = errors(client.diagnostics(path, 1))
+        self.assertFalse(any(d['code'] == 'E9000' for d in diagnostics), diagnostics)
+        self.assertTrue(any(d['code'] == 'E0801' and '`c struct Bencher`' in d['message']
+                            for d in diagnostics), diagnostics)
+        self.change(client, path, 2, source)
+        self.assertEqual(errors(client.diagnostics(path, 2)), [])
+        self.assertEqual(client.stop(), 0)
 
     def test_range_syntax_requires_registered_template(self):
         # A re-export in a partial std::ops edit can satisfy the parser's

@@ -606,10 +606,11 @@ static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind
     }
     if (!unit.shipped_std) {
         if (marker) {
-            unit.source->fail("E0801",
-                              "@runtime::lang_item attaches to struct, enum and interface "
-                              "declarations in shipped std",
-                              marker->span);
+            unit.source->fail(
+                "E0801",
+                "@runtime::lang_item attaches to struct, c struct, enum and interface "
+                "declarations in shipped std",
+                marker->span);
         }
         return;
     }
@@ -632,6 +633,7 @@ static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind
             const auto* label = spec.kind == LangItemKind::Interface   ? "interface "
                                 : spec.kind == LangItemKind::Enum      ? "enum "
                                 : spec.kind == LangItemKind::RefStruct ? "ref struct "
+                                : spec.kind == LangItemKind::CStruct   ? "c struct "
                                                                        : "struct ";
             std::string message = "lang item '";
             message.append(name).append("' is the `").append(label).append(name);
@@ -24578,6 +24580,16 @@ class Checker {
     const std::vector<GenericCallEdge>& generic_edges() const {
         return generic_call_edges;
     }
+    void check_bench_signature(const Function& f) {
+        if (f.parameters.size() != 1 || f.parameters[0].type.form != Type::MutableReference ||
+            !f.parameters[0].type.element || f.parameters[0].type.element->form != Type::Named) {
+            s.fail("E0880", "a bench takes one parameter `(b: &mut std::test::Bencher)`", f.span);
+        }
+        if (!program.is_lang_item(LangItem::Bencher, *f.parameters[0].type.element)) {
+            s.fail("E0880", "a bench parameter must have type `&mut std::test::Bencher`",
+                   f.parameters[0].span);
+        }
+    }
     // Bodies, one recovery each (D201): a failed body restores the checker's block state and
     // the next function starts clean. Functions whose signature failed are skipped.
     void run(bool executable) {
@@ -24674,19 +24686,7 @@ class Checker {
                 recover(s, [&] { target_feature_declaration(f); });
             }
             if (f.bench && !f.poisoned) {
-                if (f.parameters.size() != 1 ||
-                    f.parameters[0].type.form != Type::MutableReference ||
-                    !f.parameters[0].type.element ||
-                    f.parameters[0].type.element->form != Type::Named) {
-                    s.fail("E0880", "a bench takes one parameter `(b: &mut std::test::Bencher)`",
-                           f.span);
-                }
-                const auto st = program.structures->find(f.parameters[0].type.element->name.str());
-                if (st == program.structures->end() || st->second->module_name != "std.test" ||
-                    st->second->name != "Bencher") {
-                    s.fail("E0880", "a bench parameter must have type `&mut std::test::Bencher`",
-                           f.parameters[0].span);
-                }
+                check_bench_signature(f);
             }
             if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
                 return; // R6a.1: an `extern C fn` (or a builtin) has no body to check
@@ -25414,18 +25414,7 @@ class Checker {
             recover(s, [&] { target_feature_declaration(f); });
         }
         if (f.bench && !f.poisoned) {
-            if (f.parameters.size() != 1 || f.parameters[0].type.form != Type::MutableReference ||
-                !f.parameters[0].type.element ||
-                f.parameters[0].type.element->form != Type::Named) {
-                s.fail("E0880", "a bench takes one parameter `(b: &mut std::test::Bencher)`",
-                       f.span);
-            }
-            const auto st = program.structures->find(f.parameters[0].type.element->name.str());
-            if (st == program.structures->end() || st->second->module_name != "std.test" ||
-                st->second->name != "Bencher") {
-                s.fail("E0880", "a bench parameter must have type `&mut std::test::Bencher`",
-                       f.parameters[0].span);
-            }
+            check_bench_signature(f);
         }
         if (f.poisoned || f.partial_body || f.c_abi == Function::CAbi::Extern || f.builtin) {
             return;
@@ -26503,10 +26492,10 @@ class Phases {
             for (auto& structure : unit->module.structures) {
                 if (unit->shipped_std || !structure.annotations.empty()) {
                     each(*unit->source, structure, [&] {
-                        bind_lang_item(*unit, structure,
-                                       structure.ref_struct ? LangItemKind::RefStruct
-                                                            : LangItemKind::Struct,
-                                       program.lang_structs);
+                        const auto kind = structure.ref_struct ? LangItemKind::RefStruct
+                                          : structure.c_layout ? LangItemKind::CStruct
+                                                               : LangItemKind::Struct;
+                        bind_lang_item(*unit, structure, kind, program.lang_structs);
                     });
                 }
             }

@@ -334,11 +334,8 @@ struct GpuChecker {
                 !found->second->c_union && !found->second->distinct) {
                 const auto& inner = *found->second;
                 // H7.9 slice 2 (D-H7.12): the std SIMD-padded linalg types are CPU-only.
-                // Exact names (the part after any module prefix), not a suffix match.
-                const auto base =
-                    std::string_view(inner.name).substr(inner.name.find_last_of(".:") + 1);
-                if (inner.module_name == "std.math.linalg" && (base == "Vec3A" || base == "Mat3")) {
-                    const bool mat = base == "Mat3";
+                const bool mat = program.is_lang_item(LangItem::Mat3, &inner);
+                if (mat || program.is_lang_item(LangItem::Vec3A, &inner)) {
                     fail("field '" + field.name + "' is " + display_type(t) + ": " +
                              (mat ? "48 bytes (three 16-byte Vec3A columns), no GPU mat3 "
                                     "layout matches it; use Mat4, or three "

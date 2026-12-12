@@ -32977,13 +32977,20 @@ fn main(): i32 {
         'Range': 'pub struct Range<T: Copy> { pub start: T; pub end: T; }',
         'RangeInclusive': 'pub struct RangeInclusive<T: Copy> { pub start: T; pub end: T; }',
         'Flags': 'pub struct Flags<E> { pub bits: u32; }',
+        'Bencher': ('pub c struct Bencher { pub remaining: u64; pub iters: u64; pub bytes_per_iter: u64; '
+                    'pub start_ns: u64; pub end_ns: u64; pub start_cpu_ns: u64; pub end_cpu_ns: u64; '
+                    'pub state: u64; }'),
+        'Vec3A': 'pub c struct Vec3A { v: Simd<f32, 3>; }',
+        'Mat3': 'pub c struct Mat3 { pub x_axis: Vec3A; pub y_axis: Vec3A; pub z_axis: Vec3A; }',
     }
 
     def test_lang_items_require_shipped_declaration(self):
         for name, twin in self.LANG_ITEM_TWINS.items():
             with self.subTest(name=name):
-                self.accept(f'module twins; {twin} fn main() {{}}')
-                rejected = self.reject(f'module twins; @runtime::lang_item("{name}") {twin}', 'E0801')
+                dependency = self.LANG_ITEM_TWINS['Vec3A'] if name == 'Mat3' else ''
+                self.accept(f'module twins; {dependency} {twin} fn main() {{}}')
+                rejected = self.reject(f'module twins; {dependency} @runtime::lang_item("{name}") {twin}',
+                                       'E0801')
                 self.assertIn('shipped std', rejected['diagnostics'][0]['message'])
         # Having the real declaration in scope must not grant the local type a role.
         self.accept('module twins; import std::source; struct Caller { line: u32; }'
@@ -33133,6 +33140,61 @@ fn main(): i32 {
 }
 """
         self.snapshot_cold_warm_off(root, env, program, warm_hit=1)
+
+    def test_c_struct_lang_item_twins(self):
+        self.reject('module main; import std::test; ' + self.LANG_ITEM_TWINS['Bencher'] +
+                    ' bench "local" (b: &mut Bencher) {} fn main() {}', 'E0880')
+        local = ('module main; import std::math::linalg; ' + self.LANG_ITEM_TWINS['Vec3A'] +
+                 self.LANG_ITEM_TWINS['Mat3'])
+        for name in ('Vec3A', 'Mat3'):
+            with self.subTest(twin=name):
+                # The same padded fields still fail by the ordinary SIMD rule.
+                # Only the shipped types get the special CPU-only advice.
+                data = self.reject(local + f' @layout::gpu("std430") c struct U {{ m: {name}; }} '
+                                   'fn main() {}', 'E0841')
+                self.assertIn('write `@layout::vec f32[3]`', data['diagnostics'][0]['message'])
+        self.accept('module main; import std::math::linalg; c struct Vec3A { x: f32; } '
+                    'c struct Mat3 { vec: Vec3A; } @layout::gpu("std430") c struct U { m: Mat3; } '
+                    'fn main() {}')
+
+    def test_c_struct_lang_item_reexports(self):
+        facade = ('module facade; pub import std::math::linalg::Vec3A as V; '
+                  'pub import std::math::linalg::Mat3 as M; pub import std::test::Bencher as Batch;')
+        head = 'module main; import facade; bench "count" (b: &mut facade::Batch) {} fn main() {}'
+        files = {'facade.cx': facade, 'main.cx': head}
+        data = self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+        self.assertEqual(data['diagnostics'], [], data)
+        for name, advice in [('V', 'Vec3A.to_vec3()'), ('M', 'use Mat4')]:
+            with self.subTest(alias=name):
+                files['main.cx'] = head + f' @layout::gpu("std430") c struct U {{ m: facade::{name}; }}'
+                data = self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+                self.assertTrue(any(d['code'] == 'E0841' and advice in d['message']
+                                    for d in data['diagnostics']), data)
+
+    def test_c_struct_lang_items_cold_warm_off(self):
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix='snap_c_structs_'))
+        env = {'CLYNX_STD_CACHE': str(root / 'std_cache'), 'CLYNX_STD_SNAPSHOT': 'on',
+               'CLYNX_DAEMON': '0', 'CRUX_DAEMON': '0', 'CRUX_INTERNAL_STD_SNAPSHOT_STRICT': '1'}
+        program = """
+module main;
+import std::memory;
+import std::test::Bencher as Batch;
+import std::math::linalg::Vec3A as V;
+import std::math::linalg::Mat3 as M;
+bench "count" (b: &mut Batch) { while (b.next()) {} }
+fn main(): i32 {
+    if (memory::size_of<Batch>() != 64) { return 1; }
+    if (memory::size_of<V>() != 16 || memory::size_of<M>() != 48) { return 2; }
+    return 42;
+}
+"""
+        self.snapshot_cold_warm_off(root, env, program, warm_hit=1)
+        for mode in ('on', 'off'):
+            for name, advice in [('V', 'Vec3A.to_vec3()'), ('M', 'use Mat4')]:
+                with self.subTest(snapshot=mode, alias=name):
+                    source = program + f'@layout::gpu("std430") c struct U {{ m: {name}; }}'
+                    data = self.reject(source, 'E0841', env={**env, 'CLYNX_STD_SNAPSHOT': mode})
+                    self.assertIn(advice, data['diagnostics'][0]['message'])
 
     def test_string_view_lang_item(self):
         # D780 / sv-std2d: StringView is the leaf's `ref struct`, marked `@runtime::lang_item`.
