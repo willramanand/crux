@@ -1588,8 +1588,8 @@ class Parser {
             return true;
         }
         // H4.3: `[pub] static NAME: T = init;` takes the Static directives.
-        return word == "struct" || word == "let" || word == "var" || word == "static" ||
-               word == "thread_local" || c_record || ref_record || function;
+        return word == "struct" || word == "enum" || word == "let" || word == "var" ||
+               word == "static" || word == "thread_local" || c_record || ref_record || function;
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
@@ -4538,6 +4538,7 @@ class Parser {
                     enumeration.module_name = m.name;
                     enumeration.public_symbol = f.public_symbol;
                     enumeration.target_conditions = std::move(f.target_conditions);
+                    attach_builtins(enumeration.annotations, annotations::Enum);
                     attach_user_annotations(enumeration.user_annotations);
                     enumeration.generics = generic_params();
                     if (eat(":")) {

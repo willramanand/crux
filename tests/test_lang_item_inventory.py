@@ -11,7 +11,8 @@ REGISTRY = SOURCE / 'lang_items.hpp'
 
 
 def registry():
-    return re.findall(r'\{LangItem::(\w+),\s*"(std\.[\w.]+)"', REGISTRY.read_text(encoding='utf-8'))
+    return re.findall(r'\{LangItem::(\w+),\s*"(std\.[\w.]+)",\s*LangItemKind::(\w+)',
+                      REGISTRY.read_text(encoding='utf-8'))
 
 
 def sources():
@@ -25,20 +26,21 @@ class LangItemInventory(unittest.TestCase):
     def test_registry_matches_shipped_sources(self):
         expected = registry()
         self.assertTrue(expected)
-        self.assertEqual(len({name for name, _ in expected}), len(expected))
+        self.assertEqual(len({name for name, _, _ in expected}), len(expected))
         found = []
         for path in (ROOT / 'stdlib' / 'std').rglob('*.cx'):
             text = path.read_text(encoding='utf-8')
             for match in re.finditer(r'^\s*@runtime::lang_item\("(\w+)"\)', text, re.M):
                 module = re.search(r'^module ([\w:]+);', text, re.M)
-                declaration = re.match(r'\s*pub (?:ref )?struct (\w+)', text[match.end():])
+                declaration = re.match(r'\s*pub (ref struct|struct|enum) (\w+)', text[match.end():])
                 self.assertIsNotNone(module, path)
                 self.assertIsNotNone(declaration, path)
-                found.append((match[1], module[1].replace('::', '.') + '.' + declaration[1]))
+                kind = declaration[1].title().replace(' ', '')
+                found.append((match[1], module[1].replace('::', '.') + '.' + declaration[2], kind))
         self.assertCountEqual(found, expected)
 
     def test_no_role_by_spelling(self):
-        roles, paths = zip(*registry())
+        roles, paths, _ = zip(*registry())
         role = r'"(?:' + '|'.join(map(re.escape, roles)) + r')"'
         path = r'"(?:' + '|'.join(map(re.escape, paths)) + r')"'
         name = r'\bname(?:\.str\(\))?'
@@ -56,13 +58,12 @@ class LangItemInventory(unittest.TestCase):
             'checker.cpp': {
                 'std.ops': 7, 'std.flags': 1, 'std.hash': 1, 'std.test': 2,
                 'std.arch.x86_64': 1, 'std.arch.aarch64': 1,
-                'is_atomic_module': 2, 'is_memory_module': 1,
+                'is_atomic_module': 1, 'is_memory_module': 1,
             },
             'codegen/instances.cpp': {'std.ops': 1},
             'layout.cpp': {'std.math.linalg': 1},
             'lsp/features_builtins.cpp': {'is_memory_module': 2},
             'lsp/features_completion.cpp': {'is_atomic_module': 1, 'is_memory_module': 1},
-            'lsp/features_hints.cpp': {'std.source': 1},
             'memory_ops.hpp': {'is_atomic_module': 1, 'is_memory_module': 1},
             'modules.cpp': {'is_atomic_module': 1},
         }

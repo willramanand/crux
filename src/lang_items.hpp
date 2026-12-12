@@ -8,12 +8,27 @@ namespace crux {
 
 // Only the registry names a lang item's defining declaration. The order of these
 // rows is also the order advertised by the annotation registry in capabilities.
-enum class LangItem { StringView, CStr, WStr, Uninit, InteriorMut, Atomic, Count };
+enum class LangItem {
+    StringView,
+    CStr,
+    WStr,
+    Uninit,
+    InteriorMut,
+    Atomic,
+    Caller,
+    PanicInfo,
+    Context,
+    MemoryOrder,
+    AllocError,
+    Poll,
+    Count
+};
+enum class LangItemKind { Struct, RefStruct, Enum };
 
 struct LangItemSpec {
     LangItem id;
     const char* path;
-    bool ref_struct;
+    LangItemKind kind;
     size_t arity;
 
     constexpr std::string_view module() const {
@@ -27,12 +42,18 @@ struct LangItemSpec {
 };
 
 inline constexpr std::array<LangItemSpec, static_cast<size_t>(LangItem::Count)> lang_item_specs = {{
-    {LangItem::StringView, "std.string.view.StringView", true, 0},
-    {LangItem::CStr, "std.ffi.cstr.CStr", true, 0},
-    {LangItem::WStr, "std.ffi.cstr.WStr", true, 0},
-    {LangItem::Uninit, "std.memory.core.Uninit", false, 1},
-    {LangItem::InteriorMut, "std.memory.core.InteriorMut", false, 1},
-    {LangItem::Atomic, "std.atomic.Atomic", false, 1},
+    {LangItem::StringView, "std.string.view.StringView", LangItemKind::RefStruct, 0},
+    {LangItem::CStr, "std.ffi.cstr.CStr", LangItemKind::RefStruct, 0},
+    {LangItem::WStr, "std.ffi.cstr.WStr", LangItemKind::RefStruct, 0},
+    {LangItem::Uninit, "std.memory.core.Uninit", LangItemKind::Struct, 1},
+    {LangItem::InteriorMut, "std.memory.core.InteriorMut", LangItemKind::Struct, 1},
+    {LangItem::Atomic, "std.atomic.Atomic", LangItemKind::Struct, 1},
+    {LangItem::Caller, "std.source.Caller", LangItemKind::Struct, 0},
+    {LangItem::PanicInfo, "std.panic.PanicInfo", LangItemKind::RefStruct, 0},
+    {LangItem::Context, "std.task.Context", LangItemKind::RefStruct, 0},
+    {LangItem::MemoryOrder, "std.atomic.MemoryOrder", LangItemKind::Enum, 0},
+    {LangItem::AllocError, "std.memory.core.AllocError", LangItemKind::Enum, 0},
+    {LangItem::Poll, "std.task.Poll", LangItemKind::Enum, 1},
 }};
 
 constexpr const LangItemSpec& lang_item_spec(LangItem id) {

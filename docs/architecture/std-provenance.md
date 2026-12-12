@@ -53,7 +53,7 @@ E0208 for its unconsumed linear value. Tests cover imported and entry modules,
 an identical copy of a shipped file, source plans, editor and daemon edits,
 and a warm standard library snapshot.
 
-## Struct roles
+## Struct and enum roles
 
 `src/lang_items.hpp` lists each role, its defining path, the declaration kind
 and the number of generic parameters. The same rows supply the parser's choices
@@ -66,7 +66,14 @@ rebuild the same table without serializing pointers.
 The literal types are `StringView`, `CStr` and `WStr`. The compiler consults the
 template for `Uninit` when deciding which values need cleanup, for `InteriorMut`
 when deriving sharing rules and for `Atomic` when selecting atomic operations.
-The editor uses the same identity when offering atomic methods.
+The editor uses the same identity when offering atomic methods or suggesting a
+`Caller` argument. The panic hook requires `PanicInfo`. The poll method of an
+async function uses the task module's `Context` and `Poll`. Atomic operations
+use `MemoryOrder` and fallible allocation uses `AllocError`.
+
+Snapshot format 6 stores enum annotations alongside user annotations. The reader
+rejects older versions and rebuilds from source. The cache and public interface
+hashes include the enum directives.
 
 The `lang-item-inventory` test compares the registry with shipped declarations
 and rejects name comparisons for those roles. It counts the remaining module

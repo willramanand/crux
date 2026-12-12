@@ -573,9 +573,11 @@ static void refuse_std_internal(const Program& program, const Unit& from, const 
 }
 // A recovered source overlay and a hydrated snapshot take the same path here. A
 // declaration must match both the sealed annotation and its shipped home.
-static void bind_lang_item(Program& program, const Unit& unit, const Structure& structure) {
+template <typename Decl>
+static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind,
+                           std::array<const Decl*, lang_item_specs.size()>& slots) {
     const BuiltinAnnotation* marker = nullptr;
-    for (const auto& a : structure.annotations) {
+    for (const auto& a : decl.annotations) {
         if (a.space == "runtime" && a.name == "lang_item") {
             marker = &a;
             break;
@@ -583,43 +585,45 @@ static void bind_lang_item(Program& program, const Unit& unit, const Structure& 
     }
     if (!unit.shipped_std) {
         if (marker) {
-            unit.source->fail("E0801",
-                              "@runtime::lang_item attaches to struct declarations in shipped std",
-                              marker->span);
+            unit.source->fail(
+                "E0801",
+                "@runtime::lang_item attaches to struct and enum declarations in shipped std",
+                marker->span);
         }
         return;
     }
     for (const auto& spec : lang_item_specs) {
-        const bool home = unit.module.name == spec.module() && structure.name == spec.name();
+        const bool home = unit.module.name == spec.module() && decl.name == spec.name();
         if (!marker || marker->text != spec.name()) {
             if (home && !marker) {
-                unit.source->fail("E0801", "missing @runtime::lang_item on " + structure.name,
-                                  structure.span);
+                unit.source->fail("E0801", "missing @runtime::lang_item on " + decl.name,
+                                  decl.span);
             }
             continue;
         }
         const std::string name(spec.name());
-        if (!home || structure.ref_struct != spec.ref_struct ||
-            structure.generics.size() != spec.arity || !structure.public_symbol) {
+        if (!home || kind != spec.kind || decl.generics.size() != spec.arity ||
+            !decl.public_symbol) {
             std::string module(spec.module());
             for (auto dot = module.find('.'); dot != std::string::npos; dot = module.find('.')) {
                 module.replace(dot, 1, "::");
             }
+            const auto* label = spec.kind == LangItemKind::Enum        ? "enum "
+                                : spec.kind == LangItemKind::RefStruct ? "ref struct "
+                                                                       : "struct ";
             unit.source->fail("E0801",
-                              "lang item '" + name + "' is the `" +
-                                  (spec.ref_struct ? "ref struct " : "struct ") + name + "` of " +
-                                  module,
+                              "lang item '" + name + "' is the `" + label + name + "` of " + module,
                               marker->span);
         }
-        auto& slot = program.lang_items[static_cast<size_t>(spec.id)];
-        if (slot && slot != &structure) {
+        auto& slot = slots[static_cast<size_t>(spec.id)];
+        if (slot && slot != &decl) {
             unit.source->fail("E0801", "duplicate lang item '" + name + "'", marker->span);
         }
-        slot = &structure;
+        slot = &decl;
         return;
     }
     if (marker) {
-        unit.source->fail("E0801", "unknown struct lang item", marker->span);
+        unit.source->fail("E0801", "unknown lang item", marker->span);
     }
 }
 
@@ -628,7 +632,8 @@ static void bind_lang_item(Program& program, const Unit& unit, const Structure& 
 static Type lang_item_type(const Program& program, std::string_view name) {
     for (const auto& spec : lang_item_specs) {
         if (name == spec.path) {
-            if (const auto* declaration = program.lang_items[static_cast<size_t>(spec.id)]) {
+            if (const auto* declaration = program.lang_struct(spec.id);
+                declaration && declaration->type.traits) {
                 return declaration->type;
             }
             break;
@@ -639,13 +644,10 @@ static Type lang_item_type(const Program& program, std::string_view name) {
 static Type string_view_type(const Program& program) {
     return lang_item_type(program, Type::string_view_name);
 }
-static bool is_caller_type(const Type& t) {
-    return t.form == Type::Named && !t.args && t.name == "std.source.Caller";
-}
-static void validate_caller_parameters(Source& source, const std::vector<Parameter>& parameters,
-                                       bool is_c_abi) {
+static void validate_caller_parameters(const Program& program, Source& source,
+                                       const std::vector<Parameter>& parameters, bool is_c_abi) {
     for (size_t i = 0; i < parameters.size(); ++i) {
-        if (!is_caller_type(parameters[i].type)) {
+        if (!program.is_lang_item(LangItem::Caller, parameters[i].type)) {
             continue;
         }
         if (is_c_abi) {
@@ -4664,6 +4666,7 @@ void copy_instance_annotations(Structure& instance, const Structure& generic) {
     }
 }
 void copy_instance_annotations(Enumeration& instance, const Enumeration& generic) {
+    instance.annotations = generic.annotations;
     instance.user_annotations = generic.user_annotations;
     for (size_t v = 0; v < instance.variants.size() && v < generic.variants.size(); ++v) {
         auto& variant = instance.variants[v];
@@ -12893,7 +12896,8 @@ class Checker {
                 view->args.push_back(std::move(e->args[0]));
                 e->args[0] = std::move(view);
             }
-            if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
+            if (!sig.params->empty() &&
+                program.is_lang_item(LangItem::Caller, sig.params->back()) &&
                 e->args.size() == sig.params->size()) {
                 e->args.push_back(make_caller(e->span, sig.params->back()));
             }
@@ -13052,7 +13056,8 @@ class Checker {
                 view = std::move(cast);
             }
             e->args[0] = std::move(view);
-            if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
+            if (!sig.params->empty() &&
+                program.is_lang_item(LangItem::Caller, sig.params->back()) &&
                 e->args.size() == sig.params->size()) {
                 e->args.push_back(make_caller(e->span, sig.params->back()));
             }
@@ -13083,7 +13088,8 @@ class Checker {
                            "`",
                        e->args[0]->span);
             }
-            if (!sig.params->empty() && is_caller_type(sig.params->back()) &&
+            if (!sig.params->empty() &&
+                program.is_lang_item(LangItem::Caller, sig.params->back()) &&
                 e->args.size() == sig.params->size()) {
                 e->args.push_back(make_caller(e->span, sig.params->back()));
             }
@@ -13122,7 +13128,7 @@ class Checker {
         }
         const auto& params = *pointer.params;
         const bool variadic = pointer.c_variadic();
-        if (!variadic && !params.empty() && is_caller_type(params.back()) &&
+        if (!variadic && !params.empty() && program.is_lang_item(LangItem::Caller, params.back()) &&
             e->args.size() == params.size()) {
             e->args.push_back(make_caller(e->span, params.back()));
         }
@@ -14516,22 +14522,16 @@ class Checker {
         return op->orders == 2 ? resolve_local(Type::result(value, value), span) : value;
     }
     // The type `MemoryOrder` (std::atomic), loaded whenever Atomic<T> / a fence is in use.
-    Type memory_order_type() const {
-        if (const auto found = program.enumerations->find("std.atomic.MemoryOrder");
-            found != program.enumerations->end()) {
-            return found->second->type;
+    Type memory_order_type(Span span) const {
+        if (const auto* order = program.lang_enum(LangItem::MemoryOrder)) {
+            return order->type;
         }
-        for (const auto& [name, enumeration] : *program.enumerations) {
-            if (is_atomic_module(enumeration->module_name) && enumeration->name == "MemoryOrder") {
-                return enumeration->type;
-            }
-        }
-        throw std::logic_error("internal error: std::atomic::MemoryOrder not loaded");
+        s.fail("E0801", "atomic ordering requires the shipped MemoryOrder declaration", span);
     }
     // E0861: an ordering argument must be a `MemoryOrder` case written at the call
     // (`.acquire`, `MemoryOrder.acquire`) and valid for the operation (`role`).
     std::string atomic_order(E& arg, std::string_view role) {
-        expression(arg, memory_order_type());
+        expression(arg, memory_order_type(arg->span));
         std::string name;
         if (arg->kind == Expr::Variant && arg->args.empty()) {
             const auto dot = arg->text.find_last_of('.');
@@ -17791,10 +17791,9 @@ class Checker {
             return;
         }
         const auto* operation = task_interface("Operation");
-        const auto poll = program.enumerations->find("std.task.Poll");
-        const auto context = program.structures->find("std.task.Context");
-        if (!operation || poll == program.enumerations->end() ||
-            context == program.structures->end()) {
+        const auto* poll = program.lang_enum(LangItem::Poll);
+        const auto* context = program.lang_struct(LangItem::Context);
+        if (!operation || !poll || !context) {
             s.fail("E0901",
                    "an `async fn` needs std::task in the program (`import std::task;`): its "
                    "operation implements std::task::Operation",
@@ -17831,12 +17830,12 @@ class Checker {
         self.mutable_binding = false;
         Parameter cx;
         cx.name = "cx";
-        cx.type = Type::compose(Type::MutableReference, context->second->type);
+        cx.type = Type::compose(Type::MutableReference, context->type);
         cx.span = f.span;
         cx.mutable_binding = false;
         p.parameters.push_back(std::move(self));
         p.parameters.push_back(std::move(cx));
-        p.result = make_instance(program, nullptr, poll->second, {f.result}, &unit, f.span);
+        p.result = make_instance(program, nullptr, poll, {f.result}, &unit, f.span);
         f.async_poll = &p;
         program.async_polls.push_back(std::move(made));
         program.conformances.insert({operation, op.type.name.str()});
@@ -19895,13 +19894,13 @@ class Checker {
             e->type = Type::compose(Type::Owner, std::move(type));
             if (fallible) {
                 // args[1] = the `AllocError.out_of_memory` value the failure path returns.
-                auto found = program.enumerations->find("std.memory.core.AllocError");
-                if (found == program.enumerations->end()) {
+                const auto* alloc_error = program.lang_enum(LangItem::AllocError);
+                if (!alloc_error) {
                     s.fail("E0302",
                            "`try new` fails `AllocError`: `import std::memory::AllocError;`",
                            e->span);
                 }
-                const Type error = found->second->type;
+                const Type error = alloc_error->type;
                 auto failure = make_expr();
                 failure->kind = Expr::Variant;
                 failure->text = ".out_of_memory";
@@ -20805,7 +20804,8 @@ class Checker {
             if (!f.parameters.empty() && f.parameters.back().params &&
                 e->args.size() + 1 >= f.parameters.size()) {
                 params_arguments(e, f);
-            } else if (!f.parameters.empty() && is_caller_type(f.parameters.back().type) &&
+            } else if (!f.parameters.empty() &&
+                       program.is_lang_item(LangItem::Caller, f.parameters.back().type) &&
                        e->args.size() + 1 == f.parameters.size()) {
                 e->args.push_back(make_caller(e->span, f.parameters.back().type));
             }
@@ -26080,7 +26080,8 @@ class Phases {
     }
     void declare() {
         size_t struct_count = 0, enum_count = 0;
-        program.lang_items.fill(nullptr);
+        program.lang_structs.fill(nullptr);
+        program.lang_enums.fill(nullptr);
         for (const auto& unit : program.units) {
             struct_count += unit->module.structures.size();
             enum_count += unit->module.enumerations.size();
@@ -26088,8 +26089,19 @@ class Phases {
             // the annotation and generic template, never an address into a Program.
             for (auto& structure : unit->module.structures) {
                 if (unit->shipped_std || !structure.annotations.empty()) {
-                    each(*unit->source, structure,
-                         [&] { bind_lang_item(program, *unit, structure); });
+                    each(*unit->source, structure, [&] {
+                        bind_lang_item(*unit, structure,
+                                       structure.ref_struct ? LangItemKind::RefStruct
+                                                            : LangItemKind::Struct,
+                                       program.lang_structs);
+                    });
+                }
+            }
+            for (auto& enumeration : unit->module.enumerations) {
+                if (unit->shipped_std || !enumeration.annotations.empty()) {
+                    each(*unit->source, enumeration, [&] {
+                        bind_lang_item(*unit, enumeration, LangItemKind::Enum, program.lang_enums);
+                    });
                 }
             }
         }
@@ -26653,7 +26665,7 @@ class Phases {
                         for (const auto& parameter : r.parameters) {
                             requirement_type(*unit, interface, parameter.type, parameter.span);
                         }
-                        validate_caller_parameters(*unit->source, r.parameters, false);
+                        validate_caller_parameters(program, *unit->source, r.parameters, false);
                         requirement_type(*unit, interface, r.result, r.span);
                         requirement_from(*unit, r);
                         requirement_lends_fails(*unit->source, interface, r);
@@ -26792,7 +26804,7 @@ class Phases {
                                            f.span);
                     }
                     closure_parameters_stay(*unit, f);
-                    validate_caller_parameters(*unit->source, f.parameters,
+                    validate_caller_parameters(program, *unit->source, f.parameters,
                                                f.c_abi != Function::CAbi::None);
                     if (f.c_abi != Function::CAbi::None) {
                         c_signature(*unit, f, written);
@@ -27075,12 +27087,11 @@ class Phases {
                                 "@runtime::panic must be a plain non-generic free function",
                                 f.span);
                         }
-                        const bool param_ok =
-                            f.parameters.size() == 1 &&
-                            f.parameters[0].type.form == Type::SharedReference &&
-                            f.parameters[0].type.element &&
-                            f.parameters[0].type.element->form == Type::Named &&
-                            f.parameters[0].type.element->name == "std.panic.PanicInfo";
+                        const bool param_ok = f.parameters.size() == 1 &&
+                                              f.parameters[0].type.form == Type::SharedReference &&
+                                              f.parameters[0].type.element &&
+                                              program.is_lang_item(LangItem::PanicInfo,
+                                                                   *f.parameters[0].type.element);
                         if (!param_ok || !f.never_result) {
                             unit->source->fail("E0810",
                                                "@runtime::panic function must have signature "
@@ -33698,6 +33709,7 @@ std::string interface_text(const Module& module) {
         if (enumeration.ref_enum) {
             out += " ref";
         }
+        directives(enumeration.annotations);
         user_annotations(enumeration.user_annotations);
         out += " {";
         for (const auto& variant : enumeration.variants) {

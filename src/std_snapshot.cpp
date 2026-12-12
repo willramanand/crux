@@ -1839,6 +1839,7 @@ struct AstWriter {
             w.b(v.has_discriminant);
             w.wide(v.discriminant_value);
         }
+        write_builtin_anns(e.annotations);
         write_user_anns(e.user_annotations);
         write_generic_params(e.generics);
         write_unit_ref(e.generic_unit);
@@ -4069,6 +4070,7 @@ struct AstReader {
                 v.discriminant_value = r.wide();
             }
         }
+        read_builtin_anns(e.annotations);
         read_user_anns(e.user_annotations);
         read_generic_params(e.generics);
         auto gunit = read_unit_ref();

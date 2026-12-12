@@ -11,6 +11,7 @@ import std::memory;
 import std::os::wait;
 
 /// One poll's outcome.
+@runtime::lang_item("Poll")
 pub enum Poll<T> {
     /// The operation finished with `value`.
     ready { pub value: T },
@@ -111,6 +112,7 @@ fn noop_release(_data: usize) {}
 /// What one `poll` sees: the waker of the task being polled and, under a reactor executor, the
 /// reactor native wake sources register with (D1059: reached through the context, never a
 /// global; leaves never name a backend).
+@runtime::lang_item("Context")
 pub ref struct Context {
     current: &Waker;
     hook: (&mut Reactor)?;

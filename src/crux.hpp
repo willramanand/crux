@@ -2390,6 +2390,7 @@ struct Enumeration {
         return repr_type.has_value();
     }
     std::vector<Variant> variants;
+    std::vector<BuiltinAnnotation> annotations = {};
     std::vector<UserAnnotation> user_annotations = {};
     std::vector<GenericParam> generics; // R4c c5: type params (Type::Parameter payloads)
     // R4c c5 (D471): as Structure (written payload types per variant, in field order).
@@ -2881,11 +2882,25 @@ struct Program {
     std::unique_ptr<StringUnorderedMap<Structure*>> structures;
     std::unique_ptr<StringUnorderedMap<Enumeration*>> enumerations;
     // Rebound from declarations on each check, including hydrated std units.
-    std::array<const Structure*, lang_item_specs.size()> lang_items{};
+    std::array<const Structure*, lang_item_specs.size()> lang_structs{};
+    std::array<const Enumeration*, lang_item_specs.size()> lang_enums{};
+    const Structure* lang_struct(LangItem id) const {
+        return lang_structs[static_cast<size_t>(id)];
+    }
+    const Enumeration* lang_enum(LangItem id) const {
+        return lang_enums[static_cast<size_t>(id)];
+    }
     bool is_lang_item(LangItem id, const Structure* declaration) const {
         return declaration &&
-               lang_items[static_cast<size_t>(id)] ==
+               lang_struct(id) ==
                    (declaration->instance_of ? declaration->instance_of : declaration);
+    }
+    bool is_lang_item(LangItem id, const Type& type) const {
+        if (type.form != Type::Named || type.args || !lang_struct(id)) {
+            return false;
+        }
+        const auto found = structures->find(type.name.str());
+        return found != structures->end() && is_lang_item(id, found->second);
     }
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
     // R4c c5 (D471): generic struct / enum instances (`Pair<u8, u64>`), one per name; each is

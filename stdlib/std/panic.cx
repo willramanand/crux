@@ -9,6 +9,7 @@ import std::string::StringView;
 /// Panic payload passed by `&PanicInfo` to a `@runtime::panic` function.
 ///
 /// Field layout matches `CruxPanicInfo` in `runtime/panic.c` (`StringView` = 16 bytes, `u64` = 8 bytes).
+@runtime::lang_item("PanicInfo")
 pub ref struct PanicInfo {
     /// Panic message text.
     pub message: StringView;

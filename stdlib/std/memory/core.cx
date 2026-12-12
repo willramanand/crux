@@ -204,6 +204,7 @@ pub fn InteriorMut.into_inner(self: Self): T {
 }
 
 /// Why an allocation request failed (R5.2a, D819). Nothing is allocated when it is returned.
+@runtime::lang_item("AllocError")
 pub enum AllocError {
     /// The allocator has no block for the request (the system heap returned null, or a
     /// `testing::Failing` allocator chose to fail).

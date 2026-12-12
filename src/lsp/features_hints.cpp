@@ -253,7 +253,7 @@ Json Server::inlay_hints(Document& document, const Json& params) {
                         st = found->second;
                     }
                 }
-                if (st && st->module_name == "std.source" && st->name == "Caller") {
+                if (st && analysis->program->is_lang_item(crux::LangItem::Caller, st)) {
                     const auto slash = path.find_last_of("/\\");
                     const auto basename =
                         slash == std::string::npos ? path : path.substr(slash + 1);

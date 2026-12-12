@@ -1533,6 +1533,17 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
+    def test_enum_lang_item_disallows_struct_role(self):
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'atomic.cx'
+        text = path.read_text(encoding='utf-8')
+        client = self.client(folders=[stdlib])
+        client.open(path, text.replace('lang_item("MemoryOrder")', 'lang_item("Atomic")'))
+        diagnostics = errors(client.diagnostics(path))
+        self.assertTrue(any(d['code'] == 'E0801' and "lang item 'Atomic'" in d['message']
+                            for d in diagnostics), diagnostics)
+        self.assertEqual(client.stop(), 0)
+
     def test_reflect_annotation_intrinsics_carry_static_loan(self):
         # `reflect_field_annotation<T, A>(index)` / `reflect_variant_annotation<E, A>(tag)` (std
         # only) return compiler-emitted static annotation data (`json::typed::Member { name }`).

@@ -14,7 +14,7 @@ constexpr std::array<std::string_view, 5> annotation_targets = {"struct", "enum"
 constexpr std::array<std::string_view, 1> meta_fields_choices = {"all"};
 constexpr std::array<std::string_view, 4> gpu_rules = {"std140", "std430", "scalar",
                                                        "hlsl_cbuffer"};
-// D780: the compiler-known shipped-std structs (`@runtime::lang_item("StringView")`).
+// Sealed standard library declarations, in registry order.
 constexpr auto lang_items = [] {
     std::array<std::string_view, lang_item_specs.size()> names{};
     for (size_t i = 0; i < names.size(); ++i) {
@@ -94,10 +94,8 @@ constexpr std::array<Entry, 25> table = {{
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression},
     {"build", "embed_dir", Expression, Argument::EmbedPath, {}, "expressions", Expression},
-    // StringView to std source slice 2c (D780): a shipped-std struct the compiler names (the
-    // type of a text literal); the checker refuses it outside shipped std (E0801).
-    {"runtime", "lang_item", Struct, Argument::Choice, lang_items,
-     "struct declarations in shipped std", Struct},
+    {"runtime", "lang_item", Struct | Enum, Argument::Choice, lang_items,
+     "struct and enum declarations in shipped std", Struct | Enum},
     // SA.6 slice 3 (D-C296): a bodiless shipped-std `fn` whose semantics the compiler provides
     // (`std::memory` intrinsics); the checker binds calls by this marker, not by a name list.
     {"runtime",

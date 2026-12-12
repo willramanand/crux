@@ -31249,7 +31249,7 @@ fn main(): i32 {
             self.reject("module m; import std::ffi::" + name + "; fn " + name + ".m(self: " + name +
                         "): i32 { return 1; }", "E0111")
 
-    # Every advertised struct role needs an ordinary local twin. Keep this matrix
+    # Every advertised role needs an ordinary local twin. Keep this matrix
     # in capability order so adding a role requires its negative case too.
     LANG_ITEM_TWINS = {
         'StringView': 'pub ref struct StringView { data: Slice<u8>; }',
@@ -31258,16 +31258,29 @@ fn main(): i32 {
         'Uninit': 'pub struct Uninit<linear T> { value: T; }',
         'InteriorMut': 'pub struct InteriorMut<linear T> { value: T; }',
         'Atomic': 'pub struct Atomic<T> { value: T; }',
+        'Caller': 'pub struct Caller { record: const u8*; }',
+        'PanicInfo': 'pub ref struct PanicInfo { message: Slice<u8>; }',
+        'Context': 'pub ref struct Context { current: &u32; }',
+        'MemoryOrder': 'pub enum MemoryOrder { relaxed, acquire, release, acq_rel, seq_cst }',
+        'AllocError': 'pub enum AllocError { out_of_memory, invalid_layout }',
+        'Poll': 'pub enum Poll<T> { ready { pub value: T }, pending }',
     }
 
-    def test_struct_lang_items_require_shipped_declaration(self):
+    def test_lang_items_require_shipped_declaration(self):
         for name, twin in self.LANG_ITEM_TWINS.items():
             with self.subTest(name=name):
                 self.accept(f'module twins; {twin} fn main() {{}}')
                 rejected = self.reject(f'module twins; @runtime::lang_item("{name}") {twin}', 'E0801')
                 self.assertIn('shipped std', rejected['diagnostics'][0]['message'])
+        # Having the real declaration in scope must not grant the local type a role.
+        self.accept('module twins; import std::source; struct Caller { line: u32; }'
+                    ' fn ordinary(c: Caller, extra: u32): u32 { return c.line + extra; }'
+                    ' fn main() { discard ordinary(Caller { line: 1 }, 2); }')
+        self.reject('module twins; import std::panic; ref struct PanicInfo { message: Slice<u8>; }'
+                    ' @runtime::panic fn bad(info: &PanicInfo): never { panic::exit_panicked(); }'
+                    ' fn main() {}', 'E0810')
 
-    def test_struct_lang_items_cold_warm_off(self):
+    def test_lang_items_cold_warm_off(self):
         # Both declarations are in scope. The user Uninit must drop its field,
         # InteriorMut stays Share and Atomic.load must run the user's method.
         # The real declarations must keep their roles across snapshot hydration.
@@ -31278,6 +31291,8 @@ fn main(): i32 {
 module main;
 import std::memory;
 import std::atomic;
+import std::source;
+fn at(caller: source::Caller): u32 { return caller.line(); }
 struct Guard { count: i32*; }
 drop fn Guard(self: &mut Guard) { unsafe { *self.count = *self.count + 1; } }
 struct Uninit<T> { value: T; }
@@ -31295,7 +31310,8 @@ fn main(): i32 {
     let fake = Atomic<f64> { value: 0.0 };
     let real = atomic::Atomic<i32>.new(25);
     var slot = memory::Uninit<i32>.new();
-    slot.write(real.load());
+    if (at() == 0) { return 2; }
+    slot.write(real.load_explicit(.relaxed));
     unsafe { return fake.load() + slot.assume_init(); }
 }
 """

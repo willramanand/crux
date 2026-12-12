@@ -324,6 +324,7 @@ std::string layout_text(const Program& program, const std::vector<std::string>& 
                 out += " repr=" + enumeration.repr_type->name.str();
             }
             conditions(conditions, enumeration.target_conditions);
+            directives(enumeration.annotations);
             user_annotations(enumeration.user_annotations);
             out += " {";
             const size_t mark = work.size();

@@ -25,6 +25,7 @@ pub c struct LocationRecord {
 
 /// Source code location of a call site, automatically synthesized by the compiler when declared as
 /// a trailing function/method parameter of type `std::source::Caller`.
+@runtime::lang_item("Caller")
 pub struct Caller impl ops::Eq {
     record: const LocationRecord*;
 }

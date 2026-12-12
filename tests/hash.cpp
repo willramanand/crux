@@ -3523,6 +3523,12 @@ int std_snapshot_async_tests(const fs::path& scratch) {
     };
     auto check_all = [&](Program& p) {
         check(p, true);
+        // A hydrated role must point into this Program, just like a fresh declaration.
+        require(p.lang_enum(LangItem::Poll) ==
+                        p.enumerations->at(lang_item_spec(LangItem::Poll).path) &&
+                    p.lang_struct(LangItem::Context) ==
+                        p.structures->at(lang_item_spec(LangItem::Context).path),
+                "std-snapshot-async: task roles lost their declaration identity");
         uint64_t work = 0;
         check_borrows(p, work);
         async_transform(p);
@@ -3844,11 +3850,11 @@ int std_snapshot_async_tests(const fs::path& scratch) {
         require(rejected > 64, "std-snapshot-async: truncation sweep too small");
     }
 
-    // 4. Version mismatch: the same payload under the pre-async version 3 header is refused.
-    {
-        require(std_snapshot_version >= 4, "std-snapshot-async: version not bumped for async");
+    // 4. Reject both the pre-async and pre-enum-annotation formats even with a valid MAC.
+    for (const uint32_t v : {3U, 5U}) {
+        require(std_snapshot_version >= 6,
+                "std-snapshot-async: version not bumped for enum annotations");
         std::string old = *bytes;
-        const uint32_t v = 3;
         for (size_t i = 0; i < 4; ++i) {
             old[8 + i] = static_cast<char>((v >> (8 * i)) & 0xFFu);
         }
@@ -3860,7 +3866,7 @@ int std_snapshot_async_tests(const fs::path& scratch) {
         const Digest mac = h.digest();
         std::memcpy(old.data() + 16, mac.data(), hash_size);
         require(!parse_std_snapshot(secret, ctx, std::move(old)).has_value(),
-                "std-snapshot-async: version 3 snapshot accepted");
+                "std-snapshot-async: version " + std::to_string(v) + " snapshot accepted");
     }
 
     std::printf("ok std-snapshot-async (size=%zu bytes, traits_parity, corrupt_frames=7, "
