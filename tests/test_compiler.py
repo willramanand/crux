@@ -14978,6 +14978,25 @@ fn main(): i32 {
         self.assertIn("import std::memory;", data["diagnostics"][0]["message"])
         self.accept(prefix + "import std::memory;" + body)
 
+    def test_generic_arguments_on_local_callbacks(self):
+        # A callable binding has a fixed signature even when a generic
+        # function with the same name is visible at module scope.
+        generic = "fn f<T: Copy>(x: T): T { return x; } "
+        for declaration in ("", generic):
+            for signature in ("use_it(f: &Fn(i32): i32)", "use_it<F: Fn(i32): i32>(f: F)",
+                              "use_it(f: own Fn(i32): i32)", "use_it(f: fn(i32): i32)"):
+                with self.subTest(declaration=declaration, signature=signature):
+                    text = ("module m; " + declaration + "fn " + signature +
+                            ": i32 { return f<u8>(42); } fn main() {}")
+                    data = self.reject(text, "E0102")
+                    diagnostic = data["diagnostics"][0]
+                    self.assertIn("binding 'f' is not generic", diagnostic["message"])
+                    span = diagnostic["primary_span"]
+                    self.assertEqual(span["start_byte"], text.index("f<u8>"))
+                    self.assertEqual(span["end_byte"], span["start_byte"] + 1)
+                    self.accept(text.replace("f<u8>(42)", "f(42)"))
+        self.native("module m; " + generic + "fn main(): i32 { return f<i32>(42); }", 42)
+
     def test_generic_argument_misuse(self):
         for body in (
             "struct Pair { a: u8; } fn main() { let p = new Pair<u8> { a: 1 }; }",

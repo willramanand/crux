@@ -10446,11 +10446,22 @@ class Checker {
                    (e->type_args_on_type ? owner_args()
                                          : find_function(e->text, e->span) != nullptr);
         };
+        const auto call = [&] {
+            if (e->kind != Expr::Call) {
+                return false;
+            }
+            if (e->type_args_on_type && !owner_args()) {
+                return false;
+            }
+            if (local_root(e->text)) {
+                // A binding shadows any function of the same name. Only a
+                // method on the bound value can take its own type arguments.
+                return e->text.find('.') != std::string::npos;
+            }
+            return memory_intrinsic_name(e->text) || find_function(e->text, e->span);
+        };
         if (e->type_args && !template_path(*e) && e->kind != Expr::MethodCall && !fn_value() &&
-            !raw_view_call(*e) &&
-            (e->kind != Expr::Call || (e->type_args_on_type && !owner_args()) ||
-             ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
-              !memory_intrinsic_name(e->text) && !find_function(e->text, e->span)))) {
+            !raw_view_call(*e) && !call()) {
             const auto path = generic_path(*e);
             const auto at = generic_name_span(s, path, *e->type_args, e->span);
             if (local_root(path)) {
