@@ -55,11 +55,19 @@ handling. An optional known to be empty contributes no payload. A
 reference, a raw pointer and the signature of a callback store no
 result. A call returning a parameter produces the corresponding duty.
 
-Earlier arguments stay live while a later `try` can exit the function.
+Earlier arguments stay live while a later `try` or a `return` in a
+match arm can exit the function. A statement inside that arm ends its
+own temporaries and leaves the outer argument duties in place.
 An interned set of indices records their possible result duties beside
 the definite result flag. Matching or propagating a result restores the
 outer argument state. An array whose element could hold a result imposes
 the same restriction when its layout is used, even if the array is moved.
+
+A by-value match handles the outer tag. An ignored or omitted field can
+still carry a result. Nested patterns record the fields they drop, and a
+catch-all can discard payloads from variants that earlier arms did not
+fully cover. A guard can fail, so a guarded arm leaves its variant open
+to the catch-all. A borrowed match leaves the payload with its owner.
 
 Each worker records generic calls in its unit. Calls use the resolved
 declaration and type argument positions. A call that maps `U` to `Box<U>`

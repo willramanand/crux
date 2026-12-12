@@ -30,7 +30,7 @@ class Body {
     mutable std::unordered_map<std::string_view, Slots> cache;
     std::unordered_set<std::string_view> storage_seen;
     std::vector<bool> required;
-    std::unordered_set<const Expr*> seen_calls;
+    std::unordered_set<const Expr*> seen_sites;
     Edges edges;
 
     // Follow only storage. An optional or owner carries its payload. A
@@ -161,6 +161,69 @@ class Body {
             abandon(i);
         }
     }
+    // A by-value pattern handles a result's tag. Its ignored payloads
+    // still need the same checks as explicit concrete patterns. Do this
+    // once per match, including variants absent on the current flow path.
+    void match(const Expr& e) {
+        const auto& type = e.args[0]->type;
+        if (!output || function.generics.empty() ||
+            (type.form != Type::Result && !open_named(type)) || !seen_sites.insert(&e).second) {
+            return;
+        }
+        const auto* enumeration =
+            type.traits && type.traits->enumeration ? program.enumerations->at(type.name) : nullptr;
+        std::unordered_set<size_t> covered;
+        for (const auto& arm : e.arms) {
+            charge(1);
+            if (arm->wildcard) {
+                if (!enumeration) {
+                    abandon(type);
+                    return;
+                }
+                for (size_t i = 0; i < enumeration->variants.size(); ++i) {
+                    charge(1);
+                    if (!covered.contains(i)) {
+                        for (const auto& field : enumeration->variants[i].fields) {
+                            charge(1);
+                            abandon(field.type);
+                        }
+                    }
+                }
+                // Even a guarded catch-all may drop any remaining payload.
+                return;
+            }
+            // For nested and structural patterns the checker already
+            // records every ignored parametric field for cleanup.
+            for (const auto& drop : arm->drop_paths) {
+                charge(1);
+                abandon(drop.second);
+            }
+            if (!enumeration) {
+                continue;
+            }
+            if (!arm->guard && arm->field_tests.empty()) {
+                covered.insert(arm->variant_index);
+            }
+            if (!arm->payload_patterns.empty()) {
+                continue;
+            }
+            // Simple variant patterns carry only their named fields.
+            // A negative symbol denotes an explicit underscore.
+            const auto& fields = enumeration->variants[arm->variant_index].fields;
+            charge(arm->symbols.size() + fields.size());
+            std::vector<bool> bound(fields.size());
+            for (size_t i = 0; i < arm->symbols.size(); ++i) {
+                if (arm->symbols[i] >= 0) {
+                    bound[arm->field_indices[i]] = true;
+                }
+            }
+            for (size_t i = 0; i < fields.size(); ++i) {
+                if (!bound[i]) {
+                    abandon(fields[i].type);
+                }
+            }
+        }
+    }
     void call(const Expr& e) {
         if (!output || !e.instance_call || !e.instance_call->generic) {
             return;
@@ -169,7 +232,7 @@ class Body {
         if (function.generics.empty() && std::ranges::none_of(call.args, &Type::contains_result)) {
             return;
         }
-        if (!seen_calls.insert(&e).second) {
+        if (!seen_sites.insert(&e).second) {
             return;
         }
         const auto& params = call.generic->generics;

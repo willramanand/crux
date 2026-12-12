@@ -1586,12 +1586,82 @@ fn lose<T>(x: T, b: i32): i32 fails i32 {
 }
 fn main() { discard lose(read(), 1); }
 """, "E0301")
+        self.reject(head + """
+fn lose<T>(x: T, b: bool) fails i32 {
+    take(move x, if (b) { let n = 1; try read() } else { 0 });
+    return ok();
+}
+fn main() { discard lose(read(), true); }
+""", "E0301")
         self.native(head + """
 fn pass<T>(x: T, b: i32): T {
     let n = match b { 1 => { let z = 42; return move x; }, _ => 1, };
     return move x;
 }
 fn main() { discard pass(read(), 1); }
+""", 0)
+
+    def test_generic_result_pattern_drops(self):
+        head = """module main;
+struct Box<T> { v: T; n: i32; }
+enum Pair<T> { p { v: T, n: i32 }, none }
+fn read(): i32 fails i32 { return ok(1); }
+"""
+        result = "Result<i32, i32>"
+        box = "Box<R>{ v: read(), n: 1 }"
+        pair = "Pair<R>.p{ v: read(), n: 1 }"
+        cases = (
+            ("Result<T, i32>", "ok(_) => {}, err(_) => {}", "ok(read())"),
+            ("Result<T, i32>", "err(_) => {}, _ => {}", "ok(read())"),
+            ("Pair<T>", ".p{ n } => {}, _ => {}", pair),
+            ("Pair<T>", ".p{ v: _ } => {}, _ => {}", pair),
+            ("Pair<T>", ".none => {}, _ => {}", pair),
+            ("Pair<T>", ".p{ v } if false => { discard move v; }, _ => {}", pair),
+            ("Pair<T>", ".p{ v, n: 1 } => { discard move v; }, _ => {}", pair),
+            ("Box<T>", "{ n, .. } => {}", box),
+            ("Box<T>", "_ => {}", box),
+            ("(T, i32)", "(_, n) => {}", "(read(), 1)"),
+            ("Pair<Box<T>>", ".p{ v: { n, .. } } => {}, _ => {}",
+             "Pair<Box<R>>.p{ v: " + box + ", n: 1 }"),
+        )
+        for ty, arms, init in cases:
+            with self.subTest(ty=ty, arms=arms):
+                body = f"(x: {ty}) {{ match move x {{ {arms}, }} }}\n"
+                call = ("fn main() { let p: " + ty.replace("T", result) + " = " +
+                        init.replace("R", result) + "; lose(move p); }")
+                data = self.reject(head + "fn lose<T>" + body + call, "E0301")
+                self.assertIn("lose", data["diagnostics"][0]["message"])
+                self.reject(head + "fn lose" + body.replace("T", result) + call, "E0301")
+                self.accept(head + "fn lose<T>" + body + call.replace(result, "i32")
+                            .replace("read()", "1"))
+        self.reject(head + """
+fn lose<T>(x: Result<T, i32>): i32 {
+    return match move x { ok(_) => 0, err(_) => 1, };
+}
+fn main() { let x: Result<Result<i32, i32>, i32> = ok(read()); discard lose(move x); }
+""", "E0301")
+
+    def test_generic_result_pattern_transfers(self):
+        self.native("""module main;
+struct Box<T> { v: T; n: i32; }
+enum Pair<T> { p { v: T, n: i32 }, none }
+fn peek<T>(x: &Result<T, i32>) { match x { ok(_) => {}, err(_) => {}, } }
+fn inspect<T>(x: &Pair<Box<T>>) { match x { .p{ n } => {}, _ => {}, } }
+fn check<T>(x: &Box<T>) { match x { { n, .. } => {}, } }
+fn use<T>(x: Result<T, i32>) { match move x { ok(v) => { discard move v; }, _ => {}, } }
+fn consume<T>(x: Pair<Box<T>>) {
+    match move x { .p{ v: { v, .. } } => { discard move v; }, _ => {}, }
+}
+fn main() {
+    let r: Result<Result<i32, i32>, i32> = ok(ok(1));
+    peek(&r);
+    use(move r);
+    let box = Box<Result<i32, i32>>{ v: ok(2), n: 1 };
+    check(&box);
+    let p = Pair<Box<Result<i32, i32>>>.p{ v: move box, n: 1 };
+    inspect(&p);
+    consume(move p);
+}
 """, 0)
 
     def test_generic_result_consuming_methods(self):

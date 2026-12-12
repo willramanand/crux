@@ -5532,6 +5532,7 @@ class BorrowChecker {
         return result;
     }
     Value match_scrutinee(const Expr& e, State& state) {
+        generic_results.match(e);
         return scrutinee_value(*e.args[0], state);
     }
     // A `match` / `if let` scrutinee. A `&mut` variable is reborrowed, not moved, so the
