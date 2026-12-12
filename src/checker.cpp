@@ -13956,10 +13956,59 @@ class Checker {
                    std::ranges::find(rebound, c.name) != rebound.end();
         });
     }
+    // The environment parameter must be by value before we check a body that returns
+    // an owned capture. Only a noncopyable projection consumes it. A closure returning
+    // x.id from an owned x can still be called repeatedly when id is Copy.
+    void returned_capture(Structure& env, const Expr& value) {
+        const Expr* root = &value;
+        std::vector<std::string> suffix;
+        while (root->kind == Expr::Member) {
+            suffix.push_back(root->text);
+            root = root->args[0].get();
+        }
+        if (root->kind != Expr::Name) {
+            return;
+        }
+        // Before expand_name, x.a is usually a dotted Name, (x).a a Member.
+        auto dot = root->text.find('.');
+        auto& captures = env.closure->closure_captures;
+        auto capture =
+            std::ranges::find(captures, root->text.substr(0, dot), &Function::Capture::name);
+        if (capture == captures.end() || !capture->moved || capture->consumed) {
+            return;
+        }
+        const Type* type = &env.fields[static_cast<size_t>(capture - captures.begin())].type;
+        if (type->copyable()) {
+            return;
+        }
+        const auto project = [&](const std::string& name) {
+            if (type->reference() || type->form == Type::Owner) {
+                return false;
+            }
+            type = &field(*type, name, value.span).first->type;
+            return true;
+        };
+        while (dot != std::string::npos) {
+            const auto begin = dot + 1;
+            dot = root->text.find('.', begin);
+            if (!project(root->text.substr(begin, dot - begin))) {
+                return;
+            }
+        }
+        for (auto it = suffix.rbegin(); it != suffix.rend(); ++it) {
+            if (!project(*it)) {
+                return;
+            }
+        }
+        if (!type->copyable()) {
+            capture->consumed = true;
+            env.closure_once = true;
+        }
+    }
     // R4d d3: rewrites each captured `x` in a closure body to `*$env.x` (`x.f` / `x.m(..)` to
     // `$env.x.f` / `$env.x.m(..)`, which read through the field's reference; `x(..)` calls
     // `(*$env.x)(..)`).
-    void rewrite_closure(Function& f) const {
+    void rewrite_closure(Function& f, Structure& env, ExpectedType output) {
         const auto captured = [&](const std::string& text) {
             const auto root = text.substr(0, text.find('.'));
             return std::ranges::any_of(f.closure_captures,
@@ -13993,9 +14042,23 @@ class Checker {
             return deref;
         };
         std::function<void(S&)> walk_stmt;
-        const auto expr = [&](const auto& self, E& e) -> void {
+        const auto expr = [&](const auto& self, E& e, ExpectedType returning = {}) -> void {
             if (!e) {
                 return;
+            }
+            ExpectedType payload;
+            if (returning && !env.closure_once) {
+                returned_capture(env, *e);
+                // Only result contexts turn an unqualified ok/err into a constructor.
+                if (e->kind == Expr::Call && (e->text == "ok" || e->text == "err")) {
+                    const Type* target = returning.ptr;
+                    while (target->form == Type::Optional) {
+                        target = target->element.get();
+                    }
+                    if (target->form == Type::Result) {
+                        payload = e->text == "ok" ? target->element.get() : target->error.get();
+                    }
+                }
             }
             if (e->kind == Expr::Call) {
                 // H4.6: `g(x)` with an exclusive `&mut T` capture x -> `g(&mut *$env.x)` (a
@@ -14071,11 +14134,11 @@ class Checker {
                 }
             }
             for (auto& a : e->args) {
-                self(self, a);
+                self(self, a, payload);
             }
             for (auto& arm : e->arms) {
                 self(self, arm->guard);
-                self(self, arm->expr);
+                self(self, arm->expr, returning);
                 walk_stmt(arm->body);
             }
         };
@@ -14083,7 +14146,10 @@ class Checker {
             if (!st) {
                 return;
             }
-            expr(expr, st->expr);
+            const bool returned = st->kind == Stmt::Return ||
+                                  (f.infer_closure_result && st == f.body->statements.front());
+            expr(expr, st->expr,
+                 returned ? (f.infer_closure_result && output ? output.ptr : &f.result) : nullptr);
             expr(expr, st->condition);
             expr(expr, st->place);
             for (auto& child : st->statements) {
@@ -14462,6 +14528,10 @@ class Checker {
             field.span = e->span;
             env.fields.push_back(std::move(field));
         }
+        if (!closure.closure_rewritten) {
+            closure.closure_rewritten = true;
+            rewrite_closure(closure, env, output);
+        }
         // d4 (D751): an env of only owned (moved) captures borrows nothing: an ordinary struct
         // (may outlive the frame, drops its captures once).
         env.ref_struct = any_borrow;
@@ -14505,10 +14575,6 @@ class Checker {
             closure.parameters.insert(closure.parameters.begin(), std::move(p));
         } else {
             closure.parameters[0].type = param_type;
-        }
-        if (!closure.closure_rewritten) {
-            closure.closure_rewritten = true;
-            rewrite_closure(closure);
         }
         infer_closure(closure, output);
         e->kind = Expr::Initializer;

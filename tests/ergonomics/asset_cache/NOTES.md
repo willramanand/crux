@@ -5,6 +5,5 @@
   move found; }` then mutate `self` and return a new borrow). Rust's NLL rejects this shape
   ("problem case 3", E0499; only Polonius accepts), so the Rust twin re-looks-up by index.
   This is a Crux win over Rust.
-- Friction (minor): returning the found `&mut` binding needs `move found` (E0205 "an existing
-  noncopyable value requires explicit move"); Rust reborrows implicitly.
-- Fix row: friction-log entry (implicit move of a `&mut` local in `return`, lane A).
+- At the time of the comparison, returning the `&mut` binding required `move found`.
+  L-DX.2 accepts `return found;` too. It transfers the handle and keeps the same loan.

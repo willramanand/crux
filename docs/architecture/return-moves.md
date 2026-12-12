@@ -19,6 +19,13 @@ partial-move records and cleanup flags, so moving a field leaves its siblings
 live and a branch moves only its selected value. A closure still needs an
 explicit move capture to own an outer resource.
 
+The closure environment parameter has to be chosen before checking the
+closure body. During capture rewriting, inspect the projected type of any
+returned move capture. A noncopyable result taken from that capture requires
+a by-value environment and makes the closure `FnOnce`. Returning a copyable
+field leaves the environment available for another call. The typed return
+pass then handles the environment field just like any other owned field.
+
 ## Verification
 
 Compare implicit and explicit transfers in compiler tests, including cleanup

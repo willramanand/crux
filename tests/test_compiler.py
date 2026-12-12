@@ -667,6 +667,83 @@ class CompilerTests(unittest.TestCase):
                 with self.subTest(body=body, mode=mode):
                     self.resources(self.PARTIAL + body, frees=frees, drops=drops, mode=mode)
 
+    def test_return_moves_owning_closures(self):
+        # An implicit move out of a by-value capture makes its closure FnOnce.
+        # Projecting a copyable field from an owner still allows repeated calls.
+        programs = [
+            ("""
+            fn pass<T>(x: T): T {
+                let f = fn [move x]() => x;
+                return f();
+            }
+            fn main(): i32 {
+                let x = pass(new Item { value: 42 });
+                return x.value;
+            }
+            """, [1]),
+            ("""
+            fn main(): i32 {
+                let p = Wrapper { contents: pair(42, 0) };
+                let f = fn [move p](c: bool): own Item => if c { (p.contents).a } else { p.contents.b };
+                let x = f(true);
+                return x.value;
+            }
+            struct Wrapper { contents: Pair; }
+            """, [2, 1]),
+            ("""
+            enum E { bad }
+            fn main(): i32 {
+                let p = pair(42, 0);
+                let f = fn [move p](): own Item fails E { return ok(p.a); };
+                return match f() { ok(x) => x.value, err(_) => 0, };
+            }
+            """, [2, 1]),
+            ("""
+            fn main(): i32 {
+                let p = pair(21, 0);
+                let f = fn [move p]() => p.a.value;
+                return f() + f();
+            }
+            """, [2, 1]),
+            ("""
+            fn ok(p: &Pair): i32 => p.a.value;
+            fn main(): i32 {
+                let p = pair(21, 0);
+                let f = fn [move p]() => ok(&p);
+                return f() + f();
+            }
+            """, [2, 1]),
+        ]
+        for mode in ("debug", "release"):
+            for body, frees in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(self.PARTIAL + body, frees=frees, mode=mode)
+        self.reject("module once; " + self.PARTIAL +
+                    "fn main() { let p = pair(1, 2); let f = fn [move p]() => p.a; f(); f(); }",
+                    "E0201")
+        # Rebinding a captured name in an arm is rejected before choosing the environment.
+        self.reject("module shadow; " + self.PARTIAL +
+                    "fn main() { let p = pair(1, 2); let f = fn [move p]() => "
+                    "if true { let p = pair(3, 4); p.a } else { p.b }; }",
+                    "E0901", "unsupported")
+
+    def test_return_moves_coercions(self):
+        # Both shapes of return coercion insert a try. Even for void success the
+        # original result moves to the wrapper and releases its payload once.
+        body = """
+        struct Err { v: own Item; }
+        enum W { bad wraps Err }
+        fn wrap(x: Result<own Item, Err>): own Item fails W => x;
+        fn quiet(x: Result<void, Err>) fails W { return x; }
+        fn main(): i32 {
+            let a = match wrap(ok(new Item { value: 42 })) { ok(x) => x.value, err(_) => 0, };
+            return match quiet(err(Err { v: new Item { value: 1 } })) { ok() => 0, err(_) => a, };
+        }
+        """
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(self.PARTIAL + body, frees=[1, 2], mode=mode)
+
     def test_return_moves_instantiated(self):
         body = """
         struct Duo<T> { a: T; b: T; }
@@ -695,6 +772,9 @@ class CompilerTests(unittest.TestCase):
             ("fn f(p: Pair[2]): Pair => p[0];", "E0205"),
             ("drop fn Pair(self: &mut Pair) {} fn f(p: Pair): own Item => p.a;", "E0206"),
             ("fn f(p: Pair): Pair { take(move p.a); return p; }", "E0206"),
+            ("ref struct G { p: &Item; } drop fn G(self: &mut G) {} "
+             "fn f(x: own Item): own Item { let g = G { p: &*x }; return x; }", "E0202"),
+            ("linear struct T { v: i32; } fn f(x: T, y: T): T { return x; }", "E0208"),
             ("fn inspect(i: &Item) {} fn f(p: Pair): own Item { defer inspect(&*p.a); return p.a; }", "E0202"),
             ("fn f(x: own Item): own Item { defer take(move x); return x; }", "E0201"),
             ("fn f(x: own Item): Pair { return { a: x, b: new Item { value: 0 } }; }", "E0205"),
