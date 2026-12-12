@@ -1,6 +1,10 @@
 # Language decision matrix
 
-This is a recommendation for review. Only the user decisions in the [ledger](language-decision-ledger.md) are settled.
+Updated 2026-12-12. Only the dated decisions in the [ledger](language-decision-ledger.md) are settled. The user
+prioritized soundness, narrow shared reborrows and whole-binding returns, contextual closure types, package-local
+receiver inference with explicit external contracts, and effect replay with clean and warm parity. Related
+proposals in M-07 and M-11 need separate evaluation. M-04 authorizes a prototype subject to audit, proof of loan
+containment and the 5% borrow-work cap. The broader default change remains proposed.
 The [audit](language-simplicity-audit.md) indexes evidence A1–A8. D and N numbers refer to the
 [design](language-simplification-design.md). LC and L numbers name [roadmap tasks](language-simplification-roadmap.md).
 Costs below are predictions unless tied to a measured case. A dash means no change expected in that dimension.
@@ -12,11 +16,11 @@ Costs below are predictions unless tied to a measured case. A dash means no chan
 |---|---|---|---|---|---|---|
 | M-01 • D0.1 / L10.0. Determine operation markers from parameters and verify stored slots | The signature says whether a task can travel | Reject unsafe handoff of a local refcount in A4 p14b | No dynamic thread check | Check each slot before accepting the body. Callers read the signature | Medium. Give local-only operations an explicit opt-out | Implement immediately |
 | M-02 • D0.2–3. Scope instance keys and seal std item identities | A rename stops changing which generic programs check | Prevent false accepts and fabricated destructor exemptions | — | More unique instances possible. Measure count and snapshot bytes | Medium. Keys must survive hydration | Implement immediately |
-| M-03 • D1.1. Write `P impl Copy;`, `P impl not Share;`, `P impl unsafe Transfer;` | One statement family, including conditional bounds | Only unsafe additions can assert a non-derived fact, and only for permitted markers | — | Cache structural facts once per canonical type | Medium. A prefix like `pub copy struct` would need its own generic and negative forms | Implement after prerequisites • LC1, LC3. Public assertion requirement remains open in LD-041 |
+| M-03 • D1.1. Write `P impl Copy;`, `P impl not Share;`, `P impl unsafe Transfer;` | One statement family, including conditional bounds | Only unsafe additions can assert a non-derived fact, and only for permitted markers | — | Cache structural facts once per canonical type | Medium. A prefix like `pub copy struct` would need its own generic and negative forms | Implement after prerequisites • LC1, LC3. LD-041 approves checked opt-in public Copy and Plain promises with private inference, conditional generic assertions, preview and no unsafe override |
 | M-04 • D2.2. Allow borrowed generic arguments by default, require `Owned` at escapes | Eliminates repeated opt-in and allows borrowed elements in local containers | Only sound if stored loans follow their container and every unsafe escape is audited | No allocation change | Reject the flip if borrow work rises over 5% in the synthetic Vortex case | High. Keeping opt-in protects existing unsafe assumptions but makes library users depend on the author anticipating each loan | Prototype + benchmark • L-OWN.5 and LC4a first |
 | M-05 • D2.1. Infer borrowing per instance and mark public literal-loan types | One wrapper works for owned and borrowed elements | Propagate loans through fields and substitutions. Reject escaping views | — | Memoize with the canonical instance | Medium. Pure inference across public types would hide loan changes in private fields | Implement after prerequisites • L-OWN.1, LC4a |
 | M-06 • D2.8. Infer receiver views within a package and publish only written external views | Moving a helper between sibling modules preserves callers | Overlap still rejects the call. Importers assume the whole receiver by default | — | Recheck readers of a changed internal view | Medium. An explicit-only rule forces extra syntax even inside the package | Implement after prerequisites • L4.4 and a view-change test |
-| M-07 • D2.3–6. Relax shared reborrows and moves at return, infer conservative input union | Less `&*`, `return move` and repeated `from` | No coercion during generic inference. Retain loan conflicts and partial-move checks | Same drops as explicit spellings | Signature or body-local work | Low per rule. Keep field moves explicit pending LD-031 | Implement after prerequisites • L3.3 and borrow regressions |
+| M-07 • D2.3–6. Relax shared reborrows and moves at return, infer conservative input union | Less `&*`, `return move` and repeated `from` | No coercion during generic inference. Retain loan conflicts and partial-move checks | Same drops as explicit spellings | Signature or body-local work | Low per rule. LD-031 keeps field moves explicit | Implement after prerequisites • L3.3 and borrow regressions |
 | M-08 • D4.2. Evaluate deferred code on each exit | Allows mutation before flushing a buffer | Check at every exit, including partial moves and cancellation | No closure allocation. Measure code size at many exits | Extra control-flow edges | Medium. Eager arguments hold loans. Two modes require two timing rules | Implement after prerequisites • migrate existing eager uses and pass §8 traces |
 | M-09 • D0.4. Treat cancellation as an error exit | A transaction rolls back exactly once | Reject live linear resources lacking a safe cancellation path, including before first poll | Per-state drop flags | Check every suspension state | Medium. Requiring async cleanup for every resource would make synchronous drop depend on an executor | Implement immediately |
 | M-10 • D3.2. Record and replay body effects before caching generic verdicts | Less work after a private edit | Reject stale effects and compare against clean builds | — | Replay costs space. Target ≤30% of cold borrow work, down from 98.1% in A6 | High. Caching generic bodies alone leaves unit taint intact | Prototype + benchmark • L4.1 counters first |
@@ -27,11 +31,28 @@ Costs below are predictions unless tied to a measured case. A dash means no chan
 | M-15 • D5. Index exports and load reached bodies, link only reached externs | A facade can stay convenient without forcing unrelated vendors | Preserve coherence and explicit initialization roots | Target a smaller O0 image with per-function sections | Measure loaded modules, emitted bytes and link time separately | High. Coordinate loader, snapshot and reachability | Prototype + benchmark • L5.0–L5.3 |
 | M-16 • D7.1–4. One feature inventory and structured diagnostics | Editor and CLI offer the same legal repair | Test both acceptance and refusal for every supported feature | — | Generate tables and check fixtures in CI | Medium. Remove consumers of message wording as replacements land | Implement immediately |
 | M-17 • D1.4. Let interior-mutable values transfer when contents transfer | Fewer unsafe opt-ins for single-owner values | Preserve thread affinity explicitly and forbid structural Share | — | Reuse marker derivation | High until the affinity audit closes | Implement after prerequisites • LC3 and LC4 |
-| M-18 • D5. Move policy libraries to packages | Smaller core API if cost and ownership justify it | Extracted libraries need maintained tests for every target | Measure executable closure first | Compare isolated imports after L5.1b | High across dependency boundaries | Investigate • LD-038. HTTP server stays in std |
-| M-19 • D1.6, D6.9. Keep or retire generators | Potentially one teaching model for streams and iteration | Require drop equivalence at every suspension | Compare frames and manual iterators | Count duplicated lowering paths | Unclear until streams work | Investigate • LD-030 |
+| M-18 • D5. Keep HTTP and general primitives including the SQL interface and pool in std. Move database drivers including SQLite and ODBC, SMTP and policy helpers to first-party packages | Users opt into specific drivers and policies | Maintain target and migration coverage for extracted libraries | Measure executable closure | Compare isolated imports after L5.1b | High across package boundaries | Implement after prerequisites • LD-038. Investigate QUIC/H3 placement after link-demand fixes |
+| M-19 • D1.6, D6.9. Keep generators experimental | Preserve current experiments | Require drop equivalence at every suspension | Compare frames and manual iterators | Count duplicated lowering paths | Unclear until streams work | Retain • LD-030. Reconsider when streams can share the implementation |
 | M-20 • D §1. Four ownership forms, explicit call-site transfer, Result, freestanding C ABI | One small model applies to libraries and applications | Retains deterministic cleanup and visible boundaries | No mandatory allocator, unwinder or executor | No new cross-body inference | Low. Existing concepts cover the observed cases | Retain |
 | M-21 • LC1a and LC1. Memoize marker queries, then unify capability derivation | Removes editor stalls on deeply nested types | Compare every verdict against the old checker before changing rules | — | A3 p06 repeats the same subtrees. Bound cache lifetime to the checking context | Medium. A recursive query must never cache a provisional cycle result as final | Implement immediately • memo first, then LC1 |
 | M-22 • D7.8. Version breaking changes and ship migration tests | Users and agents can inspect and replay upgrades | Suggest mechanical rewrites only when ownership and behavior agree | — | Verify each fix twice for idempotence | Low per change | Implement immediately • L11 |
+
+### Scope of the remaining December 12 decisions
+
+- **M-11 and D4.1.** LD-032 selects immediate context or typed parameters with expression result inference.
+  Diagnose missing context at the literal, without consulting later uses or silently choosing void.
+- **D4.6.** LD-035 selects linear completion with recoverable `finish` or explicit `abort`. Preserve unwritten
+  bytes for caller-directed retry and forbid implicit retries during error cleanup, cancellation or drop.
+  Storage durability remains separate.
+
+- **M-12 and D4.4.** Opt-in debug traces must cost nothing when disabled (LD-033). Defer let-else and count
+  remaining nesting after adapters. Require divergence if pursued (LD-034). Borrowed errors need proof through
+  `try`, wrapping, temporaries and suspension (LD-039).
+- **M-14 and D6.** Keep repeated borrowed selection restricted pending proofs of address stability and progress
+  (LD-036). Prototype lending Fn and reject overlapping mutable calls. Separate AsyncFn kinds require evidence
+  that existing bounds are inadequate (LD-037).
+- **M-20 and D5.** Document explicit allocation with `new T` and constructor calls with `T.new()`. Flag hidden
+  allocation (LD-040).
 
 ## Rejected alternatives
 

@@ -1,6 +1,9 @@
 # Structural capabilities and sealed std trust
 
-Status: proposed design, 2026-12-11. Not normative. Part of the language simplification set:
+Proposed design of 2026-12-11, updated 2026-12-12. Soundness fixes take priority. LD-017 authorizes a
+borrowed-generics prototype subject to the unsafe storage audit, proof of loan containment and a 5% ceiling on
+additional borrow work. LD-041 approves opt-in public Copy and Plain promises. The capability model and
+spellings below are proposals. Part of the language simplification set:
 [audit](language-simplicity-audit.md), [design](language-simplification-design.md) (D1.2), [roadmap](language-simplification-roadmap.md)
 (LC1–LC8), [matrix](language-decision-matrix.md), [ledger](language-decision-ledger.md). Evidence appendix:
 [A3 capabilities note](lang-review/03-capabilities-trusted-contracts.md); probes `C:/repos/tmp/lang-review/capabilities/p01..p07`.
@@ -30,7 +33,7 @@ remove (safe), or add under `unsafe`.
 
 | Capability | Meaning | Derived rule | User spelling | Bound |
 |---|---|---|---|---|
-| Copy | bitwise duplicate is a valid second value | all fields Copy, no destructor, not linear; `&T` yes, `&mut T` no | private: inferred; pub: `P impl Copy;` assertion (LC6, open LD-041); conditional `Pair<T: Copy> impl Copy;` | `T: Copy` |
+| Copy | bitwise duplicate is a valid second value | all fields Copy, no destructor, not linear; `&T` yes, `&mut T` no | private: inferred; pub: `P impl Copy;` assertion (LC6, LD-041); conditional `Pair<T: Copy> impl Copy;` | `T: Copy` |
 | Plain | bytes are the value (no padding, no destructor, no pointers needing provenance) | layout rule (plain_rule 1244–1432) | pub assertion `P impl Plain;` | `T: Plain` |
 | Zeroable | all-zero bytes are a valid value | per-field `zero_valid` | none | `T: Zeroable` |
 | Transfer | may move to another thread | all fields Transfer; raw ptr no; InteriorMut: per D1.4 | `impl not Transfer;` / `impl unsafe Transfer;` | `T: Transfer` |
@@ -41,6 +44,12 @@ remove (safe), or add under `unsafe`.
 | Linear | must be consumed | `linear struct`, field linear | prefix `linear` (changes use-site rules) | `<linear T>` widening prefix |
 | Borrowed | instance holds a loan | per instance (D2.1) | `ref` only on pub types with literal loan fields | — |
 | internal only | cleanup, destructor, interior, never_drops, mut_borrows, loan_drop, immovable | derived | none | none |
+
+Under LD-041, export only explicitly promised Copy and Plain guarantees. Check each at the declaration
+against all permitted type arguments, including conditional generic promises. Continue inferring both facts
+privately. Neither may be granted unsafely. A migration preview lists eligible guarantees and dependent uses
+before maintainers select which commitments to publish. In particular, current padding-free layout alone
+does not authorize publishing Plain.
 
 User spelling summary: conformance statements (`impl X`, `impl not X`, `impl unsafe X`) and bounds. No prefix for
 Copy/Plain (A3 proposed `pub copy struct`; matrix M-03 picks the statement form so add/remove/unsafe-add share one
@@ -138,15 +147,14 @@ M1 owner 28 (→ `Unique<T>` → 0), M2 immutable 31, M3 sync 41, M4 handle 24, 
 (human audit first). Block classes: FFI 63% (1,139) → candidate `extern "C" safe fn` for pure-value C functions. Add the
 `Owned` audit of unsafe generic containers (D2.2) to the same pass.
 
-## 10. Order, cost, open questions
+## 10. Sequencing and design questions
 
 Seal provenance and memoize existing queries in phase 0. Phase 1 introduces LC1, LC3 and the LC4a audit of
-unsafe storage, erased owners and thread handoff. That audit precedes L-OWN.5, L-OWN.6 and L-DX.6. LC6 waits for
-LD-041. Add LC5 contract shapes in phase 5. Complete LC4 and LC7 in phase 7 before changing InteriorMut in LC8.
+unsafe storage, erased owners and thread handoff. That audit precedes L-OWN.5, L-OWN.6 and L-DX.6. LC6 implements LD-041 once LC1 is ready. Add LC5 contract shapes in phase 5. Complete LC4 and LC7 in phase 7 before changing InteriorMut in LC8.
 
-| Open | Question | Lean |
+| Reference | Question | Proposed handling |
 |---|---|---|
-| LD-014 | InteriorMut kills Transfer today; Rust rule differs | adopt Rust rule after LC3 + audit |
-| LD-041 | pub Copy/Plain assertion (LC6) | adopt: decl-site error beats a far-away break; generic form via conditional statement |
+| LD-041 (approved) | Checked public Copy and Plain promises | Preview inferred capabilities before migration. Let maintainers select public promises, including conditional assertions for generics. Keep private inference and prohibit unsafe overrides |
+| LD-014 | InteriorMut currently prevents Transfer | Consider changing this rule only after LC3 and the affinity audit |
 | Q3 (A3) | does a user `module std::atomic;` fn get intrinsic lowering? | moot after LC2 rule 3; add a negative test anyway |
 | Q2 (A3) | tuple-settle loan-fact drift | moot after L0.4 (path is `src/frontend_cx/program_import.cpp`, Clynx bridge only) |

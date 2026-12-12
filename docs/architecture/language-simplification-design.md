@@ -1,6 +1,7 @@
 # Clynx language simplification: target design
 
-Status: proposed design, 2026-12-11. Not normative; spec and manual change only when a roadmap row lands.
+Design review of 2026-12-11, updated after user decisions on 2026-12-12. The ledger records the scope of
+approval. Other details remain proposals. This document does not change the specification.
 Audit (current state + evidence): [language-simplicity-audit.md](language-simplicity-audit.md). Capability model:
 [structural-capabilities.md](structural-capabilities.md). Order: [language-simplification-roadmap.md](language-simplification-roadmap.md).
 Contested choices: [language-decision-matrix.md](language-decision-matrix.md); decision ids LD-nnn:
@@ -214,8 +215,8 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 
 ### D1.6 Generators
 
-`gen fn` has near-zero use (A7 §7 #9). Open: keep as experimental behind the feature inventory (D7.3) or remove
-(LD-030). No work until async streams (D6.9) decide the shared state-machine story.
+Keep `gen fn` experimental under LD-030. Usage is sparse (A7 §7 #9). Report its status in the feature inventory
+and revisit stabilization only when streams can share the implementation. Check suspension and drop behavior on both.
 
 ## D2. Ownership and borrowing ergonomics
 
@@ -238,6 +239,10 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 | Acceptance | p09 r1–r3 accept for `u32`, reject for `&u32`; twins merged; audit "no std unsafe code assumes a ref instance is never on the heap" |
 
 ### D2.2 Default-borrowable generics + `Owned` (L-OWN.6)
+
+LD-017 approves a prototype only. The proposed default change depends on the unsafe-container audit, proof that
+loans cannot escape and a measured increase of at most 5% in borrow work. Passing those gates supplies evidence
+for a decision on adoption.
 
 | Field | Content |
 |---|---|
@@ -289,7 +294,7 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 | Field | Content |
 |---|---|
 | Existing | `return move x` required: vortex 1,294, weft 411, std 482 (audit §3 counts 3,110 direct return candidates including `ok`) |
-| Rule | the operand of `return`, `return ok(..)`/`err(..)`, and a tail expression moves implicitly when it is a **whole local or by-value param**. `discard x` of an owned local drops it. Fields stay explicit (`return move self.f`). Open: by-value `self` fields (A8 §7) → LD-031. |
+| Rule | the operand of `return`, `return ok(..)`/`err(..)`, and a tail expression moves implicitly when it is a **whole local or by-value param**. Approval covers whole-binding returns. The `discard x` extension remains proposed. LD-031 keeps field moves explicit (`return move self.f`). |
 | Alternatives | last-use implicit move everywhere (Swift): hidden transfer mid-scope — rejected (N4) |
 | Safety | allow elision only if the binding ends at this exit and the explicit move would pass every loan and deferred-use check. Preserve drop timing |
 | NN | N4: no hidden transfer — the scope ends at that token |
@@ -386,7 +391,7 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 | Field | Content |
 |---|---|
 | Existing | params 100% typed, return types written on 504 of 681 package literals; >85% have an expected type (A2 §1.2); `=>` closure with no return type is silently void (B3) |
-| Rule | closure param and return types fill from the expected type: Fn bound, `&Fn`, `own Fn`, fn pointer, field, typed `let`. Generic `U` inferred from the `=>` body (`Iter.map`). No expected type → error (incl. B3). Untyped `let f = fn(x) => ..` → error, annotation required (recommended; LD-032 open). Fn kinds stay explicit in signatures. Sugar: bare `f: FnMut(A): R` param = anonymous bound. |
+| Rule | closure param and return types fill from the expected type: Fn bound, `&Fn`, `own Fn`, fn pointer, field, typed `let`. Generic `U` inferred from the `=>` body (`Iter.map`). Reject a silent void fallback (B3). Without an immediate expected type require locally typed parameters, infer the expression result and diagnose missing information at the literal. Do not infer from later uses (LD-032). Fn kinds stay explicit in signatures. Sugar: bare `f: FnMut(A): R` param = anonymous bound. |
 | Alternatives | `\|x\|` syntax (second spelling, rejected); infer callee Fn kind from body (API instability, rejected) |
 | NN | N3/N4: no boxing, no hidden capture change |
 | Build | ≤ 1% vortex edit bench |
@@ -426,9 +431,15 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 | Field | Content |
 |---|---|
 | Existing | 49% of mapping arms drop the cause; spec l.505 `.map_error` vs manual 09:229 `map_err`; error-return traces specified, not implemented |
-| Rule | `Result` becomes a sealed std owner (parser.cpp:5556 list) with methods `map_err, or_err, ok, err, is_ok, is_err, unwrap_or, unwrap_or_else`; context lives in typed variants via `wraps` (one-step, exact). No generic allocating `context(msg)` (N3; 02 wins over 05/08, LD-016). `fails` sugar and `Result` closures unify (B2). Error-return traces: implement as an opt-in debug feature or delete from spec (LD-033 open). let-else: investigate (LD-034). |
+| Rule | `Result` becomes a sealed std owner (parser.cpp:5556 list) with methods `map_err, or_err, ok, err, is_ok, is_err, unwrap_or, unwrap_or_else`; context lives in typed variants via `wraps` (one-step, exact). No generic allocating `context(msg)` (N3; 02 wins over 05/08, LD-016). `fails` sugar and `Result` closures unify (B2). LD-033, LD-034 and LD-039 govern tracing, let-else and borrowed errors below. |
 | NN | N8 (no implicit conversion graph), N10 |
 | Acceptance | `try` + `map_err` chains; `wraps` unchanged; docs agree |
+
+Offer error-return traces only when explicitly enabled for debugging (LD-033). When disabled, they must add no
+storage, ABI changes or runtime work. Compare generated code against a trace-free build and test propagation with
+traces enabled. Defer let-else until Result adapters land, then count remaining nested matches (LD-034). Any later
+let-else proposal must require a diverging else branch. Defer borrowed errors until provenance and non-escape
+hold across `try`, wrapping, temporary lifetimes and async suspension (LD-039).
 
 ### D4.5 `consume self` (L7.11)
 
@@ -440,8 +451,12 @@ error before consumption, a borrowed receiver and a later use of the consumed re
 
 ### D4.6 BufWriter
 
-Open (LD-035): linear (forces `finish`) vs drop-flush-ignoring-error. Today `process::exit` loses buffered bytes
-(`process.cx:25`). Recommendation leans linear for files, drop-flush for stdout; needs consumer evidence.
+Today `BufWriter` attempts a flush on drop and ignores the error. Its existing `flush()` and `into_inner()`
+methods report errors (`stdlib/std/io/buffered.cx:373,407,511`). LD-035 selects linear completion.
+Require a successful, fallible `finish` or explicit `abort` on ordinary exits. On failure return control of
+the writer and its unwritten tail to the caller. Retrying must never duplicate an accepted prefix. Error
+cleanup, cancellation and drop release resources without another write. Test short writes followed by failure,
+explicit retry, abandonment and cancellation. Completion does not guarantee storage durability.
 
 ## D5. Standard library consolidation
 
@@ -455,8 +470,8 @@ Open (LD-035): linear (forces `finish`) vs drop-flush-ignoring-error. Today `pro
 | contract card | prose 139 panic mentions, 0 tags | derived card (alloc / panics / blocks / thread) in doc JSON, HTML, hover | L5.4 | derived, never hand tags |
 | naming sweep | A5 §3 | `try_` = fails only; allocator `_in` suffix; Duration everywhere; iterator/error names; `_to` encoders | L5.5 | migration entries in the planned L11 guide |
 | duplicates | two Contexts, stream interfaces, SqlCancel, hex/base64, `same_sv` ×5 | one of each; `task::Context` → `task::Cx` (D6.8, LD-015; 05's `PollCx` not taken) | L5.6, L7.1 | — |
-| std boundary | sqlite/odbc, QUIC/h3, smtp, validate/jobs in std | **open, user decision** (touches sql-split) | L5.7 | — |
-| HTTP stays in std | user decision | keep | — | — |
+| std boundary | A5 §4 | LD-038 keeps HTTP and general primitives, including the SQL interface and pool, in std. Move database drivers (including SQLite and ODBC), SMTP and policy helpers to first-party packages | L5.7 | Measure QUIC/H3 import and link costs after L5.1b before deciding placement |
+| allocation visibility | `new` has two roles | LD-040 keeps `new T` for explicit allocation and `T.new()` as a constructor call. Document the difference and flag hidden allocation | L5.4 | Compare allocating and non-allocating constructors in docs and diagnostics |
 
 ## D6. Async and concurrency
 
@@ -476,7 +491,11 @@ L10.5 → L10.6 → L10.7 → L10.8 → L10.9 → L10.10 → L10.11b–d.
 | D6.9 | syntax | async in interfaces/closures E0003 | parse + E0901 "not yet" now; then static interfaces (`H.m.Op`), async closures, `task::boxed`, `async fn main`, streams last | — | L10.1, L10.10 |
 | D6.10 | runtime | — | timer heap (L10.11a, phase 0), `blocking::Pool` + DNS off executor, async channel/`Notify`, `run_for(budget)` | N6 | L10.11 |
 
-Open: P4 bans the `select(&mut a, &mut b)` loop idiom (LD-036); lending Fn vs `AsyncFn*` (LD-037).
+Retain the P4 restriction on repeated `select(&mut a, &mut b)` (LD-036). Relax it only with proof of stable
+addresses and progress under cancellation, a constantly ready peer and repolling. Prototype lending Fn (LD-037)
+by tying the returned operation to the borrowed closure environment. Reject overlapping mutable calls and test
+that a subsequent call succeeds once the first operation completes or drops and its loan ends. Consider separate
+AsyncFn kinds only if existing bounds cannot express a concrete use.
 
 ## D7. Diagnostics, docs, tooling
 
@@ -529,19 +548,14 @@ shielded cleanup within its grace period. Abrupt frame destruction or exhausted 
 fallbacks and release every resource safely, without promising that a network close or flush completed. Reject a
 linear obligation whose only cancellation path would require another poll. Test both paths independently.
 
-## 9. Open items (decision ledger ids)
+## 9. Follow-up decisions
 
-| Id | Question | Options |
+The user settled all twelve review directions on 2026-12-12. The [ledger](language-decision-ledger.md)
+records options considered, including four follow-up choices.
+
+| ID | Accepted direction | Design |
 |---|---|---|
-| LD-030 | generators (`gen fn`) | keep experimental / remove |
-| LD-031 | implicit move of by-value `self` fields on return | yes (self dies) / no |
-| LD-032 | untyped `let` closures | require annotation (recommended) / infer from first use |
-| LD-033 | error-return traces | implement opt-in / delete from spec |
-| LD-034 | let-else | adopt / reject |
-| LD-035 | BufWriter | linear / drop-flush |
-| LD-036 | `select(&mut a)` under P4 | keep ban / `pin` field modifier on evidence |
-| LD-037 | lending Fn vs `AsyncFn*` | — |
-| LD-038 | std boundary moves (sqlite/odbc, QUIC/h3, smtp, validate/jobs) | user decision |
-| LD-039 | borrowed error payloads | not probed |
-| LD-040 | `new` keyword vs `T.new()` convention | — |
-| LD-041 | pub Copy/Plain assertion cost vs benefit (LC6) | adopt / keep inferred |
+| LD-031 | Keep partial moves explicit even for fields returned from by-value `self` | D2.5 |
+| LD-032 | Use immediate context or require typed parameters and infer the expression result | D4.1 |
+| LD-035 | Use linear, recoverable completion or explicit abandonment with no implicit retry | D4.6 |
+| LD-041 | Infer privately. Check opt-in public Copy and Plain guarantees, including conditional generic promises. Reject unsafe overrides and preview migration before publication | D1.2, LC6 |

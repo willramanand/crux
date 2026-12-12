@@ -1,6 +1,9 @@
 # Clynx language simplicity audit (current state)
 
-This audit describes cairn `16a3fbaf5` on 2026-12-11. All source line numbers and frontend counts refer to that revision. Not normative: no spec or manual text changes here. Final-report digest:
+This audit describes cairn `16a3fbaf5` on 2026-12-11. All source line numbers and frontend counts refer to that
+revision. The [ledger](language-decision-ledger.md) records decisions from 2026-12-12 separately from these
+observations. Those decisions include the experimental status of generators, the scope of std and the conditions
+for error and async proposals. This audit changes no language rules. Final-report digest:
 [language-review-summary.md](language-review-summary.md). Target design:
 [language-simplification-design.md](language-simplification-design.md). Capability model:
 [structural-capabilities.md](structural-capabilities.md). Plan: [language-simplification-roadmap.md](language-simplification-roadmap.md).

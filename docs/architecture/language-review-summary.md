@@ -1,10 +1,32 @@
 # Clynx language review: final report
 
-Review of cairn `16a3fbaf5`, 2026-12-11. Recommendations await user review. Digest of [language-simplicity-audit.md](language-simplicity-audit.md) and its
+Review of cairn `16a3fbaf5`, 2026-12-11, updated after user decisions on 2026-12-12.
+Digest of [language-simplicity-audit.md](language-simplicity-audit.md) and its
 appendices; design detail in [language-simplification-design.md](language-simplification-design.md); order in
 [language-simplification-roadmap.md](language-simplification-roadmap.md); choices in
 [language-decision-matrix.md](language-decision-matrix.md) and [language-decision-ledger.md](language-decision-ledger.md).
 Appendix refs: A1–A8 = `lang-review/01..08-*.md`.
+
+**Approved direction.** Fix soundness first. Allow narrow shared reborrows and whole-binding return moves,
+infer closure types from context, infer receiver views within packages with explicit external contracts and
+replay compiler effects only with clean and warm parity. Prototype borrowed generics subject to an audit,
+proof of loan containment and at most 5% additional borrow work.
+
+**Decisions recorded on 2026-12-12.** Keep generators experimental until streams can share the implementation.
+Offer opt-in debug error traces with zero cost when disabled. Measure residual nesting after Result adapters
+before considering let-else, which would require a diverging else. Defer borrowed errors until their lifetimes
+are proven through propagation, wrapping, temporaries and suspension. Restrict repeated borrowed selection
+pending address and progress proofs. Prototype lending Fn with no overlapping mutable calls. Consider separate
+AsyncFn kinds only if existing bounds fall short. Preserve explicit `new T` allocation and distinguish
+`T.new()` constructor calls in documentation and allocation diagnostics. Keep HTTP and general primitives,
+including the SQL interface and pool, in std. Move database drivers including SQLite and ODBC, SMTP and policy
+helpers to first-party packages. Measure QUIC/H3 after link-demand fixes before deciding placement.
+
+**Four follow-up choices.** Keep field moves explicit (LD-031). Use immediate context or typed parameters
+and infer closure expression results without consulting later calls (LD-032). Require linear BufWriter completion
+with recoverable `finish` or explicit `abort`, without implicit retries (LD-035). Infer privately and check
+opt-in public Copy and Plain promises, including conditional generic promises. Forbid unsafe overrides and preview
+migration (LD-041). All twelve choices have a direction. Other recommendations below remain proposals.
 
 ## 1. Top 10 improvements
 
@@ -14,7 +36,7 @@ Appendix refs: A1–A8 = `lang-review/01..08-*.md`.
 | 2 | Effect log + replay instead of per-unit taint, then instance verdict cache | incremental builds work on generic code (vortex: 1,500/1,512 likely tainted in the generated workload) | A6 §1 | L4.2, L4.3 |
 | 3 | `&mut T → &T` coercion at known non-generic expected types | 774 `&*` candidates in vortex | A8 C1 | L-DX.1 |
 | 4 | Implicit move on `return local` / `ok(local)` / tail expression | 3,110 direct return candidates (audit §3) | A8 C2 | L-DX.2 |
-| 5 | Generic params admit borrows by default; `Owned` bound when needed | deletes ~590 `<ref T>`, twin std types; unlocks `ArrayList<StringView>` | A1 §1–§2 | L-OWN.5, L-OWN.6 |
+| 5 | Prototype generic parameters that admit borrows and require `Owned` at escapes | deletes ~590 `<ref T>`, twin std types; unlocks `ArrayList<StringView>` | A1 §1–§2 | L-OWN.5, L-OWN.6 |
 | 6 | One spelling family for capability facts + memoized derivation | five spellings → one; 2^n marker check → linear | A7 §2.2, A3 C9, probe capabilities/p06 | LC1, LC3, LC5 |
 | 7 | Structured diagnostics: notes, fix-its, registry, LSP on structure | every friction fix above can ship a mechanical fix-it | A7 §3 | L1.3, L3.3, L3.7 |
 | 8 | Contextual closure typing + move-capture inference | 504 of 681 package literals write a return type. Test which can use context | A2 §1.2 | L7.3, L7.8 |
