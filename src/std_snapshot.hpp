@@ -40,7 +40,8 @@ inline constexpr char std_snapshot_magic[8] = {'C', 'X', 'M', 'D', '0', '1', '\0
 // 7: literal roles on resolved type traits (LC2)
 // 8: sealed interface annotations (LC2)
 // 9: inferred result-free requirements on generic function parameters
-inline constexpr uint32_t std_snapshot_version = 9;
+// 10: separate result-free requirements on associated types
+inline constexpr uint32_t std_snapshot_version = 10;
 inline constexpr size_t std_snapshot_header_bytes = 48; // 8 magic + 4 ver + 4 flags + 32 MAC
 inline constexpr size_t std_snapshot_max_bytes = size_t{64} << 20; // 64 MiB
 inline constexpr size_t std_snapshot_max_units = 4096;
@@ -131,6 +132,10 @@ struct StdSnapshotUnitFixups {
         GenericParam* param = nullptr;
         std::vector<SnapIfaceRef> ifaces;
     };
+    struct ResultMemberFixup {
+        ResultMember* member = nullptr;
+        SnapFnRef target;
+    };
     struct FnPtrFixup {
         Function* fn = nullptr;
         SnapIfaceRef bound_iface;
@@ -156,6 +161,7 @@ struct StdSnapshotUnitFixups {
     // transfers heap-allocated `unique_ptr<Expr>`/`unique_ptr<Stmt>`/`unique_ptr<Function>` and
     // `std::vector` buffers without reallocating, so recorded pointers remain stable.
     std::vector<GenericParamIfaceFixup> generic_param_ifaces;
+    std::vector<ResultMemberFixup> result_members;
     std::vector<FnPtrFixup> fn_ptrs;
     std::vector<ExprPtrFixup> expr_ptrs;
     // G5.0: an `async fn` / `gen fn` of the unit: its operation type (a `closure_environments`

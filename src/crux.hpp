@@ -1348,6 +1348,15 @@ using TypeArguments = std::vector<TypeArgument>;
 // declarations stay E0901 until c5 / c6.
 struct Interface;
 struct Unit;
+struct Function;
+// A terminal member must store no result. A forwarding member must
+// satisfy the named function parameter's own requirements instead.
+struct ResultMember {
+    std::string name;
+    const Function* target = nullptr;
+    size_t parameter = 0;
+    bool operator==(const ResultMember&) const = default;
+};
 struct GenericParam {
     std::string name;
     Span span;
@@ -1385,6 +1394,9 @@ struct GenericParam {
     // Inferred by ownership checking for a generic function. The body can
     // abandon a value of this parameter without handling its results.
     bool requires_result_free = false;
+    // A projection such as I.Item can carry a result independently of I.
+    // Store only inferred requirements, including unbounded associated types.
+    std::vector<ResultMember> result_members = {};
     // R4-2 (D1013): a function parameter `T: I` gets one parameter `T.Name` per bounded
     // associated type of its bounds (type = the projection leaf, interfaces = Name's bounds);
     // scope lookups of a projection find it here. One level (never a projection's own).

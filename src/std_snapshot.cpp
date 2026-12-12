@@ -927,6 +927,14 @@ struct AstWriter {
         }
         write_opt_type(g.fn_bound);
         write_opt_type(g.fn_signature);
+        w.varu(g.result_members.size());
+        for (const auto& member : g.result_members) {
+            w.str(member.name);
+            write_fn_ref(member.target);
+            if (member.target) {
+                w.varu(member.parameter);
+            }
+        }
         w.varu(g.projections.size());
         for (const auto& proj : g.projections) {
             write_generic_param(proj);
@@ -2709,6 +2717,23 @@ struct AstReader {
         }
         read_opt_type(g.fn_bound);
         read_opt_type(g.fn_signature);
+        const size_t members = r.count(max_vec_items, 2);
+        if (r.failed) {
+            return;
+        }
+        g.result_members.resize(members);
+        for (auto& member : g.result_members) {
+            member.name = r.str();
+            auto target = read_fn_ref();
+            if (target.kind != 0) {
+                if (!fixups) {
+                    r.fail();
+                    return;
+                }
+                member.parameter = static_cast<size_t>(r.varu());
+                fixups->result_members.push_back({&member, std::move(target)});
+            }
+        }
         const size_t pn = r.count(max_vec_items, 4);
         if (r.failed) {
             return;
@@ -5510,6 +5535,13 @@ size_t hydrate_std_snapshot_program(Program& program, const StdSnapshot& snapsho
                 }
                 f.param->interfaces.push_back(resolved);
             }
+        }
+        for (const auto& f : fx.result_members) {
+            const auto* target = resolve_fn(f.target);
+            if (!target || f.member->parameter >= target->generics.size()) {
+                return abort_all();
+            }
+            f.member->target = target;
         }
         for (const auto& f : fx.fn_ptrs) {
             if (!f.bound_iface.module_name.empty()) {
