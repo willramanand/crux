@@ -907,6 +907,9 @@ struct AstWriter {
         if (g.fn_bound_once) {
             flags |= (1u << 11);
         }
+        if (g.requires_result_free) {
+            flags |= (1u << 12);
+        }
         w.u16(flags);
         w.varu(g.bound_args.size());
         for (const auto& ba : g.bound_args) {
@@ -2670,6 +2673,7 @@ struct AstReader {
         g.enum_bound = (flags & (1u << 9)) != 0;
         g.fn_bound_mutable = (flags & (1u << 10)) != 0;
         g.fn_bound_once = (flags & (1u << 11)) != 0;
+        g.requires_result_free = (flags & (1u << 12)) != 0;
 
         const size_t ban = r.count(max_vec_items, 1);
         if (r.failed) {

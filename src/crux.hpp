@@ -1382,6 +1382,9 @@ struct GenericParam {
     bool fn_bound_mutable = false;
     // R4d d4 slice 2 (D752): `F: FnOnce(A): R`: `f(a)` passes `move f` (one call).
     bool fn_bound_once = false;
+    // Inferred by ownership checking for a generic function. The body can
+    // abandon a value of this parameter without handling its results.
+    bool requires_result_free = false;
     // R4-2 (D1013): a function parameter `T: I` gets one parameter `T.Name` per bounded
     // associated type of its bounds (type = the projection leaf, interfaces = Name's bounds);
     // scope lookups of a projection find it here. One level (never a projection's own).
