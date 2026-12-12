@@ -39486,6 +39486,32 @@ fn main(): i32 {
                     'fn main() { let x: f32x4 = [1.0, 2.0, 3.0, 4.0]; }', 'E0102')
         self.accept('module main; fn f(x: simd::Simd<f32, 4>): f32x4 { return x; } fn main() {}')
 
+    def test_static_shortcuts_preserve_module_qualification(self):
+        # The canonical path remains available after an alias. Neither it nor
+        # an explicit symbol import can turn a module call into a type member.
+        rows = [('f32x4', 'splat'), ('u32', 'from_be'), ('char', 'from_u32'),
+                ('Slice', 'from_raw_parts'), ('SliceMut', 'from_raw_parts_split'),
+                ('SV', 'from_utf8_unchecked')]
+        files = {f'{name}.cx': f'module {name}; pub fn {member}(n: i32): i32 {{ return n; }}'
+                 for name, member in rows}
+        for symbol in (False, True):
+            with self.subTest(symbol=symbol):
+                imports, calls = [], []
+                for i, (name, member) in enumerate(rows):
+                    path = f'{name}::{member}'
+                    imports.append(f'import {path if symbol else name} as hw{i};')
+                    alias = f'hw{i}' if symbol else f'hw{i}::{member}'
+                    calls.append(f'if ({path}(42) != 42 || {alias}(7) != 7) {{ return 1; }}')
+                files['main.cx'] = ('module main; import std::string::StringView as SV; ' +
+                                    ' '.join(imports) + ' fn main(): i32 { ' + ' '.join(calls) +
+                                    ' let v: f32x4 = f32x4.splat(42.0); return v[0] as i32; }')
+                self.import_program(files)
+        for name, member in rows:
+            with self.subTest(unimported=name):
+                prefix = 'import std::string::StringView as SV;' if name == 'SV' else ''
+                self.reject(f'module main; {prefix} fn main() {{ discard {name}::{member}(1); }}',
+                            'E0110')
+
     def test_simd_builtin_import_shadowing(self):
         # These imports bind in builtin_types rather than imported_symbols.
         for path, method, literal in [('std::string::StringView', 'byte_len', '"ab"'),

@@ -9990,12 +9990,20 @@ class Checker {
         const LocalNames locals = local_names();
         return resolve_type(program, unit, type, span, &locals);
     }
+    // These shortcuts take one unqualified type and a member. The parser keeps
+    // both separators as dots in text, but `::` always requires module lookup.
+    static bool simple_type_member_call(const Expr& e) {
+        return e.kind == Expr::Call && e.module_segments == 0;
+    }
+    bool char_from_u32(const Expr& e) const {
+        return simple_type_member_call(e) && e.text == "char.from_u32" && !local_root(e.text);
+    }
     // D687 (H2.5, was D556 std-only): `StringView.from_utf8_unchecked(bytes)` is an ordinary
     // unsafe operation (raw-memory.md list item 9) wherever `StringView` names the std type:
     // imported (any alias) or, inside the shipped std, by its bare name.
     bool retype_primitive(const Expr& e) const {
         constexpr std::string_view member = ".from_utf8_unchecked";
-        if (e.kind != Expr::Call || e.type_args || !e.text.ends_with(member) ||
+        if (!simple_type_member_call(e) || e.type_args || !e.text.ends_with(member) ||
             local_root(e.text)) {
             return false;
         }
@@ -10010,7 +10018,7 @@ class Checker {
     // (D772): the split anchor `SliceMut.from_raw_parts_split(anchor, ..)`.
     // RF1.j (F-016): `Slice<u8>.from_raw_parts(..)` writes the element type on the type.
     bool raw_view_call(const Expr& e) const {
-        return e.kind == Expr::Call && (!e.type_args || e.type_args_on_type) &&
+        return simple_type_member_call(e) && (!e.type_args || e.type_args_on_type) &&
                (e.text == "Slice.from_raw_parts" || e.text == "SliceMut.from_raw_parts_mut" ||
                 e.text == "SliceMut.from_raw_parts_split") &&
                !local_root(e.text);
@@ -10623,9 +10631,8 @@ class Checker {
             return;
         }
         const auto dot = e->text.find('.');
-        if (dot == std::string::npos ||
-            (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) ||
-            int_static(*e) || simd_static(*e) || retype_primitive(*e) || raw_view_call(*e)) {
+        if (dot == std::string::npos || char_from_u32(*e) || int_static(*e) || simd_static(*e) ||
+            retype_primitive(*e) || raw_view_call(*e)) {
             return;
         }
         const auto root = e->text.substr(0, dot);
@@ -15829,7 +15836,7 @@ class Checker {
     // `T.from_be(v)` / `T.from_le(v)` / `T.from_{le,be,ne}_bytes(b)` with T an integer type
     // name: {T, the member}, else nothing.
     std::optional<std::pair<Type, std::string>> int_static(const Expr& e) const {
-        if (e.kind != Expr::Call || e.type_args || local_root(e.text)) {
+        if (!simple_type_member_call(e) || e.type_args || local_root(e.text)) {
             return std::nullopt;
         }
         const auto dot = e.text.find('.');
@@ -16258,7 +16265,7 @@ class Checker {
     // `f32x4.splat(x)` / `f32x4.from_array(a)` / `f32x4.load(xs, i)`: {the Simd type, the
     // member}, else nothing.
     std::optional<std::pair<Type, std::string>> simd_static(const Expr& e) const {
-        if (e.kind != Expr::Call || e.type_args || local_root(e.text)) {
+        if (!simple_type_member_call(e) || e.type_args || local_root(e.text)) {
             return std::nullopt;
         }
         const auto dot = e.text.find('.');
@@ -19215,7 +19222,7 @@ class Checker {
             }
             return t;
         }
-        if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
+        if (char_from_u32(*e)) {
             return Type::compose(Type::Optional, Type{"char"});
         }
         if (auto found = int_static(*e)) {
@@ -20914,7 +20921,7 @@ class Checker {
                        "not implemented",
                        e->span);
             }
-            if (e->kind == Expr::Call && e->text == "char.from_u32" && !local_root(e->text)) {
+            if (char_from_u32(*e)) {
                 // The one checked u32 -> char entry (D535): a Cast to char?, null when the value
                 // is a surrogate or above 0x10FFFF.
                 if (e->args.size() != 1) {
