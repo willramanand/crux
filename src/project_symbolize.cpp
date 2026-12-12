@@ -72,16 +72,22 @@ bool parse_frame(std::string_view line, TraceFrame& frame) {
     frame.address = value;
     return true;
 }
-// DWARF carries the linkage name `crux_fn_p_<hash>.<module>$<fn>` (PDB the short one): show
-// `<module>::<fn>`.
+// DWARF and the ELF symbol table carry the linkage name: `crux_fn_p_<hash>.<module>$<fn>` in a
+// package, `crux_fn_<module>$<fn>` outside one (PDB the short one): show `<module>::<fn>`.
 std::string display_name(std::string_view name) {
-    constexpr std::string_view prefix = "crux_fn_p_";
+    constexpr std::string_view package_prefix = "crux_fn_p_";
+    constexpr std::string_view prefix = "crux_fn_";
     const auto dot = name.find('.');
-    if (!name.starts_with(prefix) || dot == std::string_view::npos) {
+    std::string_view rest;
+    if (name.starts_with(package_prefix) && dot != std::string_view::npos) {
+        rest = name.substr(dot + 1);
+    } else if (name.starts_with(prefix) && name.find('$') != std::string_view::npos) {
+        rest = name.substr(prefix.size());
+    } else {
         return std::string(name);
     }
     std::string shown;
-    for (char c : name.substr(dot + 1)) {
+    for (char c : rest) {
         shown += c == '$' ? std::string("::") : std::string(1, c);
     }
     return shown;
