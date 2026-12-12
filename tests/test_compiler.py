@@ -22,6 +22,7 @@ import textwrap
 import threading
 import time
 import unittest
+from unittest import mock
 
 import borrow_shapes as shapes
 import ctest_shard
@@ -311,6 +312,13 @@ def arraylist_model_hash(sequences):
         for value in xs:
             fold(value)
     return state[1]
+
+
+# The sink check forces LLVM and bypasses the resident daemon (an internal
+# override). Tests of the other backend or the daemon must exercise their
+# requested path even when the surrounding shard compares LLVM and text IR.
+def normal_backend_and_daemon(test):
+    return mock.patch.dict(os.environ, {"CRUX_INTERNAL_SINK_CHECK": ""})(test)
 
 
 class CompilerTests(unittest.TestCase):
@@ -25269,6 +25277,7 @@ fn main(): i32 {
         # The fast path is back once the tool is.
         self.assertEqual(build(None).returncode,0)
 
+    @normal_backend_and_daemon
     def test_noop_build_does_not_load_llvm(self):
         """A cache hit never maps the LLVM library (fast-builds P1b D19); timings report it."""
         source=self.fixture("module noload; fn main():i32{return 3;}","noload")
@@ -72384,6 +72393,7 @@ fn main(): i32 {
         self.assertEqual(c_vf["std_snapshot_hit"], 1, c_vf)
         self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
 
+    @normal_backend_and_daemon
     def test_resident_daemon_lifecycle_and_bypass(self):
         # Phase 4A: verify daemon auto-spawn, status/stop CLI, CLYNX_DAEMON_ID isolation,
         # CLYNX_DAEMON=off & --no-daemon bypass, and clean idle-timeout exit.
@@ -72490,6 +72500,7 @@ fn main(): i32 {
                 except subprocess.TimeoutExpired:
                     proc.kill()
 
+    @normal_backend_and_daemon
     def test_resident_daemon_multi_edit_parity(self):
         # Phase 4A: cold -> plain body edit -> generic edit -> helper signature edit -> compile error
         # -> fix error through the SAME warm daemon, verifying exact parity with --no-daemon.
@@ -72670,6 +72681,7 @@ fn main(): i32 {
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
 
+    @normal_backend_and_daemon
     def test_resident_daemon_post_partition_result_shape_and_async(self):
         # Phase 4A RV-4A regression:
         # 1. Post-partition `instance_result_shape` inserts `Result<root.S, u8>` with non-root
@@ -72800,6 +72812,7 @@ fn main(): i32 {
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
 
+    @normal_backend_and_daemon
     def test_resident_daemon_build_feature_and_std_only(self):
         # Phase 4A RV-4A regression: warm root-recheck must preserve BuildConfig (--declare-feature,
         # --feature) and run refuse_std_only (E0111) on the new root unit.
@@ -72954,6 +72967,7 @@ fn main(): i32 {
             subprocess.run([str(COMPILER), "--daemon-stop"], env=base_env,
                            capture_output=True, text=True, timeout=15)
 
+    @normal_backend_and_daemon
     def test_resident_daemon_edit_kinds_warnings_and_race(self):
         # Phase 4A Opus M3 & B1/M2 regression:
         # Exercises root impl & interface conformances (methods + associated types), closures
@@ -73193,6 +73207,7 @@ fn main(): i32 {
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
 
+    @normal_backend_and_daemon
     def test_resident_daemon_error_surviving_warm_cache(self):
         # Phase 6B: WarmProgramCache survives root compile errors (parse, type, borrow, impl/
         # conformance, and consecutive multi-error sequences) so `edit -> error -> fix` stays
@@ -73419,6 +73434,7 @@ fn main(): i32 {
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)
 
+    @normal_backend_and_daemon
     def test_phase7a_daemon_non_root_body_and_error_recovery(self):
         # Phase 7A: Any-module warm incremental recheck in the resident daemon.
         # Verifies `modules_checked == 1` on non-root body edits (mod_49.cx & transitive leaf),
@@ -74021,6 +74037,7 @@ fn main(): i32 {
                 c = json.loads(tim_iso.read_text())["counters"]
                 self.assertEqual(c["units_summarized"], 0, (label, c))
 
+    @normal_backend_and_daemon
     def test_phase5a_fast_x64_differential_parity(self):
         """Phase 5A: 22 diverse programs produce identical exit code, stdout, and stderr under --backend=fast vs --backend=llvm, with llvm_loaded==False on pure-fast CGUs."""
         exe_ext = ".exe" if os.name == "nt" else ""
@@ -74464,6 +74481,7 @@ fn main(): i32 {
         self.assertFalse(d4["llvm_loaded"])
         self.assertEqual(subprocess.run([str(exe)], timeout=30 * SCALE).returncode, 42)
 
+    @normal_backend_and_daemon
     def test_phase5a_fast_x64_fallback_and_cli_options(self):
         """Phase 5A: unsupported constructs (f16, SIMD) fall back per-CGU to LLVM seamlessly; CLI & env validation work."""
         exe_ext = ".exe" if os.name == "nt" else ""
@@ -74516,6 +74534,7 @@ fn main(): i32 {
         self.assertEqual(r_env.returncode, 0, r_env.stdout + r_env.stderr)
         self.assertEqual(json.loads(tim_env.read_text(encoding="utf-8"))["counters"]["fast_cgus"], 0)
 
+    @normal_backend_and_daemon
     def test_phase6a_fast_x64_atomics_i128_and_debug_lines(self):
         """Phase 6A: differential parity vs LLVM for x86-64 TSO atomics, full i128/u128 + cross-CGU
         fast_x64 <-> LLVM i128 ABI calls, native --debug=lines panic symbolization, and zero-LLVM
