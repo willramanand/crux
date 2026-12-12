@@ -17197,20 +17197,28 @@ fn main(): i32 {
     def test_generic_expression_rule(self):
         # Spec section 11 (D560): after a name, `<` starts type arguments when the list parses and
         # its `>` is followed by `(`, `.`, `::` or `{`; otherwise `<` is less-than. One case per
-        # ambiguous form: generic forms reach the checker's E0901, comparisons type-check.
+        # ambiguous form. Generic forms diagnose the name before the first angle bracket.
         prelude = "module tests::rule; struct Pair { a: u8; } fn f(x: bool, y: bool) {} fn g(x: bool) {}"
         generic = {
-            "call": "let n = size_of<i32>();",
-            "member": "let n = Pair<u8>.make();",
-            "initializer": "let n = Pair<u8> { a: 1 };",
-            "nested >>": "let n = make<Pair<Pair<u8>>>();",
-            "const arg": "let n = make<3, -4>();",
+            "call": ("let n = size_of<i32>();", "E0100", "size_of", "unknown function"),
+            "member": ("let n = Pair<u8>.make();", "E0102", "Pair", "type 'Pair' is not generic"),
+            "initializer": ("let n = Pair<u8> { a: 1 };", "E0102", "Pair", "type 'Pair' is not generic"),
+            "nested >>": ("let n = make<Pair<Pair<u8>>>();", "E0100", "make", "unknown function"),
+            "const arg": ("let n = make<3, -4>();", "E0100", "make", "unknown function"),
             # By the rule `a<b, c>(a)` is one generic call, so `g` gets one argument.
-            "two args read as one list": "let a = 1; let b = 2; let c = 3; g(a < b, c > (a));",
+            "two args read as one list": ("let a = 1; let b = 2; let c = 3; g(a < b, c > (a));",
+                                          "E0102", "a", "binding 'a' is not generic"),
         }
-        for form, body in generic.items():
+        for form, (body, code, name, message) in generic.items():
             with self.subTest(form=form):
-                self.reject(prelude + " fn main() { " + body + " }", "E0901", "unsupported")
+                text = prelude + " fn main() { " + body + " }"
+                data = self.reject(text, code)
+                self.assertEqual([d["code"] for d in data["diagnostics"]], [code])
+                diagnostic = data["diagnostics"][0]
+                self.assertIn(message, diagnostic["message"])
+                start = text.rindex(name, 0, text.index("<"))
+                span = diagnostic["primary_span"]
+                self.assertEqual((span["start_byte"], span["end_byte"]), (start, start + len(name)))
         less = {
             "plain": "let a = 1; let b = 2; let c = a < b;",
             "two comparisons": "let a = 1; let b = 2; let c = 3; f(a < b, c > a);",
