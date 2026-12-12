@@ -17669,6 +17669,7 @@ class Checker {
             p.generics = f.generics;
             p.owner_generics = f.generics.size();
             std::vector<Type> own;
+            own.reserve(f.generics.size());
             for (const auto& g : f.generics) {
                 own.push_back(g.type);
             }

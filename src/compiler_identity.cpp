@@ -79,7 +79,7 @@ class Image {
         return offset <= size_ && count <= size_ - offset;
     }
     std::string read(uint64_t offset, uint64_t count) const {
-        if (!contains(offset, count) || count == 0 || count > 256 * 1024) {
+        if (!contains(offset, count) || count == 0 || count > 256ULL * 1024) {
             return {};
         }
         std::string bytes(static_cast<size_t>(count), '\0');
@@ -128,7 +128,7 @@ std::string identity_record(const Image& image) {
         return {};
     }
     const auto pe = little(dos, 60, 4);
-    if (pe < 64 || pe > 1024 * 1024) {
+    if (pe < 64 || pe > 1024ULL * 1024) {
         return {};
     }
     const auto header = image.read(pe, 26);
