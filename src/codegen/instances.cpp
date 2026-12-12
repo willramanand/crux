@@ -3431,6 +3431,7 @@ void run_recheck_mode(const Program& program, const Partition& result) {
     if (recheck_mode().empty()) {
         return;
     }
+    const auto recheck_borrows = instance_borrow_checker(const_cast<Program&>(program));
     for (size_t i = 0; i < result.instances.size(); ++i) {
         auto& f = *result.instances[i];
         if (f.async_op || f.async_body) {
@@ -3477,7 +3478,7 @@ void run_recheck_mode(const Program& program, const Partition& result) {
         if (f.body) {
             walk_stmt(*f.body, visit);
         }
-        recheck_instance_borrows(const_cast<Program&>(program), unit, f);
+        recheck_borrows(unit, f);
     }
     for (size_t i = 0; i < result.expanded_functions.size(); ++i) {
         auto& f = *result.expanded_functions[i];
@@ -3512,7 +3513,7 @@ void run_recheck_mode(const Program& program, const Partition& result) {
         if (f.body) {
             walk_stmt(*f.body, visit);
         }
-        recheck_instance_borrows(const_cast<Program&>(program), unit, f);
+        recheck_borrows(unit, f);
     }
 }
 } // namespace

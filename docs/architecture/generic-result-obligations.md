@@ -114,6 +114,12 @@ An associated type can also carry a loan. A forced check of
 so it needs no loans from the receiver. When the item borrows a slice
 element, the check still follows the loans carried by the iterator.
 
+The instance check also uses the same receiver views as the generic
+body. Within the defining module it uses the fields a method reads or
+writes. Across modules it uses the exported view. A method that writes
+one field may take a shared reference to another field, but a reference
+to the field it writes still conflicts.
+
 Compare check, build, forced instance checks and editor diagnostics. Cover
 ordinary and linear-admitting owners, optional, nested and distinct slots,
 direct and forwarded calls, overwrites, error exits and live output from a

@@ -9974,19 +9974,14 @@ void check_frame_cancellation(Program& program, Source& source, Function& functi
                static_cast<size_t>(unit - program.units.begin()), true);
 }
 
-void recheck_instance_borrows(Program& program, size_t unit, Function& instance) {
+static void recheck_instance_borrows(Program& program, size_t unit, Function& instance,
+                                     const ReceiverViewLookup& views) {
     auto& source = *program.units[unit]->source;
     const size_t first = source.diagnostics.size();
     Replay replay;
     std::optional<Diagnostic> broken;
     try {
-        std::optional<ReceiverViewLookup> views;
-        if (program.lang_struct(LangItem::Task)) {
-            views.emplace(program);
-        }
-        recover(source, [&] {
-            check_body(source, instance, program, replay, views ? &*views : nullptr, unit);
-        });
+        recover(source, [&] { check_body(source, instance, program, replay, &views, unit); });
     } catch (const Stop&) { // NOLINT(bugprone-empty-catch): Stop follows a recorded diagnostic,
                             // read just below and turned into the E9000 recheck report
     }
@@ -10001,6 +9996,15 @@ void recheck_instance_borrows(Program& program, size_t unit, Function& instance)
                         broken->message + "; please report",
                     broken->span);
     }
+}
+
+std::function<void(size_t, Function&)> instance_borrow_checker(Program& program) {
+    // Receiver views apply even when the program has no Task effects. Index callees once,
+    // as in check_borrow_functions, then use each instance's defining unit for visibility.
+    const auto views = std::make_shared<const ReceiverViewLookup>(program);
+    return [&program, views](size_t unit, Function& instance) {
+        recheck_instance_borrows(program, unit, instance, *views);
+    };
 }
 
 void check_borrows(Program& program, uint64_t& work, bool root_only, BorrowFacts* facts) {

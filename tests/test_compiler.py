@@ -16071,6 +16071,26 @@ fn main(): i32 {
 }
 """, "E0202")
 
+    @mock.patch.dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+    def test_instance_recheck_receiver_views(self):
+        # A generic method can read one field while calling a method that writes another.
+        # No task library import should be needed to use the inferred receiver view.
+        source = """module main;
+struct Sink { dst: i32; src: i32; }
+fn Sink.write(self: &mut Self, value: &i32) { self.dst = *value; }
+fn Sink.send<T>(self: &mut Self, ticket: T) {
+    discard move ticket;
+    self.write(&self.src);
+}
+fn main(): i32 {
+    var s = Sink { dst: 0, src: 42 };
+    s.send(1);
+    return s.dst;
+}
+"""
+        self.native(source, exit_code=42)
+        self.reject(source.replace("&self.src", "&self.dst"), "E0202")
+
     def test_generic_methods(self):
         # c3 slice 3 (D468): inherent methods with type params check once and lower through
         # c4: inferred from args, explicit `S.m<T>()` / `v.m<T>()`, bound calls with params,
