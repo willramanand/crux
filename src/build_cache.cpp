@@ -109,7 +109,7 @@ struct Streamed {
 // `hasher`; nothing when the file is not regular or unreadable. Never reads more than limit + 1.
 // `also` (optional) is fed the same bytes (P2 b1: two digests from one read).
 std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64_t limit,
-                                    Hasher* also = nullptr) {
+                                    Hasher* also = nullptr, uint64_t* bytes_streamed = nullptr) {
 #ifdef _WIN32
     // P2 b1: one handle per file (open without following a link, attribute-tag query, reads in
     // up to 1 MiB blocks) instead of a status call plus an ifstream: Windows file-system calls
@@ -153,6 +153,9 @@ std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64
             break;
         }
         streamed.size += got;
+        if (bytes_streamed) {
+            *bytes_streamed += got;
+        }
         hasher.update(buffer.get(), got);
         if (also) {
             also->update(buffer.get(), got);
@@ -186,6 +189,9 @@ std::optional<Streamed> stream_file(Hasher& hasher, const fs::path& file, uint64
             break;
         }
         streamed.size += got;
+        if (bytes_streamed) {
+            *bytes_streamed += got;
+        }
         hasher.update(buffer.data(), static_cast<size_t>(got));
         if (also) {
             also->update(buffer.data(), static_cast<size_t>(got));
@@ -1892,7 +1898,7 @@ StatIndex::StatIndex(const Digest& secret, fs::path file, bool bypass)
 }
 
 std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, uint64_t limit,
-                                                        bool* hit) {
+                                                        bool* hit, uint64_t* bytes_streamed) {
     if (hit) {
         *hit = false;
     }
@@ -1922,7 +1928,7 @@ std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, ui
     Hasher raw;
     Hasher prod(secret_);
     prod.update("crux-file-1\n");
-    const auto streamed = stream_file(raw, file, limit, &prod);
+    const auto streamed = stream_file(raw, file, limit, &prod, bytes_streamed);
     if (!streamed || streamed->more) {
         return std::nullopt;
     }
@@ -1954,8 +1960,8 @@ std::optional<StatIndex::DualResult> StatIndex::resolve(const fs::path& file, ui
 }
 
 std::optional<FileDigest> StatIndex::product_digest_of(const fs::path& file, uint64_t limit,
-                                                       bool* hit) {
-    const auto got = resolve(file, limit, hit);
+                                                       bool* hit, uint64_t* streamed) {
+    const auto got = resolve(file, limit, hit, streamed);
     if (!got) {
         return std::nullopt;
     }
@@ -2057,16 +2063,18 @@ ObjectStore::ObjectStore(fs::path directory, const Digest& secret)
 fs::path ObjectStore::path(const Digest& key) const {
     return directory_ / (to_hex(key) + ".o");
 }
-bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size,
-                      StatIndex* stat_index) const {
+bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size, StatIndex* stat_index,
+                      ObjectReads* reads) const {
     const auto file = path(key);
+    auto* bytes = reads ? &reads->bytes_streamed : nullptr;
     // Stat-index fast path (Phase 3A): when `stat_index` is active (disabled under
     // `--verify-incremental` unless `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`, or under
     // `CRUX_INTERNAL_NO_STAT_CACHE=1`), unchanged objects whose `(dev, file_id, size, mtime,
     // ctime)` matches a MAC'd entry outside the 2-second racily-clean window skip re-reading the
     // file.
     if (stat_index && !stat_index->bypassed()) {
-        const auto got = stat_index->product_digest_of(file, size);
+        const auto got =
+            stat_index->product_digest_of(file, size, reads ? &reads->digest_hit : nullptr, bytes);
         return got && got->size == size && digest_equal(got->digest, digest);
     }
     // Full streaming verification (used when `stat_index` is null or bypassed, e.g. under
@@ -2074,7 +2082,7 @@ bool ObjectStore::get(const Digest& key, const Digest& digest, uint64_t size,
     // non-link file and compares the keyed BLAKE3 `product_digest` against the MAC'd manifest.
     Hasher hasher(secret_);
     hasher.update("crux-file-1\n");
-    const auto streamed = stream_file(hasher, file, size);
+    const auto streamed = stream_file(hasher, file, size, nullptr, bytes);
     if (!streamed || streamed->size != size || streamed->more) {
         return false;
     }

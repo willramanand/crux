@@ -21,8 +21,8 @@
 #include <vector>
 
 namespace crux {
-// Deterministic work counters for the perf gate (scripts/perf_gate.py): equal inputs and cache
-// state give equal values on every run, machine and checkout directory.
+// Work counters for scripts/perf_gate.py. The gate fixes the host platform and bypasses
+// the age-sensitive stat index for reproducible object read counts.
 struct Counters {
     uint64_t functions_lowered = 0; // `define`s in the emitted module (helpers included)
     uint64_t ir_instructions = 0;   // instruction lines inside those definitions
@@ -38,12 +38,12 @@ struct Counters {
     uint64_t borrow_work = 0;
     // R4c c4 (D117): distinct generic fn instances monomorphized (timings 0.2, additive).
     uint64_t instances = 0;
-    // P2 a0 (additive): modules type-checked this build (every loaded unit today; module
-    // summaries, b4, skip unchanged ones), stored object bytes re-hashed to vouch for a reuse,
-    // and the bytes the link reads (objects, embedded runtime + helpers; host archives of
-    // vendored C are not counted).
     uint64_t modules_checked = 0;
-    uint64_t object_bytes_rehashed = 0;
+    // CGU artifact validation only. An input-manifest hit never looks up any objects.
+    uint64_t object_bytes_reused = 0;   // accepted payloads, including global std hits
+    uint64_t object_digest_hits = 0;    // lookups answered by the stat index
+    uint64_t object_bytes_streamed = 0; // payloads read for hashing, including rejected candidates
+    // Objects, embedded runtime and helpers. Excludes host archives of vendored C.
     uint64_t link_input_bytes = 0;
     // P2 b4: units whose plain bodies a module summary skipped (check + borrow check).
     uint64_t units_summarized = 0;
@@ -58,6 +58,7 @@ struct Counters {
     // Phase 8A: 1 when precompiled binary `std.cxmod` hydrated `shipped_std` units this build.
     uint64_t std_snapshot_hit = 0;
     void count_ir(const std::string& ir);
+    [[nodiscard]] std::string explain_objects() const;
 };
 // The --timings report (schema 0.2): stages, counters, cache hit, LLVM mapped. P2 a0
 // (additive): `total_ms` = origin to report, `untimed_ms` = total minus the top-level stages.

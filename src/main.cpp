@@ -2915,13 +2915,16 @@ static int run_compiler(int argc, char** argv) {
                     found == recorded.end() || (copying && !callees[i]) ? nullptr : found->second;
             }
             std::vector<char> present(cgu_count, 0);
+            // Each worker writes only its own slot. A global std lookup can follow a local miss.
+            std::vector<ObjectReads> reads(cgu_count);
             const auto escaped =
                 run_pool(jobs ? std::min(jobs, cgu_count) : default_workers(cgu_count), cgu_count,
                          [&](size_t i) {
-                             present[i] = entries[i] && store.get(keys[i], entries[i]->digest,
-                                                                  entries[i]->size, &stat_index)
-                                              ? 1
-                                              : 0;
+                             present[i] =
+                                 entries[i] && store.get(keys[i], entries[i]->digest,
+                                                         entries[i]->size, &stat_index, &reads[i])
+                                     ? 1
+                                     : 0;
                              return true;
                          });
             for (const auto& error : escaped) {
@@ -2945,8 +2948,8 @@ static int run_compiler(int argc, char** argv) {
                     const auto std_escaped =
                         run_pool(std_workers, std_candidates.size(), [&](size_t idx) {
                             const size_t i = std_candidates[idx];
-                            std_hits[i] =
-                                std_cache->materialize_object(keys[i], store.path(keys[i]));
+                            std_hits[i] = std_cache->materialize_object(
+                                keys[i], store.path(keys[i]), &reads[i].bytes_streamed);
                             return true;
                         });
                     for (const auto& error : std_escaped) {
@@ -2964,13 +2967,11 @@ static int run_compiler(int argc, char** argv) {
             for (size_t i = 0; i < cgu_count; ++i) {
                 const auto found = recorded.find(keys[i]);
                 if (present[i] != 0) {
-                    timings.counters.object_bytes_rehashed += found->second->size;
                     reused[i] = true;
                     digests[i] = found->second->digest;
                     sizes[i] = found->second->size;
                     objects[i] = store.path(keys[i]);
                 } else if (std_hits[i]) {
-                    timings.counters.object_bytes_rehashed += std_hits[i]->size;
                     reused[i] = true;
                     std_reused[i] = true;
                     digests[i] = std_hits[i]->digest;
@@ -2980,7 +2981,7 @@ static int run_compiler(int argc, char** argv) {
                                stale_fault && manifest && i < manifest->cgus.size()
                                    ? &manifest->cgus[i]
                                    : nullptr;
-                           old && store.get(old->key, old->digest, old->size)) {
+                           old && store.get(old->key, old->digest, old->size, nullptr, &reads[i])) {
                     reused[i] = true;
                     digests[i] = old->digest;
                     sizes[i] = old->size;
@@ -2988,6 +2989,11 @@ static int run_compiler(int argc, char** argv) {
                 } else {
                     misses.push_back(i);
                 }
+                if (reused[i]) {
+                    timings.counters.object_bytes_reused += sizes[i];
+                }
+                timings.counters.object_digest_hits += reads[i].digest_hit ? 1 : 0;
+                timings.counters.object_bytes_streamed += reads[i].bytes_streamed;
             }
             auto cgu_label = [&](size_t idx) {
                 const auto& cgu = cgus.cgus[idx];
@@ -3095,10 +3101,6 @@ static int run_compiler(int argc, char** argv) {
             }
             return full_hit;
         });
-        if (explain_cache && !cgu_explain.empty()) {
-            const progress::Hold quiet;
-            std::cerr << cgu_explain;
-        }
         // P2 b4: a skipped unit has no checked plain bodies to lower; its CGUs must all hit.
         if (summaries) {
             for (const auto i : misses) {
@@ -3123,6 +3125,10 @@ static int run_compiler(int argc, char** argv) {
                     throw SummaryStale{};
                 }
             }
+        }
+        if (explain_cache) {
+            const progress::Hold quiet;
+            std::cerr << cgu_explain << timings.counters.explain_objects();
         }
         // The record of the executable this build linked (none on a hit).
         std::optional<Digest> linked;

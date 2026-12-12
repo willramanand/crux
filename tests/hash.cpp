@@ -813,7 +813,11 @@ void object_store(const fs::path& directory, const Digest& secret) {
     write_bytes(store.path(key), object + "tail");
     require(!store.get(key, digest, object.size()), "store: appended bytes must be refused");
     write_bytes(store.path(key), object.substr(0, object.size() - 1));
-    require(!store.get(key, digest, object.size()), "store: truncated object must be refused");
+    ObjectReads reads;
+    require(!store.get(key, digest, object.size(), nullptr, &reads),
+            "store: truncated object must be refused");
+    require(!reads.digest_hit && reads.bytes_streamed == object.size() - 1,
+            "store: count the truncated payload, not the expected size");
     // Digest guard: same size, one byte changed.
     auto flipped = object;
     flipped[2500] = 'x';

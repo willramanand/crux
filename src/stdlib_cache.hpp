@@ -104,7 +104,8 @@ class StdlibCache {
     // single streaming pass and atomically publishes an independent local copy into `local_dest`.
     // Returns the local `product_digest` + size on hit, nullopt on any miss/error.
     [[nodiscard]] std::optional<FileDigest>
-    materialize_object(const Digest& cgu_key, const std::filesystem::path& local_dest) const;
+    materialize_object(const Digest& cgu_key, const std::filesystem::path& local_dest,
+                       uint64_t* bytes_streamed = nullptr) const;
 
     // Best-effort atomic publication of a freshly built `shipped_std` object into the global cache.
     void publish_object(const Digest& cgu_key, const std::filesystem::path& local_object,

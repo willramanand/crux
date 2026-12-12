@@ -27,7 +27,9 @@
      "borrow_work": 384429,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 0,
+     "object_bytes_reused": 0,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 0,
      "link_input_bytes": 3354036,
      "units_summarized": 0,
      "bodies_unparsed": 0,
@@ -46,7 +48,9 @@
      "borrow_work": 0,
      "instances": 0,
      "modules_checked": 0,
-     "object_bytes_rehashed": 0,
+     "object_bytes_reused": 0,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 0,
      "link_input_bytes": 0,
      "units_summarized": 0,
      "bodies_unparsed": 0,
@@ -65,7 +69,9 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 2441736,
+     "object_bytes_reused": 2441736,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 2441736,
      "link_input_bytes": 3354204,
      "units_summarized": 20,
      "bodies_unparsed": 342,
@@ -84,7 +90,9 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 2313840,
+     "object_bytes_reused": 2313840,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 2313840,
      "link_input_bytes": 3354628,
      "units_summarized": 18,
      "bodies_unparsed": 306,
@@ -94,8 +102,8 @@
      "std_snapshot_hit": 0
     }
    },
-   "recorded_utc": "2026-12-12T08:06:52+00:00",
-   "reason": "Linux x86-64 O0 now uses fast codegen (+823896 cold object bytes). Signal handling adds 1456 runtime bytes. Track backend and std snapshot counters.",
+   "recorded_utc": "2026-12-12T12:51:43+00:00",
+   "reason": "L4.1 splits object validation into accepted bytes, stat digest hits and bytes streamed. The exact gate bypasses the age-dependent stat index. Existing work counts remain unchanged.",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -114,7 +122,9 @@
      "borrow_work": 384429,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 0,
+     "object_bytes_reused": 0,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 0,
      "link_input_bytes": 2940829,
      "units_summarized": 0,
      "bodies_unparsed": 0,
@@ -133,7 +143,9 @@
      "borrow_work": 0,
      "instances": 0,
      "modules_checked": 0,
-     "object_bytes_rehashed": 0,
+     "object_bytes_reused": 0,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 0,
      "link_input_bytes": 0,
      "units_summarized": 0,
      "bodies_unparsed": 0,
@@ -152,7 +164,9 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 2023761,
+     "object_bytes_reused": 2023761,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 2023761,
      "link_input_bytes": 2940953,
      "units_summarized": 20,
      "bodies_unparsed": 342,
@@ -171,7 +185,9 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1918133,
+     "object_bytes_reused": 1918133,
+     "object_digest_hits": 0,
+     "object_bytes_streamed": 1918133,
      "link_input_bytes": 2941329,
      "units_summarized": 18,
      "bodies_unparsed": 306,
@@ -181,8 +197,8 @@
      "std_snapshot_hit": 0
     }
    },
-   "recorded_utc": "2026-12-07T20:42:49+00:00",
-   "reason": "Phase 8B: Windows crux_trace resolves executable image base via GetModuleHandleW(NULL) when runtime is hosted in dev-deps DLL (+111B runtime object)",
+   "recorded_utc": "2026-12-12T12:50:40+00:00",
+   "reason": "L4.1 splits object validation into accepted bytes, stat digest hits and bytes streamed. The exact gate bypasses the age-dependent stat index. Existing work counts remain unchanged.",
    "crux_version": "crux 0.4.1-prototype"
   }
  },
@@ -521,6 +537,16 @@
    "platform": "linux-x86_64",
    "recorded_utc": "2026-12-12T08:06:52+00:00",
    "reason": "Linux x86-64 O0 now uses fast codegen (+823896 cold object bytes). Signal handling adds 1456 runtime bytes. Track backend and std snapshot counters."
+  },
+  {
+   "platform": "windows-amd64",
+   "recorded_utc": "2026-12-12T12:50:40+00:00",
+   "reason": "L4.1 splits object validation into accepted bytes, stat digest hits and bytes streamed. The exact gate bypasses the age-dependent stat index. Existing work counts remain unchanged."
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-12-12T12:51:43+00:00",
+   "reason": "L4.1 splits object validation into accepted bytes, stat digest hits and bytes streamed. The exact gate bypasses the age-dependent stat index. Existing work counts remain unchanged."
   }
  ]
 }

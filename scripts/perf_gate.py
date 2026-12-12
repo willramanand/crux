@@ -3,7 +3,7 @@
 Two checks on the scripts/gen_project.py 10k project (seed 1):
 
 Counter gate (default; .githooks/pre-push via the `perf-gate` ctest):
-  Builds the Crux project with `crux build --timings` in three fixed states and compares every
+  Builds the Crux project with `crux build --timings` in four fixed states and compares every
   `counters` value of the timings JSON (schema 0.2) exactly with benchmarks/perf-gate/expected.json
   for this platform:
     cold      no .crux state (fresh compiler + runtime cache)
@@ -11,6 +11,7 @@ Counter gate (default; .githooks/pre-push via the `perf-gate` ctest):
     one-body  gen_project `--edit body --salt 1` (runtime cache warm)
     public    gen_project `--edit public --salt 1` from the restored base (P2 b5: `cgus_built` =
               the hub + its direct importers only, early cutoff)
+  This gate bypasses the age-sensitive stat index. The timed gate uses normal cache behavior.
   Each built program must exit with the evaluator's expected exit. Counters are deterministic (same
   inputs + cache state -> same values on every run, checkout directory and cruxc build type), so any
   difference is a real change in work done: fail, or re-record with a reason.
@@ -67,7 +68,8 @@ TIMED_SCENARIOS = "noop,one-body,cold"
 MAX_RATIO = round(1 + benchmark_builds.CPU_NOISE, 2)
 SAMPLES = 15
 COUNTERS = ("functions_lowered", "ir_instructions", "cgus_built", "cgus_reused", "processes_spawned",
-            "bytes_hashed", "borrow_work", "instances", "modules_checked", "object_bytes_rehashed",
+            "bytes_hashed", "borrow_work", "instances", "modules_checked", "object_bytes_reused",
+            "object_digest_hits", "object_bytes_streamed",
             "link_input_bytes", "units_summarized", "bodies_unparsed",
             "instances_placed", "fast_cgus", "llvm_cgus", "std_snapshot_hit")
 DEFAULT_EXPECTED = ROOT / "benchmarks" / "perf-gate" / "expected.json"
@@ -97,6 +99,9 @@ def build(crux, app, timings):
                str(timings), "--debug=none"]
     timings.unlink(missing_ok=True)  # a stale report from an earlier state must never be read back
     env = dict(os.environ)
+    # Only the exact-work gate forces a full read. Otherwise crossing the two-second stat
+    # guard between samples can turn a stream into an index hit without any source change.
+    env["CRUX_INTERNAL_NO_STAT_CACHE"] = "1"
     if "CLYNX_STD_CACHE" not in env and "CRUX_STD_CACHE" not in env:
         env["CLYNX_STD_CACHE"] = "off"
     if "CLYNX_DAEMON" not in env and "CRUX_DAEMON" not in env:
@@ -121,7 +126,7 @@ def check_exit(app, expected, label):
 
 
 def measure(crux, work):
-    """Builds the three gate states; returns ({scenario: counters}, project identity)."""
+    """Builds the four gate states and returns ({scenario: counters}, project identity)."""
     crux = Path(crux).resolve()
     if not crux.is_file() or not crux.with_name("cruxc" + EXE).is_file():
         raise GateError(f"missing {crux} or its sibling cruxc")

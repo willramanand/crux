@@ -161,7 +161,8 @@ struct DualHash {
 
 std::optional<DualHash> stream_regular_file(const fs::path& file, uint64_t limit,
                                             const Digest* product_secret,
-                                            const fs::path* copy_to = nullptr) {
+                                            const fs::path* copy_to = nullptr,
+                                            uint64_t* bytes_streamed = nullptr) {
     Hasher raw;
     std::optional<Hasher> prod;
     if (product_secret) {
@@ -213,6 +214,9 @@ std::optional<DualHash> stream_regular_file(const fs::path& file, uint64_t limit
             break;
         }
         total += got;
+        if (bytes_streamed) {
+            *bytes_streamed += got;
+        }
         raw.update(buffer.get(), got);
         if (prod) {
             prod->update(buffer.get(), got);
@@ -298,6 +302,9 @@ std::optional<DualHash> stream_regular_file(const fs::path& file, uint64_t limit
             break;
         }
         total += static_cast<uint64_t>(got);
+        if (bytes_streamed) {
+            *bytes_streamed += static_cast<uint64_t>(got);
+        }
         raw.update(buffer.data(), static_cast<size_t>(got));
         if (prod) {
             prod->update(buffer.data(), static_cast<size_t>(got));
@@ -815,7 +822,8 @@ fs::path StdlibCache::snapshot_path(const Digest& ctx_key) const {
 }
 
 std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
-                                                          const fs::path& local_dest) const {
+                                                          const fs::path& local_dest,
+                                                          uint64_t* bytes_streamed) const {
     if (!enabled_) {
         return std::nullopt;
     }
@@ -851,14 +859,16 @@ std::optional<FileDigest> StdlibCache::materialize_object(const Digest& cgu_key,
         }
         const fs::path staged = local_dest.parent_path() / ("." + local_dest.filename().string() +
                                                             ".std-" + unique_temp_suffix());
-        const auto hashed = stream_regular_file(obj_file, meta->size, &secret_, &staged);
+        const auto hashed =
+            stream_regular_file(obj_file, meta->size, &secret_, &staged, bytes_streamed);
         if (!hashed || hashed->size != meta->size || !digest_equal(hashed->raw, meta->blake3)) {
             fs::remove(staged, ec);
             return std::nullopt;
         }
         if (!atomic_publish_best_effort(staged, local_dest)) {
             // Concurrent writer may have already published the exact same content at `local_dest`.
-            const auto existing = hash_regular_file(local_dest, meta->size, &secret_);
+            const auto existing =
+                stream_regular_file(local_dest, meta->size, &secret_, nullptr, bytes_streamed);
             if (!existing || existing->size != meta->size ||
                 !digest_equal(existing->raw, meta->blake3)) {
                 return std::nullopt;

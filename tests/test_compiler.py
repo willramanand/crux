@@ -26955,13 +26955,16 @@ fn main() { let r: Result<i32, i32> = ok(1); use(move r); }
         self.assertAlmostEqual(cold["untimed_ms"],cold["total_ms"]-top,delta=0.01)
         counters=cold["counters"]
         self.assertGreaterEqual(counters["modules_checked"],2)  # main, util (+ the std it loads)
-        self.assertEqual(counters["object_bytes_rehashed"],0)
+        self.assertEqual(counters["object_bytes_reused"],0)
+        self.assertEqual(counters["object_bytes_streamed"],0)
+        self.assertEqual(counters["object_digest_hits"],0)
         self.assertGreater(counters["link_input_bytes"],0)
-        # A relink (exe deleted, every object reused) re-hashes each stored object once.
+        # A first relink reads every stored object once, even when computing two hashes.
         output.unlink()
         relink=build()
         self.assertEqual(relink["counters"]["cgus_built"],0)
-        self.assertGreater(relink["counters"]["object_bytes_rehashed"],0)
+        self.assertGreater(relink["counters"]["object_bytes_reused"],0)
+        self.assertEqual(relink["counters"]["object_bytes_streamed"], relink["counters"]["object_bytes_reused"])
         self.assertEqual(relink["counters"]["link_input_bytes"],counters["link_input_bytes"])
         # The crux driver's stage `driver`: tests/test_project.py (timings pass-through).
 
@@ -27006,7 +27009,8 @@ fn main() { let r: Result<i32, i32> = ok(1); use(move r); }
             self.assertEqual(sorted(data["counters"]),["bodies_unparsed","borrow_work","bytes_hashed","cgus_built",
                                                        "cgus_reused","fast_cgus","functions_lowered","instances","instances_placed",
                                                        "ir_instructions","link_input_bytes","llvm_cgus","modules_checked",
-                                                       "object_bytes_rehashed","processes_spawned","std_snapshot_hit",
+                                                       "object_bytes_reused","object_bytes_streamed","object_digest_hits",
+                                                       "processes_spawned","std_snapshot_hit",
                                                        "units_summarized"])
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
@@ -27016,6 +27020,8 @@ fn main() { let r: Result<i32, i32> = ok(1); use(move r); }
         self.assertEqual((reused["functions_lowered"],reused["ir_instructions"]),(0,0))
         self.assertGreater(built["borrow_work"],0)
         self.assertEqual(reused["borrow_work"],0)  # a no-op hit runs no frontend
+        self.assertEqual((reused["object_bytes_reused"], reused["object_digest_hits"],
+                          reused["object_bytes_streamed"]), (0, 0, 0))
         self.assertGreaterEqual(built["functions_lowered"],2)  # f, main (+ the entry point)
         self.assertGreater(built["ir_instructions"],built["functions_lowered"])
         # P1c 15 (D42): a no-op hit runs no frontend: it hashes the recorded sources (keyed
@@ -27378,6 +27384,7 @@ fn main() { let r: Result<i32, i32> = ok(1); use(move r); }
 
         noop_err=run_explain()
         self.assertIn("[cache] noop manifest hit (2 inputs verified)",noop_err)
+        self.assertIn("[cache] object_bytes_reused=0 object_digest_hits=0 object_bytes_streamed=0",noop_err)
 
         (folder/"dep.cx").write_text("module dep; pub fn v():i32{return 2;}",encoding="utf-8")
         edit_err=run_explain()
@@ -74599,6 +74606,11 @@ fn main(): i32 {
                 self.assertEqual(subprocess.run([str(exe_b)], timeout=10 * SCALE).returncode, 0)
                 c_b = json.loads(tim_b.read_text())["counters"]
                 self.assertGreater(c_b["cgus_reused"], 0, (mode, c_b, res_b.stderr))
+                self.assertGreater(c_b["object_bytes_reused"], 0)
+                self.assertEqual(c_b["object_bytes_reused"], c_b["object_bytes_streamed"])
+                self.assertEqual(c_b["object_digest_hits"], 0)
+                self.assertIn(f"[cache] object_bytes_reused={c_b['object_bytes_reused']} "
+                              f"object_digest_hits=0 object_bytes_streamed={c_b['object_bytes_streamed']}", res_b.stderr)
                 self.assertGreater(c_b["units_summarized"], 0, (mode, c_b, res_b.stderr))
                 self.assertIn("reused from global stdlib cache", res_b.stderr)
                 self.assertIn("stdlib cache hydrated", res_b.stderr)
@@ -74618,6 +74630,7 @@ fn main(): i32 {
                 self.assertEqual(res_c.returncode, 0, res_c.stdout + res_c.stderr)
                 c_c = json.loads(tim_c.read_text())["counters"]
                 self.assertEqual(c_c["cgus_reused"], 0, (label, c_c))
+                self.assertEqual(c_c["object_bytes_streamed"], 0)
                 self.assertEqual(c_c["units_summarized"], 0, (label, c_c))
 
         # 4. Corruption mitigation: tamper cached .obj and .sum files -> graceful local fallback.
@@ -74631,9 +74644,14 @@ fn main(): i32 {
         src_e = make_app("e_corrupt", 40)
         exe_e = src_e.parent / f"e{exe_ext}"
         cache_e = src_e.parent / "cache_e"
+        tim_e = src_e.parent / "tim_e.json"
         res_e = self.invoke("build", src_e, "-o", exe_e, "--cache-root", cache_e,
+                            "--timings", tim_e,
                             env={"CLYNX_STD_CACHE": str(std_cache_dir), "CLYNX_STD_SNAPSHOT": "off"})
         self.assertEqual(res_e.returncode, 0, res_e.stdout + res_e.stderr)
+        c_e = json.loads(tim_e.read_text())["counters"]
+        self.assertEqual(c_e["object_bytes_reused"], 0)
+        self.assertGreater(c_e["object_bytes_streamed"], 0)
         self.assertEqual(subprocess.run([str(exe_e)], timeout=10 * SCALE).returncode, 0)
 
     def test_phase3a_stat_index_hit_racily_clean_and_corruption(self):
@@ -74711,6 +74729,28 @@ fn main(): i32 {
         # Third build hits with stat-index.v1 populated.
         t3 = build()
         self.assertTrue(t3["cache_hit"])
+
+        # No-op hits validate the output and manifest, never the individual objects.
+        self.assertEqual(t3["counters"]["object_bytes_reused"], 0)
+        objects = list((cache / "objects").glob("*.o"))
+        self.assertGreaterEqual(len(objects), 2)
+        object_bytes = sum(p.stat().st_size for p in objects)
+        # Force relinks to populate and then read the object entries, and verify bypass.
+        for bypass, hits, streamed in (("0", 0, object_bytes), ("0", len(objects), 0), ("1", 0, object_bytes)):
+            exe.unlink()
+            counters = build({"CRUX_INTERNAL_NO_STAT_CACHE": bypass})["counters"]
+            self.assertEqual(counters["object_bytes_reused"], object_bytes)
+            self.assertEqual(counters["object_digest_hits"], hits)
+            self.assertEqual(counters["object_bytes_streamed"], streamed)
+
+        # A single changed timestamp forces one stream even with every other digest cached.
+        touched = objects[0]
+        os.utime(touched, (time.time(), time.time()))
+        exe.unlink()
+        mixed = build()["counters"]
+        self.assertEqual(mixed["object_bytes_reused"], object_bytes)
+        self.assertEqual(mixed["object_digest_hits"], len(objects) - 1)
+        self.assertEqual(mixed["object_bytes_streamed"], touched.stat().st_size)
 
         # Same-size racily-clean edit MUST invalidate (never falsely hit)!
         lib_path = source.parent / "lib.cx"

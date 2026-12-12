@@ -24,7 +24,8 @@ import perf_gate  # noqa: E402
 CRUX = WORK = None
 COUNTERS = {"functions_lowered": 10, "ir_instructions": 100, "cgus_built": 1, "cgus_reused": 0,
             "processes_spawned": 3, "bytes_hashed": 1000, "borrow_work": 500, "instances": 0,
-            "modules_checked": 2, "object_bytes_rehashed": 0, "link_input_bytes": 4000,
+            "modules_checked": 2, "object_bytes_reused": 0, "object_digest_hits": 0,
+            "object_bytes_streamed": 0, "link_input_bytes": 4000,
             "units_summarized": 0, "bodies_unparsed": 0, "instances_placed": 0,
             "fast_cgus": 1, "llvm_cgus": 0, "std_snapshot_hit": 0}
 # Absolute time bounds scale with a sanitizer build's CPU factor (D152 env var, D197); the ratio verdicts do not.
@@ -153,6 +154,12 @@ class EndToEnd(unittest.TestCase):
         # P2 b5 early cutoff: the public edit rebuilds the hub + its one direct importer (deep hash: 7).
         public = entry["counters"]["public"]
         self.assertEqual((public["cgus_built"], public["cgus_reused"]), (2, 19))
+        for state in (cold, noop, edit, public):
+            self.assertEqual(state["object_digest_hits"], 0)
+            self.assertEqual(state["object_bytes_streamed"], state["object_bytes_reused"])
+        self.assertEqual(noop["object_bytes_reused"], 0)
+        self.assertGreater(edit["object_bytes_reused"], public["object_bytes_reused"])
+        self.assertGreater(public["object_bytes_reused"], 0)
         self.assertEqual((cold["processes_spawned"], noop["processes_spawned"], edit["processes_spawned"]),
                          (1, 0, 1))  # link (in-process codegen, runtime embedded); nothing; link
         self.assertGreater(cold["functions_lowered"], 0)

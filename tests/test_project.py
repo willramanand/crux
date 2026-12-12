@@ -5071,10 +5071,13 @@ fn main(): i32 {
         self.assertIn('[cache] no cgu manifest',cold['compiler_stderr'])
         hit=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--explain-cache')
         self.assertIn('[cache] noop manifest hit',hit['compiler_stderr'])
+        self.assertIn('[cache] object_bytes_reused=0 object_digest_hits=0 object_bytes_streamed=0',
+                      hit['compiler_stderr'])
         (app/'src/main.cx').write_text('module main; fn main():i32{return 6;}')
         miss=self.invoke('build','--manifest-path',app/'crux.toml','--offline','--explain-cache')
         self.assertIn('[cache] source/vendor file changed or exceeded limit:',miss['compiler_stderr'])
         self.assertIn('key miss',miss['compiler_stderr'])
+        self.assertEqual(miss['compiler_stderr'].count('[cache] object_bytes_reused='), 1)
 
     def test_noop_miss_hint_skips_cruxc_check(self):
         """P2 b1: crux's in-process no-op miss tells the cruxc it spawns

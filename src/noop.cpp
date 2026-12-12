@@ -46,6 +46,12 @@ void Counters::count_ir(const std::string& ir) {
     }
 }
 
+std::string Counters::explain_objects() const {
+    return "[cache] object_bytes_reused=" + std::to_string(object_bytes_reused) +
+           " object_digest_hits=" + std::to_string(object_digest_hits) +
+           " object_bytes_streamed=" + std::to_string(object_bytes_streamed) + '\n';
+}
+
 std::string Timings::json(bool llvm_loaded) const {
     std::ostringstream out;
     const double total =
@@ -73,7 +79,9 @@ std::string Timings::json(bool llvm_loaded) const {
         << ",\"cgus_reused\":" << c.cgus_reused << ",\"processes_spawned\":" << c.processes_spawned
         << ",\"bytes_hashed\":" << c.bytes_hashed << ",\"borrow_work\":" << c.borrow_work
         << ",\"instances\":" << c.instances << ",\"modules_checked\":" << c.modules_checked
-        << ",\"object_bytes_rehashed\":" << c.object_bytes_rehashed
+        << ",\"object_bytes_reused\":" << c.object_bytes_reused
+        << ",\"object_digest_hits\":" << c.object_digest_hits
+        << ",\"object_bytes_streamed\":" << c.object_bytes_streamed
         << ",\"link_input_bytes\":" << c.link_input_bytes
         << ",\"units_summarized\":" << c.units_summarized
         << ",\"bodies_unparsed\":" << c.bodies_unparsed
@@ -922,6 +930,9 @@ std::optional<NoopHit> check(const NoopRequest& request, Timings& timings,
     timings.counters.cgus_reused += recorded->cgu_count;
     timings.hit = true;
     note("noop manifest hit (" + std::to_string(recorded->files.size()) + " inputs verified)");
+    if (explain) {
+        *explain += timings.counters.explain_objects();
+    }
     return NoopHit{recorded_output, recorded->cgu_count};
 }
 } // namespace

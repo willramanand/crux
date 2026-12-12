@@ -339,8 +339,9 @@ class StatIndex {
         return bypass_;
     }
     // Thread-safe keyed `product_digest` lookup with 2s racily-clean guard and BLAKE3 fallback.
+    // Optional per-caller accumulator counts bytes fed to BLAKE3 once, even for a dual hash.
     std::optional<FileDigest> product_digest_of(const std::filesystem::path& file, uint64_t limit,
-                                                bool* hit = nullptr);
+                                                bool* hit = nullptr, uint64_t* streamed = nullptr);
     // Thread-safe raw unkeyed BLAKE3 hex lookup with 2s racily-clean guard and BLAKE3 fallback.
     std::optional<std::string> raw_fingerprint_of(const std::filesystem::path& file,
                                                   uint64_t limit = object_size_limit,
@@ -355,7 +356,8 @@ class StatIndex {
         Digest raw{};
         Digest product{};
     };
-    std::optional<DualResult> resolve(const std::filesystem::path& file, uint64_t limit, bool* hit);
+    std::optional<DualResult> resolve(const std::filesystem::path& file, uint64_t limit, bool* hit,
+                                      uint64_t* streamed = nullptr);
 
     Digest secret_{};
     std::filesystem::path file_;
@@ -363,6 +365,12 @@ class StatIndex {
     mutable std::shared_mutex mu_;
     std::unordered_map<std::string, StatIndexEntry> entries_;
     bool dirty_ = false;
+};
+
+// One per CGU. Count attempted reads even if the candidate fails validation.
+struct ObjectReads {
+    uint64_t bytes_streamed = 0;
+    bool digest_hit = false;
 };
 
 // The shared object store, `<cache root>/objects`. Names are key hex digits only.
@@ -378,7 +386,7 @@ class ObjectStore {
     // `CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1`) and `CRUX_INTERNAL_NO_STAT_CACHE=1` bypass
     // `stat_index` and force a full streaming BLAKE3 re-hash.
     [[nodiscard]] bool get(const Digest& key, const Digest& digest, uint64_t size,
-                           StatIndex* stat_index = nullptr) const;
+                           StatIndex* stat_index = nullptr, ObjectReads* reads = nullptr) const;
     // Stores the object staged at `staged` (same volume, a unique per-build name) for `key`. An
     // entry that already verifies (get) is kept and `staged` stays where it is; otherwise
     // `staged` is renamed over the name (a damaged or planted entry is replaced, never written
