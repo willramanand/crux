@@ -2795,9 +2795,6 @@ class PackageSpellingScope {
 };
 // Switches the binding inside a scope (a request that re-analyzes its document).
 void set_package_spellings(std::shared_ptr<const PackageSpellings> spellings);
-// The spellings display_name reads on this thread (bound, else the process default; null = none):
-// the Crux checker's facts carry them (frontend_cx/check.cpp, facts format 6).
-std::shared_ptr<const PackageSpellings> current_package_spellings();
 // `text` with every registered identity spelled for users: `<id>.` -> `` (entry) or `label::`,
 // a bare identity -> its label. Diagnostics pass through it on the way out (CLI text + JSON, LSP).
 std::string user_text(std::string_view text);
@@ -3161,186 +3158,6 @@ Program load_program(Source& entry, Module module, const std::filesystem::path& 
 // tokens before it exactly (a comment or literal across its start).
 inline constexpr std::string_view lazy_body_text = "\x01{..}";
 std::optional<std::vector<Token>> lex_skipping(Source& source, const std::vector<Span>& skips);
-// P3.1 hybrid hook (frontend-crux.md): when set, lex() without trivia, lex_skipping and
-// parse_lazy_body lex `[from, to)` through it (`skips` null = a plain range; else lex_skipping's
-// list, with nullopt = refused). Set once by cruxc --frontend=crux before any lex. The test-only
-// CRUX_INTERNAL_DUMP=tokens:<path> appends every such lex's tokens to <path> (either lexer).
-using LexHook = std::optional<std::vector<Token>> (*)(Source& source, size_t from, size_t to,
-                                                      const std::vector<Span>* skips);
-void set_lex_hook(LexHook hook);
-// P3.2 parser seam (frontend-crux.md "C ABI seam"). parse_unfinished = the C++ grammar alone
-// (no layout, no finish_module, no dump), with the two literal flags finish_module reads;
-// parse_lazy_cxx = the C++ lazy-body grammar over a lazy lex (nullptr = refused). finish_module
-// = the shared post-pass both parsers run: the `fn main(): T fails E` wrapper (not for a
-// `layout` parse) and the hidden `$text` / `$ctext` imports (D780, D785).
-struct CxxParse {
-    Module module;
-    bool text_literals = false, c_text_literals = false;
-};
-CxxParse parse_unfinished(Source& source, const std::vector<Token>& tokens);
-S parse_lazy_cxx(Source& source, const std::vector<Token>& tokens, const Function& f);
-void finish_module(Module& m, const std::vector<Token>& tokens, bool text_literals,
-                   bool c_text_literals, bool layout);
-// When set (cruxc --frontend=crux, frontend_cx::install_parser), parse() without layout runs
-// the file through ParseHook (nullopt = the C++ parser, a counted fallback) and
-// parse_lazy_body runs the body through LazyBodyHook (nullopt = C++; a null body = refused).
-// Skipped under the test-only CRUX_INTERNAL_TYPE_SCAN=1 (it reports C++ scan counters).
-using ParseHook = std::optional<Module> (*)(Source& source, const std::vector<Token>& tokens);
-using LazyBodyHook = std::optional<S> (*)(Source& source, const std::vector<Token>& tokens,
-                                          const Function& f);
-void set_parse_hook(ParseHook file, LazyBodyHook lazy);
-// P3.2 test-only AST dump (src/frontend_dump.cpp): with CRUX_INTERNAL_DUMP=ast:<path>, appends one
-// block per call (`file <path> <what> <cxx|crux>`, then every parsed field of `module` / of the
-// lazily parsed `function`); parse() dumps its result (what = "file"), parse_lazy_body a success
-// ("lazy"). parse_hooked() = a parser hook is set (the block's frontend field).
-void dump_module(const Source& source, const Module& module, const char* what);
-// While alive, this thread's AST (dump_module) and token dumps write nothing (the P3.3b load
-// walk's re-lexes / re-parses); dumps_paused() reads it.
-bool dumps_paused();
-class DumpPause {
-  public:
-    DumpPause();
-    ~DumpPause();
-    DumpPause(const DumpPause&) = delete;
-    DumpPause& operator=(const DumpPause&) = delete;
-
-  private:
-    bool previous;
-};
-void dump_lazy_body(const Source& source, const Function& function);
-bool parse_hooked();
-// P3.3 test-only resolve dump (src/resolve_dump.cpp): with CRUX_INTERNAL_DUMP=resolve:<path>,
-// appends the loaded program's module resolution as `crux-resolve-1` text. A set ResolveHook
-// (frontend_cx/resolve.cpp under --frontend=crux) writes the body instead (the Crux resolver over
-// the program's facts); false + `error` = E9000 on `diagnostics`.
-using ResolveHook = bool (*)(const Program& program, const SourcePlan* plan, std::string& body,
-                             std::string& error);
-void set_resolve_hook(ResolveHook hook);
-// P3.3b (D-P3.60, D-P3.61): the Crux load walk (compiler/src/names/resolve.cx `run_load`).
-// Under --frontend=crux every non-editor load_program also runs the walk on a scratch loader
-// whose file-system answers come from LoadHost (src/modules.cpp): on a failed load its
-// diagnostics replace the C++ walk's, on a successful one its dump is the resolve dump body
-// (resolve_dump.cpp) and any diagnostic is an E9000. Roots are indices into LoadFacts::roots,
-// `rel` a `/` path relative to one (empty = the root itself); `package` indexes the plan's
-// packages in map order (none = 0xffffffff).
-struct LoadHost {
-    virtual ~LoadHost() = default;
-    // 0 missing, 1 found, 2 unusable (`too_long` = E0002, `text` = the error message).
-    virtual uint32_t probe(uint32_t root, std::string_view rel, bool& too_long,
-                           std::string& text) = 0;
-    virtual bool within(uint32_t root, std::string_view rel, uint32_t other) = 0;
-    // resolve.cx ld_* statuses; ld_ok: `unit` = the new last unit, `name` = its declared module
-    // name (before any package prefix), `entry` = its package's entry file. Unusable sets
-    // `too_long` / `text`, TooLarge `text` (the size limit).
-    virtual uint32_t load(uint32_t root, std::string_view rel, uint32_t allowed, uint32_t package,
-                          bool shipped_std, bool package_entry, const Unit*& unit,
-                          std::string& name, bool& entry, bool& too_long, std::string& text) = 0;
-    // 0 = reported, 1 = fatal (E0002, the error limit), 2 = out of range (unit, span).
-    virtual uint32_t report(uint32_t unit, std::string code, std::string message, Span span,
-                            const std::vector<std::pair<Span, std::string>>& related) = 0;
-    virtual bool forget(uint32_t kept) = 0;
-    // The unit's frame completed: its @build::embeds resolve. True = fatal.
-    virtual bool frame_complete(uint32_t unit) = 0;
-};
-struct LoadFacts {
-    const Unit* entry = nullptr;
-    const SourcePlan* plan = nullptr;
-    std::vector<std::string> roots;
-    uint32_t module_root = 0, std_root = 0xffffffff;
-    // Per plan package (map order): module root, package root, entry file (none = no entry).
-    std::vector<std::array<uint32_t, 3>> package_roots;
-};
-// CxfResolveStatus numbers (0 resolved, 1 invalid, 2 stopped) or 3 = not run (no frontend
-// session on this thread: the C++ result stands); `dump` = the walk's dump body.
-// An exception a LoadHost call threw is rethrown after the walk.
-using LoadWalkHook = uint32_t (*)(const LoadFacts& facts, LoadHost& host, std::string& dump);
-void set_load_walk_hook(LoadWalkHook hook);
-// The dump of the last successful load walk of `entry_path` on this thread (taken once).
-std::optional<std::string> take_load_walk_dump(const std::string& entry_path);
-std::string resolution_text(const Program& program);
-void dump_resolution(const Program& program, const SourcePlan* plan, Source& diagnostics);
-// P3.4a test-only types dump (src/types_dump.cpp): with CRUX_INTERNAL_DUMP=types:<path>, each
-// full check appends what Phases::declare set plus the template bounds (P3.4b) and the resolved
-// struct / enum fields as `crux-types-3` text. run_phases calls begin before prepare and end
-// after declare (keeps the declare text); Phases::signatures calls begin_bounds / end_bounds
-// around the D478 loop, begin_fields / end_fields_unit around each unit's field loops and
-// end_fields after the unit loop, which writes the block. A set CheckHook (frontend_cx/check.cpp
-// under --frontend=crux) runs the Crux checker at begin and its body is written instead; false +
-// `error` = E9000 on the entry source.
-using CheckHook = bool (*)(const Program& program, std::string& body, std::string& error);
-void set_check_hook(CheckHook hook);
-struct TypesDump {
-    bool active = false;
-    bool crux = false;
-    std::string body;
-    // Each unit's diagnostic count at begin, then at begin_bounds.
-    std::vector<size_t> starts;
-    std::vector<size_t> bound_starts;
-    // Each unit's diagnostic count at begin_fields (one unit at a time).
-    std::vector<size_t> field_starts;
-    // Each unit's diagnostic count after the signatures unit loop (begin_late_dump).
-    std::vector<size_t> late_starts;
-    // Each unit's deferred instance requests (D478) at begin_instances_dump.
-    std::vector<size_t> request_counts;
-    // The C++ side's head and per-unit sections (declare, then bounds, then fields).
-    std::string head;
-    std::vector<std::string> sections;
-    // P3.4a c2 (bodies block): the Crux side's `crux-bodies-1` text (split off `body`), each
-    // unit's diagnostic count before Phases::bodies and the bodies its Checker::run checked
-    // (true) or stopped in (false), in check order.
-    std::string bodies;
-    std::vector<size_t> body_starts;
-    std::vector<std::vector<std::pair<const Function*, bool>>> body_logs;
-};
-TypesDump begin_types_dump(const Program& program, bool root_only);
-// P3.4a c2: around Phases::bodies (full checks only; a stopped check writes no block).
-void begin_bodies_dump(const Program& program, TypesDump& dump);
-void end_bodies_dump(const Program& program, const TypesDump& dump);
-void end_types_dump(const Program& program, TypesDump& dump);
-// P3.5 B0 test-only borrow dump (src/borrow_dump.cpp): with CRUX_INTERNAL_DUMP=borrow:<path>,
-// each full borrow run (not root-only) that finishes appends one `crux-borrow-1` block: every
-// unit's checked fns in check order with their borrow work units and diagnostics. The borrow
-// pass runs serially while it is on (record order = check order). A set BorrowHook
-// (frontend_cx/borrow.cpp under --frontend=crux) gets the same fn list and its body is written
-// instead; false + `error` = E9000 on the entry source.
-struct BorrowFnRecord {
-    size_t unit = 0;
-    std::string name;
-    uint64_t work = 0;
-    std::string diagnostics; // `    diag <code> <start>..<end> <quoted message>` lines
-    // P3.5 B1: the checked fn (its body feeds the CFG lines and the cxf_borrow body arena).
-    const Function* function = nullptr;
-};
-using BorrowHook = bool (*)(const Program& program, const std::vector<BorrowFnRecord>& fns,
-                            std::string& body, std::string& error);
-void set_borrow_hook(BorrowHook hook);
-bool borrow_dump_active();
-// The `diag` lines of `source.diagnostics[first..)`.
-std::string borrow_dump_diagnostics(const Source& source, size_t first);
-// Per program unit the indices of its records in record (check) order; a record past the units is
-// left out. Both dump sides list fns this way (the units are not checked in unit order).
-std::vector<std::vector<size_t>> borrow_dump_by_unit(const Program& program,
-                                                     const std::vector<BorrowFnRecord>& fns);
-void write_borrow_dump(const Program& program, const std::vector<BorrowFnRecord>& fns);
-void begin_bounds_dump(const Program& program, TypesDump& dump);
-void end_bounds_dump(const Program& program, TypesDump& dump);
-void begin_fields_dump(const Program& program, TypesDump& dump, size_t unit);
-void end_fields_unit(const Program& program, TypesDump& dump, size_t unit);
-// P3.4b s4: the unit's fn signatures (after begin_fields_dump again, before its interfaces).
-void end_signatures_unit(const Program& program, TypesDump& dump, size_t unit);
-// P3.4b s7: the unit's conformance checks (after check_statements + check_conformances).
-void end_conformances_unit(const Program& program, TypesDump& dump, size_t unit);
-// P3.4b s8 L1 (D-P3.46): after the signatures unit loop, before check_associated_bounds /
-// check_c_twins / the HX1.4 import binds; begin_instances_dump prints their diagnostics.
-void begin_late_dump(const Program& program, TypesDump& dump);
-// P3.4b s8 L4: Phases::constants loop 1 (the fn registry) of unit `unit`; its diagnostics from
-// `mark` join the unit's declare section.
-void functions_dump(const Program& program, TypesDump& dump, size_t unit, size_t mark);
-// P3.4b instance requests: around the D478 deferred bound checks at the end of
-// Phases::signatures (each unit's request count, then those checks' diagnostics).
-void begin_instances_dump(const Program& program, TypesDump& dump);
-void end_instances_dump(const Program& program, TypesDump& dump);
-void end_fields_dump(const Program& program, const TypesDump& dump);
 // Parses `f.lazy_body` into `f.body` (and clears it). False, with `f` and the source's
 // diagnostics unchanged, unless the body parses alone, cleanly and portably.
 bool parse_lazy_body(Source& source, Function& f);
@@ -3387,12 +3204,6 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
                                                bool executable, uint64_t& borrow_work,
                                                double* resolve_ms_out = nullptr,
                                                double* borrow_ms_out = nullptr);
-// P3.7 (D-P3.14): optional Crux incremental recheck hook for the editor root recheck
-// (behind CRUX_FRONTEND != "cxx"); returns true when handled (setting `needs_full`),
-// false to fall back to C++ `recheck_root`.
-using RecheckHook = bool (*)(Program& program, bool executable, bool& needs_full);
-void set_recheck_hook(RecheckHook hook);
-bool try_recheck_hook(Program& program, bool executable, bool& needs_full);
 // Returns the borrow-check work units spent, summed over function bodies (borrow-stopgap.md).
 // Adds each checked body's work units to `work` (also a body refused over its budget, D100).
 // `root_only` (editor root recheck): borrow-checks units[0] alone, the other units' results

@@ -7,11 +7,9 @@
 #include <algorithm>
 #include <charconv>
 #include <exception>
-#include <fstream>
 #include <functional>
 #include <limits>
 #include <mutex>
-#include <stdexcept>
 
 namespace crux {
 namespace {
@@ -107,19 +105,6 @@ bool parse_body_span(std::string_view text, SummaryFunction& function) {
     function.body_end = static_cast<uint32_t>(*end);
     return true;
 }
-
-SummaryReadHook summary_read_hook = nullptr;
-SummaryWriteHook summary_write_hook = nullptr;
-PrepareTablesHook prepare_tables_hook = nullptr;
-RehydrateProgramHook rehydrate_program_hook = nullptr;
-
-const std::string& summary_dump_path() {
-    static const std::string path = [] {
-        const auto value = environment_value("CRUX_INTERNAL_DUMP").value_or("");
-        return value.starts_with("summaries:") ? value.substr(10) : std::string();
-    }();
-    return path;
-}
 } // namespace
 
 bool contains_const_for(const Stmt& st) {
@@ -160,15 +145,6 @@ bool summary_plain_function(const Function& f) {
 }
 
 std::string format_summaries(const Digest& secret, const SummaryFile& file) {
-    if (summary_write_hook) {
-        std::string body;
-        if (!summary_write_hook(file, body)) {
-            throw std::runtime_error(
-                "internal compiler error: Crux summary writer refused summary facts");
-        }
-        return std::string(summary_header) + "mac " + to_hex(summary_mac(secret, body)) + '\n' +
-               body;
-    }
     std::string body;
     for (const auto& unit : file.units) {
         body += "unit " + to_hex(unit.predict) + ' ' + to_hex(unit.input) + ' ' +
@@ -214,13 +190,6 @@ std::optional<SummaryFile> parse_summaries(const Digest& secret, std::string_vie
     // Authenticate before parsing: an unauthenticated body is never interpreted.
     if (!digest_equal(*recorded, summary_mac(secret, bytes))) {
         return std::nullopt;
-    }
-    if (summary_read_hook) {
-        std::string payload;
-        payload.reserve(summary_header.size() + bytes.size());
-        payload.append(summary_header);
-        payload.append(bytes);
-        return summary_read_hook(payload, max_bytes);
     }
     SummaryFile file;
     std::unordered_map<std::string, bool> seen, seen_source;
@@ -706,66 +675,5 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
         }
     }
     return file;
-}
-
-void set_summary_hooks(SummaryReadHook read, SummaryWriteHook write) {
-    summary_read_hook = read;
-    summary_write_hook = write;
-}
-
-bool summary_dump_active() {
-    return !summary_dump_path().empty();
-}
-
-void dump_summaries(Program& program) {
-    const auto& path = summary_dump_path();
-    if (path.empty() || program.units.empty()) {
-        return;
-    }
-    BodySummaries dump_sum;
-    dump_sum.secret = Digest{};
-    dump_sum.context = "crux-summary-dump-1";
-    dump_sum.read = false;
-    struct RestoreSummaries {
-        Program& program;
-        BodySummaries* prev;
-        ~RestoreSummaries() {
-            program.body_summaries = prev;
-        }
-    } restore{program, program.body_summaries};
-    program.body_summaries = &dump_sum;
-    dump_sum.begin(program);
-    program.interface_surfaces.reset();
-    program.deep_interface_hashes.reset();
-    for (size_t i = 0; i < program.units.size(); ++i) {
-        Hasher hasher(dump_sum.secret);
-        hasher.update("crux-summary-predict-1\n");
-        hasher.update(std::to_string(dump_sum.context.size()) + "\n").update(dump_sum.context);
-        hasher.update(unit_input_digest(program, i));
-        dump_sum.predict[i] = hasher.digest();
-    }
-    program.interface_surfaces.reset();
-    program.deep_interface_hashes.reset();
-    const auto inputs = unit_input_digests(program, 1);
-    const auto file = collect_summaries(program, inputs);
-    const auto text = format_summaries(dump_sum.secret, file);
-    const auto block = "file " + program.units[0]->source->path + " summaries cxx\n" + text;
-    static std::mutex lock;
-    const std::lock_guard<std::mutex> held(lock);
-    std::ofstream out(path, std::ios::binary | std::ios::app);
-    out.write(block.data(), static_cast<std::streamsize>(block.size()));
-}
-
-void set_program_rehydrate_hooks(PrepareTablesHook prepare, RehydrateProgramHook rehydrate) {
-    prepare_tables_hook = prepare;
-    rehydrate_program_hook = rehydrate;
-}
-
-bool prepare_program_tables(const Program& program, std::string& error) {
-    return !prepare_tables_hook || prepare_tables_hook(program, error);
-}
-
-bool rehydrate_program_from_crux(Program& program, std::string& error) {
-    return !rehydrate_program_hook || rehydrate_program_hook(program, error);
 }
 } // namespace crux

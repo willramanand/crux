@@ -1501,10 +1501,10 @@ static int run_compiler(int argc, char** argv) {
         };
         auto make_std_summary_context = [&]() {
             std::string ctx =
-                "crux-std-summary-ctx-6\n" + compiler_identity +
-                "\nbackend=" + backend_key + "\nllvm=" + std::to_string(llvm_identity.size()) +
-                ':' + llvm_identity + "\n" + target_description_json(*selected) +
-                "\ncpu=" + build.resolved_cpu + "\nfeatures=" + build.resolved_features +
+                "crux-std-summary-ctx-6\n" + compiler_identity + "\nbackend=" + backend_key +
+                "\nllvm=" + std::to_string(llvm_identity.size()) + ':' + llvm_identity + "\n" +
+                target_description_json(*selected) + "\ncpu=" + build.resolved_cpu +
+                "\nfeatures=" + build.resolved_features +
                 "\ntarget-config=" + target_config_key(build) +
                 "\nconditions=" + build_conditions_key(build) +
                 "\nerror-limit=" + std::to_string(error_limit()) + "\ncommand=" + command +
@@ -1531,7 +1531,6 @@ static int run_compiler(int argc, char** argv) {
             }
             return ctx;
         };
-        const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
         const bool root_has_async = std::any_of(module.functions.begin(), module.functions.end(),
                                                 [](const Function& f) { return f.async_function; });
         const bool root_has_conds =
@@ -1542,12 +1541,11 @@ static int run_compiler(int argc, char** argv) {
         const bool warm_program_eligible =
             daemon_is_server_process() && (command == "build" || command == "check") &&
             !syntax_failed && !no_incremental && !summaries_retry() && fault == IrFault::None &&
-            !dump_active && !library && !test_build && !bench_build &&
-            !emit_llvm && !emit_obj && layout_path.empty() && !lint_check && !doc_check &&
-            !doc_command && !fuzzer && panic_gate.entries.empty() &&
-            panic_gate.allowlist_path.empty() && test_modules_path.empty() &&
-            !environment_value("CRUX_INTERNAL_BORROW_FACTS") && module.embeds.empty() &&
-            !root_has_async && !root_has_conds;
+            !library && !test_build && !bench_build && !emit_llvm && !emit_obj &&
+            layout_path.empty() && !lint_check && !doc_check && !doc_command && !fuzzer &&
+            panic_gate.entries.empty() && panic_gate.allowlist_path.empty() &&
+            test_modules_path.empty() && !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
+            module.embeds.empty() && !root_has_async && !root_has_conds;
         std::string warm_program_key;
         if (warm_program_eligible) {
             Hasher kh;
@@ -1936,9 +1934,8 @@ static int run_compiler(int argc, char** argv) {
         // cold and direct non-daemon builds).
         const bool std_snapshot_want =
             !used_warm_program && std_snapshot_enabled() && !no_incremental && !summaries_retry() &&
-            !syntax_failed && fault == IrFault::None && !dump_active &&
-            layout_path.empty() && !lint_check && !doc_check && !doc_command &&
-            !environment_value("CRUX_INTERNAL_BORROW_FACTS");
+            !syntax_failed && fault == IrFault::None && layout_path.empty() && !lint_check &&
+            !doc_check && !doc_command && !environment_value("CRUX_INTERNAL_BORROW_FACTS");
         fs::path std_root_canon;
         Digest std_snap_ctx_digest{};
         Digest std_snap_key{};
@@ -2077,8 +2074,6 @@ static int run_compiler(int argc, char** argv) {
                     std::cerr << "[cache] std snapshot miss\n";
                 }
             }
-            // P3.3: CRUX_INTERNAL_DUMP=resolve:<path> (frontend_diff.py --mode resolve).
-            dump_resolution(program, source_plan ? &*source_plan : nullptr, source);
             if (summaries) {
                 summaries->begin(program);
                 program.body_summaries = &*summaries;
@@ -2244,7 +2239,6 @@ static int run_compiler(int argc, char** argv) {
                                         source_plan ? &*source_plan : nullptr, build,
                                         summaries ? &*summaries : nullptr, nullptr);
                 });
-                dump_resolution(program, source_plan ? &*source_plan : nullptr, source);
                 if (summaries) {
                     summaries->begin(program);
                     program.body_summaries = &*summaries;
@@ -2319,8 +2313,6 @@ static int run_compiler(int argc, char** argv) {
                     });
                 }
             }
-            // P3.3c: CRUX_INTERNAL_DUMP=summaries:<path> (frontend_diff.py --mode summaries).
-            dump_summaries(program);
             checks[active] = "passed";
             active.clear();
         }
@@ -5026,14 +5018,6 @@ void reset_compiler_globals() {
     set_borrow_work_scale(default_borrow_work_scale);
     summaries_retry() = false;
     clear_package_names();
-    set_lex_hook(nullptr);
-    set_parse_hook(nullptr, nullptr);
-    set_resolve_hook(nullptr);
-    set_check_hook(nullptr);
-    set_borrow_hook(nullptr);
-    set_summary_hooks(nullptr, nullptr);
-    set_program_rehydrate_hooks(nullptr, nullptr);
-    set_recheck_hook(nullptr);
     set_diagnostic_color(false);
     set_diagnostic_style(false);
 }

@@ -8,10 +8,8 @@
 //
 // Components:
 //   1. `DaemonLru<Key, Value>`: bounded LRU with both entry-count and byte-budget caps.
-//   2. `ParsedModuleCache`: caches validated source text, line index, and an immutable serialized
-//      AST (`ParsedAstBlob` via `frontend_cx::ast::Arena`) keyed by canonical path, verified by
-//      `FileStatMeta` + 2-second racily-clean content fallback. Every lookup deserializes a fresh
-//      `Module` so Request N can never corrupt Request N+1.
+//   2. The module source cache stores validated source text and line indexes by canonical path,
+//      verified by FileStatMeta with a content check inside the two-second race window.
 //   3. `WarmStatIndexCache` & `WarmSummaryCache`: keep parsed `StatIndex`, `SummaryFile`, and
 //      `SummaryReachMap` warm in RAM keyed by `(path, secret)` + disk `FileStatMeta`.
 //   4. `WarmProgramCache`: keeps recently checked & borrow-checked `Program` snapshots warm for
@@ -127,51 +125,25 @@ template <typename Key, typename Value> class DaemonLru {
     std::unordered_map<Key, typename std::list<Node>::iterator> map_;
 };
 
-// Opaque immutable parsed AST representation (backed by `frontend_cx::ast::Arena` when linked).
-struct ParsedAstBlob {
-    virtual ~ParsedAstBlob() = default;
-    [[nodiscard]] virtual size_t estimated_bytes() const noexcept = 0;
-};
+// --- 1. In-memory Module Source Cache ---
 
-using ParsedAstEncodeHook = std::shared_ptr<const ParsedAstBlob> (*)(const Module& module);
-using ParsedAstDecodeHook = bool (*)(const ParsedAstBlob& blob, size_t source_size, Module& out);
+inline constexpr size_t module_source_cache_max_entries = 512;
+inline constexpr size_t module_source_cache_max_bytes = size_t{256} << 20; // 256 MiB
 
-void set_parsed_ast_codec(ParsedAstEncodeHook encode, ParsedAstDecodeHook decode);
-bool parsed_ast_codec_available() noexcept;
-
-// --- 1. In-memory Parsed-Module Cache ---
-
-void daemon_set_active_frontend(std::string_view frontend);
-
-inline constexpr size_t parsed_module_cache_max_entries = 512;
-inline constexpr size_t parsed_module_cache_max_bytes = size_t{256} << 20; // 256 MiB
-
-struct ParsedModuleLookup {
-    bool source_hit = false;
-    bool ast_hit = false;
+struct ModuleSourceLookup {
     std::optional<FileStatMeta> stat;
     std::string source_text;
     std::vector<uint32_t> line_starts;
-    std::shared_ptr<const ParsedAstBlob> ast_blob;
-    std::vector<Span> skip_spans;
 };
 
-// Checks the parsed-module cache for `canonical_path`.
-// - If `FileStatMeta` matches and is outside the 2s racily-clean window: returns cached source text
-//   and AST blob with zero file reads.
-// - If inside the 2s racily-clean window: reads the file once, compares bytes to cached text, and
-//   returns `source_hit = true` if identical (or returns the freshly read bytes in `source_text`
-//   with `source_hit = false` so the caller avoids re-reading).
-bool daemon_lookup_parsed_module(const std::filesystem::path& canonical_path, size_t source_limit,
-                                 ParsedModuleLookup& out);
+// Returns true for a matching source. If the file changed inside the two-second race window,
+// returns false with fresh bytes in source_text so the caller can avoid a second read.
+bool daemon_lookup_module_source(const std::filesystem::path& canonical_path, size_t source_limit,
+                                 ModuleSourceLookup& out);
 
-// Attempts to decode `ast_blob` into a fresh `Module` (returns false on any codec failure).
-bool daemon_decode_parsed_module(const ParsedAstBlob& blob, size_t source_size, Module& out);
-
-// Stores a cleanly parsed module (zero diagnostics/warnings) into the bounded LRU cache.
-void daemon_store_parsed_module(const std::filesystem::path& canonical_path,
-                                const FileStatMeta& stat, const Source& source,
-                                const std::vector<Span>& skip_spans, const Module& module);
+// Cache only validated sources that parsed without diagnostics or warnings.
+void daemon_store_module_source(const std::filesystem::path& canonical_path,
+                                const FileStatMeta& stat, const Source& source);
 
 // --- 2. In-memory StatIndex Cache ---
 

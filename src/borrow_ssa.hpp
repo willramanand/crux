@@ -95,15 +95,6 @@ class Liveness {
     // hold (each use's version dominates it, phi operands dominate their edges, phis only where the
     // symbol is live); throws std::logic_error.
     void check() const;
-    // Borrow dump hooks (P3.5 B3, src/borrow_dump.cpp): the entry point of `block` (live there =
-    // live into the block; none = not laid out) and the symbols some use reads, in first-use
-    // order (every other symbol is never live).
-    uint32_t entry_point(uint32_t block) const {
-        return block < block_entry.size() ? block_entry[block] : none;
-    }
-    const std::vector<int>& used_symbols() const {
-        return symbol_ids;
-    }
 
     Work work;
 

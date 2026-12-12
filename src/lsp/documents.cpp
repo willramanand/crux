@@ -431,13 +431,7 @@ Recheck recheck(Analysis& result, Analysis& base, Module& module, const ProjectC
             hold_observer.emplace(std::move(observer));
         }
         try {
-            // P3.7 (D-P3.14): dispatch to cxf_recheck hook when registered and CLYNX_FRONTEND /
-            // CRUX_FRONTEND != cxx.
-            const auto frontend = clynx_env("FRONTEND");
-            const bool use_crux_recheck = !frontend || frontend->empty() || *frontend != "cxx";
-            if (!use_crux_recheck || !try_recheck_hook(program, false, needs_full)) {
-                recheck_root(program, false, needs_full);
-            }
+            recheck_root(program, false, needs_full);
             if (syntax_failed) {
                 throw Stop{}; // an incomplete file is never borrow-checked (D227)
             }

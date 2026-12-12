@@ -41,12 +41,7 @@ void refuse_std_only(const Unit& unit) {
 }
 
 namespace {
-LoadWalkHook load_walk_hook = nullptr;
-thread_local std::optional<std::pair<std::string, std::string>> load_walk_dump;
-constexpr uint32_t no_index = 0xffffffff;
-constexpr uint32_t walk_not_run = 3; // LoadWalkHook: no frontend session on this thread
-
-class Loader final : public LoadHost {
+class Loader final {
     Source& entry;
     fs::path root;
     Program program;
@@ -60,26 +55,11 @@ class Loader final : public LoadHost {
     const StdSnapshot* std_snapshot = nullptr;
     int64_t snapshot_now_ns = 0;
     std::shared_ptr<StdSnapshotHydration> snapshot_hydration;
-    static bool same_spans(const std::vector<Span>& a, const std::vector<Span>& b) {
-        if (a.size() != b.size()) {
-            return false;
-        }
-        for (size_t i = 0; i < a.size(); ++i) {
-            if (a[i].start != b[i].start || a[i].end != b[i].end) {
-                return false;
-            }
-        }
-        return true;
-    }
     // Lexes + parses an imported file, its summarized bodies left lazy when it can; any
     // surprise there (a diagnostic, an unconsumed skip) falls back to the full parse.
     // Touches only `source` and `module` (and body_skips' locked key cache): the prefetch
     // workers run it in parallel.
-    void lex_and_parse(Source& source, Module& module,
-                       std::vector<Span>* used_skips = nullptr) const {
-        if (used_skips) {
-            used_skips->clear();
-        }
+    void lex_and_parse(Source& source, Module& module) const {
         if (body_skips) {
             const auto spans = body_skips->skips(source);
             if (!spans.empty()) {
@@ -106,9 +86,6 @@ class Loader final : public LoadHost {
                     taken = false; // a syntax error the full parse below reports
                 }
                 if (taken) {
-                    if (used_skips) {
-                        *used_skips = spans;
-                    }
                     return;
                 }
                 source.diagnostics.resize(diagnostics);
@@ -335,24 +312,15 @@ class Loader final : public LoadHost {
                 return;
             }
         }
-        ParsedModuleLookup cached;
+        ModuleSourceLookup cached;
         const bool source_cached =
-            daemon_lookup_parsed_module(fetched.canonical, source_size_limit(), cached);
+            daemon_lookup_module_source(fetched.canonical, source_size_limit(), cached);
         fetched.read_stat = cached.stat;
         if (source_cached) {
             fetched.source = std::make_unique<Source>(
                 Source{fetched.canonical.string(), std::move(cached.source_text), {}});
             fetched.source->line_starts = std::move(cached.line_starts);
             fetched.source->indexed_size = fetched.source->text.size();
-            const std::vector<Span> wanted_skips =
-                body_skips ? body_skips->skips(*fetched.source) : std::vector<Span>{};
-            if (cached.ast_hit && cached.ast_blob &&
-                (cached.skip_spans.empty() || same_spans(cached.skip_spans, wanted_skips)) &&
-                daemon_decode_parsed_module(*cached.ast_blob, fetched.source->text.size(),
-                                            fetched.module)) {
-                fetched.parsed = true;
-                return;
-            }
         } else if (!cached.source_text.empty()) {
             fetched.source = std::make_unique<Source>(
                 Source{fetched.canonical.string(), std::move(cached.source_text), {}});
@@ -364,18 +332,16 @@ class Loader final : public LoadHost {
             fetched.source = std::make_unique<Source>(
                 Source{fetched.canonical.string(), std::move(read.text), {}});
         }
-        std::vector<Span> used_skips;
         try {
             if (!source_cached) {
                 fetched.source->validate();
             }
-            lex_and_parse(*fetched.source, fetched.module, &used_skips);
+            lex_and_parse(*fetched.source, fetched.module);
         } catch (const Stop&) {
             fetched.stopped = true;
         }
-        if (!fetched.stopped && cached.stat) {
-            daemon_store_parsed_module(fetched.canonical, *cached.stat, *fetched.source, used_skips,
-                                       fetched.module);
+        if (!source_cached && !fetched.stopped && cached.stat) {
+            daemon_store_module_source(fetched.canonical, *cached.stat, *fetched.source);
         }
         fetched.parsed = true;
     }
@@ -626,7 +592,7 @@ class Loader final : public LoadHost {
     }
 
   public:
-    ~Loader() override {
+    ~Loader() {
         for (const auto& [path, parsed] : prefetched) {
             release(*parsed.source);
         }
@@ -1279,7 +1245,7 @@ class Loader final : public LoadHost {
                 snapshot_hydration->any_stale_on_disk = true;
             }
         }
-        ParsedModuleLookup cached;
+        ModuleSourceLookup cached;
         bool source_cached = false;
         StageScope read_scope("load_modules.read");
         const auto before = !open && sources ? disk_stamp(path) : std::nullopt;
@@ -1289,7 +1255,7 @@ class Loader final : public LoadHost {
                 read = open->size() > source_size_limit() ? BoundedRead{BoundedRead::TooLarge, {}}
                                                           : BoundedRead{BoundedRead::Ok, *open};
             } else {
-                source_cached = daemon_lookup_parsed_module(path, source_size_limit(), cached);
+                source_cached = daemon_lookup_module_source(path, source_size_limit(), cached);
                 if (source_cached || !cached.source_text.empty()) {
                     read = BoundedRead{BoundedRead::Ok, std::move(cached.source_text)};
                 } else {
@@ -1343,25 +1309,12 @@ class Loader final : public LoadHost {
                 throw Stop{};
             }
         } else {
-            bool decoded = false;
-            if (source_cached && cached.ast_hit && cached.ast_blob) {
-                const std::vector<Span> wanted_skips =
-                    body_skips ? body_skips->skips(*target.source) : std::vector<Span>{};
-                if (cached.skip_spans.empty() || same_spans(cached.skip_spans, wanted_skips)) {
-                    decoded = daemon_decode_parsed_module(
-                        *cached.ast_blob, target.source->text.size(), target.module);
-                }
+            if (!source_cached) {
+                target.source->validate();
             }
-            if (!decoded) {
-                if (!source_cached) {
-                    target.source->validate();
-                }
-                std::vector<Span> used_skips;
-                lex_and_parse(*target.source, target.module, &used_skips);
-                if (!open && cached.stat && target.source->diagnostics.empty()) {
-                    daemon_store_parsed_module(path, *cached.stat, *target.source, used_skips,
-                                               target.module);
-                }
+            lex_and_parse(*target.source, target.module);
+            if (!source_cached && cached.stat) {
+                daemon_store_module_source(path, *cached.stat, *target.source);
             }
         }
         if (!target.source->diagnostics.empty()) {
@@ -1812,441 +1765,6 @@ class Loader final : public LoadHost {
             }
         }
     }
-    // P3.3b (D-P3.60): the Crux load walk's host. Its roots (LoadFacts::roots) and the plan's
-    // package ids in map order; every index the walk sends is checked against them.
-    std::vector<fs::path> walk_roots;
-    std::vector<std::string> walk_packages;
-    fs::path walk_path(uint32_t base, std::string_view rel) const {
-        return rel.empty() ? walk_roots[base] : walk_roots[base] / std::string(rel);
-    }
-    uint32_t probe(uint32_t base, std::string_view rel, bool& too_long,
-                   std::string& text) override {
-        if (base >= walk_roots.size()) {
-            return no_index;
-        }
-        std::error_code error;
-        const bool found = probe_path(walk_path(base, rel), error);
-        if (error) {
-            too_long = error == std::errc::filename_too_long;
-            text = error.message();
-            return 2;
-        }
-        return found ? 1 : 0;
-    }
-    bool within(uint32_t base, std::string_view rel, uint32_t other) override {
-        return base < walk_roots.size() && other < walk_roots.size() &&
-               within_root(walk_path(base, rel), walk_roots[other]);
-    }
-    uint32_t load(uint32_t base, std::string_view rel, uint32_t allowed, uint32_t package,
-                  bool shipped_std, bool package_entry, const Unit*& unit, std::string& name,
-                  bool& entry_of, bool& too_long, std::string& text) override {
-        if (base >= walk_roots.size() || allowed >= walk_roots.size() ||
-            (package == no_index) != (source_plan == nullptr) ||
-            (package != no_index && package >= walk_packages.size())) {
-            return no_index;
-        }
-        auto path = walk_path(base, rel);
-        const std::string package_id = package == no_index ? std::string() : walk_packages[package];
-        std::error_code error;
-        size_t dependency = 0;
-        Opened opened = Opened::Ok;
-        try {
-            opened =
-                open_unit(path, walk_roots[allowed], shipped_std, package_id, dependency, error);
-        } catch (const Stop&) {
-            return 6;
-        }
-        switch (opened) {
-        case Opened::Ok:
-            break;
-        case Opened::Missing:
-            return 1;
-        case Opened::Unusable:
-            too_long = error == std::errc::filename_too_long;
-            text = error.message();
-            return 2;
-        case Opened::Outside:
-            return 3;
-        case Opened::TooLarge:
-            text = source_size_limit_text();
-            return 4;
-        case Opened::NotRegular:
-            return 5;
-        }
-        auto& target = *program.units[dependency];
-        name = target.module.name;
-        target.package_id = package_id;
-        if (source_plan && !target.shipped_std) {
-            target.module.name = package_id + '.' + target.module.name;
-        }
-        static_cast<void>(package_entry);
-        entry_of = false;
-        if (source_plan) {
-            const auto& owner = source_plan->packages.at(package_id);
-            entry_of =
-                !owner.entry.empty() && entry_file(owner.entry) && equivalent(path, owner.entry);
-        }
-        unit = &target;
-        return 0;
-    }
-    uint32_t report(uint32_t unit, std::string code, std::string message, Span span,
-                    const std::vector<std::pair<Span, std::string>>& related) override {
-        if (unit >= program.units.size()) {
-            return 2;
-        }
-        auto& source = *program.units[unit]->source;
-        const auto fits = [&](Span s) { return s.start <= s.end && s.end <= source.text.size(); };
-        if (!fits(span) ||
-            !std::ranges::all_of(related, [&](const auto& r) { return fits(r.first); })) {
-            return 2;
-        }
-        const bool limit_code = code == "E0002";
-        Diagnostic diagnostic{std::move(code), std::move(message), span, source.locate(span)};
-        for (const auto& [at, text] : related) {
-            diagnostic.related.push_back({source.locate(at), text});
-        }
-        // recover(): a reported import failure moves on unless it is E0002 or the file
-        // reaches error_limit() (which first appends the E0002 note).
-        try {
-            source.fail(std::move(diagnostic));
-        } catch (const Stop&) {
-            if (limit_code) {
-                return 1;
-            }
-        }
-        const size_t limit = error_limit();
-        if (limit == 0 || source.diagnostics.size() < limit) {
-            return 0;
-        }
-        try {
-            source.fail("E0002", error_limit_note(limit), source.diagnostics.back().span);
-        } catch (const Stop&) {
-            return 1;
-        }
-    }
-    bool forget(uint32_t kept) override {
-        if (kept == 0 || kept > program.units.size()) {
-            return false;
-        }
-        program.units.erase(program.units.begin() + static_cast<ptrdiff_t>(kept),
-                            program.units.end());
-        if (snapshot_hydration && snapshot_hydration->unit_fixups.size() > program.units.size()) {
-            snapshot_hydration->unit_fixups.resize(program.units.size());
-        }
-        return true;
-    }
-    bool frame_complete(uint32_t unit) override {
-        if (unit >= program.units.size()) {
-            return true;
-        }
-        try {
-            resolve_embeds(*program.units[unit]);
-        } catch (const Stop&) {
-            return true;
-        }
-        return false;
-    }
-
-  public:
-    // Runs the Crux load walk from the entry unit with this loader as its host, then merges
-    // every unit's diagnostics into the entry (as run() does). The walk's status + dump body.
-    uint32_t run_walk(LoadWalkHook hook, std::string& dump) {
-        const size_t entry_start = entry.diagnostics.size();
-        LoadFacts facts;
-        facts.entry = program.units[0].get();
-        facts.plan = source_plan;
-        const auto add = [&](const fs::path& path) {
-            walk_roots.push_back(path);
-            facts.roots.push_back(path.string());
-            return static_cast<uint32_t>(walk_roots.size() - 1);
-        };
-        facts.module_root = add(root);
-        if (!std_root().empty()) {
-            facts.std_root = add(std_root());
-        }
-        if (source_plan) {
-            for (const auto& [id, package] : source_plan->packages) {
-                walk_packages.push_back(id);
-                const uint32_t source_root = add(package.source_root);
-                const uint32_t package_root = add(package.root);
-                const uint32_t entry_root = package.entry.empty() ? no_index : add(package.entry);
-                facts.package_roots.push_back({source_root, package_root, entry_root});
-            }
-        }
-        const uint32_t status = hook(facts, *this, dump);
-        merge(entry_start);
-        return status;
-    }
-
-    // P3.7 (D-P3.64): populates Unit import maps + Program::order from the Crux load walk's
-    // `crux-resolve-1` dump so `run_crux` replaces the serial C++ walk while reusing `prefetch()`.
-    bool apply_resolution_dump(std::string_view text) {
-        auto next_line = [&]() -> std::optional<std::string_view> {
-            if (text.empty()) {
-                return std::nullopt;
-            }
-            const auto nl = text.find('\n');
-            if (nl == std::string_view::npos) {
-                const auto line = text;
-                text = {};
-                return line;
-            }
-            const auto line = text.substr(0, nl);
-            text.remove_prefix(nl + 1);
-            return line;
-        };
-        auto next_word = [](std::string_view& line) -> std::optional<std::string_view> {
-            if (line.empty()) {
-                return std::nullopt;
-            }
-            const auto sp = line.find(' ');
-            if (sp == std::string_view::npos) {
-                const auto w = line;
-                line = {};
-                return w;
-            }
-            const auto w = line.substr(0, sp);
-            line.remove_prefix(sp + 1);
-            return w;
-        };
-        auto parse_u64 = [](std::string_view tok, uint64_t& out) -> bool {
-            if (tok.empty() || tok.size() > 20) {
-                return false;
-            }
-            const auto [end, ec] = std::from_chars(tok.data(), tok.data() + tok.size(), out);
-            return ec == std::errc{} && end == tok.data() + tok.size();
-        };
-        auto parse_span = [&](std::string_view tok, Span& out) -> bool {
-            const auto dots = tok.find("..");
-            if (dots == std::string_view::npos) {
-                return false;
-            }
-            uint64_t s = 0, e = 0;
-            if (!parse_u64(tok.substr(0, dots), s) || !parse_u64(tok.substr(dots + 2), e) ||
-                s > e) {
-                return false;
-            }
-            out.start = static_cast<size_t>(s);
-            out.end = static_cast<size_t>(e);
-            return true;
-        };
-        auto unquote = [](std::string_view& line, std::string& out) -> bool {
-            out.clear();
-            if (line.empty() || line[0] != '"') {
-                return false;
-            }
-            line.remove_prefix(1);
-            while (!line.empty()) {
-                const char c = line[0];
-                line.remove_prefix(1);
-                if (c == '"') {
-                    if (!line.empty() && line[0] == ' ') {
-                        line.remove_prefix(1);
-                    }
-                    return true;
-                }
-                if (c == '\\') {
-                    if (line.size() < 3 || line[0] != 'x') {
-                        return false;
-                    }
-                    auto hex = [](char ch) -> int {
-                        if (ch >= '0' && ch <= '9') {
-                            return ch - '0';
-                        }
-                        if (ch >= 'a' && ch <= 'f') {
-                            return ch - 'a' + 10;
-                        }
-                        return -1;
-                    };
-                    const int hi = hex(line[1]), lo = hex(line[2]);
-                    if (hi < 0 || lo < 0) {
-                        return false;
-                    }
-                    out.push_back(static_cast<char>((hi << 4) | lo));
-                    line.remove_prefix(3);
-                } else {
-                    out.push_back(c);
-                }
-            }
-            return false;
-        };
-        const auto hdr = next_line();
-        if (!hdr || *hdr != "crux-resolve-1") {
-            return false;
-        }
-        const auto uline = next_line();
-        uint64_t unit_count = 0;
-        if (!uline || !uline->starts_with("units ") || !parse_u64(uline->substr(6), unit_count) ||
-            unit_count != program.units.size()) {
-            return false;
-        }
-        Unit* cur = nullptr;
-        bool saw_order = false, saw_loaded = false;
-        while (auto line_opt = next_line()) {
-            std::string_view line = *line_opt;
-            if (line.empty()) {
-                continue;
-            }
-            if (line.starts_with("unit ")) {
-                line.remove_prefix(5);
-                const auto idx_tok = next_word(line);
-                uint64_t idx = 0;
-                if (!idx_tok || !parse_u64(*idx_tok, idx) || idx >= program.units.size()) {
-                    return false;
-                }
-                cur = program.units[static_cast<size_t>(idx)].get();
-            } else if (line.starts_with("  import ") && cur) {
-                line.remove_prefix(9);
-                std::string alias;
-                if (!unquote(line, alias)) {
-                    return false;
-                }
-                uint64_t dep = 0;
-                if (!parse_u64(line, dep) || dep >= program.units.size()) {
-                    return false;
-                }
-                cur->imports[alias] = static_cast<size_t>(dep);
-            } else if (line.starts_with("  path ") && cur) {
-                line.remove_prefix(7);
-                std::string path;
-                if (!unquote(line, path)) {
-                    return false;
-                }
-                uint64_t dep = 0;
-                if (!parse_u64(line, dep) || dep >= program.units.size()) {
-                    return false;
-                }
-                cur->import_paths[path] = static_cast<size_t>(dep);
-            } else if ((line.starts_with("  symbol ") || line.starts_with("  symbol_path ")) &&
-                       cur) {
-                const bool is_path = line.starts_with("  symbol_path ");
-                line.remove_prefix(is_path ? 14 : 9);
-                std::string key, sym_name;
-                if (!unquote(line, key)) {
-                    return false;
-                }
-                const auto kind_tok = next_word(line);
-                const auto def_tok = next_word(line);
-                uint64_t kind = 0, def_unit = 0;
-                if (!kind_tok || !def_tok || !parse_u64(*kind_tok, kind) || kind > 6 ||
-                    !parse_u64(*def_tok, def_unit) || def_unit >= program.units.size() ||
-                    !unquote(line, sym_name)) {
-                    return false;
-                }
-                const auto dspan_tok = next_word(line);
-                const auto ispan_tok = next_word(line);
-                const auto reexp_tok = next_word(line);
-                Span dspan{}, ispan{};
-                uint64_t reexp = 0;
-                if (!dspan_tok || !ispan_tok || !reexp_tok || !parse_span(*dspan_tok, dspan) ||
-                    !parse_span(*ispan_tok, ispan) || !parse_u64(*reexp_tok, reexp) || reexp > 1) {
-                    return false;
-                }
-                Unit::ImportedSymbol sym{static_cast<Unit::ImportedSymbol::Kind>(kind),
-                                         static_cast<size_t>(def_unit),
-                                         std::move(sym_name),
-                                         dspan,
-                                         ispan,
-                                         reexp == 1};
-                if (is_path) {
-                    cur->symbol_paths.emplace(std::move(key), std::move(sym));
-                } else {
-                    cur->imported_symbols.emplace(std::move(key), std::move(sym));
-                }
-            } else if (line.starts_with("  builtin ") && cur) {
-                line.remove_prefix(10);
-                std::string alias, internal;
-                if (!unquote(line, alias) || !unquote(line, internal)) {
-                    return false;
-                }
-                cur->builtin_types[alias] = std::move(internal);
-            } else if (line.starts_with("order")) {
-                program.order.clear();
-                line.remove_prefix(5);
-                if (!line.empty() && line[0] == ' ') {
-                    line.remove_prefix(1);
-                }
-                while (auto tok = next_word(line)) {
-                    uint64_t idx = 0;
-                    if (!parse_u64(*tok, idx) || idx >= program.units.size()) {
-                        return false;
-                    }
-                    program.order.push_back(static_cast<size_t>(idx));
-                }
-                saw_order = true;
-            } else if (line.starts_with("loaded")) {
-                saw_loaded = true;
-                break;
-            }
-        }
-        return saw_order && saw_loaded;
-    }
-
-    // P3.7 (D-P3.64): runs `prefetch()` once on the parallel pool, then executes the Crux load
-    // walk (`cxf_load`) reusing the prefetched parsed units and filesystem memos.
-    Program run_crux(LoadWalkHook hook) {
-        const size_t entry_start = entry.diagnostics.size();
-        const progress::Scope stage(progress::Stage::load, 0);
-        progress::reset_counts(0, program.units.size());
-        bool merged = false;
-        try {
-            prefetch();
-            std::string dump;
-            const uint32_t status = run_walk(hook, dump);
-            if (status == walk_not_run) {
-                // No frontend session on this thread: fall back to the C++ walk, reusing prefetch.
-                visit(0);
-                for (auto& unit : program.units) {
-                    unit->runtime_path = runtime_path(*unit);
-                }
-                capture_std_overlays();
-                merge(entry_start);
-                merged = true;
-                if (entry.diagnostics.size() > entry_start) {
-                    throw Stop{};
-                }
-                if (snapshot_hydration) {
-                    snapshot_hydration->unit_fixups.resize(program.units.size());
-                    program.snapshot_hydration = std::move(snapshot_hydration);
-                }
-                return std::move(program);
-            }
-            merged = true; // run_walk already merged unit diagnostics into entry
-            if (status == 1) {
-                entry.fail("E9000",
-                           "internal compiler error: the Crux load walk refused the program; "
-                           "please report",
-                           {0, 0});
-            }
-            if (status == 2 || entry.diagnostics.size() > entry_start) {
-                capture_std_overlays();
-                throw Stop{};
-            }
-            if (!apply_resolution_dump(dump)) {
-                entry.fail("E9000",
-                           "internal compiler error: the Crux load walk produced an invalid "
-                           "resolution dump; please report",
-                           {0, 0});
-            }
-            for (auto& unit : program.units) {
-                unit->runtime_path = runtime_path(*unit);
-            }
-            capture_std_overlays();
-            load_walk_dump.emplace(entry.path, std::move(dump));
-            if (snapshot_hydration) {
-                snapshot_hydration->unit_fixups.resize(program.units.size());
-                program.snapshot_hydration = std::move(snapshot_hydration);
-            }
-            return std::move(program);
-        } catch (const Stop&) {
-            capture_std_overlays();
-            if (!merged) {
-                merge(entry_start);
-            }
-            throw;
-        }
-    }
-
     // `partial`: return what loaded even after errors (load_program_partial).
     Program run(bool keep_partial = false) {
         partial = keep_partial;
@@ -2286,23 +1804,9 @@ Program run_loader(Source& entry, Module module, const fs::path& root,
     Loader loader(entry, std::move(module), root, source_plan, build);
     loader.skip_bodies(skips);
     loader.use_std_snapshot(std_snapshot);
-    if (!load_walk_hook) {
-        return loader.run();
-    }
-    return loader.run_crux(load_walk_hook);
+    return loader.run();
 }
 } // namespace
-void set_load_walk_hook(LoadWalkHook hook) {
-    load_walk_hook = hook;
-}
-std::optional<std::string> take_load_walk_dump(const std::string& entry_path) {
-    if (!load_walk_dump || load_walk_dump->first != entry_path) {
-        return std::nullopt;
-    }
-    auto dump = std::move(load_walk_dump->second);
-    load_walk_dump.reset();
-    return dump;
-}
 Program load_program(Source& entry, Module module, const fs::path& root,
                      const SourcePlan* source_plan, const TargetDescription& target) {
     return run_loader(entry, std::move(module), root, source_plan, BuildConfig{&target}, nullptr);

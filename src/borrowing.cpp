@@ -9350,9 +9350,6 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
     }
     const size_t rv_workers = frontend_workers(order.size());
     infer_receiver_views(program, rv_lookup, order, rv_workers);
-    // P3.5 B0: the borrow dump's fn records (full runs only; serial while on).
-    const bool dump_on = !root_only && !only_units && borrow_dump_active();
-    std::vector<BorrowFnRecord> dumped;
     // One unit's bodies in order; `spent` sums their meter readings (saturating).
     const auto check_unit = [&](size_t index, uint64_t& spent) {
         const auto add_work = [&] {
@@ -9399,10 +9396,6 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
             if (log) {
                 log->record(*unit.source, function, first, borrow_work(), replay);
             }
-            if (dump_on) {
-                dumped.push_back({index, function.link_name, borrow_work(),
-                                  borrow_dump_diagnostics(*unit.source, first), &function});
-            }
         };
         for (auto& function : unit.module.functions) {
             check_fn(function);
@@ -9421,8 +9414,8 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
         environment_value("CRUX_INTERNAL_LIVENESS_WORK").value_or("") == "1";
     const progress::Scope stage(progress::Stage::borrow, order.size());
     const size_t workers = frontend_workers(order.size());
-    const bool parallel = workers > 1 && !log && !dump_on && !borrow_facts_sink() &&
-                          !engine_override() && !liveness_report && !thread_scopes_bound();
+    const bool parallel = workers > 1 && !log && !borrow_facts_sink() && !engine_override() &&
+                          !liveness_report && !thread_scopes_bound();
     bool done = false;
     if (parallel) {
         struct Mark {
@@ -9558,9 +9551,6 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
                 }
             });
         }
-    }
-    if (dump_on) {
-        write_borrow_dump(program, dumped);
     }
 }
 } // namespace

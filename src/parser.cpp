@@ -407,49 +407,6 @@ std::vector<Token> lex_interpolation_hole(Source& s, size_t from, size_t to) {
     InterpolationScans scans;
     return lex_range(s, from, to, nullptr, &scans);
 }
-static std::atomic<LexHook> lex_hook{nullptr};
-void set_lex_hook(LexHook hook) {
-    lex_hook.store(hook);
-}
-// CRUX_INTERNAL_DUMP=tokens:<path> (scripts/frontend_diff.py tokens mode): one block per lex,
-// `file <path> <what> <from> <count> <lexer>` (crux = through the hook, else cxx) then
-// `<kind> <start> <end>` per token, `~` marking a token
-// whose text is not its source bytes (End, lazy bodies). Blocks append under a lock; the script
-// sorts them, so thread order does not matter.
-static void dump_tokens(const Source& s, const char* what, size_t from,
-                        const std::vector<Token>& tokens) {
-    static const std::string path = [] {
-        const auto value = environment_value("CRUX_INTERNAL_DUMP").value_or("");
-        return value.starts_with("tokens:") ? value.substr(7) : std::string();
-    }();
-    if (path.empty() || dumps_paused()) {
-        return;
-    }
-    std::string block = "file " + s.path + " " + what + " " + std::to_string(from) + " " +
-                        std::to_string(tokens.size()) + (lex_hook.load() ? " crux\n" : " cxx\n");
-    for (const auto& token : tokens) {
-        const bool own = token.span.end <= s.text.size() &&
-                         std::string_view(s.text).substr(
-                             token.span.start, token.span.end - token.span.start) == token.text;
-        block += std::to_string(static_cast<int>(token.kind)) + " " +
-                 std::to_string(token.span.start) + " " + std::to_string(token.span.end) +
-                 (own ? "\n" : " ~\n");
-    }
-    static std::mutex lock;
-    const std::lock_guard<std::mutex> held(lock);
-    std::ofstream out(path, std::ios::binary | std::ios::app);
-    out.write(block.data(), static_cast<std::streamsize>(block.size()));
-}
-static std::vector<Token> lex_hooked(Source& s, size_t from, size_t to, const char* what) {
-    std::vector<Token> tokens;
-    if (const auto hook = lex_hook.load()) {
-        tokens = std::move(*hook(s, from, to, nullptr));
-    } else {
-        tokens = lex_range(s, from, to, nullptr);
-    }
-    dump_tokens(s, what, from, tokens);
-    return tokens;
-}
 std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
     size_t i = 0;
     if (s.text.starts_with("\xef\xbb\xbf")) {
@@ -459,23 +416,11 @@ std::vector<Token> lex(Source& s, std::vector<Trivia>* trivia) {
         }
     }
     if (!trivia) {
-        return lex_hooked(s, i, s.text.size(), "file");
+        return lex_range(s, i, s.text.size(), nullptr);
     }
     return lex_range(s, i, s.text.size(), trivia);
 }
-static std::optional<std::vector<Token>> lex_skipping_cpp(Source& s,
-                                                          const std::vector<Span>& skips);
 std::optional<std::vector<Token>> lex_skipping(Source& s, const std::vector<Span>& skips) {
-    const size_t from = s.text.starts_with("\xef\xbb\xbf") ? 3 : 0;
-    const auto hook = lex_hook.load();
-    auto tokens = hook ? hook(s, from, s.text.size(), &skips) : lex_skipping_cpp(s, skips);
-    if (tokens) {
-        dump_tokens(s, "skipping", from, *tokens);
-    }
-    return tokens;
-}
-static std::optional<std::vector<Token>> lex_skipping_cpp(Source& s,
-                                                          const std::vector<Span>& skips) {
     size_t i = s.text.starts_with("\xef\xbb\xbf") ? 3 : 0;
     std::vector<Token> out;
     for (const auto& skip : skips) {
@@ -4344,7 +4289,6 @@ class Parser {
     uint64_t statement_scan_tokens() const {
         return statement_scanned;
     }
-    // P3.2: the literal flags finish_module reads (the Crux parser sends the same two).
     bool parsed_text_literals() const {
         return text_literals;
     }
@@ -6119,7 +6063,8 @@ void failing_main(Module& m, bool& text_literals) {
     wrapper.body = block(std::move(body));
     m.functions.push_back(std::move(wrapper));
 }
-} // namespace
+// The post-pass of every parse: the `fn main(): T fails E` wrapper (not for a `layout` parse)
+// and the hidden `$text` / `$ctext` imports (D780, D785).
 void finish_module(Module& m, const std::vector<Token>& tokens, bool text_literals,
                    bool c_text_literals, bool layout) {
     // A layout parse (formatter, probe) sees the source as written: no synthesized wrapper,
@@ -6145,49 +6090,14 @@ void finish_module(Module& m, const std::vector<Token>& tokens, bool text_litera
         m.imports.push_back({"std.ffi.cstr", "$ctext", {}, {}, false});
     }
 }
-static std::atomic<ParseHook> parse_hook{nullptr};
-static std::atomic<LazyBodyHook> lazy_body_hook{nullptr};
-void set_parse_hook(ParseHook file, LazyBodyHook lazy) {
-    parse_hook.store(file);
-    lazy_body_hook.store(lazy);
-}
-bool parse_hooked() {
-    return parse_hook.load() != nullptr;
-}
+} // namespace
 // Test hook (c1 review): CRUX_INTERNAL_TYPE_SCAN=1 prints the tokens the type-argument scans
 // visited, so a test can show the scan stays linear in the source (C++ parser only).
 static bool type_scan_report() {
     static const bool report = environment_value("CRUX_INTERNAL_TYPE_SCAN").value_or("") == "1";
     return report;
 }
-CxxParse parse_unfinished(Source& source, const std::vector<Token>& tokens) {
-    auto arena = std::make_shared<AstArena>();
-    CxxParse result;
-    {
-        AstArenaScope scope(arena.get());
-        Parser parser(source, tokens, nullptr);
-        result.module = parser.module();
-        result.module.embeds = parser.take_embeds();
-        result.module.condition_blocks = parser.take_condition_blocks();
-        result.text_literals = parser.parsed_text_literals();
-        result.c_text_literals = parser.parsed_c_text_literals();
-    }
-    result.module.arena = std::move(arena);
-    return result;
-}
-S parse_lazy_cxx(Source& source, const std::vector<Token>& tokens, const Function& f) {
-    Parser parser(source, tokens, nullptr);
-    return parser.lazy_body(f);
-}
 Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* layout) {
-    if (!layout && !type_scan_report()) {
-        if (const auto hook = parse_hook.load()) {
-            if (auto hooked = hook(source, tokens)) {
-                dump_module(source, *hooked, "file");
-                return std::move(*hooked);
-            }
-        }
-    }
     auto arena = std::make_shared<AstArena>();
     Module result;
     {
@@ -6204,9 +6114,6 @@ Module parse(Source& source, const std::vector<Token>& tokens, SyntaxLayout* lay
         }
     }
     result.arena = std::move(arena);
-    if (!layout) {
-        dump_module(source, result, "file");
-    }
     return result;
 }
 bool parse_lazy_body(Source& source, Function& f) {
@@ -6217,13 +6124,10 @@ bool parse_lazy_body(Source& source, Function& f) {
     const size_t diagnostics = source.diagnostics.size(), warnings = source.warnings.size();
     S body;
     try {
-        const auto tokens = lex_hooked(source, span.start, span.end, "lazy");
+        const auto tokens = lex_range(source, span.start, span.end, nullptr);
         if (tokens.back().span.start == span.end) {
-            std::optional<S> hooked;
-            if (const auto hook = lazy_body_hook.load()) {
-                hooked = hook(source, tokens, f);
-            }
-            body = hooked ? std::move(*hooked) : parse_lazy_cxx(source, tokens, f);
+            Parser parser(source, tokens, nullptr);
+            body = parser.lazy_body(f);
         }
     } catch (const Stop&) {
         body = nullptr;
@@ -6236,7 +6140,6 @@ bool parse_lazy_body(Source& source, Function& f) {
     }
     f.body = std::move(body);
     f.lazy_body = {};
-    dump_lazy_body(source, f);
     return true;
 }
 } // namespace crux

@@ -116,7 +116,7 @@ default_base() {
 wt=""
 enter_tree() {
   if [ "$(git -C "$root" rev-parse HEAD)" = "$1" ] && git -C "$root" diff --quiet HEAD -- \
-     && [ -z "$(git -C "$root" ls-files --others --exclude-standard -- src include cmake runtime third_party compiler tools tests stdlib examples)" ]; then
+     && [ -z "$(git -C "$root" ls-files --others --exclude-standard -- src include cmake runtime third_party tools tests stdlib examples)" ]; then
     dir=$root
     return 0
   fi

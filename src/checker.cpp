@@ -23040,8 +23040,6 @@ class Checker {
   public:
     Checker(Program& program, Unit& unit)
         : s(*unit.source), module(unit.module), unit(unit), program(program) {}
-    // P3.4a c2 (types dump bodies block): each body `run` checks, with whether it finished.
-    std::vector<std::pair<const Function*, bool>>* body_log = nullptr;
     // Runs before signatures resolve (units deps first) so array lengths can name constants
     // declared anywhere in a module or in its imports. Forward const-to-const references stay
     // unsupported. Loop 1 (register_functions) runs first, apart, so the types dump can show its
@@ -24150,9 +24148,6 @@ class Checker {
             const auto mark = plain ? body_effect_mark(program, s) : 0;
             const Unwind restore(*this);
             const bool checked = recover(s, [&] { body(f); });
-            if (body_log) {
-                body_log->emplace_back(&f, checked);
-            }
             if (f.const_fn && checked) {
                 recover(s, [&] { const_fn_subset(f); });
             }
@@ -25831,8 +25826,6 @@ class Phases {
         }
         propagated = poisonings;
     }
-    // P3.4b: the types dump in progress (written after the template bounds), or null.
-    TypesDump* types_dump = nullptr;
     Phases(Program& program, bool executable, bool root_only = false)
         : program(program), executable(executable), root_only(root_only),
           has_hydrated(!root_only &&
@@ -26244,11 +26237,7 @@ class Phases {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = *program.units[index];
             checkers[index] = std::make_unique<Checker>(program, unit);
-            const size_t mark = unit.source->diagnostics.size();
             checkers[index]->register_functions();
-            if (types_dump) {
-                functions_dump(program, *types_dump, index, mark);
-            }
             checkers[index]->constants();
         }
     }
@@ -26268,9 +26257,6 @@ class Phases {
         program.instance_bounds_ready = false;
         program.instance_bound_checks.clear();
         program.alias_bound_checks.clear();
-        if (types_dump) {
-            begin_bounds_dump(program, *types_dump);
-        }
         // D478: every template's bounds resolve before any field / signature makes an instance.
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
@@ -26301,9 +26287,6 @@ class Phases {
                 }
             }
         }
-        if (types_dump) {
-            end_bounds_dump(program, *types_dump);
-        }
         // RF2.d.7 (F-048): module aliases resolve after the template bounds above (dependencies
         // first, as constants did).
         for (size_t index : units_in_order()) {
@@ -26329,9 +26312,6 @@ class Phases {
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
-            if (types_dump) {
-                begin_fields_dump(program, *types_dump, index);
-            }
             for (auto& structure : unit->module.structures) {
                 each(*unit->source, structure, [&] {
                     TemplateFields scope(program, structure.generics);
@@ -26525,9 +26505,6 @@ class Phases {
                     check_wraps(*unit, enumeration);
                 });
             }
-            if (types_dump) {
-                end_fields_unit(program, *types_dump, index);
-            }
         }
         // Requirement types and default body templates resolve across every unit BEFORE any
         // unit's functions, statements, or conformances run (units_in_index_order starts at unit
@@ -26535,10 +26512,6 @@ class Phases {
         for (size_t index : units_in_index_order()) {
             const Visiting visiting(program, program.units[index].get());
             auto& unit = program.units[index];
-            if (types_dump) {
-                // P3.4b s4: this unit's requirement diagnostics join its signatures section.
-                begin_fields_dump(program, *types_dump, index);
-            }
             for (size_t iface_idx = 0; iface_idx < unit->module.interfaces.size(); ++iface_idx) {
                 auto& interface = unit->module.interfaces[iface_idx];
                 each(*unit->source, interface, [&] {
@@ -27192,9 +27165,6 @@ class Phases {
                     });
                 }
             }
-            if (types_dump) {
-                end_signatures_unit(program, *types_dump, index);
-            }
         }
         // Conformances (including default-body method synthesis) run after every unit's
         // function and default-body template signatures are resolved.
@@ -27204,12 +27174,6 @@ class Phases {
             check_statements(*unit);
             check_conformances(*unit);
             check_unclaimed_consts(*unit);
-            if (types_dump) {
-                end_conformances_unit(program, *types_dump, index);
-            }
-        }
-        if (types_dump) {
-            begin_late_dump(program, *types_dump);
         }
         check_associated_bounds();
         check_c_twins();
@@ -27250,9 +27214,6 @@ class Phases {
             }
         }
         reproject_instance_fields(program);
-        if (types_dump) {
-            begin_instances_dump(program, *types_dump);
-        }
         // D478: every conformance is known now; instances written before it check their bounds.
         program.instance_bounds_ready = true;
         auto pending = std::move(program.instance_bound_checks);
@@ -27284,10 +27245,6 @@ class Phases {
             recover(*use->source, [&] {
                 check_instance_bounds(program, alias->generics, args, alias->name, *use, span);
             });
-        }
-        if (types_dump) {
-            end_instances_dump(program, *types_dump);
-            end_fields_dump(program, *types_dump);
         }
     }
     // R4c c3 (D115): each bound names an interface (local or `alias::I`, visible) -> the
@@ -30952,9 +30909,6 @@ class Phases {
             if (program.body_summaries) {
                 program.body_summaries->enter_unit(program, index); // P2 b4
             }
-            if (types_dump && index < types_dump->body_logs.size()) {
-                checkers[index]->body_log = &types_dump->body_logs[index];
-            }
             checkers[index]->run(executable && index == 0);
             for (const auto& shape : program.result_shapes) {
                 recover(*unit.source, [&] {
@@ -31598,12 +31552,9 @@ void run_phases(Program& program, bool executable, bool root_only) {
             phase();
         };
         const progress::Scope stage(progress::Stage::check, program.units.size());
-        auto types_dump = begin_types_dump(program, root_only);
         timed("prepare", [&] { phases.prepare(); });
         spent.counting = true;
         timed("declare", [&] { phases.declare(); });
-        end_types_dump(program, types_dump);
-        phases.types_dump = types_dump.active ? &types_dump : nullptr;
         timed("constants", [&] { phases.constants(); });
         timed("signatures", [&] { phases.signatures(); });
         timed("layout_constants", [&] { phases.layout_constants(); });
@@ -31611,9 +31562,7 @@ void run_phases(Program& program, bool executable, bool root_only) {
         timed("propagate", [&] { phases.propagate(); });
         timed("traits", [&] { phases.traits(); });
         timed("annotations_declare", [&] { phases.annotations_declare(); });
-        begin_bodies_dump(program, types_dump);
         timed("bodies", [&] { phases.bodies(); });
-        end_bodies_dump(program, types_dump);
         program.phases_complete = true;
     } catch (const Stop&) {
         merge_diagnostics(root, root_start, starts);
@@ -31854,13 +31803,6 @@ void forget_root_checking(Program& program) {
     program.alias_level = 0;
     program.alias_targets_resolving = 0;
     program.navigating = false;
-}
-static RecheckHook g_recheck_hook = nullptr;
-void set_recheck_hook(RecheckHook hook) {
-    g_recheck_hook = hook;
-}
-bool try_recheck_hook(Program& program, bool executable, bool& needs_full) {
-    return g_recheck_hook && g_recheck_hook(program, executable, needs_full);
 }
 void recheck_root(Program& program, bool executable, bool& needs_full) {
     needs_full = false;
@@ -32677,8 +32619,7 @@ UnitBodyRecheckOutcome recheck_non_root_bodies(Program& program,
             program.nominal_contains_array->reserve(program.structures->size() +
                                                     program.enumerations->size());
         }
-        // Ensure every unit's `constant_index` and `alias_index` are initialized (programs
-        // originally checked by `--frontend=crux` leave empty units' index maps null).
+        // Ensure every unit's constant and alias indexes are initialized.
         for (const auto& uptr : program.units) {
             auto& m = uptr->module;
             if (!m.constant_index) {
