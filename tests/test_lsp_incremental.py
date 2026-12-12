@@ -171,6 +171,7 @@ class Session:
         self.server = start_server(crux, root, env)  # `env` only for the server under test
         self.oracle = start_server(crux, root) if oracle else None
         self.versions = {}
+        self.rechecks_before = {}
 
     def _both(self, method, params):
         self.server.notify(method, params)
@@ -183,6 +184,10 @@ class Session:
             "uri": uri(path), "languageId": "crux", "version": 1, "text": text}})
 
     def change(self, path, text):
+        # The worker can finish a background analysis as soon as it sees didChange.
+        # Take the baseline before sending, even if dumpAnalysis later hits the cache.
+        if self.oracle:
+            self.rechecks_before[path] = self.stats()["units_rechecked"]
         self.versions[path] += 1
         self._both("textDocument/didChange", {
             "textDocument": {"uri": uri(path), "version": self.versions[path]},
@@ -190,6 +195,7 @@ class Session:
 
     def close(self, path):
         del self.versions[path]
+        self.rechecks_before.pop(path, None)
         self._both("textDocument/didClose", {"textDocument": {"uri": uri(path)}})
 
     def dump(self, path, full=False):
@@ -211,9 +217,9 @@ class Checker:
         self.fallbacks = {}
 
     def check(self, session, path, label, root_only, allowed=()):
-        before = session.stats()
         current = session.dump(path)
-        after = session.stats()
+        if root_only:
+            rechecked = session.stats()["units_rechecked"] - session.rechecks_before.pop(path)
         full = session.dump(path, full=True)
         self.edits += 1
         problems = []
@@ -229,7 +235,6 @@ class Checker:
                     problems.append(f"  {key}: full       ={full['state'].get(key)!r:.600}")
             if current["fallback"]:
                 self.fallbacks[current["fallback"]] = self.fallbacks.get(current["fallback"], 0) + 1
-            rechecked = after["units_rechecked"] - before["units_rechecked"]
             if current["incremental"]:
                 self.rechecks += 1
             # A text that does not parse loads nothing: there is no unit to recheck.
@@ -416,6 +421,8 @@ def run_shapes(crux, work, sequences, rng, checker):
         checker.check(session, main, "shapes open", root_only=False)
         # lib's generic instances are lib's own: an edit using none stays a root recheck.
         session.change(main, MAIN + "\n")
+        # Exercise the ordering where the worker finishes before the checker runs.
+        session.dump(main)
         checker.check(session, main, "shapes lib instances kept", root_only=True)
         # An instance the root made through lib's alias goes when the root stops using it.
         for line in ("fn v0(t: lib::Twin<u16>): u64 { return 0; }",
@@ -715,7 +722,11 @@ def run_refusals(crux, work, checker):
         checker.check(session, main, "refusals project open", root_only=False)
         touch()
         expect_recheck(session, checker, main, "refusals project warm")
+        # This same-length edit relies on a changed disk stamp, without a watcher.
+        # Two writes can land in one filesystem clock tick.
+        old = manifest.stat()
         manifest.write_text('[package]\nname = "demo"\nversion = "0.2.0"\n', encoding="utf-8")
+        os.utime(manifest, ns=(old.st_atime_ns, old.st_mtime_ns + 2_000_000_000))
         touch()
         expect_fallback(session, checker, main, "refusals manifest changed", ("project", "not reusable"))
         touch()
