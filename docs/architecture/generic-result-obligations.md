@@ -84,19 +84,13 @@ once, including across recursive calls. The checker reports E0301 on a
 concrete call that violates a restriction. It names the callee, parameter
 and actual type.
 
-The requirement bit lives on the generic function parameter. Editor
-root rechecks can reuse imported declarations. Editing a generic provider
-invalidates its dependent checks. Standard library snapshot version 9
-serializes the bit and rejects older snapshots.
+## Associated types
 
-## Boundaries and follow-up issues
-
-The bit describes a function's declared type parameter. An associated
-type such as `I.Item` can carry results even when `I` stores none. It needs
-a separate restriction keyed by the projection and resolved at each call.
-For example, a `Get` implementation can return a result from an empty
-struct. The following use can still produce E9000 enclosing E0301 under
-forced instance checking.
+An empty reader can return a result. A reader storing a result might
+instead produce an integer. The checker therefore tracks `I` and each
+member such as `I.Item` separately. In this example `lose(&s)` reports
+E0301 for `I.Item`. Changing the body to `discard x.get();` handles the
+result and permits the call.
 
 ```crux
 interface Get { type Item; fn get(self: &Self): Self.Item; }
@@ -106,6 +100,23 @@ fn S.get(self: &Self): Result<i32, i32> { return ok(1); }
 fn lose<I: Get>(x: &I) { let y = x.get(); }
 fn main() { let s = S {}; lose(&s); }
 ```
+
+The worker records calls with associated types even when the receiver
+stores no result. After workers join, the checker resolves required
+members against each implementation. A value stored in a generic wrapper
+follows the same field checks as a direct argument.
+
+When a function passes `T.Inner` to `lose`, its parameter records an edge
+from `Inner` to the declaration of `I`. Resolving this edge can report a
+loss of `T.Inner.Item`. Recursive calls can revisit the same declaration
+with different receivers. The checker follows each distinct receiver
+once per call and declaration, subject to the borrow work budget and a
+limit of 256 forwarding steps for growing receivers.
+
+Editor root checks reuse these requirements on imported declarations.
+Editing a generic provider invalidates its dependent checks. Standard
+library snapshot version 10 stores the direct requirement, projected
+members and references to forwarding targets. Older snapshots are rejected.
 
 ## Verification
 
