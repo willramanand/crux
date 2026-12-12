@@ -1,5 +1,4 @@
-// The diagnostic code index: code -> meaning + manual chapters, generated from
-// docs/manual/13-diagnostics.md (scripts/gen_diagnostic_index.py -> diagnostic_index.inc, D263).
+// The diagnostic registry lives in diagnostic_index.inc. The generator resolves chapter links.
 // `crux explain` and the language server (diagnostic link, hover) read it.
 #pragma once
 #include <optional>
@@ -17,7 +16,7 @@ struct DiagnosticChapter {
 struct DiagnosticCode {
     const char* code;
     const char* meaning;
-    int first, count; // chapters[first .. first + count)
+    const DiagnosticChapter* chapters; // terminated by a null file
 };
 struct DiagnosticExplanation {
     std::string_view code, meaning;

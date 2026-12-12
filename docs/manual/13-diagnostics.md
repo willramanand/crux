@@ -393,7 +393,8 @@ a syntax error with a note naming `struct T impl I`.
 
 ## Code index
 
-Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doctest-selftest` test fails when a code there is missing from this table. "Chapter" is where the code is shown.
+The diagnostic registry supplies this table and the explanations in the editor and project tool.
+A reserved code identifies a planned check. The compiler does not yet issue that diagnostic.
 
 | Code | Meaning | Chapter |
 |---|---|---|
@@ -438,6 +439,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0208` | a linear value not consumed: it leaves its scope, is overwritten, `discard`-ed or dropped (`_`, a catch-all, field selection) before a move ends it | [7](07-cleanup.md) |
 | `E0209` | a borrow of an async operation's own frame (a local, a by-value parameter, a loop view) is live across an `await`; the operation may move once suspended | [26](26-async.md) |
 | `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
+| `E0211` | reserved for pinning violations | |
 | `E0301` | unhandled result | [9](09-errors.md) |
 | `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |
 | `E0303` | fallible deferred call | [7](07-cleanup.md) |
@@ -502,6 +504,7 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0862` | `static` type not `Share`, its initializer not constant, or an assignment to a static | [22](22-atomics.md) |
 | `E0863` | `Share` / `Transfer` bound not met (the text names the failing field path), `impl unsafe Share` / `impl unsafe Transfer` without a `///` invariant comment directly above the declaration, or the safe spelling `impl Share` | [15](15-interior-mutability.md) |
 | `E0864` | `ReloadSafe` bound not met (the text names the failing field path; required for hot-reload state across `std::dylib::reload`) | [17](17-c-interop.md) |
+| `E0865` | reserved for violations of transfer or sharing guarantees in an operation frame | |
 | `E0870` | argument to a C variadic (`...`) not of a C default-promoted type: `f32` (`as f64`), `bool` / 8 / 16-bit integers (`as c_int`), aggregates, `c enum` / `distinct` (`.repr()`), slices / `StringView` / references, untyped `null`, an integer literal over `c_int` | [17](17-c-interop.md) |
 | `E0871` | `...` outside an `extern C fn` import or an `extern C fn(..)` pointer type (a Crux definition or `export C fn`), or not the last parameter | [17](17-c-interop.md) |
 | `E0872` | `std::dylib` `Library.symbol<F>` with an `F` that is not an `extern C fn(..)` pointer type or a raw pointer; `load_table<T>` / `resolve_table<T>` with a `T` that is not a `reflect c struct` of `pub` such fields (or their optionals), naming the field | [17](17-c-interop.md) |
@@ -519,6 +522,8 @@ Written from a grep of `src/` and `runtime/` (compiler 0.3.17); the `manual-doct
 | `E0913` | label on something other than a `while` / `for` loop | [1](01-tour.md) |
 | `E0920` | `await` outside an `async fn` | [26](26-async.md) |
 | `E0921` | `await` on a value that is not an operation (an `async fn` call or a `std::task::Operation`) | [26](26-async.md) |
+| `E0922` | reserved for invalid asynchronous destructors | |
+| `E0923` | reserved for a value that cannot be held across `await` | |
 | `W0920` | lint (`--lint`, editor): counting C-style `for` that a range `for (i in a..b)` says the same way | [11](11-arrays-views.md) |
 | `W0921` | lint (`--lint`, editor): `x as T` passed to a `T` parameter or returned as `T` when `x` already is `T` or widens to it losslessly; the fix drops `as T` | [3](03-types.md) |
 | `W0922` | lint (`--lint`, editor): an `import` whose name the module never uses (not `pub import`; an import a method resolves through counts as used); the fix removes a flat import | [10](10-modules.md) |

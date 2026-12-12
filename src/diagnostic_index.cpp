@@ -10,10 +10,15 @@
 #include <iterator>
 
 namespace crux {
-#include "diagnostic_index.inc"
 namespace {
+#include "diagnostic_chapters.inc"
+#define DIAGNOSTIC(code, meaning, chapters) {#code, meaning, links_##code},
+constexpr DiagnosticCode diagnostic_codes[] = {
+#include "diagnostic_index.inc"
+};
+#undef DIAGNOSTIC
 constexpr size_t max_explain_code = 16;
-}
+} // namespace
 
 std::optional<DiagnosticExplanation> explain_diagnostic(std::string_view code) {
     // Codes are 5 characters (E0202); anything longer is unknown without a copy (R3d phase end
@@ -28,8 +33,8 @@ std::optional<DiagnosticExplanation> explain_diagnostic(std::string_view code) {
     for (const auto& entry : diagnostic_codes) {
         if (upper == entry.code) {
             DiagnosticExplanation found{entry.code, entry.meaning, {}};
-            for (int i = 0; i < entry.count; ++i) {
-                found.chapters.push_back(diagnostic_chapters[entry.first + i]);
+            for (auto chapter = entry.chapters; chapter->file; ++chapter) {
+                found.chapters.push_back(*chapter);
             }
             return found;
         }

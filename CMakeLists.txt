@@ -1082,7 +1082,9 @@ if(BUILD_TESTING)
   set_tests_properties(doc-links PROPERTIES LABELS fast)
   add_test(NAME doc-links-selftest COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_doc_links.py" "${CMAKE_CURRENT_BINARY_DIR}/test-doc-links-work")
   set_tests_properties(doc-links-selftest PROPERTIES LABELS fast)
-  # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
+  # The registry feeds the compiler, language server and manual chapter 13.
+  add_test(NAME diagnostic-registry COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_diagnostic_registry.py")
+  set_tests_properties(diagnostic-registry PROPERTIES LABELS fast)
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)
   # L0.4: lexer / parser fixtures (tests/syntax_fixtures/) against their recorded diagnostics.
