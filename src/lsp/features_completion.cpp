@@ -901,18 +901,6 @@ class Collector {
         if (const auto* owner = unit_of(name)) {
             module_items(*owner, true, true);
         }
-        if (crux::is_memory_module(name)) {
-            // Compiler-provided std::memory operations (no declaration in std/memory.cx).
-            for (const auto& [label, detail] : crux::memory_operations) {
-                add(entry(std::string(label), FunctionItem, Items, std::string(detail)));
-            }
-        }
-        if (crux::is_atomic_module(name)) {
-            // H4.2b: the compiler-provided fences (no declaration in std/atomic.cx).
-            for (const auto& [label, detail] : crux::atomic_fences) {
-                add(entry(std::string(label), FunctionItem, Items, "fn " + std::string(detail)));
-            }
-        }
     }
 };
 bool starts_with_folded(const std::string& label, const std::string& prefix) {

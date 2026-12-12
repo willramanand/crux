@@ -1554,6 +1554,17 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
+    def test_runtime_builtin_rejects_wrong_shipped_module(self):
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'atomic.cx'
+        text = path.read_text(encoding='utf-8')
+        client = self.client(folders=[stdlib])
+        client.open(path, text + '\n@runtime::builtin\npub fn size_of<T>(): usize;\n')
+        diagnostics = errors(client.diagnostics(path))
+        self.assertTrue(any(d['code'] == 'E0801' and "unknown runtime builtin 'size_of'" in d['message']
+                            for d in diagnostics), diagnostics)
+        self.assertEqual(client.stop(), 0)
+
     def test_reflect_annotation_intrinsics_carry_static_loan(self):
         # `reflect_field_annotation<T, A>(index)` / `reflect_variant_annotation<E, A>(tag)` (std
         # only) return compiler-emitted static annotation data (`json::typed::Member { name }`).
@@ -6819,8 +6830,7 @@ class LspTests(unittest.TestCase):
         self.assertEqual(client.stop(),0)
 
     def test_memory_module_completion(self):
-        # c-raw-mem-ed2: `memory::` lists the compiler-provided ops (layout queries, byte ops,
-        # raw copies; old: none, they have no declaration) beside std/memory.cx's `Uninit`.
+        # The facade re-exports layout queries, byte operations and raw copies alongside Uninit.
         text='module main;\nimport std::memory;\n\nfn main(): i32 {\n    let r = memory::;\n    return 0;\n}\n'
         main=self.write('main.cx',text)
         client=self.client()
@@ -6829,13 +6839,11 @@ class LspTests(unittest.TestCase):
         result=client.result('textDocument/completion',{'textDocument':{'uri':uri(main)},
             'position':position(text,text.index('memory::;')+8,False)})
         items={i['label']:i for i in result['items']}
-        # c-raw-mem-ed3: one table (src/memory_ops.hpp) feeds the checker and this list, so
-        # every op the checker accepts completes (copy / set_bytes / provenance makers too).
+        # Every public builtin declaration should appear exactly once.
         ops=('size_of','align_of','offset_of','bitcast','transmute','bytes_of','bytes_of_mut',
-             'zeroed','read_from','forget','copy','copy_nonoverlapping','set_bytes',
+             'zeroed','c_zeroed','read_from','forget','copy','copy_nonoverlapping','set_bytes',
              'with_exposed_provenance','without_provenance',
-             'alloc','free','realloc')  # R5.1b: 18 rows
-        self.assertEqual(len(ops),18)
+             'alloc','free','realloc')
         for label in ('Uninit',)+ops:
             self.assertIn(label,items)
         self.assertEqual(sum(1 for i in result['items'] if i['label'] in ops),len(ops))
@@ -6905,12 +6913,27 @@ class LspTests(unittest.TestCase):
         listed=complete('atomic::')
         for label in ('fence','compiler_fence','MemoryOrder'):
             self.assertIn(label,listed)
-        self.assertIn('order: MemoryOrder',listed['fence'])
+        # Standard declarations show the same qualified detail as other functions.
+        for label in ('fence', 'compiler_fence'):
+            self.assertEqual(listed[label], f'pub fn {label}(order: std::atomic::MemoryOrder)')
         self.assertEqual(client.stop(),0)
 
+    def test_atomic_fence_import_definition(self):
+        text = ('module main;\nimport std::atomic::fence as sync;\n'
+                'fn main() { sync(.acquire); }\n')
+        path = self.write('main.cx', text)
+        client = self.client()
+        client.open(path, text)
+        self.assertEqual(errors(client.diagnostics(path)), [])
+        found = client.result('textDocument/definition', {'textDocument': {'uri': uri(path)},
+                              'position': position(text, text.index('fence') + 1, False)})
+        self.assertTrue(found)
+        target = found[0] if isinstance(found, list) else found
+        self.assertTrue(target['uri'].endswith('std/atomic.cx'), target)
+        self.assertEqual(client.stop(), 0)
+
     def test_memory_completion(self):
-        # rf1-c nit: `memory::` lists every compiler-provided operation from the shared table,
-        # incl. RF1.g `c_zeroed` (checker + std have it; the table did not).
+        # A recheck after editing must still offer each builtin once, including c_zeroed.
         text=('module main;\nimport std::memory;\n\n'
               'fn main(): i32 {\n    return 0;\n}\n')
         path=self.write('main.cx',text)

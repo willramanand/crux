@@ -1,7 +1,6 @@
 // Hover on builtin types and keywords (c-lsp-interp, R3 best-editor bar): one table of short docs
 // (size / align / range, one line each) with the manual section that explains them. Sizes are the
 // 64-bit layouts every target uses today (manual ch. 3 "Scalar types").
-#include "../memory_ops.hpp"
 #include "server.hpp"
 #include "text_scan.hpp"
 
@@ -270,26 +269,37 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
     if (at->kind != Token::Word) {
         return std::nullopt;
     }
-    // H2.3b byte operations, only as `memory::name` where `memory` names the imported std.memory
-    // (c-static-assert-ed4; a user module bound as `memory` keeps its own hover, c-raw-mem-ed).
-    if (const auto* colons = previous(at);
-        colons && colons->text == "::" && colons != &tokens.front()) {
+    // Resolve the user's alias or full path and follow any facade re-export.
+    // The byte-operation help belongs to the same declaration as dispatch.
+    if (const auto* colons = previous(at); colons && colons->text == "::" &&
+                                           colons != &tokens.front() && analysis.program &&
+                                           !analysis.program->units.empty()) {
         const auto* module = colons - 1;
-        const auto bound = analysis.import_aliases.find(module->text);
-        const bool bare = module == &tokens.front() || (module - 1)->text != "::";
-        // The full path `std::memory::name` (legal once std::memory is imported, any alias).
-        const bool full =
-            !bare && module->text == "memory" && module - 1 != &tokens.front() &&
-            (module - 2)->kind == Token::Word && (module - 2)->text == "std" &&
-            (module - 2 == &tokens.front() || (module - 3)->text != "::") &&
-            std::any_of(analysis.import_aliases.begin(), analysis.import_aliases.end(),
-                        [](const auto& alias) { return crux::is_memory_module(alias.second); });
-        const bool std_memory =
-            module->kind == Token::Word && ((bare && bound != analysis.import_aliases.end() &&
-                                             crux::is_memory_module(bound->second)) ||
-                                            full);
-        if (const auto* op = byte_operation_doc(at->text); op && std_memory) {
-            return answer(std::string(op->code), op->doc, op->chapter);
+        if (const auto* op = byte_operation_doc(at->text); op && module->kind == Token::Word) {
+            while (module - &tokens.front() >= 2 && (module - 1)->text == "::" &&
+                   (module - 2)->kind == Token::Word) {
+                module -= 2;
+            }
+            std::string prefix;
+            for (auto* segment = module; segment < colons; segment += 2) {
+                if (!prefix.empty()) {
+                    prefix.push_back('.');
+                }
+                prefix += segment->text;
+            }
+            const auto& program = *analysis.program;
+            const auto& root = *program.units.front();
+            if (const auto* owner = exact_unit(program, root, prefix)) {
+                std::string name = at->text;
+                if (const auto found = owner->imported_symbols.find(name);
+                    found != owner->imported_symbols.end() && found->second.reexported) {
+                    name = found->second.name;
+                    owner = program.units.at(found->second.unit).get();
+                }
+                if (program.builtin_family(owner->module, name) == BuiltinFamily::Memory) {
+                    return answer(std::string(op->code), op->doc, op->chapter);
+                }
+            }
         }
     }
     // c-unsafe-ed (H2.5, D687): the builtin `StringView.from_utf8_unchecked` (any alias of

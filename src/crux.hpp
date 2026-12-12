@@ -1,6 +1,7 @@
 #pragma once
 #include "arena.hpp"
 #include "build_cache.hpp"
+#include "builtin_roles.hpp"
 #include "interner.hpp"
 #include "lang_items.hpp"
 #include "target.hpp"
@@ -2146,8 +2147,14 @@ struct Function {
     // built-in type (method_type = the receiver with references stripped).
     bool sealed_builtin = false;
     // SA.6 slice 3 (D-C296): `@runtime::builtin fn f(..);` in shipped std: no body, the
-    // compiler provides the semantics (std::memory intrinsics); calls bind by this flag.
+    // compiler provides the semantics. The parser records the marker. Only the
+    // checker can bind a slot after verifying the selected unit's provenance.
     bool builtin = false;
+    size_t builtin_slot = builtin_roles.size();
+    BuiltinFamily bound_builtin() const {
+        return builtin_slot < builtin_roles.size() ? builtin_roles[builtin_slot].family
+                                                   : BuiltinFamily::None;
+    }
     // UA.4 (L7 / D648): generic `$default$I.m` body template synthesized from an interface method
     // with `{ .. }`, and per-conformance `default_needs_record` when `Self` hits `meta::Record`.
     bool default_body_template = false;
@@ -2886,6 +2893,21 @@ struct Program {
     // Rebound from declarations on each check, including hydrated std units.
     std::array<const Structure*, lang_item_specs.size()> lang_structs{};
     std::array<const Enumeration*, lang_item_specs.size()> lang_enums{};
+    std::array<const Function*, builtin_roles.size()> builtin_declarations{};
+    BuiltinFamily builtin_family(const Function& function) const {
+        return function.builtin_slot < builtin_declarations.size() &&
+                       builtin_declarations[function.builtin_slot] == &function
+                   ? function.bound_builtin()
+                   : BuiltinFamily::None;
+    }
+    BuiltinFamily builtin_family(const Module& owner, std::string_view name) const {
+        for (const auto& function : owner.functions) {
+            if (function.builtin && function.name == name) {
+                return builtin_family(function);
+            }
+        }
+        return BuiltinFamily::None;
+    }
     const Structure* lang_struct(LangItem id) const {
         return lang_structs[static_cast<size_t>(id)];
     }

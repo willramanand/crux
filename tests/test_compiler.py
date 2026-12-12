@@ -28319,6 +28319,36 @@ test "unannotated_always_checked" {{
                     self.assertEqual(result.returncode,1,result.stderr)
                     self.assertIn(data['diagnostics'][0]['code'],('E0003','E0004'),data)
 
+    def test_runtime_builtin_twins(self):
+        # Repeat each shipped signature in an ordinary module. Provenance is
+        # checked before any types from its original module need to resolve.
+        tested = 0
+        for path in sorted((ROOT / 'stdlib' / 'std').rglob('*.cx')):
+            text = path.read_text(encoding='utf-8')
+            for marker in re.finditer(r'^\s*@runtime::builtin\b', text, re.M):
+                declaration = re.match(r'\s*(?:pub(?:\(std\))?\s+)?((?:unsafe\s+)?fn\s+[^;]+;)',
+                                       text[marker.end():])
+                self.assertIsNotNone(declaration, path)
+                with self.subTest(path=path, signature=declaration[1]):
+                    data = self.reject('module twins; @runtime::builtin ' + declaration[1], 'E0801')
+                    self.assertTrue(any(d['code'] == 'E0801' and 'shipped std' in d['message']
+                                        for d in data['diagnostics']), data)
+                tested += 1
+        self.assertGreater(tested, 0)
+
+        # Ordinary functions with matching signatures run their own bodies.
+        self.native('module twins; import std::atomic::MemoryOrder; '
+                    'fn fence(order: MemoryOrder) {} fn compiler_fence(order: MemoryOrder) {} '
+                    'fn size_of<T>(): usize { return 42; } '
+                    'fn main(): i32 { fence(.relaxed); compiler_fence(.relaxed); '
+                    'return size_of<u8>() as i32; }', 42)
+        self.import_program({
+            'main.cx': 'module app; import local as atomic; fn main(): i32 { '
+                       'atomic::fence(.relaxed); return atomic::size_of<u8>() as i32; }',
+            'local.cx': 'module local; import std::atomic::MemoryOrder; '
+                        'pub fn fence(order: MemoryOrder) {} pub fn size_of<T>(): usize { return 42; }',
+        })
+
     def test_runtime_builtin_std_only(self):
         # SA.6 slice 3 (D-C296): std::memory intrinsics bind by their `@runtime::builtin`
         # declaration (memory::size_of reaches std::memory::core through the facade); user code
@@ -31784,6 +31814,8 @@ fn main(): i32 {
     require_share(&cell);
     let fake = Atomic<f64> { value: 0.0 };
     let real = atomic::Atomic<i32>.new(25);
+    atomic::fence(.acquire);
+    if (memory::size_of<i32>() != 4) { return 4; }
     if ("abc".byte_len() != 3 || c"ab".len() != 2 || w"a".len() != 1) { return 3; }
     var slot = memory::Uninit<i32>.new();
     if (at() == 0) { return 2; }

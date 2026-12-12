@@ -628,6 +628,30 @@ static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind
     }
 }
 
+static void bind_builtin(Program& program, const Unit& unit, Function& function) {
+    function.builtin_slot = builtin_roles.size();
+    if (!unit.shipped_std) {
+        unit.source->fail("E0801", "@runtime::builtin attaches to fn declarations in shipped std",
+                          function.span);
+    }
+    for (size_t slot = 0; slot < builtin_roles.size(); ++slot) {
+        const auto& role = builtin_roles[slot];
+        if (role.name != function.name || role.module() != unit.module.name) {
+            continue;
+        }
+        if (program.builtin_declarations[slot]) {
+            unit.source->fail("E0801", "duplicate runtime builtin '" + function.name + "'",
+                              function.span);
+        }
+        program.builtin_declarations[slot] = &function;
+        function.builtin_slot = slot;
+        return;
+    }
+    unit.source->fail("E0801",
+                      "unknown runtime builtin '" + function.name + "' in " + unit.module.name,
+                      function.span);
+}
+
 // The parser loads the literal leaf before signatures. An incomplete editor
 // overlay can still leave a required declaration missing.
 static Type lang_item_type(const Program& program, LangItem id, Source& source, Span span) {
@@ -2070,11 +2094,12 @@ std::optional<std::string> layout_query_name(Program& program, Unit& unit, const
         return std::nullopt;
     }
     const auto selected = module_member(program, unit, e.text);
-    if (!selected || !is_memory_module(selected->first->name)) {
+    if (!selected) {
         return std::nullopt;
     }
     const auto& name = selected->second;
-    if (name != "size_of" && name != "align_of" && name != "offset_of") {
+    if ((name != "size_of" && name != "align_of" && name != "offset_of") ||
+        program.builtin_family(*selected->first, name) != BuiltinFamily::Memory) {
         return std::nullopt;
     }
     return name;
@@ -14769,8 +14794,8 @@ class Checker {
         } else {
             selected = module_member(program, unit, e->text);
         }
-        if (!selected || !is_atomic_module(selected->first->name) ||
-            !is_atomic_fence(selected->second)) {
+        if (!selected ||
+            program.builtin_family(*selected->first, selected->second) != BuiltinFamily::Atomic) {
             return false;
         }
         if (e->type_args || e->args.size() != 1) {
@@ -16708,8 +16733,7 @@ class Checker {
         if (!selected) {
             return std::nullopt;
         }
-        const Unit* owner = unit_named(selected->first->name);
-        if (!owner || !owner->shipped_std || owner->module.name != "std.meta") {
+        if (program.builtin_family(*selected->first, selected->second) != BuiltinFamily::Meta) {
             return std::nullopt;
         }
         if (selected->second == "fields" || selected->second == "variants" ||
@@ -17173,14 +17197,15 @@ class Checker {
     // (text = the function name, args as written); false for any other call.
     // SA.6 slice 3 (D-C296): calls bind by the `@runtime::builtin` declaration (std::memory::core
     // declares them bodiless; the facade re-exports them), not by a name list.
-    static bool declares_builtin(const Module& owner, const std::string& name) {
-        return std::ranges::any_of(owner.functions,
-                                   [&](const Function& f) { return f.builtin && f.name == name; });
+    bool memory_intrinsic_declared(const Module& owner, const std::string& name) const {
+        const auto family = program.builtin_family(owner, name);
+        return family == BuiltinFamily::Memory || family == BuiltinFamily::Arch ||
+               family == BuiltinFamily::Hint || family == BuiltinFamily::Reflect;
     }
     std::optional<std::string> memory_intrinsic_name(const std::string& text) {
         // H2.3c: `uninit_value<T>()` = a T with no store (Uninit.new's body); std::memory only.
         // GE.1b: std::memory's own bodies name its operations unqualified (`forget(..)`).
-        if (text.find('.') == std::string::npos && declares_builtin(module, text)) {
+        if (text.find('.') == std::string::npos && memory_intrinsic_declared(module, text)) {
             return text;
         }
         // An import binds by the declaration it names (`import std::memory::size_of;`), exactly
@@ -17189,8 +17214,7 @@ class Checker {
             return std::nullopt;
         }
         const auto selected = module_member(program, unit, text);
-        if (!selected || selected->first->name == "std.meta" ||
-            !declares_builtin(*selected->first, selected->second)) {
+        if (!selected || !memory_intrinsic_declared(*selected->first, selected->second)) {
             return std::nullopt;
         }
         return selected->second;
@@ -20786,12 +20810,7 @@ class Checker {
                 }
                 s.fail("E0100", "unknown function '" + e->text + "'", e->span);
             }
-            const Unit* fn_unit = nullptr;
-            if (function->builtin) {
-                fn_unit = unit_owning(*function, &Module::functions);
-            }
-            const bool is_meta_std = function->builtin && fn_unit && fn_unit->shipped_std &&
-                                     fn_unit->module.name == "std.meta";
+            const bool is_meta_std = program.builtin_family(*function) == BuiltinFamily::Meta;
             const bool meta_field_builtin = is_meta_std && function->name.starts_with("Field.");
             const bool meta_variant_builtin = is_meta_std && function->name.starts_with("Variant.");
             const bool meta_method_builtin = is_meta_std && function->name.starts_with("Method.");
@@ -20985,7 +21004,8 @@ class Checker {
                     e->instance_call && e->instance_call->args.size() >= 2) {
                     validate_meta_annotation_type(e->instance_call->args[1], e->span);
                 }
-                if (e->instance_call && !fn_unit &&
+                const Unit* fn_unit = nullptr;
+                if (e->instance_call &&
                     (f.name == "variant_annotation" || f.name == "type_annotation" ||
                      f.name == "StructInfo.annotation" || f.name == "StructInfo.has" ||
                      f.name == "FieldInfo.annotation" || f.name == "FieldInfo.has")) {
@@ -22419,9 +22439,9 @@ class Checker {
                            st.expr ? st.expr->span : st.span);
                 }
                 const auto selected = module_member(program, unit, st.expr->text);
-                const Unit* meta_owner = selected ? unit_named(selected->first->name) : nullptr;
-                if (!meta_owner || !meta_owner->shipped_std ||
-                    meta_owner->module.name != "std.meta" ||
+                if (!selected ||
+                    program.builtin_family(*selected->first, selected->second) !=
+                        BuiltinFamily::Meta ||
                     (selected->second != "fields" && selected->second != "variants" &&
                      selected->second != "methods")) {
                     s.fail("E0805",
@@ -24645,8 +24665,7 @@ class Checker {
             }
             if (ex->kind == Expr::Call && ex->instance_call && ex->instance_call->generic &&
                 ex->instance_call->generic->builtin) {
-                const auto* fn_unit = unit_owning(*ex->instance_call->generic, &Module::functions);
-                if (fn_unit && fn_unit->shipped_std && fn_unit->module.name == "std.meta" &&
+                if (program.builtin_family(*ex->instance_call->generic) == BuiltinFamily::Meta &&
                     (ex->instance_call->generic->name == "Type.annotation" ||
                      ex->instance_call->generic->name == "Type.has") &&
                     !ex->args.empty() && ex->instance_call->args.size() >= 2) {
@@ -26197,6 +26216,7 @@ class Phases {
         size_t struct_count = 0, enum_count = 0;
         program.lang_structs.fill(nullptr);
         program.lang_enums.fill(nullptr);
+        program.builtin_declarations.fill(nullptr);
         for (const auto& unit : program.units) {
             struct_count += unit->module.structures.size();
             enum_count += unit->module.enumerations.size();
@@ -26217,6 +26237,11 @@ class Phases {
                     each(*unit->source, enumeration, [&] {
                         bind_lang_item(*unit, enumeration, LangItemKind::Enum, program.lang_enums);
                     });
+                }
+            }
+            for (auto& function : unit->module.functions) {
+                if (function.builtin) {
+                    each(*unit->source, function, [&] { bind_builtin(program, *unit, function); });
                 }
             }
         }
@@ -26906,7 +26931,7 @@ class Phases {
                          !f.parameters.empty() && f.parameters[0].name == "self" &&
                          (f.name == "Arena.create" || f.name == "Arena.try_create" ||
                           f.name == "ArenaList.get")) ||
-                        (unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
+                        (program.builtin_family(f) == BuiltinFamily::Meta &&
                          f.name.starts_with("Field."));
                     bool has_borrowed_input = false;
                     for (const auto& parameter : f.parameters) {
@@ -27247,7 +27272,7 @@ class Phases {
                         return;
                     }
                     if (f.borrow_from.empty() &&
-                        ((unit->shipped_std && unit->module.name == "std.meta" && f.builtin &&
+                        ((program.builtin_family(f) == BuiltinFamily::Meta &&
                           (f.name == "Field.annotation" || f.name == "Variant.annotation" ||
                            f.name == "Method.annotation" || f.name == "Method.as_fn" ||
                            f.name == "Type.annotation" || f.name == "annotation")) ||

@@ -1762,10 +1762,12 @@ Rules:
    - Embeddable libraries for C hosts receive hooks as C symbols (`crux_rt_*`, names fixed by the R6
      embeddable-library design). The host defines them, or the linked hosted runtime supplies them. Nothing is
      registered at load time. [T11]
-   - Not a hook: `@runtime::builtin` marks a bodiless `fn` declaration (`@runtime::builtin pub fn
-     size_of<T>(): usize;`) whose semantics the compiler provides, the `std::memory` operations (layout queries,
-     byte operations, raw copies, provenance, raw allocation). Calls bind by the declaration, so tooling reaches
-     real std source. Shipped std only: anywhere else -> E0801; a body -> E0603. (SA.6, D-C296)
+   - `@runtime::builtin` marks a bodiless `fn` declaration such as `@runtime::builtin pub fn
+     size_of<T>(): usize;`. The compiler supplies implementations for registered memory operations,
+     atomic fences, architecture queries, optimization hints, metadata and reflection. A declaration
+     must be in its registered module of the shipped library. A misplaced or unknown marker gives
+     E0801 and a function body gives E0603. Imports and re-exports resolve to that same declaration.
+     (SA.6, D-C296)
    - Not a hook either: `@runtime::print("stdout" | "stdout_line" | "stderr" | "stderr_line")` marks a std print
      `fn` (`std::io::println` and friends). A statement call with one `$"..."` argument formats straight into its
      module's one `std::fmt::Handler` type, made by `Handler.to(k)` (k = the kind's index), with no heap. A type

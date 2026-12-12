@@ -1718,9 +1718,7 @@ class Instantiator {
         }
         if (e.kind == Expr::Call && e.instance_call && e.instance_call->generic &&
             e.instance_call->generic->builtin) {
-            const size_t fn_unit = unit_of.at(e.instance_call->generic);
-            if (program.units[fn_unit]->shipped_std &&
-                program.units[fn_unit]->module.name == "std.meta") {
+            if (program.builtin_family(*e.instance_call->generic) == BuiltinFamily::Meta) {
                 if (e.instance_call->generic->name.starts_with("Field.")) {
                     const MetaScope* scope =
                         e.args.empty() ? nullptr : find_meta_scope(e.args[0]->symbol);

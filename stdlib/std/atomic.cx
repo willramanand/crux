@@ -21,6 +21,14 @@ pub enum MemoryOrder {
     seq_cst,
 }
 
+/// Orders atomic operations across threads with the requested memory ordering.
+@runtime::builtin
+pub fn fence(order: MemoryOrder);
+
+/// Restricts compiler reordering without issuing a hardware fence.
+@runtime::builtin
+pub fn compiler_fence(order: MemoryOrder);
+
 /// Every access goes through one LLVM atomic instruction, so concurrent use from several
 /// threads is race-free (spec section 12 Atomics rule 7).
 @runtime::lang_item("Atomic")

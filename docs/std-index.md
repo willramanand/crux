@@ -16,7 +16,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::archive::path` (1 items, `stdlib/std/archive/path.cx`)
 - `std::archive::tar` (29 items, `stdlib/std/archive/tar.cx`)
 - `std::archive::zip` (31 items, `stdlib/std/archive/zip.cx`)
-- `std::atomic` (7 items, `stdlib/std/atomic.cx`)
+- `std::atomic` (9 items, `stdlib/std/atomic.cx`)
 - `std::cell` (7 items, `stdlib/std/cell.cx`)
 - `std::collection` (71 items, `stdlib/std/collection.cx`)
 - `std::collection::array_list` (66 items, `stdlib/std/collection/array_list.cx`)
@@ -455,6 +455,8 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `MemoryOrder` | enum | `pub enum MemoryOrder` | The C11 / C++20 orderings (no `consume`). |
+| `fence` | fn | `pub fn fence(order: MemoryOrder)` | Orders atomic operations across threads with the requested memory ordering. |
+| `compiler_fence` | fn | `pub fn compiler_fence(order: MemoryOrder)` | Restricts compiler reordering without issuing a hardware fence. |
 | `Atomic` | struct | `pub struct Atomic<T> impl unsafe Share, unsafe Transfer` | Every access goes through one LLVM atomic instruction, so concurrent use from several threads is race-free (spec section 12 Atomics rule 7). |
 | `Atomic.new` | fn | `pub fn Atomic.new(value: T): Self` | An atomic holding `value`. |
 | `Atomic.as_ptr` | fn | `pub fn Atomic.as_ptr(self: &Self): T*` | The value's address, for a C handoff. |

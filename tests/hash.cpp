@@ -3531,6 +3531,23 @@ int std_snapshot_async_tests(const fs::path& scratch) {
                     p.lang_struct(LangItem::Context) ==
                         p.structures->at(lang_item_spec(LangItem::Context).path),
                 "std-snapshot-async: task roles lost their declaration identity");
+        bool saw_builtin = false;
+        for (const auto& unit : p.units) {
+            for (const auto& f : unit->module.functions) {
+                if (f.builtin) {
+                    saw_builtin = true;
+                    require(p.builtin_family(f) != BuiltinFamily::None,
+                            "std-snapshot-async: unbound builtin " + f.name);
+                    Function twin;
+                    twin.name = f.name;
+                    twin.builtin = true;
+                    twin.builtin_slot = f.builtin_slot;
+                    require(p.builtin_family(twin) == BuiltinFamily::None,
+                            "std-snapshot-async: copied slot granted builtin identity");
+                }
+            }
+        }
+        require(saw_builtin, "std-snapshot-async: expected shipped builtin declarations");
         for (const auto id : {LangItem::StringView, LangItem::CStr, LangItem::WStr}) {
             const auto& spec = lang_item_spec(id);
             Type bare{spec.path};

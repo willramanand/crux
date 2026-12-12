@@ -64,6 +64,32 @@ class LangItemInventory(unittest.TestCase):
         self.assertIsNotNone(resolver)
         self.assertNotRegex(resolver[0], r'\bcanonical_type\(|\bType\s*\{')
 
+    def test_builtin_registry_matches_shipped_sources(self):
+        text = (SOURCE / 'builtin_roles.hpp').read_text(encoding='utf-8')
+        modules = dict(re.findall(r'case BuiltinFamily::(\w+):\s*return "(std\.[\w.]+)";', text))
+        rows = re.findall(r'\{BuiltinFamily::(\w+),\s*"([\w.]+)"\}', text)
+        expected = [(modules[family], name) for family, name in rows]
+        self.assertTrue(expected)
+        self.assertEqual(len(set(expected)), len(expected))
+        found = []
+        for path in (ROOT / 'stdlib' / 'std').rglob('*.cx'):
+            text = path.read_text(encoding='utf-8')
+            for marker in re.finditer(r'^\s*@runtime::builtin\b', text, re.M):
+                module = re.search(r'^module ([\w:]+);', text, re.M)
+                declaration = re.match(r'\s*(?:pub(?:\(std\))?\s+)?(?:unsafe\s+)?fn\s+([\w.]+)',
+                                       text[marker.end():])
+                self.assertIsNotNone(module, path)
+                self.assertIsNotNone(declaration, path)
+                found.append((module[1].replace('::', '.'), declaration[1]))
+        self.assertCountEqual(found, expected)
+
+    def test_no_builtin_dispatch_by_link_name_or_module(self):
+        shortcut = re.compile(r'crux_fn_std\.meta\$|(?:==|!=)\s*"std\.(?:atomic|memory(?:\.core)?)"'
+                              r'|"std\.(?:atomic|memory(?:\.core)?)"\s*(?:==|!=)')
+        for source, text in sources():
+            for match in shortcut.finditer(text):
+                self.fail(f'{source} dispatches by builtin spelling: {match[0]}')
+
     def test_remaining_module_dispatch(self):
         # These uses still serve other roles. Remove each entry with its caller
         # when migrating that family. A new use in any file fails the inventory.
@@ -71,14 +97,9 @@ class LangItemInventory(unittest.TestCase):
             'checker.cpp': {
                 'std.ops': 7, 'std.flags': 1, 'std.hash': 1, 'std.test': 2,
                 'std.arch.x86_64': 1, 'std.arch.aarch64': 1,
-                'is_atomic_module': 1, 'is_memory_module': 1,
             },
             'codegen/instances.cpp': {'std.ops': 1},
             'layout.cpp': {'std.math.linalg': 1},
-            'lsp/features_builtins.cpp': {'is_memory_module': 2},
-            'lsp/features_completion.cpp': {'is_atomic_module': 1, 'is_memory_module': 1},
-            'memory_ops.hpp': {'is_atomic_module': 1, 'is_memory_module': 1},
-            'modules.cpp': {'is_atomic_module': 1},
         }
         pattern = re.compile(r'\bmodule_name\s*(?:==|!=)\s*"(std\.[\w.]+)"|'
                              r'"(std\.[\w.]+)"\s*(?:==|!=)\s*(?:\w+(?:\.|->))*module_name\b|'

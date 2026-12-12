@@ -3,7 +3,6 @@
 #include "config.hpp"
 #include "crux.hpp"
 #include "daemon_cache.hpp"
-#include "memory_ops.hpp"
 #include "progress.hpp"
 #include "stage_timer.hpp"
 #include "std_snapshot.hpp"
@@ -1480,17 +1479,6 @@ class Loader final {
                 result->import_span = import.span;
                 result->reexported = import.public_symbol;
             }
-        }
-        if (!result && is_atomic_module(target.name) && is_atomic_fence(name)) {
-            // H4.2b (D867): `import std::atomic::fence;` binds the compiler-provided fence (no
-            // declaration in std/atomic.cx; the checker's atomic_fence takes the bare call).
-            // Unify with the `@runtime::builtin` bodiless declarations (D-C296) once they land.
-            result = Unit::ImportedSymbol{Unit::ImportedSymbol::Function,
-                                          dependency,
-                                          name,
-                                          import.span,
-                                          import.span,
-                                          import.public_symbol};
         }
         if (!result) {
             unit.source->fail("E0110",

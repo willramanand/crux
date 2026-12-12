@@ -87,3 +87,18 @@ checks for other families by source file. Remove the corresponding inventory
 entries as those families migrate. The compiler tests require a local twin for
 each advertised role and exercise real and local declarations in one program
 with a cold cache, a warm snapshot and snapshots disabled.
+
+## Builtin functions
+
+The parser records `@runtime::builtin` on a bodiless function. The checker
+matches it against `src/builtin_roles.hpp` and checks the defining unit before
+binding a slot to the declaration. It rebuilds these bindings when loading a
+verified snapshot. Only the selected declaration gets compiler-provided
+semantics. A program can import a fence directly, through a facade or under
+an alias. The editor follows the same declarations in `std::atomic` and
+`std::memory::core` for completion and hover.
+
+The inventory test compares the registered modules and names with the shipped
+definitions. The compiler tests copy each signature into a user module and
+check that the marker is rejected there. Ordinary local implementations of
+the same functions run their own bodies.

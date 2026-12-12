@@ -64,21 +64,7 @@ bool is_std_meta_builtin(const Expr& e, const Program* program = nullptr) {
         return false;
     }
     const Function* g = e.instance_call->generic;
-    if (g->link_name.starts_with("crux_fn_std.meta$")) {
-        return true;
-    }
-    if (!program) {
-        return false;
-    }
-    for (const auto& unit : program->units) {
-        if (unit->shipped_std && unit->module.name == "std.meta") {
-            const auto& fns = unit->module.functions;
-            if (!fns.empty() && g >= fns.data() && g < fns.data() + fns.size()) {
-                return true;
-            }
-        }
-    }
-    return false;
+    return (program ? program->builtin_family(*g) : g->bound_builtin()) == BuiltinFamily::Meta;
 }
 std::string short_type_name(const Program& program, const Type& t) {
     if (t.form == Type::Named) {
