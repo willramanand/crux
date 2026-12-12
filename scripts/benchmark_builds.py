@@ -179,9 +179,22 @@ def first_line(command):
 def remove(path):
     path = Path(path)
     if path.is_dir():
-        shutil.rmtree(path)
+        delete = shutil.rmtree
     elif path.exists():
-        path.unlink()
+        delete = Path.unlink
+    else:
+        return
+    # Windows can briefly lock an executable after verification. Retry only
+    # access denied and sharing/lock violations, outside the timed build.
+    for delay in (0.01, 0.02, 0.04, 0.08, 0.16, 0.32):
+        try:
+            delete(path)
+            return
+        except PermissionError as error:
+            if os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33):
+                raise
+            time.sleep(delay)
+    delete(path)  # Surface a persistent failure with its original path and error.
 
 
 class Completed:

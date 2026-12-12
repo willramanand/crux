@@ -15,6 +15,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -45,6 +46,46 @@ def ab_row(scenario="cold", ratio=1.0):
 def merged(old, new, **kwargs):
     with contextlib.redirect_stdout(io.StringIO()):
         return bench.merge(old, new, **kwargs)
+
+
+class CleanupTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows keeps an open file from being deleted")
+    def test_cold_cleanup_retries_a_locked_output(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Path(tmp) / "c3-O0"
+            exe = build / "out" / "app.exe"
+            exe.parent.mkdir(parents=True)
+            exe.write_bytes(b"held")
+            with exe.open("rb") as held, mock.patch.object(bench.time, "sleep", side_effect=lambda _: held.close()):
+                bench.remove(build)
+            self.assertFalse(build.exists())
+
+    def test_link_cleanup_retries_windows_access_denied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "app.exe"
+            exe.touch()
+            error = PermissionError("busy executable")
+            error.winerror = 5
+            with mock.patch.object(bench, "os", types.SimpleNamespace(name="nt")), \
+                    mock.patch.object(bench.time, "sleep"), \
+                    mock.patch.object(Path, "unlink", autospec=True, side_effect=[error, None]) as unlink:
+                bench.remove(exe)
+            self.assertEqual(unlink.call_args_list, [mock.call(exe), mock.call(exe)])
+
+    def test_cleanup_preserves_permanent_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for platform, code, retry in (("nt", 32, True), ("nt", 33, True), ("nt", 87, False), ("posix", 5, False)):
+                error = PermissionError("cannot remove")
+                error.winerror = code
+                with self.subTest(platform=platform, code=code), \
+                        mock.patch.object(bench, "os", types.SimpleNamespace(name=platform)), \
+                        mock.patch.object(bench.time, "sleep") as sleep, \
+                        mock.patch.object(bench.shutil, "rmtree", side_effect=error):
+                    with self.assertRaises(PermissionError) as raised:
+                        bench.remove(tmp)
+                    self.assertIs(raised.exception, error)
+                    self.assertEqual(sleep.called, retry)
+                    self.assertLessEqual(sum(call.args[0] for call in sleep.call_args_list), 1.0)
 
 
 class MergeTests(unittest.TestCase):
