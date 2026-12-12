@@ -296,7 +296,7 @@ drop fn InlineList(self: &mut Self) {
     var i: usize = 0;
     while (i < self.length) {
         unsafe {
-            let _gone = base.add(i).read();
+            base.add(i).drop_in_place();
         }
         i += 1;
     }
