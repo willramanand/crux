@@ -15,6 +15,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -98,18 +99,19 @@ bool llvm_library_mapped();
 
 // The build environment cruxc would compile with, read without running it: the configured LLVM
 // library and linker (path, size / mtime), the toolchain environment variables, and the cruxc
-// executable itself (path, size, mtime: it embeds the panic runtime and the compiler build id).
+// executable itself (build ID, resolved path, size and modification time).
 // CRUX_INTERNAL_MISSING_TOOL=llvm|linker (test-only) reports that tool missing.
 struct NoopToolchain {
     std::string llvm;        // LLVM version, library path, size, mtime (D19 / D41)
     std::string environment; // fingerprint of the toolchain environment variables
     std::string linker;      // linker path + mtime; empty when missing
     std::string compiler;    // cruxc path, size, mtime; empty when unreadable
+    std::string build_id;    // compiler's own ID or the driver's verified matching ID
     bool llvm_missing = false, linker_missing = false;
     // The toolchain part of the input-manifest context (D66 / D71).
     std::string identity() const;
 };
-NoopToolchain noop_toolchain(const std::filesystem::path& compiler);
+NoopToolchain noop_toolchain(const std::filesystem::path& compiler, std::string_view build_id);
 
 // P2 a6 (D-P2.35): an optimization level (0 / 1 / 2 / 3) as cache slots, CGU keys, input manifests
 // and the link identity spell it: "-O0" / "-O1" / "-O2" / "-O3". At level 1 the A/B hook

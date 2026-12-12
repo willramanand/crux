@@ -72426,6 +72426,43 @@ fn main(): i32 {
         self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
 
     @normal_backend_and_daemon
+    def test_changed_build_uses_fresh_cache_context(self):
+        source = self.incremental_fixture()
+        work = source.parent
+        compiler = work / ("cruxc" + COMPILER.suffix)
+        next_compiler = work / ("next" + COMPILER.suffix)
+        shutil.copy2(COMPILER, compiler)
+        env = compiler_pair.daemon_environment(f"cache-{os.getpid()}-{time.monotonic_ns()}")
+        status = subprocess.run([str(compiler), "--daemon-status", "--format", "json"],
+                                env=env, capture_output=True, timeout=15 * SCALE)
+        compiler_pair.alternate_compiler(compiler, next_compiler, json.loads(status.stdout)["build_id"])
+
+        def build(cache="reused", *extra):
+            timings = work / "timings.json"
+            exe = work / "result.exe"
+            result = subprocess.run([str(compiler), "build", str(source), "-o", str(exe),
+                                     "--no-daemon", "--cache-root", str(work / cache),
+                                     "--timings", str(timings), *extra], env=env, capture_output=True,
+                                    timeout=60 * SCALE)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(exe)], timeout=15 * SCALE).returncode, 7)
+            return json.loads(timings.read_text()), result.stderr
+
+        cold, _ = build()
+        self.assertTrue(build()[0]["cache_hit"])
+        next_compiler.replace(compiler)
+        changed, diagnostics = build()
+        self.assertFalse(changed["cache_hit"])
+        self.assertGreater(changed["counters"]["cgus_built"], 0)
+        self.assertEqual(changed["counters"]["cgus_reused"], 0)
+        self.assertEqual(changed["counters"]["units_summarized"], 0)
+        self.assertTrue(build()[0]["cache_hit"])
+        clean, clean_diagnostics = build("clean")
+        self.assertEqual(diagnostics, clean_diagnostics)
+        self.assertEqual(changed["counters"]["cgus_built"], clean["counters"]["cgus_built"])
+        self.assertEqual(cold["counters"]["cgus_built"], clean["counters"]["cgus_built"])
+        build("reused", "--verify-incremental")
+
     def test_resident_daemon_rejects_another_build(self):
         # A shared socket overrides normal endpoint isolation. The worker must
         # reject a different build before the compile queue or caches see it.

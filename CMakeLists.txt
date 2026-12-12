@@ -362,7 +362,7 @@ target_include_directories(crux_frontend SYSTEM PRIVATE third_party/tomlplusplus
 target_compile_options(crux_frontend PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The no-op build check (P1c 15, D70): shared by cruxc and crux, no LLVM (the worker pool lives in
 # crux_frontend since P2 b3: the loader prefetches on it).
-add_library(crux_noop STATIC src/noop.cpp)
+add_library(crux_noop STATIC src/noop.cpp src/compiler_identity.cpp)
 target_link_libraries(crux_noop PUBLIC crux_frontend ${CMAKE_DL_LIBS})
 target_compile_options(crux_noop PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # In-process LLVM (fast-builds P1b): headers vendored in third_party/llvm, library loaded at run time.
@@ -441,6 +441,7 @@ if(WIN32)
   target_link_options(crux_frontend INTERFACE "LINKER:/STACK:8388608")
   # P2 a2 / V-007: SegmentHeap on cruxc, plus longPathAware manifest on cruxc and crux.
   target_link_options(cruxc PRIVATE "LINKER:/MANIFEST:EMBED"
+    "LINKER:/INCLUDE:crux_compiler_identity"
     "LINKER:/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
   set_property(TARGET cruxc APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
   target_link_options(crux PRIVATE "LINKER:/MANIFEST:EMBED"

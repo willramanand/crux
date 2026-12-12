@@ -1,7 +1,7 @@
 # L1.1 — One build identity for the compiler and project tool
 
-**Status** — The input collector, versioned hash and Ninja audit are implemented. Executable
-verification, no-op cache checks and daemon protocol changes remain open. No language changes.
+**Status** — The input collector, executable marker, no-op context and daemon protocol are
+implemented. The quiet-host timing run remains open. No language changes.
 This replaces the two-stage proposal in [the performance audit, §5](lang-review/06-build-perf-architecture.md).
 See [the L roadmap](language-simplification-roadmap.md) for dependencies.
 
@@ -94,30 +94,44 @@ user builds is independent.
 
 ## Enforce the boundary
 
-- In `src/project_main.cpp`, `is_sibling_compiler` checks only a path. After upgrading just `cruxc`,
-  the old driver could contact its old resident worker with their shared ID. Before either
-  `noop_in_process` or direct daemon IPC, verify the ID **of the selected executable** against the
-  driver's compiled ID. Require a verified sibling for both paths and direct daemon management.
-  Neither matching size and timestamp nor a sidecar proves that the binary still matches.
-- Emit the same ID in a retained, read-only section of `cruxc` via `src/main.cpp` and the platform
-  link rules. Read it without spawning the compiler or loading LLVM. Use a versioned record and a
-  bounded PE or ELF section lookup on the resolved file. Check offsets, lengths and counts against
-  file size and fixed limits. Require exactly one well-formed record. Recheck file identity before
-  reuse and repeat verification if the selected file changes. Never cache a verdict by path, size
-  and timestamp alone.
-- For a different ID, unsupported format, missing or invalid record, or unstable file, bypass both
-  project shortcuts. Invoke the selected compiler directly with `--no-daemon`, leaving its own no-op
-  check enabled and omitting `CRUX_INTERNAL_NOOP_CHECKED`. For matched pairs, pass the verified ID
-  into the versioned `NoopToolchain` context in `src/noop.hpp` and `src/noop.cpp`. The compiler uses
-  its own compiled ID for this context. Keep path, size and modification time checks as well.
-- In `src/daemon.cpp`, the default endpoint key includes the ID. An explicit `CLYNX_DAEMON_SOCKET`
-  overrides that address. `DaemonCompileReq` in `src/daemon.hpp` currently carries no ID. Bump the
-  protocol version and include the expected ID in the compile request from `daemon_try_compile`.
-  Validate its 64 lowercase hex bytes before allocating storage for the field. In both listener paths, compare
-  against the worker's ID before queueing, applying the environment or touching caches. Reject a
-  mismatch as a failed RPC so the caller can use its existing direct compiler fallback. No extra
-  status round trip. Keep frame limits and existing peer checks. Authentication remains independent
-  of the build ID.
+`src/project_main.cpp` verifies that a sibling compiler has the driver's build ID before
+checking the no-op manifest, accepting a hit, issuing direct daemon RPCs or managing a daemon
+in process. Each verification reopens the selected executable. A missing or mismatched marker
+disables both shortcuts. The driver runs the selected compiler with `--no-daemon` and removes
+`CRUX_INTERNAL_NOOP_CHECKED` so the child checks its own manifest. Management commands use the
+child CLI for an unverified pair. The version 2 no-op toolchain context includes the build ID,
+resolved compiler path, size and modification time.
+
+`src/main.cpp` emits a retained, read-only `.cruxid` section. Its 73 bytes contain `CRUXID01`,
+64 lowercase hexadecimal bytes and a terminating zero. `src/compiler_identity.cpp` reads the
+PE32+ or ELF64 section table without loading the binary. Unsupported hosts use the child path.
+
+### Security review
+
+The marker detects incompatible builds. Anyone able to replace a compiler can also copy its
+marker. Executable trust and local RPC peer checks remain separate requirements.
+
+* Each read checks the offset and remaining file length before allocating up to 256 KiB.
+  The reader caps PE sections at 96 and ELF sections at 4,096. It requires exactly one
+  well-formed, read-only marker and rejects ambiguous or truncated inputs. Windows holds
+  a read handle denying writes and deletion and compares the volume and file index again.
+  Linux uses a nonblocking open, checks the opened regular file and compares its device,
+  inode, size, modification time and change time with the selected path after reading.
+  Verification does not lock the installation between commands.
+* The default endpoint includes the build ID. An explicit `CLYNX_DAEMON_SOCKET` can point
+  clients from different builds at the same worker. Protocol v2 prefixes every compile
+  payload with a fixed-width build ID. The decoder checks all 64 bytes before copying the
+  field. Both listeners require equality with the local build before queueing, applying
+  client settings or accessing caches. A mismatch closes the RPC, allowing local fallback.
+  Peer checks, the 4 MiB frame bound and argument and environment limits still apply.
+* `tests/hash.cpp` covers malformed and old wire messages, truncated section tables, duplicate
+  markers, invalid sizes, offsets and flags, and equal-metadata replacements. Windows Release
+  and Linux Debug passed these checks and the compiler and project cases for default and
+  forced endpoints. Tests replace the ID in a disposable compiler copy and preserve its
+  metadata. A matched pair reuses the resident worker and can complete a warm no-op without
+  spawning the compiler. After a swap, the old worker executes zero extra requests. The
+  changed build misses the old summary and object cache entries, matches a clean build
+  and then hits its own cache. Incremental verification also passes.
 
 ## Delivery and acceptance
 

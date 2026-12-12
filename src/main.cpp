@@ -15,6 +15,7 @@
 #include "codegen/pool.hpp"
 #include "codegen/reachability.hpp"
 #include "codegen/sink_check.hpp"
+#include "compiler_identity.hpp"
 #include "config.hpp"
 #include "crash.hpp"
 #include "crux.hpp"
@@ -61,6 +62,21 @@
 #else
 #include <unistd.h>
 #endif
+
+// A fixed read-only record for the sibling driver's preflight, even after
+// dead stripping. The driver never loads the compiler or its dependencies.
+static_assert(crux::valid_compiler_id(CRUX_BUILD_ID));
+extern "C" {
+#ifdef _WIN32
+#pragma section(".cruxid", read)
+__declspec(allocate(".cruxid")) extern const char crux_compiler_identity[] =
+    "CRUXID01" CRUX_BUILD_ID;
+#elif defined(__linux__)
+__attribute__((used, retain, section(".cruxid"),
+               no_sanitize("address"))) extern const char crux_compiler_identity[] =
+    "CRUXID01" CRUX_BUILD_ID;
+#endif
+}
 
 // Sanitized builds (clang __has_feature, gcc __SANITIZE_*) exit through the normal return path.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
@@ -1282,7 +1298,7 @@ static int run_compiler(int argc, char** argv) {
         const std::string compiler_identity = CRUX_BUILD_ID;
         // The build environment as crux reads it before spawning this compiler (D70 / D71).
         NoopRequest request;
-        request.toolchain = noop_toolchain(executable_path());
+        request.toolchain = noop_toolchain(executable_path(), CRUX_BUILD_ID);
         const bool llvm_missing = command != "check" && request.toolchain.llvm_missing;
         const bool linker_missing = command != "check" && request.toolchain.linker_missing;
         if (command != "check") {

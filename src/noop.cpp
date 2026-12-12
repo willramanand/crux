@@ -153,8 +153,9 @@ bool llvm_library_mapped() {
 #endif
 }
 
-NoopToolchain noop_toolchain(const fs::path& compiler) {
+NoopToolchain noop_toolchain(const fs::path& compiler, std::string_view build_id) {
     NoopToolchain result;
+    result.build_id = build_id;
     const auto missing = environment_value("CRUX_INTERNAL_MISSING_TOOL");
     // Code generation runs in process (fast-builds P1b 11a): the configured LLVM library is the
     // code generator. Its path, size and mtime identify it without loading it (a cache hit never
@@ -185,8 +186,7 @@ NoopToolchain noop_toolchain(const fs::path& compiler) {
         result.linker = linker_path.string() + '\n' +
                         std::to_string(fs::last_write_time(linker_path).time_since_epoch().count());
     }
-    // D71: cruxc identified by its file (like LLVM, D19): it embeds the panic runtime and the
-    // compiler build id, which crux cannot read without running it.
+    // Keep the resolved executable metadata as well as its verified build ID.
     // The resolved file: a symlinked cruxc retargeted to another build must not keep the old
     // identity just because the link path stayed.
     std::error_code compiler_error;
@@ -206,8 +206,8 @@ NoopToolchain noop_toolchain(const fs::path& compiler) {
 }
 
 std::string NoopToolchain::identity() const {
-    return "crux-noop-toolchain-1\n" + llvm + "\ncompiler=" + compiler +
-           "\nenvironment=" + environment + "\nlinker=" + linker;
+    return "crux-noop-toolchain-2\nbuild_id=" + build_id + "\nllvm=" + llvm +
+           "\ncompiler=" + compiler + "\nenvironment=" + environment + "\nlinker=" + linker;
 }
 
 std::string o1_pipeline_override() {

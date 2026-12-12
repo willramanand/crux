@@ -19,6 +19,7 @@
 #include "codegen/link.hpp"
 #include "codegen/pool.hpp"
 #include "codegen/reachability.hpp"
+#include "compiler_identity.hpp"
 #include "config.hpp"
 #include "crux.hpp"
 #include "daemon.hpp"
@@ -2201,8 +2202,114 @@ int stdlib_cache_tests(const fs::path& scratch) {
     return 0;
 }
 
-int daemon_tests(const fs::path& scratch) {
+void compiler_identity_tests(const fs::path& scratch) {
+#if defined(_WIN32) || defined(__linux__)
+    fs::create_directories(scratch);
+    const auto file = scratch / "compiler.bin";
+    const auto id = fingerprint("compiler A");
+    const auto other = fingerprint("compiler B");
+    auto put = [](std::string& data, size_t at, uint64_t value, size_t width) {
+        for (size_t i = 0; i < width; ++i) {
+            data.at(at + i) = static_cast<char>((value >> (i * 8)) & 255);
+        }
+    };
+    std::string valid(1024, '\0');
+    valid.replace(512, 72, "CRUXID01" + id);
+#ifdef _WIN32
+    valid.replace(0, 2, "MZ");
+    put(valid, 60, 64, 4);
+    valid.replace(64, 2, "PE");
+    put(valid, 68, 0x8664, 2);
+    put(valid, 70, 2, 2);
+    put(valid, 84, 240, 2);
+    put(valid, 88, 0x20b, 2);
+    constexpr size_t entry = 64 + 24 + 240;
+    constexpr size_t stride = 40;
+    valid.replace(entry, 7, ".cruxid");
+    put(valid, entry + 8, 73, 4);
+    put(valid, entry + 16, 512, 4);
+    put(valid, entry + 20, 512, 4);
+    put(valid, entry + 36, 0x40000040U, 4);
+#else
+    valid.replace(0, 7, "\177ELF\2\1\1");
+    put(valid, 16, 3, 2);
+    put(valid, 18, 62, 2);
+    put(valid, 20, 1, 4);
+    put(valid, 40, 64, 8);
+    put(valid, 52, 64, 2);
+    put(valid, 58, 64, 2);
+    put(valid, 60, 4, 2);
+    put(valid, 62, 1, 2);
+    put(valid, 128 + 4, 3, 4); // SHT_STRTAB
+    put(valid, 128 + 24, 384, 8);
+    put(valid, 128 + 32, 9, 8);
+    valid.replace(385, 7, ".cruxid");
+    constexpr size_t entry = 192;
+    constexpr size_t stride = 64;
+    put(valid, entry, 1, 4);
+    put(valid, entry + 4, 1, 4);
+    put(valid, entry + 8, 2, 8);
+    put(valid, entry + 24, 512, 8);
+    put(valid, entry + 32, 73, 8);
+#endif
+    write_bytes(file, valid);
+    require(compiler_has_identity(file, id), "identity: valid record");
+    require(!compiler_has_identity(file, other), "identity: mismatched build");
+    const auto stamp = fs::last_write_time(file);
+    const auto original = noop_toolchain(file, id);
+    auto changed = valid;
+    changed.replace(520, 64, other);
+    write_bytes(file, changed);
+    fs::last_write_time(file, stamp);
+    const auto replacement = noop_toolchain(file, other);
+    require(!compiler_has_identity(file, id) && compiler_has_identity(file, other) &&
+                original.compiler == replacement.compiler &&
+                original.identity() != replacement.identity(),
+            "identity: stale verdict or no-op key on equal metadata");
+
+    const auto reject = [&](const std::string& data) {
+        write_bytes(file, data);
+        require(!compiler_has_identity(file, id), "identity: accepted malformed image");
+    };
+    const auto corrupt = [&](size_t at, uint64_t value, size_t width) {
+        auto bad = valid;
+        put(bad, at, value, width);
+        reject(bad);
+    };
+    for (const size_t length : {0U, 63U, 91U, 247U, 384U, 512U, 584U}) {
+        reject(valid.substr(0, length));
+    }
+    reject(std::string(valid).replace(entry + stride, stride, valid, entry, stride));
+    corrupt(0, 0, 1);
+    corrupt(entry, 0, 1);
+    corrupt(519, '2', 1);
+    corrupt(584, 'X', 1);
+#ifdef _WIN32
+    corrupt(60, UINT32_MAX, 4);
+    corrupt(70, UINT16_MAX, 2);
+    corrupt(84, UINT16_MAX, 2);
+    corrupt(entry + 8, 74, 4);
+    corrupt(entry + 16, 513, 4);
+    corrupt(entry + 20, UINT32_MAX, 4);
+    corrupt(entry + 36, 0xc0000040U, 4);
+#else
+    corrupt(40, UINT64_MAX, 8);
+    corrupt(60, UINT16_MAX, 2);
+    corrupt(62, 4, 2);
+    corrupt(128 + 32, UINT64_MAX, 8);
+    corrupt(128 + 24, UINT64_MAX, 8);
+    corrupt(entry, UINT32_MAX, 4);
+    corrupt(entry + 8, 3, 8);
+    corrupt(entry + 24, UINT64_MAX, 8);
+    corrupt(entry + 32, 74, 8);
+#endif
+#else
     (void)scratch;
+#endif
+}
+
+int daemon_tests(const fs::path& scratch) {
+    compiler_identity_tests(scratch);
     auto push_u32 = [](std::string& out, uint32_t v) {
         out.push_back(static_cast<char>(v & 0xFFu));
         out.push_back(static_cast<char>((v >> 8) & 0xFFu));

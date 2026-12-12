@@ -3,6 +3,7 @@
 #include "build_id.hpp"
 #include "c_source.hpp"
 #include "codegen/pool.hpp"
+#include "compiler_identity.hpp"
 #include "config.hpp"
 #include "daemon.hpp"
 #include "diagnostic_index.hpp"
@@ -1390,10 +1391,11 @@ fs::path find_compiler_binary() {
                                    " is missing; install both executables from the same " +
                                    (legacy ? "Crux" : "Clynx") + " toolchain");
 }
-bool is_sibling_compiler(const fs::path& compiler) {
+bool verified_sibling(const fs::path& compiler) {
     const auto dir = crux::executable_path().parent_path();
-    return crux::same_path(compiler, dir / (std::string("cruxc") + executable_suffix)) ||
-           crux::same_path(compiler, dir / (std::string("clynxc") + executable_suffix));
+    return (crux::same_path(compiler, dir / (std::string("cruxc") + executable_suffix)) ||
+            crux::same_path(compiler, dir / (std::string("clynxc") + executable_suffix))) &&
+           crux::compiler_has_identity(compiler, CRUX_BUILD_ID);
 }
 void warn_if_legacy_cli(bool json, bool quiet) {
     static std::atomic<bool> warned{false};
@@ -1878,7 +1880,7 @@ std::optional<InProcessHit> noop_in_process(
             return std::nullopt;
         }
         crux::NoopRequest request;
-        request.toolchain = crux::noop_toolchain(compiler);
+        request.toolchain = crux::noop_toolchain(compiler, CRUX_BUILD_ID);
         // As cruxc derives them from `build <entry> --source-plan P --cache-root C -o D`.
         request.source_path = fs::absolute(entry_source).lexically_normal().string();
         request.module_root = fs::path(request.source_path).parent_path();
@@ -2014,7 +2016,7 @@ int run_project(int argc, char** argv) {
                 return 1;
             }
             const auto compiler = find_compiler_binary();
-            const bool sibling = is_sibling_compiler(compiler);
+            const bool sibling = verified_sibling(compiler);
             if (sub == "status") {
                 bool json = false;
                 for (int i = 3; i < argc; ++i) {
@@ -2094,7 +2096,7 @@ int run_project(int argc, char** argv) {
                 std::cout << crux::format_daemon_status_human(workers);
                 return 0;
             }
-            // Non-sibling CLYNX_COMPILER override: spawn via shared helper and poll via child CLI.
+            // Unverified pair: use the selected compiler's own management CLI.
             auto check_running = [&]() {
                 return crux::capture_process({compiler.string(), "--daemon-status"});
             };
@@ -2887,7 +2889,6 @@ int run_project(int argc, char** argv) {
         }
         cp::attach_c_imports(*report.graph, cs_build.synthetic_c_imports);
         const auto compiler = find_compiler_binary();
-        const bool compiler_matches_toolchain = is_sibling_compiler(compiler);
         // RF1.h (F-002, D-B6): a library package (entry `lib.cx`, the `clynx new --lib` layout)
         // has no `main`, so `build` checks it (no executable) instead of failing E0107.
         // RF2.a2 (library-output.md): a `[lib]` table makes `build` link that library instead.
@@ -3194,13 +3195,15 @@ int run_project(int argc, char** argv) {
             const bool effective_dev_shared_deps =
                 crux::resolve_dev_shared_deps(dev_shared_deps_flag, opt, library_kind, sanitize_set,
                                               no_incremental, verify_incremental, *selected);
-            if (!checking && !panic_gated && !no_incremental && !verify_incremental) {
+            if (!checking && !panic_gated && !no_incremental && !verify_incremental &&
+                verified_sibling(compiler)) {
                 if (auto hit = noop_in_process(
                         compiler, plan_text, entry.entry, cache_root, destination, report_path,
                         crux::opt_option(opt), debug_level, sanitize_key, jobs, borrow_scale,
                         *selected, report.json, library_kind, header, link_archives,
                         cs_build.used_cpp, effective_lto, effective_backend_key,
-                        effective_dev_shared_deps, noop_missed, explain_cache, noop_explain)) {
+                        effective_dev_shared_deps, noop_missed, explain_cache, noop_explain);
+                    hit && verified_sibling(compiler)) {
                     out.compiler = std::move(hit->output);
                     out.phases.push_back({"input_manifest", elapsed(phase_start), true});
                     destination = hit->executable;
@@ -3340,7 +3343,14 @@ int run_project(int argc, char** argv) {
                 if (!priority_flag.empty()) {
                     command.push_back("--priority=" + priority_flag);
                 }
-                if (daemon_flag) {
+                // Re-read per invocation. A project can run multiple builds, and
+                // even a replacement with identical metadata invalidates both shortcuts.
+                const bool compiler_matches_toolchain = verified_sibling(compiler);
+                if (!compiler_matches_toolchain) {
+                    command.push_back("--no-daemon");
+                    noop_missed = false;
+                    noop_explain.clear();
+                } else if (daemon_flag) {
                     command.push_back(*daemon_flag ? "--daemon" : "--no-daemon");
                 }
                 if (!checking) {
@@ -3416,8 +3426,10 @@ int run_project(int argc, char** argv) {
                                                fallback_command.end());
                         fallback_command.push_back("--no-daemon");
                     }
-                    out.compiler = crux::capture_process(fallback_command, SIZE_MAX, false, 0,
-                                                         nullptr, nullptr, &origin);
+                    const std::vector<std::string> drop_hint{"CRUX_INTERNAL_NOOP_CHECKED"};
+                    out.compiler = crux::capture_process(
+                        fallback_command, SIZE_MAX, false, 0, nullptr,
+                        compiler_matches_toolchain ? nullptr : &drop_hint, &origin);
                 }
                 if (explain_cache && !noop_explain.empty()) {
 #ifdef _WIN32

@@ -12,6 +12,7 @@ import time
 import tomllib
 import unittest
 
+import compiler_pair
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n, gate-speed-t1.md ### 8)
 from host_timing import SCALE
 from work_dir import work_dir
@@ -6349,6 +6350,78 @@ fn main(): i32 {
             subprocess.run([str(TOOL), 'daemon', 'stop'], cwd=self.root,
                            capture_output=True, text=True, timeout=15, env=env)
 
+    def test_compiler_swap_keeps_metadata_but_invalidates_driver_and_worker(self):
+        for shared in (False, True):
+            with self.subTest(shared_socket=shared):
+                self.check_compiler_swap(shared)
+
+    def check_compiler_swap(self, shared):
+        app = self.new('swap-' + ('shared' if shared else 'default'))
+        tools = app / 'bin'
+        tools.mkdir()
+        driver = tools / ('crux' + TOOL.suffix)
+        selected = tools / ('cruxc' + COMPILER.suffix)
+        replacement = tools / ('next' + COMPILER.suffix)
+        shutil.copy2(TOOL, driver)
+        shutil.copy2(COMPILER, selected)
+        source = app / 'src/main.cx'
+        source.write_text("module main; fn main(): i32 { return 18; }", encoding='utf-8')
+        timings = app / 'timings.json'
+        env = compiler_pair.daemon_environment(f"swap-{os.getpid()}-{time.monotonic_ns()}")
+
+        def status(binary, settings):
+            return json.loads(subprocess.run([str(binary), '--daemon-status', '--format', 'json'],
+                                             env=settings, capture_output=True, timeout=15 * SLOW).stdout)
+
+        def run():
+            report = self.invoke('run', '--manifest-path', app / 'crux.toml', '--offline', '--daemon',
+                                 '--timings', timings, expected=expected, tool=driver, env=env)
+            return [phase['name'] for phase in report['phases']]
+
+        original = status(selected, env)
+        other_id = compiler_pair.alternate_compiler(selected, replacement, original['build_id'])
+        worker = {**env, 'CLYNX_DAEMON_SOCKET': original['endpoint']}
+        if shared:
+            env = worker
+        try:
+            expected = 18
+            self.assertIn('compiler_build_and_link', run())
+            self.assertIn('input_manifest', run())
+            warm = status(COMPILER, worker)
+            self.assertEqual(warm['requests_served'], 1)
+            # Rename the loaded image before replacing its path on Windows.
+            selected.rename(tools / ('previous' + COMPILER.suffix))
+            replacement.rename(selected)
+            if not shared:
+                result = subprocess.run([str(driver), 'daemon', 'status', '--format', 'json'],
+                                        capture_output=True, env=env, timeout=15 * SLOW)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertEqual(json.loads(result.stdout)['build_id'], other_id)
+            for expected in (18, 19):
+                if expected == 19:
+                    source.write_text("module main; fn main(): i32 { return 19; }", encoding='utf-8')
+                phases = run()
+                self.assertIn('compiler_build_and_link', phases)
+                self.assertNotIn('input_manifest', phases)
+                data = json.loads(timings.read_text())
+                self.assertIn('input_manifest', data['milliseconds'])
+                self.assertFalse(data['cache_hit'])
+                after = status(COMPILER, worker)
+                self.assertEqual(after['pid'], warm['pid'])
+                self.assertEqual(after['requests_served'], warm['requests_served'])
+                if not shared:
+                    self.assertEqual(status(selected, env)['status'], 'stopped',
+                                     'mismatched driver must not auto-start a B worker')
+                clean = subprocess.run([str(selected), 'run', str(source), '--no-incremental',
+                                        '--no-daemon'], env=env, cwd=app, capture_output=True, timeout=60 * SLOW)
+                self.assertEqual(clean.returncode, expected, clean.stderr)
+            # B's own no-op remains usable. The driver must still launch B.
+            self.assertIn('compiler_build_and_link', run())
+            self.assertTrue(json.loads(timings.read_text())['cache_hit'])
+        finally:
+            subprocess.run([str(COMPILER), '--daemon-stop'], env=worker, capture_output=True, timeout=15 * SLOW)
+            subprocess.run([str(selected), '--daemon-stop'], env=env, capture_output=True, timeout=15 * SLOW)
+
     def test_daemon_direct_ipc_and_fallback(self):
         # Phase 6B: `crux build/check --daemon` connects directly to the resident daemon (zero
         # middle `cruxc` spawn), preserves warm root rechecks across edits, and falls back
@@ -6414,7 +6487,8 @@ fn main(): i32 {
 
             # Unreachable/invalid custom socket falls back cleanly to direct `cruxc --no-daemon`.
             bad_sock = ('\\\\.\\pipe\\' if os.name == 'nt'
-                        else str(app / 'no-such-dir' / 'sub' / 'bad.sock'))
+                        # A missing directory is created by the daemon. A file cannot be.
+                        else str(app / 'src/main.cx' / 'bad.sock'))
             env_bad = {**env, 'CLYNX_DAEMON': '1', 'CLYNX_DAEMON_SOCKET': bad_sock}
             (app / 'src/main.cx').write_text(
                 'module main;\n'
