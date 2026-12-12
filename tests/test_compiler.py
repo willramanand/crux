@@ -8551,6 +8551,45 @@ fn main(): i32 {
     return (small() + x + y + z) as i32;
 }""", 42)
 
+    def test_closure_borrowed_result_context(self):
+        self.native("""module main;
+enum E { bad }
+fn run<F: Fn(): u8>(f: &F): u8 => f();
+fn ptr(f: &fn(): u8): u8 => (*f)();
+fn read<F: Fn(): u8 fails E>(f: &F): u8 fails E => f();
+fn fallible(f: &fn(): u8 fails E): u8 fails E => (*f)();
+fn update<F: FnMut(): u8>(f: &mut F): u8 => f();
+fn main(): i32 {
+    if (run(&fn() => 42) != 42 || ptr(&fn() => 42) != 42) { return 1; }
+    let value: u8 = 10;
+    let a = read(&fn() => ok(value));
+    let x = match a { ok(v) => v, err(e) => { return 2; }, };
+    let b = fallible(&fn() => ok(20));
+    let y = match b { ok(v) => v, err(e) => { return 3; }, };
+    var f: fn(): u8 = fn() => 12;
+    return (x + y + update(&mut f)) as i32;
+}""", 42)
+        # A mutable borrow still needs an addressable place.
+        self.reject("module m; fn run<F: FnMut(): u8>(f: &mut F) {} "
+                    "fn main() { run(&mut fn() => 42); }", "E0106")
+
+    def test_closure_borrowed_bound_diagnostic_sites(self):
+        for param, declaration, arg in (
+                ("&F", "", "&fn(x: u8) => 42"),
+                ("&F", "let k: u8 = 1;", "&fn(x: u8) => x + k"),
+                ("&F", "let f = fn() => 42;", "&f"),
+                ("&mut F", "var f = fn() => 42;", "&mut f")):
+            with self.subTest(param=param, arg=arg):
+                text = (f"module main; fn run<F: Fn(): u8>(f: {param}) {{}} "
+                        f"fn main() {{ {declaration} run({arg}); }}")
+                diag = self.reject(text, "E0414")["diagnostics"][0]
+                span = diag["primary_span"]
+                self.assertEqual(text[span["start_byte"]:span["end_byte"]], arg)
+                self.assertIn("does not implement Fn(): u8", diag["message"])
+                self.assertNotIn("$closure", json.dumps(diag))
+        self.reject("module m; fn run(f: &fn(): u8) {} "
+                    "fn main() { run(&fn(x: u8) => 42); }", "E0102")
+
     def test_closure_expression_result_handling(self):
         pre = "module main; enum E { bad } fn value(): i32 fails E => ok(42); "
         self.native(pre + """fn main(): i32 {

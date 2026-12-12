@@ -12076,10 +12076,16 @@ class Checker {
             // An immediate Fn bound can supply a concrete result (e.g. for ok(v)).
             // Give the other arguments one chance to bind R in Fn(): R first.
             std::optional<Type> callback_result;
-            if (pattern.form == Type::Parameter && e->args[i]->kind == Expr::Name &&
-                e->args[i]->text.starts_with("$closure") && functions.contains(e->args[i]->text) &&
-                functions.at(e->args[i]->text)->infer_closure_result) {
-                const auto index = parameter_index(f, pattern);
+            // Both F and &F / &mut F can carry the bound. Look through the
+            // matching borrow at this call only, never into a prior binding.
+            const auto& arg = *e->args[i];
+            const bool borrowed = pattern.reference() && arg.kind == Expr::Borrow;
+            const auto& value = borrowed ? *arg.args[0] : arg;
+            const auto& parameter = borrowed ? *pattern.element : pattern;
+            if (parameter.form == Type::Parameter && value.kind == Expr::Name &&
+                value.text.starts_with("$closure") && functions.contains(value.text) &&
+                functions.at(value.text)->infer_closure_result) {
+                const auto index = parameter_index(f, parameter);
                 if (index && f.generics[*index].fn_signature) {
                     const auto& output = *f.generics[*index].fn_signature->element;
                     if (!mentions_unbound(f, output, bound)) {
@@ -12172,7 +12178,8 @@ class Checker {
                 // and a requirement in another module each own their own span.
                 Span use = e->span;
                 for (size_t j = 0; j < f.parameters.size() && j < e->args.size(); ++j) {
-                    const auto& type = f.parameters[j].type;
+                    const auto& param = f.parameters[j].type;
+                    const auto& type = param.reference() ? *param.element : param;
                     if (type.form == Type::Parameter && type.name == p.name) {
                         use = e->args[j]->span;
                         break;
@@ -12181,8 +12188,8 @@ class Checker {
                 Diagnostic diagnostic{code, std::move(message), use, s.locate(use)};
                 if (const auto* literal = callback->literal) {
                     const auto* owner = unit_owning(*literal, &Module::functions);
-                    if (owner && (owner != &unit || literal->span.start != use.start ||
-                                  literal->span.end != use.end)) {
+                    if (owner && (owner != &unit || literal->span.start < use.start ||
+                                  literal->span.end > use.end)) {
                         diagnostic.related.push_back(
                             {owner->source->locate(literal->span), "closure defined here"});
                     }
@@ -20348,10 +20355,12 @@ class Checker {
                      op_kind == Expr::Unary)) {
                     operand_expected = *expected->element;
                 }
-                expression(e->args[0], operand_expected,
-                           expected && expected->reference() && expected->element->fn_interface()
-                               ? expected->element->element.get()
-                               : nullptr);
+                // A borrowed pointer or interface gives a concrete signature.
+                // Otherwise keep the immediate generic bound's result, if any.
+                if (expected && expected->reference() && expected->element->signature_leaf()) {
+                    callback_result = expected->element->element.get();
+                }
+                expression(e->args[0], operand_expected, callback_result);
             }
             allow_unsized = false;
             // A fat closure owner has no addressable Fn payload. Leave the borrow on
