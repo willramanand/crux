@@ -534,6 +534,11 @@ class CruxEnvTests(unittest.TestCase):
             path.write_text(report)
             self.assertEqual(tool.rebuilt(marker, run), 0)
             self.assertEqual(run.counters, counters)
+            self.assertIsNone(run.summary)
+            summary = {"user": {"lookup": {"local_hit": 3}}}
+            path.write_text(json.dumps({"counters": counters, "summary": summary}))
+            tool.rebuilt(marker, run)
+            self.assertEqual(run.summary, summary)
             self.assertTrue(tool.describe()["record_counters"])
 
     def test_extra_env_reaches_the_candidate_only(self):

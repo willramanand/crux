@@ -74,6 +74,7 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
              sample_contended (per sample: load before or after it was contended, or lease lapsed),
              lease_lapsed (per sample),
              counters (optional, one --timings counters object per live Crux build sample with --crux-counters),
+             summary (same sample order, null when an older compiler has no summary metrics),
              rebuilt (per sample; crux: cache entries whose objects were rewritten, ninja: compile steps,
              cargo: crates compiled, go: packages built, c3: null = always full), salts, exits, errors,
              load (sampled between builds: before each sample + after the last), contended}]
@@ -203,6 +204,7 @@ class Completed:
         self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
         self.wall_ms, self.cpu_ms = wall_ms, cpu_ms
         self.counters = None
+        self.summary = None
 
 
 if os.name == "nt":
@@ -535,11 +537,13 @@ class Crux(Tool):
     def rebuilt(self, marker, run):
         if self.record_counters:
             try:
-                counters = json.loads(self.timings().read_text())["counters"]
+                timings = json.loads(self.timings().read_text())
+                counters = timings["counters"]
                 if not isinstance(counters, dict) or not counters or not all(
                         type(n) is int and n >= 0 for n in counters.values()):
                     raise ValueError("expected nonnegative integer counters")
                 run.counters = counters
+                run.summary = timings.get("summary")
             except (OSError, ValueError, KeyError, TypeError) as error:
                 raise Failure("failed", f"{self.name}: invalid --timings report: {error}") from error
         return sum(1 for name, stamp in self.entries().items() if marker.get(name) != stamp)
@@ -1255,6 +1259,7 @@ def run_block(bench, size, opt, base, base_info, dirs, rng, results, samples):
                     record["rebuilt"].append(rebuilt)
                     if run.counters is not None:
                         record.setdefault("counters", []).append(run.counters)
+                        record.setdefault("summary", []).append(run.summary)
                     record["salts"].append(salt if scenario in EDIT_OPS else None)
                     if scenario in EDIT_OPS and rebuilt == 0:
                         raise Failure("cache-hit", f"{label}: edit build rebuilt nothing (stale cache hit)")
