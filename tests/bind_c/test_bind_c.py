@@ -781,13 +781,15 @@ def sdk_idiom_cases(crux, cruxc, work):
                  extra=("--system-include", str(case / "system")))
     manifest = case / "cached.bind-c.toml"
     text = manifest.read_text(encoding="utf-8")
-    manifest.write_text(re.sub(r"^generator = \d+$", "generator = 1", text, flags=re.M),
+    current = re.search(r"^generator = (\d+)$", text, re.M)
+    manifest.write_text(re.sub(r"^generator = \d+$", "generator = 9", text, flags=re.M),
                         encoding="utf-8")
     again = bind(crux, case / "src" / "sdk.h", case / "cached.cx",
                  extra=("--system-include", str(case / "system")))
     expect("cache: manifest with an older generator version -> miss, regenerated",
            first.returncode == 0 and again.returncode == 0 and "up to date" not in again.stdout
-           and re.search(r"^generator = [2-9]\d*$", manifest.read_text(encoding="utf-8"), re.M),
+           and current and int(current[1]) > 9
+           and current[0] in manifest.read_text(encoding="utf-8").splitlines(),
            again.stdout + again.stderr)
 
 

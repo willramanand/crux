@@ -262,7 +262,7 @@ pub fn ICounter.Query<U: com::Interface>(self: &ICounter, tag: c_int): com::Com<
     }
 }
 
-/// `ICounter` implemented in Crux (H9.3d): one method per vtable slot after IUnknown's, with
+/// `ICounter` implemented in Crux: one method per vtable slot after IUnknown's, with
 /// the slot's raw C parameters (the callers are foreign code: check every pointer).
 /// `ICounter.implement(value)` makes an object.
 pub interface ICounterImpl {

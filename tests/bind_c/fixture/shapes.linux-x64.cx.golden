@@ -190,7 +190,7 @@ pub const SHAPES_MIX: c_int = 65;
 // macro SHAPES_SQUARE: function-like macros are not bound
 // function shapes_other_convention: calling convention has no Crux ABI name
 // function shapes_private: no external linkage (static / inline)
-// function shapes_printf: variadic functions wait for H9.1a (D987)
+// function shapes_printf: variadic functions are not supported by bind-c
 // struct Padded: an unnamed (padding) bit-field is not bound yet
 // function shapes_wide: C type long double has no Crux binding yet
 // variable shapes_global: C globals are not bound yet

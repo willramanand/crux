@@ -20,7 +20,8 @@ constexpr long long manifest_schema_version = 1;
 // inherited `[[status]]` (D-C386); 7: H9.3d COM servers (`XImpl`, `X.implement`, D-C398);
 // 8: QI answers listed bases only (`--com-implement X:Base`, D-C399), argN fallback spelling;
 // 9: NC.1 `--strip-prefix` emits `@link::name` for prefixed vendored C symbols
-constexpr long long generator_version = 9;
+// 10: variadic skip reasons and COM documentation use public terminology.
+constexpr long long generator_version = 10;
 constexpr size_t manifest_max_bytes = size_t{16} * 1024 * 1024;
 // Per array ([[input]], [[skipped]]); far above any real SDK closure / skip list.
 constexpr size_t manifest_max_entries = size_t{1} << 20;

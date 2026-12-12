@@ -1397,7 +1397,7 @@ class Generator {
             return std::nullopt;
         }
         if (clang_.clang_isFunctionTypeVariadic(function)) {
-            reason = "variadic function pointers wait for H9.1a (D987)";
+            reason = "variadic function pointers are not supported by bind-c";
             return std::nullopt;
         }
         const char* abi = c_convention(written);
@@ -1639,7 +1639,7 @@ class Generator {
             return;
         }
         if (clang_.clang_isFunctionTypeVariadic(type)) {
-            skip("function", name, "variadic functions wait for H9.1a (D987)");
+            skip("function", name, "variadic functions are not supported by bind-c");
             return;
         }
         const char* abi = c_convention(type);
@@ -2572,7 +2572,7 @@ class Generator {
         const std::string object = "com::Object<" + vtbl + ", T>";
         std::string out =
             cat("/// `", iface,
-                "` implemented in Crux (H9.3d): one method per vtable slot after "
+                "` implemented in Crux: one method per vtable slot after "
                 "IUnknown's, with\n/// the slot's raw C parameters (the callers are "
                 "foreign code: check every pointer).\n/// `",
                 iface, ".implement(value)` makes an object.\npub interface ", impl, " {\n");

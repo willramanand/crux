@@ -2,7 +2,7 @@ warning: bind-c: not bound: macro VK_DEFINE_NON_DISPATCHABLE_HANDLE: function-li
 warning: bind-c: not bound: macro SHAPES_SQUARE: function-like macros are not bound
 warning: bind-c: not bound: function shapes_other_convention: calling convention has no Crux ABI name
 warning: bind-c: not bound: function shapes_private: no external linkage (static / inline)
-warning: bind-c: not bound: function shapes_printf: variadic functions wait for H9.1a (D987)
+warning: bind-c: not bound: function shapes_printf: variadic functions are not supported by bind-c
 warning: bind-c: not bound: struct Padded: an unnamed (padding) bit-field is not bound yet
 warning: bind-c: not bound: function shapes_wide: C type long double has no Crux binding yet
 warning: bind-c: not bound: variable shapes_global: C globals are not bound yet
