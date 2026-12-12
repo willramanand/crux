@@ -538,6 +538,20 @@ void Backend::lower_statement(const Stmt& st) {
             break;
         }
         if (st.expr && memory(st.expr->type)) {
+            if (st.expr->kind == Expr::Match && st.expr->terminates) {
+                // Every arm leaves the function. Lower the arms without making
+                // a temporary live or copying a result after their terminators.
+                const ValueScope value_scope(raw_place);
+                const DebugRestore at_match(*this, st.expr->span.start);
+                construct(*st.expr, result_slot);
+                if (!fn.ended()) {
+                    throw std::logic_error("internal error: terminating return match fell through");
+                }
+                // matching restores its pre-arm temporary list for a possible join.
+                // Each returning arm already emitted its own cleanup. No join exists.
+                pending_temporaries.clear();
+                break;
+            }
             into(*st.expr, result_slot);
             consume(*st.expr);
             finish_return();

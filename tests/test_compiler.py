@@ -959,6 +959,18 @@ class CompilerTests(unittest.TestCase):
 
     def test_enum_owned_matching_cleanup(self):
         programs=[
+            # A return inside every arm leaves no outer aggregate to materialize.
+            # The mixed case still joins normally and transfers the one live value.
+            ("struct Item { n: i32; } enum E { no, yes { v: own Item }, } "
+             "fn take(e: E): own Item? { return match move e {"
+             " .yes{v} => { return move v; }, .no => { return null; }, }; }"
+             "fn main(): i32 { if let bad = take(.no) { return bad.n; }"
+             " if let item = take(.yes{v: new Item{n:42}}) { return item.n; } return 1; }", [1], []),
+            ("struct Item { n: i32; } enum E { no, yes { v: own Item }, } "
+             "fn take(e: E): own Item? { return match move e {"
+             " .yes{v} => move v, .no => { return null; }, }; }"
+             "fn main(): i32 { if let bad = take(.no) { return bad.n; }"
+             " if let item = take(.yes{v: new Item{n:42}}) { return item.n; } return 1; }", [1], []),
             ("struct Item{n:i32;} enum Event{none,items{first:own Item,second:own Item},} fn main():i32{let e=Event.items{first:new Item{n:20},second:new Item{n:22}};return match move e{.none=>0,.items{first,second}=>first.n+second.n,};}",[2,1],[]),
             ("struct Item{n:i32;} enum Event{none,items{first:own Item,second:own Item},} fn main():i32{let e=Event.items{first:new Item{n:42},second:new Item{n:0}};return match move e{.none=>0,.items{first}=>first.n,};}",[2,1],[]),
             ("struct Item{n:i32;} enum Event{none,item{value:own Item},} fn main():i32{let e=Event.item{value:new Item{n:42}};match move e{_=>{}}return 42;}",[1],["Event"]),
