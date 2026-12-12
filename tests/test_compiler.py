@@ -81166,15 +81166,30 @@ fn main(): i32 {
                 body += b"\x00" + struct.pack("!HHIH", 41, 1232, (ext_opt_rcode & 0xFF) << 24, 0)
             return body
 
-        udp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        udp_sock.bind(("127.0.0.1", 0))
-        udp_sock.settimeout(0.1)
-        mock_port = udp_sock.getsockname()[1]
+        def mock_pair():
+            # A UDP ephemeral port can be reserved for TCP on Windows. Bind the
+            # listener first, retrying only if the UDP half is unavailable.
+            import errno
+            for attempt in range(16):
+                tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                self.addCleanup(tcp.close)
+                tcp.bind(("127.0.0.1", 0))
+                udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                self.addCleanup(udp.close)
+                try:
+                    udp.bind(tcp.getsockname())
+                except OSError as exc:
+                    if exc.errno not in (errno.EADDRINUSE, errno.EACCES) or attempt == 15:
+                        raise
+                    udp.close()
+                    tcp.close()
+                    continue
+                tcp.listen(16)
+                tcp.settimeout(0.1)
+                udp.settimeout(0.1)
+                return udp, tcp, tcp.getsockname()[1]
 
-        tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        tcp_sock.bind(("127.0.0.1", mock_port))
-        tcp_sock.listen(16)
-        tcp_sock.settimeout(0.1)
+        udp_sock, tcp_sock, mock_port = mock_pair()
 
         spoof_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         spoof_sock.bind(("127.0.0.1", 0))
@@ -81184,15 +81199,7 @@ fn main(): i32 {
         silent_udp.settimeout(0.1)
         silent_udp_port = silent_udp.getsockname()[1]
 
-        silent_tcp_udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        silent_tcp_udp.bind(("127.0.0.1", 0))
-        silent_tcp_udp.settimeout(0.1)
-        silent_tcp_port = silent_tcp_udp.getsockname()[1]
-
-        silent_tcp_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        silent_tcp_sock.bind(("127.0.0.1", silent_tcp_port))
-        silent_tcp_sock.listen(16)
-        silent_tcp_sock.settimeout(0.1)
+        silent_tcp_udp, silent_tcp_sock, silent_tcp_port = mock_pair()
 
         stop_ev = threading.Event()
         silent_udp_hits = [0]
