@@ -43887,6 +43887,38 @@ fn main(): i32 {
         self.assertIn("if let", data["diagnostics"][0]["message"])
 
 
+    def test_nested_struct_match_drop_flags(self):
+        # An inner match may finish while an outer field or whole-value drop is still live.
+        head = """
+struct Item { n: i32; }
+drop fn Item(self: &mut Item) {}
+struct Box { item: own Item; }
+fn main(): i32 {
+    let a = Box { item: new Item { n: 1 } };
+    let b = Box { item: new Item { n: 2 } };
+"""
+        fields = """
+    match move a {
+        { item: _ } => { match move b { { item: _ } => {}, } },
+    }
+"""
+        whole = """
+    match move a {
+        { item } if false => { discard move item; },
+        _ => {
+            match move b {
+                { item } if false => { discard move item; },
+                _ => {},
+            }
+        },
+    }
+"""
+        for mode in ("debug", "release"):
+            for body, drops in ((fields, ["Item", "Item"]), (whole, ["Box", "Item"] * 2)):
+                with self.subTest(mode=mode, body=body):
+                    self.resources(head + body + "    return 42;\n}\n",
+                                   frees=[2, 1], drops=drops, mode=mode)
+
     def test_l2_generic_match_wildcard_drops(self):
         # L2 review blocker: a wildcard / unlisted element / omitted payload field whose type is
         # a generic parameter must drop in the instance where it needs cleanup. Old code recorded

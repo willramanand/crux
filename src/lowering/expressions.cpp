@@ -2573,8 +2573,9 @@ Value Backend::matching_struct(const Expr& e, const Addr& dest) {
         into(*e.args[0], scrutinee);
         consume(*e.args[0]);
     }
-    const std::string match_id = "%sm" + std::to_string(matches.size());
     auto end = label(), invalid = label();
+    // Nested struct matches need distinct drop flags. Only enum matches allocate a MatchSlot.
+    const std::string match_id = "%sm." + end;
     std::vector<std::string> arms(e.arms.size());
     for (auto& arm_label : arms) {
         arm_label = label();
