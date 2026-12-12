@@ -1675,6 +1675,41 @@ fn deeper<U: Layer>() { via<U.Middle>(null); }
                 self.assertEqual(diag["primary_span"]["start_line"], prefix.count("\n") + 1)
                 self.assertIn("'" + slot + "'", diag["message"])
 
+    def test_nested_projection_instance_substitution(self):
+        # The null literal in two has the inferred type U.Middle.Inner?.
+        # Each step uses a different interface and a generic definition.
+        text = """module main;
+interface Outer { type Inner: Copy; }
+interface Layer { type Middle: Outer; }
+struct Box<T> impl Outer {}
+type Box.Inner = T;
+struct Root<T> impl Layer {}
+type Root.Middle = Box<T>;
+struct Owned { n: i32; }
+drop fn Owned(self: &mut Owned) {}
+fn one<T: Outer>(v: T.Inner?): i32 {
+    if let x = move v { return 1; }
+    return 42;
+}
+fn two<U: Layer>(): i32 { return one<U.Middle>(null); }
+fn main(): i32 { return two<Root<i32>>(); }
+"""
+        for mode in ("0", "1"):
+            with self.subTest(recheck=mode), mock.patch.dict(
+                    os.environ, CRUX_INTERNAL_RECHECK_INSTANCES=mode):
+                self.native(text, exit_code=42)
+                for bad, member, reason in (
+                    (text.replace("Middle = Box<T>", "Middle = T"), "Middle", "does not implement Outer"),
+                    (text.replace("Root<i32>", "Root<Owned>"), "Inner", "not Copy"),
+                ):
+                    source = self.fixture(bad)
+                    result = self.invoke("build", source, "-o", source.parent / "p.exe", "--format", "json")
+                    self.assertNotEqual(result.returncode, 0)
+                    diagnostics = self.envelope(result)["diagnostics"]
+                    self.assertEqual([d["code"] for d in diagnostics], ["E0414"], diagnostics)
+                    self.assertIn("associated type '" + member + "'", diagnostics[0]["message"])
+                    self.assertIn(reason, diagnostics[0]["message"])
+
     def test_projected_result_transfers(self):
         # Storage in a receiver, its projections and their signatures are independent.
         self.native("""module main;

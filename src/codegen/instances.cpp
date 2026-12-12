@@ -6,6 +6,7 @@
 // providing units, whose source the CGU's cache key folds (build_cache.cpp cgu_keys).
 #include "codegen/instances.hpp"
 
+#include "associated_projection.hpp"
 #include "const_eval.hpp"
 #include "crux.hpp"
 #include "diagnostic_render.hpp"
@@ -554,6 +555,26 @@ class Instantiator {
                  span);
         }
     }
+    Type substitute_projection(const GenericParam& owner, const Type& argument, const Type& t,
+                               const std::string& path) const {
+        const auto step = [&](const GenericParam& bound, const Type& receiver,
+                              const std::string& member) {
+            if (receiver.form == Type::Parameter) {
+                return projection_type(receiver, member, t.borrow_parameter(), t.copyable());
+            }
+            Type projected = member == path
+                                 ? project_associated(program, bound, receiver, t)
+                                 : project_associated(program, bound, receiver,
+                                                      projection_type(owner.type, member));
+            // D1014: check template-dependent definitions at each concrete step.
+            if (const auto why = associated_bound_miss(program, bound, receiver, member, projected);
+                !why.empty()) {
+                fail(request_unit, "E0414", why, request_span);
+            }
+            return projected;
+        };
+        return project_members(owner, argument, path, step).value_or(t);
+    }
     Type substitute_in(const Type& t, const Function* g, const std::vector<Type>* args,
                        bool use_meta_scopes) const {
         if (t.form == Type::Parameter) {
@@ -568,15 +589,9 @@ class Instantiator {
                     if (it->kind == MetaScope::Kind::MethodSig) {
                         for (size_t k = 0; k < it->type_bindings.size(); ++k) {
                             if (parts && it->type_bindings[k].first == parts->first) {
-                                Type projected = project_associated(program, it->bound_params[k],
-                                                                    it->type_bindings[k].second, t);
-                                if (const auto why = associated_bound_miss(
-                                        program, it->bound_params[k], it->type_bindings[k].second,
-                                        parts->second, projected);
-                                    !why.empty()) {
-                                    fail(request_unit, "E0414", why, request_span);
-                                }
-                                return projected;
+                                return substitute_projection(it->bound_params[k],
+                                                             it->type_bindings[k].second, t,
+                                                             parts->second);
                             }
                             if (it->type_bindings[k].first == t.name) {
                                 return it->type_bindings[k].second;
@@ -585,14 +600,8 @@ class Instantiator {
                         continue;
                     }
                     if (parts && it->param_name == parts->first) {
-                        Type projected =
-                            project_associated(program, it->bound_param, it->field_type, t);
-                        if (const auto why = associated_bound_miss(
-                                program, it->bound_param, it->field_type, parts->second, projected);
-                            !why.empty()) {
-                            fail(request_unit, "E0414", why, request_span);
-                        }
-                        return projected;
+                        return substitute_projection(it->bound_param, it->field_type, t,
+                                                     parts->second);
                     }
                     if (it->param_name == t.name) {
                         return it->field_type;
@@ -602,14 +611,7 @@ class Instantiator {
             if (g && args) {
                 for (size_t i = 0; i < g->generics.size() && i < args->size(); ++i) {
                     if (parts && g->generics[i].name == parts->first) {
-                        Type projected = project_associated(program, g->generics[i], (*args)[i], t);
-                        // R4-2 (D1014): a definition naming template params is checked here.
-                        if (const auto why = associated_bound_miss(
-                                program, g->generics[i], (*args)[i], parts->second, projected);
-                            !why.empty()) {
-                            fail(request_unit, "E0414", why, request_span);
-                        }
-                        return projected;
+                        return substitute_projection(g->generics[i], (*args)[i], t, parts->second);
                     }
                     if (g->generics[i].name == t.name) {
                         return (*args)[i];

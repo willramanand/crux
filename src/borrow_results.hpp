@@ -1,5 +1,6 @@
 #pragma once
 
+#include "associated_projection.hpp"
 #include "crux.hpp"
 #include "diagnostic_render.hpp"
 
@@ -328,46 +329,17 @@ class Body : private Storage {
     }
 };
 
-// Calling get directly on a T.Inner, or projecting a wrapper's Item,
-// can produce a single leaf named T.Inner.Item. Each step belongs to
-// a different interface. Carry an open suffix to the next caller.
 inline std::optional<Type> resolve_member(const Program& program, const GenericParam& owner,
                                           Type actual, std::string_view path,
                                           void (*charge)(uint64_t)) {
-    const GenericParam* bound = &owner;
-    while (!path.empty()) {
-        if (actual.form == Type::Parameter) {
-            return projection_type(actual, std::string(path));
+    const auto step = [&](const GenericParam& bound, const Type& receiver,
+                          const std::string& name) {
+        if (receiver.form == Type::Parameter) {
+            return projection_type(receiver, name);
         }
-        const auto dot = path.find('.');
-        const std::string member(path.substr(0, dot));
-        actual = project_associated(program, *bound, actual, projection_type(owner.type, member));
-        if (dot == std::string_view::npos) {
-            break;
-        }
-        path.remove_prefix(dot + 1);
-        const GenericParam* next = nullptr;
-        for (const auto& [_, interface] : bound->interfaces) {
-            if (!interface) {
-                continue;
-            }
-            charge(1 + interface->types.size());
-            for (const auto& type : interface->types) {
-                if (type.name == member && !type.bound.empty()) {
-                    next = &type.bound.front();
-                    break;
-                }
-            }
-            if (next) {
-                break;
-            }
-        }
-        if (!next) {
-            return std::nullopt;
-        }
-        bound = next;
-    }
-    return actual;
+        return project_associated(program, bound, receiver, projection_type(owner.type, name));
+    };
+    return project_members(owner, std::move(actual), path, step, charge);
 }
 
 // A projection can occur anywhere inside a wrapper, even in a phantom
