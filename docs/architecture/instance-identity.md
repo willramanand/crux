@@ -61,10 +61,37 @@ seven paired O0 one-body edits with a 12% idle threshold gave a CPU
 ratio of 1.0065 and a wall ratio of 0.986.
 Every edit rebuilt one code generation unit. Both rows were uncontended.
 
-The final Windows Release comparison used `b7fa908a1` and `434da539b`,
-both with the updated build identity. Every one-body edit again rebuilt
+The first comparison of the final changes used Windows Release builds
+of `b7fa908a1` and `434da539b`, both with the updated build identity.
+Every one-body edit again rebuilt
 one code generation unit. Across seven pairs the median CPU ratio was
 1.0057, within the 1.01 budget. The wall ratio was 1.0133. The harness
 flagged four pairs for contention, which limits this estimate. The three
 unflagged pairs gave median ratios of 1.0057 for CPU and 1.0098 for wall
 time.
+
+## Quiet-host follow-up
+
+On 2026-12-12 we rebuilt both revisions from separate archives using
+Clang 23.1.1 on Windows x64. The original `scripts/benchmark_builds.py`
+ran seven paired O0 edits to one function body in synthetic Vortex on
+an i9-13900K. Each edit rebuilt one code generation unit on each side.
+The ratios below are medians of paired candidate-to-baseline ratios.
+
+| Crux build jobs | CPU ratio | Wall ratio |
+|---|---:|---:|
+| Default | 1.0044 | 1.0141 |
+| Serial (`-j 1` on both sides) | 1.0053 | 1.0097 |
+
+Both runs used `--wait-idle 12 --clock cpu --max-cpu-ratio 1.01 --check`.
+The default run allowed up to 90 seconds of waiting per sample and the
+serial run allowed 30. The harness waited for other builds or high CPU
+load to clear. It flagged no pairs as contended. Recorded loads ranged
+from 0 to 8% in the default run and 1 to 6% before serial samples. The
+last serial reading was 15%, below the harness's 25% contention threshold.
+The checks sample load between builds and cannot exclude every overlap.
+
+The serial run passed the 1% CPU budget using the single-job policy
+from `scripts/perf_gate.py` (D38). The default run also met the selected
+CPU threshold, but its 1.41% wall-time increase exceeded the 1% budget
+for parallel edits. The serial result leaves that wall-time issue open.
