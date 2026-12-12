@@ -15,7 +15,8 @@ defines = [
 ]
 defines_windows = ["SQLITE_OMIT_SEH", "WIN32_LEAN_AND_MEAN"]
 defines_unix = ["HAVE_USLEEP=1", "HAVE_LOCALTIME_R=1", "HAVE_GMTIME_R=1"]
-allowed_undefined = [
+allowed_undefined = ["strcspn", "strspn"]
+allowed_undefined_coff = [
   # Windows kernel32 / CRT APIs used by SQLite's os_win & threading
   "AreFileApisANSI",
   "CloseHandle",
@@ -71,15 +72,13 @@ allowed_undefined = [
   "_endthreadex",
   "_localtime64_s",
   "_msize",
-  "strcspn",
-  "strspn",
-  # POSIX / C runtime symbols optionally referenced
-  "clock",
-  "fdatasync",
-  "gmtime_r",
-  "gmtime_s",
-  "localtime_r",
-  "localtime_s",
-  "posix_fallocate",
-  "usleep",
+]
+# SQLite os_unix with the Linux x64 glibc large-file ABI and pthreads.
+allowed_undefined_elf = [
+  "access", "fchmod", "fchown", "fcntl64", "fstat64", "fsync", "ftruncate64", "getcwd",
+  "geteuid", "getpid", "localtime_r", "lstat64", "mkdir", "mmap64", "mremap", "nanosleep",
+  "open64", "pread64", "pthread_create", "pthread_join", "pthread_mutex_destroy",
+  "pthread_mutex_init", "pthread_mutex_trylock", "pthread_mutexattr_destroy",
+  "pthread_mutexattr_init", "pthread_mutexattr_settype", "pwrite64", "readlink", "rmdir",
+  "stat64", "unlink", "utimes",
 ]

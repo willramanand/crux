@@ -184,6 +184,25 @@ def main():
         problems = vendor_c.check_symbols(path, PREFIX, None, None, (), curl_allowed)
         expect(f"curl-only import passes for curl {target}", not problems, "\n".join(problems))
 
+    # The standalone pass must select the archive's platform even when cross-compiling.
+    # Neither the host nor a successful check of a different format authorizes these names.
+    manifest = vendor_c.read_manifest(vendor_c.lib_dir("sqlite"))
+    sqlite = work / f"sqlite-{manifest['version']}.a"
+    prefix = vendor_c.symbol_prefix(manifest)
+    for target in (coff, elf):
+        for name, permitted in (("CreateFileW", coff), ("fsync", elf)):
+            code = (f'extern "C" int {name}();\n'
+                    f'extern "C" int {prefix}probe() {{ return {name}(); }}\n')
+            _, path = archive(work, clang, ar, name, code, target)
+            shutil.copyfile(path, sqlite)
+            check = subprocess.run([sys.executable, "-I", vendor_c.__file__, "--check-symbols", str(sqlite)],
+                                   capture_output=True, text=True)
+            if target == permitted:
+                expect(f"sqlite allows {name} on {target}", check.returncode == 0, check.stderr)
+            else:
+                expect(f"sqlite rejects {name} on {target}", check.returncode == 1 and
+                       f"outside the allow-list {name}" in check.stderr, check.stderr)
+
     if failures:
         print(f"test_vendor_cxx_check: {len(failures)} failed")
         return 1

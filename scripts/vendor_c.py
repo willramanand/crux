@@ -55,6 +55,8 @@ WINDOWS_RESERVED = re.compile(r"^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$", re.IGNOR
 ALLOWED_SOURCE_FLAGS = frozenset({"-msse2", "-msse4.1", "-mavx2", "-mavx512f", "-mavx512vl"})
 KNOWN_RECIPE_KEYS = frozenset({
     "allowed_undefined",
+    "allowed_undefined_coff",
+    "allowed_undefined_elf",
     "archive",
     "asm_unix_aarch64",
     "asm_unix_x86_64",
@@ -142,10 +144,11 @@ def read_recipe(directory):
         if not re.fullmatch(r"[a-z][a-z0-9]*", str(entry.get("name", ""))) or not entry.get("sources") \
                 or not all(isinstance(s, str) for s in entry["sources"]):
             raise Refused(f"{path}: [[archive]] needs a lowercase name and a non-empty sources list")
-    names = recipe.get("allowed_undefined", [])
-    if not isinstance(names, list) or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)
-                                              for n in names):
-        raise Refused(f"{path}: allowed_undefined must be a list of C identifiers")
+    for key in ("allowed_undefined", "allowed_undefined_coff", "allowed_undefined_elf"):
+        names = recipe.get(key, [])
+        if not isinstance(names, list) or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)
+                                                  for n in names):
+            raise Refused(f"{path}: {key} must be a list of C identifiers")
     extract_paths = recipe.get("extract_paths")
     if extract_paths is not None:
         if not isinstance(extract_paths, list) or not extract_paths \
@@ -553,8 +556,8 @@ def cxx_global_identifier(name):
     return None
 
 
-def coff_directives(archive):
-    """Linker directives (`.drectve`) per COFF member: {member: [directive, ...]}. ELF -> {}.
+def archive_info(archive):
+    """Return the linker directives per COFF member and the common object format.
     Fails closed (Refused): a readobj error, a stderr diagnostic or output without any `File:` member
     line means the directives are unknown, and an unknown directive set must not pass the gate."""
     readobj = find_tool(None, ["llvm-readobj"])
@@ -563,10 +566,14 @@ def coff_directives(archive):
         raise Refused(f"llvm-readobj --coff-directives failed on {archive} (rc {run.returncode}): "
                       f"{run.stderr[-2000:]}")
     found, member, members = {}, str(archive), 0
+    formats = []
     for line in run.stdout.splitlines():
         if line.startswith("File:"):
             member = line.split(":", 1)[1].strip()
             members += 1
+        elif line.startswith("Format:"):
+            fmt = line.split(":", 1)[1].strip().lower()
+            formats.append("coff" if fmt.startswith("coff-") else "elf" if fmt.startswith("elf") else None)
         elif "Directive(s):" in line:
             try:
                 found[member] = shlex.split(line.split("Directive(s):", 1)[1], posix=True)
@@ -574,7 +581,12 @@ def coff_directives(archive):
                 raise Refused(f"unparsable linker directives in {member}: {error}")
     if not members:
         raise Refused(f"llvm-readobj --coff-directives printed no member for {archive}")
-    return found
+    kind = formats[0] if len(formats) == members and len(set(formats)) == 1 else None
+    return found, kind
+
+
+def coff_directives(archive):
+    return archive_info(archive)[0]
 
 
 # D-C24: MSVC STL headers stamp every C++ object with `/DEFAULTLIB:libcpmt.lib` (or msvcprt) and
@@ -624,13 +636,18 @@ def dep_prefixes(recipe):
     return tuple(symbol_prefix(read_manifest(lib_dir(dep))) for dep in recipe.get("deps", []))
 
 
-def recipe_allowed_undefined(recipe):
+def recipe_allowed_undefined(recipe, kind=None):
     """The recipe's own extra undefined names (on top of ALLOWED_UNDEFINED)."""
-    return frozenset(recipe.get("allowed_undefined", []))
+    allowed = frozenset(recipe.get("allowed_undefined", []))
+    if "allowed_undefined_coff" in recipe or "allowed_undefined_elf" in recipe:
+        if kind not in ("coff", "elf"):
+            raise Refused("target-specific imports require a single known archive format")
+        allowed |= frozenset(recipe.get(f"allowed_undefined_{kind}", []))
+    return allowed
 
 
 def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes=(), allowed_undefined=(),
-                  sanitize=False):
+                  sanitize=False, recipe=None):
     """Hard gate: every defined global carries `prefix` (COMDAT constants exempt), no C++ symbol
     defined or referenced, every other undefined reference in ALLOWED_UNDEFINED or this library's
     `allowed_undefined` (recipe field), no COFF linker
@@ -647,8 +664,9 @@ def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes
         if directive.upper().startswith("/INCLUDE:"):
             return directive[len("/INCLUDE:"):] in defined | {"_tls_used"}
         return bool(CRT_NEUTRAL_DIRECTIVE.match(directive))
+    directives_by_member, kind = archive_info(archive)
     problems = [f"linker directive in {Path(member).name}: {' '.join(bad)}"
-                for member, directives in sorted(coff_directives(archive).items())
+                for member, directives in sorted(directives_by_member.items())
                 for bad in [[d for d in directives if not neutral(d)]] if bad]
     undefined = archive_symbols(nm, archive, "--undefined-only") - defined
     own = cxx_namespace_matcher(cxx_namespace, prefix) if cxx_namespace else (lambda name: False)
@@ -665,6 +683,8 @@ def check_symbols(archive, prefix, nm=None, cxx_namespace=None, allowed_prefixes
                 and not (sanitize and SANITIZER_SYMBOL.match(name)):
             problems.append(f"unprefixed defined global {name}")
     allowed = ALLOWED_UNDEFINED | frozenset(allowed_undefined)
+    if recipe is not None:
+        allowed |= recipe_allowed_undefined(recipe, kind)
     for name in sorted(undefined):
         if name not in allowed and name.removeprefix(IMPORT_PREFIX) not in allowed \
                 and not name.startswith(prefix) and not CXX_SYMBOL.match(name) \
@@ -966,8 +986,7 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None,
         shutil.rmtree(out / "obj-pass1")
         for (path, _, entry), staged in zip(groups, stagings):
             problems = check_symbols(staged, prefix, nm, entry.get("cxx_namespace") if entry else None,
-                                     dep_prefixes(recipe), recipe_allowed_undefined(recipe),
-                                     sanitize=sanitize)
+                                     dep_prefixes(recipe), sanitize=sanitize, recipe=recipe)
             if problems:
                 raise Refused(f"symbol check failed for {path}:\n  " + "\n  ".join(problems[:40]))
         for (path, _, _), staged in zip(groups, stagings):
@@ -1067,7 +1086,7 @@ def main(argv):
                 raise Refused("usage: --check-symbols <archive> [--prefix P] [--cxx-namespace NS]")
             archive = Path(args[1])
             allowed = ()
-            own_allowed = frozenset()
+            recipe = None
             if not prefix:
                 # <lib>-<version>.a (or <lib>-<extra>-<version>.a, D-C24) names its library: the
                 # prefix comes from that MANIFEST, the C++ namespace from the recipe's [[archive]].
@@ -1079,14 +1098,14 @@ def main(argv):
                     name, extra = name.rsplit("-", 1)
                 directory = lib_dir(name)
                 prefix = symbol_prefix(read_manifest(directory))
-                allowed = dep_prefixes(read_recipe(directory))
-                own_allowed = recipe_allowed_undefined(read_recipe(directory))
+                recipe = read_recipe(directory)
+                allowed = dep_prefixes(recipe)
                 if extra:
-                    entries = [e for e in read_recipe(directory).get("archive", []) if e["name"] == extra]
+                    entries = [e for e in recipe.get("archive", []) if e["name"] == extra]
                     if not entries:
                         raise Refused(f"{name} recipe has no [[archive]] {extra!r}")
                     namespace = namespace or entries[0].get("cxx_namespace")
-            problems = check_symbols(archive, prefix, None, namespace, allowed, own_allowed)
+            problems = check_symbols(archive, prefix, None, namespace, allowed, recipe=recipe)
             if problems:
                 raise Refused(f"symbol check failed for {archive}:\n  " + "\n  ".join(problems[:40]))
             print(f"vendor_c: {archive.name} symbols ok ({prefix}*)")
