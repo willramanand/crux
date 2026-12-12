@@ -90,14 +90,23 @@ fn push_padded_ascii(out: &mut ArrayList<u8>, v: u64, width: usize) {
 
 /// One decoded cell of the current result row.
 pub struct DecodedCell {
+    /// Storage tag selecting the active representation of this cell.
     pub col_type: i32;
+    /// Signed integer payload for `COL_INTEGER`.
     pub i64_val: i64;
+    /// Floating-point payload for `COL_FLOAT`.
     pub f64_val: f64;
+    /// Boolean payload for `COL_BOOL`.
     pub bool_val: bool;
+    /// Calendar component of a date or timestamp.
     pub date_val: Date;
+    /// Clock component of a time or timestamp.
     pub time_val: Time;
+    /// First byte of the cell in the selected buffer.
     pub start: usize;
+    /// Exclusive byte offset following the cell.
     pub end: usize;
+    /// Whether the byte offsets refer to decoded scratch space instead of the input buffer.
     pub from_scratch: bool;
 }
 
@@ -743,6 +752,7 @@ fn MySqlParamSink.push_type(self: &mut Self, field_type: u8, unsigned: bool): bo
     return true;
 }
 
+/// Binds SQL NULL as the next parameter.
 pub fn MySqlParamSink.null_value(self: &mut Self) {
     if (!self.push_type(proto::MYSQL_TYPE_NULL, false)) {
         return;
@@ -752,6 +762,7 @@ pub fn MySqlParamSink.null_value(self: &mut Self) {
     self.count += 1;
 }
 
+/// Binds a signed 64-bit integer.
 pub fn MySqlParamSink.int64(self: &mut Self, v: i64) {
     if (!self.push_type(proto::MYSQL_TYPE_LONGLONG, false)) {
         return;
@@ -766,6 +777,7 @@ pub fn MySqlParamSink.int64(self: &mut Self, v: i64) {
     self.count += 1;
 }
 
+/// Binds a double-precision floating-point value.
 pub fn MySqlParamSink.double(self: &mut Self, v: f64) {
     if (!self.push_type(proto::MYSQL_TYPE_DOUBLE, false)) {
         return;
@@ -781,6 +793,7 @@ pub fn MySqlParamSink.double(self: &mut Self, v: f64) {
     self.count += 1;
 }
 
+/// Copies a text parameter into the binding data.
 pub fn MySqlParamSink.text(self: &mut Self, v: StringView) {
     if (!self.push_type(proto::MYSQL_TYPE_VAR_STRING, false)) {
         return;
@@ -795,6 +808,7 @@ pub fn MySqlParamSink.text(self: &mut Self, v: StringView) {
     self.count += 1;
 }
 
+/// Copies a binary parameter into the binding data.
 pub fn MySqlParamSink.blob(self: &mut Self, v: Slice<u8>) {
     if (!self.push_type(proto::MYSQL_TYPE_BLOB, false)) {
         return;
@@ -809,6 +823,7 @@ pub fn MySqlParamSink.blob(self: &mut Self, v: Slice<u8>) {
     self.count += 1;
 }
 
+/// Binds a calendar date and signals that the sink handled it.
 pub fn MySqlParamSink.date(self: &mut Self, v: &Date): bool {
     if (!self.push_type(proto::MYSQL_TYPE_DATE, false)) {
         return true;
@@ -854,6 +869,7 @@ pub fn MySqlParamSink.date(self: &mut Self, v: &Date): bool {
     return true;
 }
 
+/// Binds TIME at microsecond precision and signals that the sink handled it.
 pub fn MySqlParamSink.time(self: &mut Self, v: &Time): bool {
     if (!self.push_type(proto::MYSQL_TYPE_TIME, false)) {
         return true;
@@ -928,6 +944,7 @@ pub fn MySqlParamSink.time(self: &mut Self, v: &Time): bool {
     return true;
 }
 
+/// Binds DATETIME at microsecond precision and signals that the sink handled it.
 pub fn MySqlParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
     if (!self.push_type(proto::MYSQL_TYPE_DATETIME, false)) {
         return true;
@@ -1011,6 +1028,7 @@ pub fn MySqlParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
     return true;
 }
 
+/// Binds a decimal and signals that the sink handled it.
 pub fn MySqlParamSink.decimal(self: &mut Self, v: &Decimal): bool {
     if (v.scale() > MAX_DECIMAL_SCALE) {
         self.fail(
@@ -1036,12 +1054,14 @@ pub fn MySqlParamSink.decimal(self: &mut Self, v: &Decimal): bool {
     return true;
 }
 
+/// Binds the UUID as text and signals that the sink handled it.
 pub fn MySqlParamSink.uuid(self: &mut Self, v: &Uuid): bool {
     let txt = v.to_string();
     self.text(txt.view());
     return true;
 }
 
+/// Binds a parameter without borrowing its storage.
 pub fn MySqlParamSink.param_copied(self: &mut Self, p: &SqlParam) {
     match p {
         .null_val => {

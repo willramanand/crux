@@ -18,98 +18,175 @@ import std::string::utf8;
 
 // ---- Capability Flags ----
 
+/// Capability bit for the extended password authentication format.
 pub const CLIENT_LONG_PASSWORD: u32 = 0x00000001;
+/// Requests matched row counts instead of changed row counts for updates.
 pub const CLIENT_FOUND_ROWS: u32 = 0x00000002;
+/// Capability bit for extended column flags.
 pub const CLIENT_LONG_FLAG: u32 = 0x00000004;
+/// Indicates a database name in the handshake response.
 pub const CLIENT_CONNECT_WITH_DB: u32 = 0x00000008;
+/// Capability bit for compressed protocol packets.
 pub const CLIENT_COMPRESS: u32 = 0x00000020;
+/// Capability bit permitting local file requests.
 pub const CLIENT_LOCAL_FILES: u32 = 0x00000080;
+/// Indicates the protocol 4.1 packet layout.
 pub const CLIENT_PROTOCOL_41: u32 = 0x00000200;
+/// Requests a TLS handshake before sending authentication data.
 pub const CLIENT_SSL: u32 = 0x00000800;
+/// Indicates support for transaction status flags.
 pub const CLIENT_TRANSACTIONS: u32 = 0x00002000;
+/// Capability bit for a length-prefixed authentication response.
 pub const CLIENT_SECURE_CONNECTION: u32 = 0x00008000;
+/// Allows multiple SQL statements in one query command.
 pub const CLIENT_MULTI_STATEMENTS: u32 = 0x00010000;
+/// Allows multiple results from a single command.
 pub const CLIENT_MULTI_RESULTS: u32 = 0x00020000;
+/// Allows multiple results from prepared statement execution.
 pub const CLIENT_PS_MULTI_RESULTS: u32 = 0x00040000;
+/// Enables negotiation of the authentication plugin by name.
 pub const CLIENT_PLUGIN_AUTH: u32 = 0x00080000;
+/// Indicates connection attributes in the handshake response.
 pub const CLIENT_CONNECT_ATTRS: u32 = 0x00100000;
+/// Uses a length-encoded integer for the authentication data length.
 pub const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x00200000;
+/// Allows OK packets to replace EOF result terminators.
 pub const CLIENT_DEPRECATE_EOF: u32 = 0x01000000;
+/// Capability bit for Zstandard packet compression.
 pub const CLIENT_ZSTD_COMPRESSION_ALGORITHM: u32 = 0x04000000;
 
+/// Zstandard level proposed when none is configured.
 pub const DEFAULT_ZSTD_COMPRESSION_LEVEL: u8 = 3;
 
 // ---- Server Status Flags ----
 
+/// Server status bit for an open transaction.
 pub const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
+/// Server status bit for enabled autocommit.
 pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
+/// Signals another result in the same command response.
 pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
+/// Indicates that backslashes do not escape characters in string literals.
 pub const SERVER_STATUS_NO_BACKSLASH_ESCAPES: u16 = 0x0200;
 
 // ---- Commands & Markers ----
 
+/// Command byte for ending the connection.
 pub const COM_QUIT: u8 = 0x01;
+/// Command byte for selecting the default database.
 pub const COM_INIT_DB: u8 = 0x02;
+/// Command byte for executing SQL via the text protocol.
 pub const COM_QUERY: u8 = 0x03;
+/// Command byte for checking whether a connection is alive.
 pub const COM_PING: u8 = 0x0E;
+/// Command byte for preparing SQL on the server.
 pub const COM_STMT_PREPARE: u8 = 0x16;
+/// Command byte for executing a prepared statement.
 pub const COM_STMT_EXECUTE: u8 = 0x17;
+/// Command byte for releasing a prepared statement.
 pub const COM_STMT_CLOSE: u8 = 0x19;
+/// Command byte for clearing prepared statement execution state.
 pub const COM_STMT_RESET: u8 = 0x1A;
 
+/// Execute flag requesting results without a server-side cursor.
 pub const CURSOR_TYPE_NO_CURSOR: u8 = 0x00;
+/// Indicates new parameter type descriptors in a statement execution.
 pub const NEW_PARAMS_BOUND_FLAG: u8 = 0x01;
 
+/// Leading byte of a successful command response.
 pub const PKT_OK: u8 = 0x00;
+/// Leading byte for additional plugin authentication data.
 pub const PKT_AUTH_MORE_DATA: u8 = 0x01;
+/// Leading byte of a request to upload a local file.
 pub const PKT_LOCAL_INFILE: u8 = 0xFB;
+/// Leading byte of an EOF packet or authentication switch request.
 pub const PKT_EOF: u8 = 0xFE;
+/// Leading byte of a server error packet.
 pub const PKT_ERR: u8 = 0xFF;
 
 // ---- Column Types & Flags ----
 
+/// MySQL wire type code for legacy DECIMAL.
 pub const MYSQL_TYPE_DECIMAL: u8 = 0;
+/// MySQL wire type code for TINYINT.
 pub const MYSQL_TYPE_TINY: u8 = 1;
+/// MySQL wire type code for SMALLINT.
 pub const MYSQL_TYPE_SHORT: u8 = 2;
+/// MySQL wire type code for INT.
 pub const MYSQL_TYPE_LONG: u8 = 3;
+/// MySQL wire type code for FLOAT.
 pub const MYSQL_TYPE_FLOAT: u8 = 4;
+/// MySQL wire type code for DOUBLE.
 pub const MYSQL_TYPE_DOUBLE: u8 = 5;
+/// MySQL wire type code for NULL.
 pub const MYSQL_TYPE_NULL: u8 = 6;
+/// MySQL wire type code for TIMESTAMP.
 pub const MYSQL_TYPE_TIMESTAMP: u8 = 7;
+/// MySQL wire type code for BIGINT.
 pub const MYSQL_TYPE_LONGLONG: u8 = 8;
+/// MySQL wire type code for MEDIUMINT.
 pub const MYSQL_TYPE_INT24: u8 = 9;
+/// MySQL wire type code for DATE.
 pub const MYSQL_TYPE_DATE: u8 = 10;
+/// MySQL wire type code for TIME.
 pub const MYSQL_TYPE_TIME: u8 = 11;
+/// MySQL wire type code for DATETIME.
 pub const MYSQL_TYPE_DATETIME: u8 = 12;
+/// MySQL wire type code for YEAR.
 pub const MYSQL_TYPE_YEAR: u8 = 13;
+/// MySQL wire type code for the NEWDATE representation.
 pub const MYSQL_TYPE_NEWDATE: u8 = 14;
+/// MySQL wire type code for VARCHAR.
 pub const MYSQL_TYPE_VARCHAR: u8 = 15;
+/// MySQL wire type code for BIT.
 pub const MYSQL_TYPE_BIT: u8 = 16;
+/// MySQL wire type code for TIMESTAMP with fractional seconds.
 pub const MYSQL_TYPE_TIMESTAMP2: u8 = 17;
+/// MySQL wire type code for DATETIME with fractional seconds.
 pub const MYSQL_TYPE_DATETIME2: u8 = 18;
+/// MySQL wire type code for TIME with fractional seconds.
 pub const MYSQL_TYPE_TIME2: u8 = 19;
+/// MySQL wire type code for VECTOR.
 pub const MYSQL_TYPE_VECTOR: u8 = 242;
+/// MySQL wire type code for JSON.
 pub const MYSQL_TYPE_JSON: u8 = 245;
+/// MySQL wire type code for packed DECIMAL.
 pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246;
+/// MySQL wire type code for ENUM.
 pub const MYSQL_TYPE_ENUM: u8 = 247;
+/// MySQL wire type code for SET.
 pub const MYSQL_TYPE_SET: u8 = 248;
+/// MySQL wire type code for TINYBLOB.
 pub const MYSQL_TYPE_TINY_BLOB: u8 = 249;
+/// MySQL wire type code for MEDIUMBLOB.
 pub const MYSQL_TYPE_MEDIUM_BLOB: u8 = 250;
+/// MySQL wire type code for LONGBLOB.
 pub const MYSQL_TYPE_LONG_BLOB: u8 = 251;
+/// MySQL wire type code for BLOB.
 pub const MYSQL_TYPE_BLOB: u8 = 252;
+/// MySQL wire type code for a variable-length string.
 pub const MYSQL_TYPE_VAR_STRING: u8 = 253;
+/// MySQL wire type code for a fixed-length string.
 pub const MYSQL_TYPE_STRING: u8 = 254;
+/// MySQL wire type code for GEOMETRY.
 pub const MYSQL_TYPE_GEOMETRY: u8 = 255;
 
+/// Collation identifier for binary strings.
 pub const CHARSET_BINARY: u16 = 63;
+/// Column flag for unsigned numeric values.
 pub const UNSIGNED_FLAG: u16 = 0x0020;
+/// Column flag for binary data.
 pub const BINARY_FLAG: u16 = 0x0080;
 
 // ---- Security Caps & Defaults ----
 
+/// Maximum accepted result column count.
 pub const MAX_COLUMNS: usize = 4096;
+/// Maximum number of additional results the driver may skip.
 pub const MAX_SKIPPED_RESULTS: usize = 4096;
+/// Upper bound on plugin switches during one authentication exchange.
 pub const MAX_AUTH_SWITCHES: usize = 3;
+/// Collation ID for accent-insensitive, case-insensitive `utf8mb4_0900_ai_ci`.
 pub const COLL_UTF8MB4_0900_AI_CI: u8 = 255;
 
 /// Why parsing or building a MySQL protocol message failed.
@@ -275,50 +352,75 @@ pub fn write_lenenc_str(w: &mut WriteBuf, s: StringView) fails BufError {
 
 /// Initial server greeting (`Protocol::HandshakeV10`).
 pub struct HandshakeV10 {
+    /// Protocol version byte from the server greeting.
     pub protocol_version: u8;
+    /// Server version string.
     pub server_version: String;
+    /// Server-assigned identifier of this connection.
     pub connection_id: u32;
+    /// Feature bits advertised by the server.
     pub capabilities: u32;
+    /// Server default collation identifier.
     pub character_set: u8;
+    /// Initial server status bits.
     pub status_flags: u16;
+    /// Server challenge bytes for the authentication plugin.
     pub auth_data: ArrayList<u8>;
+    /// Name of the authentication plugin proposed by the server.
     pub auth_plugin_name: String;
 }
 
 /// Server `OK_Packet` (`0x00`, or `0xFE` with length >= 7 when `CLIENT_DEPRECATE_EOF`).
 pub struct OkPacket {
+    /// Number of rows affected by the statement.
     pub affected_rows: u64;
+    /// Generated insert ID reported by the server.
     pub last_insert_id: u64;
+    /// Server status bits after the statement.
     pub status_flags: u16;
+    /// Number of warnings reported by the server.
     pub warnings: u16;
 }
 
 /// Server `ERR_Packet` (`0xFF`).
 pub struct ErrPacket {
+    /// Numeric MySQL error code.
     pub error_code: u16;
+    /// Five-byte SQLSTATE code, if present.
     pub sqlstate: u8[5]?;
+    /// Diagnostic message returned by the server.
     pub message: String;
 }
 
 /// Server `EOF_Packet` (`0xFE`, length < 9).
 pub struct EofPacket {
+    /// Warning count at the end of the result.
     pub warnings: u16;
+    /// Server status bits at the end of the result.
     pub status_flags: u16;
 }
 
 /// Server `AuthSwitchRequest` (`0xFE` during auth).
 pub struct AuthSwitchRequest {
+    /// Name of the newly requested authentication plugin.
     pub plugin_name: String;
+    /// Challenge data for the new plugin.
     pub auth_data: ArrayList<u8>;
 }
 
 /// Column metadata from `Protocol::ColumnDefinition41`.
 pub struct ColumnDef {
+    /// Column label in the result set.
     pub name: String;
+    /// Column collation identifier.
     pub character_set: u16;
+    /// Maximum display length advertised by the server.
     pub column_length: u32;
+    /// MySQL wire type code.
     pub column_type: u8;
+    /// Column attributes including unsigned and binary flags.
     pub flags: u16;
+    /// Server-reported decimal or fractional precision.
     pub decimals: u8;
 }
 
@@ -339,8 +441,11 @@ pub fn ColumnDef.is_binary_blob(self: &Self): bool {
 
 /// Byte span of one text-protocol cell inside a row packet payload.
 pub struct TextCellSpan {
+    /// Byte offset of the first value byte in the row packet.
     pub start: usize;
+    /// Exclusive byte offset following the value.
     pub end: usize;
+    /// Whether the packet used the SQL NULL marker.
     pub is_null: bool;
 }
 
@@ -376,9 +481,13 @@ pub enum RowOrDone {
 
 /// Prepared statement metadata from `COM_STMT_PREPARE_OK`.
 pub struct StmtPrepareOk {
+    /// Server handle for subsequent execution and close commands.
     pub statement_id: u32;
+    /// Number of result columns.
     pub num_columns: u16;
+    /// Number of parameter placeholders.
     pub num_params: u16;
+    /// Number of warnings generated during preparation.
     pub warning_count: u16;
 }
 
@@ -1672,12 +1781,19 @@ pub fn write_com_stmt_execute(
 
 /// Pure sans-IO MySQL session state tracker (server status bits, negotiated caps, security caps).
 pub struct ProtoState {
+    /// Client and server capabilities negotiated at startup.
     pub capabilities: u32;
+    /// Latest server status flags.
     pub server_status: u16;
+    /// Whether OK packets replace EOF terminators.
     pub deprecate_eof: bool;
+    /// Number of changes of authentication plugin.
     pub auth_switches: usize;
+    /// Number of additional results skipped while draining the response.
     pub skipped_results: usize;
+    /// Affected row count from the most recent OK packet.
     pub last_affected_rows: u64;
+    /// Insert ID reported by the most recent OK packet.
     pub last_insert_id: u64;
 }
 

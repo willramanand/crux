@@ -107,7 +107,7 @@ pub fn seq_next(seq: u8): u8 {
 /// Frames `payload` into one or more MySQL packets on `out`, advancing `seq` per chunk.
 /// Payloads >= `MAX_PAYLOAD_SPLIT` are split into `0xFFFFFF` chunks with a terminating
 /// `< 0xFFFFFF` packet (a zero-byte packet if `payload.len()` is a non-zero multiple of `0xFFFFFF`).
-/// @fails BufError if `out`'s cap is exceeded.
+/// @fails too_large if the output buffer cannot hold the framed payload.
 pub fn write_packet(out: &mut WriteBuf, seq: &mut u8, payload: Slice<u8>) fails BufError {
     if (payload.len() == 0) {
         try out.put_u24_le(0);
@@ -259,7 +259,9 @@ pub fn PacketReader.reset_command(self: &mut Self, recv: &mut RecvBuf) {
 
 /// Advances the reader over `recv`. Returns `true` when a complete MySQL message is ready to read
 /// via `payload(recv)`, or `false` when more wire bytes must be fed into `recv`.
-/// @fails PacketError on `seq_id` mismatch or if total payload exceeds `max_packet`.
+/// @fails bad_seq if the sequence ID differs from the expected ID.
+/// @fails too_large if a packet or the reassembled payload exceeds `max_packet`.
+/// @fails malformed if the packet header or buffer is invalid.
 pub fn PacketReader.next_packet(self: &mut Self, recv: &mut RecvBuf): bool fails PacketError {
     self.release_current(recv);
     while (true) {
@@ -329,8 +331,11 @@ pub fn PacketReader.payload(self: &Self, recv: &RecvBuf): Slice<u8> from self, r
 
 /// Decoded 7-byte MySQL compressed packet header.
 pub struct CompressHeader {
+    /// Number of payload bytes following the compression header.
     pub compressed_len: usize;
+    /// Sequence number in the compressed packet stream.
     pub seq_id: u8;
+    /// Original payload length, or zero when the payload was sent without compression.
     pub uncompressed_len: usize;
 }
 

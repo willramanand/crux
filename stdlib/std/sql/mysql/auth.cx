@@ -43,11 +43,15 @@ const SHA256_REQUEST_PUBLIC_KEY: u8 = 0x01;
 
 /// Policy governing MySQL authentication plugins and key retrieval.
 pub struct AuthPolicy {
+    /// Whether TLS is active for this authentication exchange.
     pub tls_active: bool;
     /// True when the transport itself is confidential (either active TLS or a local Unix domain socket).
     pub secure_transport: bool;
+    /// Whether the client may request an RSA public key from the server.
     pub allow_public_key_retrieval: bool;
+    /// Configured RSA public key for password encryption, if supplied.
     pub server_rsa_public_key: String?;
+    /// Whether to accept the legacy `mysql_native_password` plugin.
     pub allow_native_password: bool;
 }
 

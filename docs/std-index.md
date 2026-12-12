@@ -7696,17 +7696,17 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `decode_text_cells` | fn | `pub fn decode_text_cells(payload: Slice<u8>, cols: Slice<ColumnDef>, spans: Slice<TextCellSpan>, out: &mut ArrayList<DecodedCell> ) fails SqlError` | Decodes all text-protocol cells (`COM_QUERY`) of one row into `out`. |
 | `MySqlParamSink` | struct | `pub struct MySqlParamSink impl ParamSink` | Binary-protocol `ParamSink` encoding parameters directly into `COM_STMT_EXECUTE` layout. |
 | `MySqlParamSink.new` | fn | `pub fn MySqlParamSink.new(num_params: usize, max_packet: usize): MySqlParamSink` | Creates a `MySqlParamSink` expecting `num_params` parameters (buffer capped at `max_packet`). |
-| `MySqlParamSink.null_value` | fn | `pub fn MySqlParamSink.null_value(self: &mut Self)` |  |
-| `MySqlParamSink.int64` | fn | `pub fn MySqlParamSink.int64(self: &mut Self, v: i64)` |  |
-| `MySqlParamSink.double` | fn | `pub fn MySqlParamSink.double(self: &mut Self, v: f64)` |  |
-| `MySqlParamSink.text` | fn | `pub fn MySqlParamSink.text(self: &mut Self, v: StringView)` |  |
-| `MySqlParamSink.blob` | fn | `pub fn MySqlParamSink.blob(self: &mut Self, v: Slice<u8>)` |  |
-| `MySqlParamSink.date` | fn | `pub fn MySqlParamSink.date(self: &mut Self, v: &Date): bool` |  |
-| `MySqlParamSink.time` | fn | `pub fn MySqlParamSink.time(self: &mut Self, v: &Time): bool` |  |
-| `MySqlParamSink.timestamp` | fn | `pub fn MySqlParamSink.timestamp(self: &mut Self, v: &Timestamp): bool` |  |
-| `MySqlParamSink.decimal` | fn | `pub fn MySqlParamSink.decimal(self: &mut Self, v: &Decimal): bool` |  |
-| `MySqlParamSink.uuid` | fn | `pub fn MySqlParamSink.uuid(self: &mut Self, v: &Uuid): bool` |  |
-| `MySqlParamSink.param_copied` | fn | `pub fn MySqlParamSink.param_copied(self: &mut Self, p: &SqlParam)` |  |
+| `MySqlParamSink.null_value` | fn | `pub fn MySqlParamSink.null_value(self: &mut Self)` | Binds SQL NULL as the next parameter. |
+| `MySqlParamSink.int64` | fn | `pub fn MySqlParamSink.int64(self: &mut Self, v: i64)` | Binds a signed 64-bit integer. |
+| `MySqlParamSink.double` | fn | `pub fn MySqlParamSink.double(self: &mut Self, v: f64)` | Binds a double-precision floating-point value. |
+| `MySqlParamSink.text` | fn | `pub fn MySqlParamSink.text(self: &mut Self, v: StringView)` | Copies a text parameter into the binding data. |
+| `MySqlParamSink.blob` | fn | `pub fn MySqlParamSink.blob(self: &mut Self, v: Slice<u8>)` | Copies a binary parameter into the binding data. |
+| `MySqlParamSink.date` | fn | `pub fn MySqlParamSink.date(self: &mut Self, v: &Date): bool` | Binds a calendar date and signals that the sink handled it. |
+| `MySqlParamSink.time` | fn | `pub fn MySqlParamSink.time(self: &mut Self, v: &Time): bool` | Binds TIME at microsecond precision and signals that the sink handled it. |
+| `MySqlParamSink.timestamp` | fn | `pub fn MySqlParamSink.timestamp(self: &mut Self, v: &Timestamp): bool` | Binds DATETIME at microsecond precision and signals that the sink handled it. |
+| `MySqlParamSink.decimal` | fn | `pub fn MySqlParamSink.decimal(self: &mut Self, v: &Decimal): bool` | Binds a decimal and signals that the sink handled it. |
+| `MySqlParamSink.uuid` | fn | `pub fn MySqlParamSink.uuid(self: &mut Self, v: &Uuid): bool` | Binds the UUID as text and signals that the sink handled it. |
+| `MySqlParamSink.param_copied` | fn | `pub fn MySqlParamSink.param_copied(self: &mut Self, p: &SqlParam)` | Binds a parameter without borrowing its storage. |
 | `MySqlParamSink.finish` | fn | `pub fn MySqlParamSink.finish(self: &mut Self): ArrayList<u8> fails SqlError` | Validates parameter count and builds the `COM_STMT_EXECUTE` parameter payload. |
 
 ## `std::sql::mysql::compress`
@@ -7738,7 +7738,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MySqlConfig.clone` | fn | `pub fn MySqlConfig.clone(self: &Self): MySqlConfig` | Deep copy of `MySqlConfig` (cloning secrets). |
 | `MySqlConfig.from_url` | fn | `pub fn MySqlConfig.from_url(url_str: StringView): MySqlConfig fails SqlError` | Parses a `mysql://` URL into `MySqlConfig`. |
 | `MySqlConfig.unix_socket_path` | fn | `pub fn MySqlConfig.unix_socket_path(self: &Self): StringView? from self` | Returns the configured Unix domain socket path, or `null` for TCP connections. |
-| `MySqlConnector.connect` | fn | `pub fn MySqlConnector.connect(self: &Self): WireConn fails SqlError` |  |
+| `MySqlConnector.connect` | fn | `pub fn MySqlConnector.connect(self: &Self): WireConn fails SqlError` | Opens a wire connection with the stored configuration. |
 | `MySqlConn` | struct | `pub struct MySqlConn impl WireDriver, ColReader, unsafe Transfer` | Native synchronous MySQL connection (`WireDriver` + `ColReader`). |
 | `MySqlConn.compression_mode` | fn | `pub fn MySqlConn.compression_mode(self: &Self): MySqlCompressMode` | Returns the active wire compression mode negotiated with the server. |
 | `MySqlConn.connect` | fn | `pub fn MySqlConn.connect(cfg: &MySqlConfig): MySqlConn fails SqlError` | Opens and authenticates a native MySQL connection from `cfg`. |
@@ -7749,40 +7749,40 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MySqlConn.connection_id` | fn | `pub fn MySqlConn.connection_id(self: &Self): u32` | Server connection id (`CONNECTION_ID()`). |
 | `MySqlConn.last_insert_id` | fn | `pub fn MySqlConn.last_insert_id(self: &Self): u64` | Last `insert_id` reported by the most recent `OK_Packet`. |
 | `MySqlConn.affected_rows` | fn | `pub fn MySqlConn.affected_rows(self: &Self): u64` | Affected row count reported by the most recent `OK_Packet`. |
-| `MySqlConn.WireDriver.driver_tag` | fn | `pub fn MySqlConn.WireDriver.driver_tag(self: &Self): u32` |  |
-| `MySqlConn.WireDriver.dialect` | fn | `pub fn MySqlConn.WireDriver.dialect(self: &Self): Dialect` |  |
-| `MySqlConn.WireDriver.last_insert_id` | fn | `pub fn MySqlConn.WireDriver.last_insert_id(self: &Self): u64?` |  |
-| `MySqlConn.WireDriver.prepare` | fn | `pub fn MySqlConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` |  |
-| `MySqlConn.WireDriver.close_stmt` | fn | `pub fn MySqlConn.WireDriver.close_stmt(self: &mut Self, id: u32)` |  |
-| `MySqlConn.WireDriver.execute` | fn | `pub fn MySqlConn.WireDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` |  |
-| `MySqlConn.WireDriver.open_cursor` | fn | `pub fn MySqlConn.WireDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `MySqlConn.WireDriver.header` | fn | `pub fn MySqlConn.WireDriver.header(self: &Self): &RowHeader from self` |  |
-| `MySqlConn.WireDriver.fetch` | fn | `pub fn MySqlConn.WireDriver.fetch(self: &mut Self): bool fails SqlError` |  |
-| `MySqlConn.WireDriver.row` | fn | `pub fn MySqlConn.WireDriver.row(self: &Self): &ColReader from self` |  |
-| `MySqlConn.WireDriver.close_cursor` | fn | `pub fn MySqlConn.WireDriver.close_cursor(self: &mut Self)` |  |
-| `MySqlConn.WireDriver.begin` | fn | `pub fn MySqlConn.WireDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
-| `MySqlConn.WireDriver.commit` | fn | `pub fn MySqlConn.WireDriver.commit(self: &mut Self) fails SqlError` |  |
-| `MySqlConn.WireDriver.rollback` | fn | `pub fn MySqlConn.WireDriver.rollback(self: &mut Self) fails SqlError` |  |
-| `MySqlConn.WireDriver.in_transaction` | fn | `pub fn MySqlConn.WireDriver.in_transaction(self: &Self): bool` |  |
-| `MySqlConn.WireDriver.is_broken` | fn | `pub fn MySqlConn.WireDriver.is_broken(self: &Self): bool` |  |
-| `MySqlConn.WireDriver.set_query_timeout` | fn | `pub fn MySqlConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
-| `MySqlConn.WireDriver.cancel_handle` | fn | `pub fn MySqlConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
-| `MySqlConn.WireDriver.reset_controls` | fn | `pub fn MySqlConn.WireDriver.reset_controls(self: &mut Self)` |  |
+| `MySqlConn.WireDriver.driver_tag` | fn | `pub fn MySqlConn.WireDriver.driver_tag(self: &Self): u32` | Returns the driver tag for MySQL. |
+| `MySqlConn.WireDriver.dialect` | fn | `pub fn MySqlConn.WireDriver.dialect(self: &Self): Dialect` | Returns the SQL dialect used by the server. |
+| `MySqlConn.WireDriver.last_insert_id` | fn | `pub fn MySqlConn.WireDriver.last_insert_id(self: &Self): u64?` | Returns the generated ID from the last insert status, if available. |
+| `MySqlConn.WireDriver.prepare` | fn | `pub fn MySqlConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` | Prepares SQL with `?` placeholders and returns a statement ID. |
+| `MySqlConn.WireDriver.close_stmt` | fn | `pub fn MySqlConn.WireDriver.close_stmt(self: &mut Self, id: u32)` | Releases the prepared statement identified by `id`. |
+| `MySqlConn.WireDriver.execute` | fn | `pub fn MySqlConn.WireDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` | Runs the prepared statement with `args` and returns the affected row count. |
+| `MySqlConn.WireDriver.open_cursor` | fn | `pub fn MySqlConn.WireDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Runs the prepared statement and positions the cursor before its first row. |
+| `MySqlConn.WireDriver.header` | fn | `pub fn MySqlConn.WireDriver.header(self: &Self): &RowHeader from self` | Borrows the column names of the open cursor. |
+| `MySqlConn.WireDriver.fetch` | fn | `pub fn MySqlConn.WireDriver.fetch(self: &mut Self): bool fails SqlError` | Advances the cursor and returns false at the end of the result. |
+| `MySqlConn.WireDriver.row` | fn | `pub fn MySqlConn.WireDriver.row(self: &Self): &ColReader from self` | Borrows the current row until the cursor advances or closes. |
+| `MySqlConn.WireDriver.close_cursor` | fn | `pub fn MySqlConn.WireDriver.close_cursor(self: &mut Self)` | Closes the cursor and handles any unread results. |
+| `MySqlConn.WireDriver.begin` | fn | `pub fn MySqlConn.WireDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError` | Starts a transaction with the requested options. |
+| `MySqlConn.WireDriver.commit` | fn | `pub fn MySqlConn.WireDriver.commit(self: &mut Self) fails SqlError` | Commits the open transaction. |
+| `MySqlConn.WireDriver.rollback` | fn | `pub fn MySqlConn.WireDriver.rollback(self: &mut Self) fails SqlError` | Rolls back the open transaction. |
+| `MySqlConn.WireDriver.in_transaction` | fn | `pub fn MySqlConn.WireDriver.in_transaction(self: &Self): bool` | Reports whether a transaction is open on this connection. |
+| `MySqlConn.WireDriver.is_broken` | fn | `pub fn MySqlConn.WireDriver.is_broken(self: &Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `MySqlConn.WireDriver.set_query_timeout` | fn | `pub fn MySqlConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets a time limit for subsequent queries. |
+| `MySqlConn.WireDriver.cancel_handle` | fn | `pub fn MySqlConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel` | Returns a handle for cancelling the active operation from another thread. |
+| `MySqlConn.WireDriver.reset_controls` | fn | `pub fn MySqlConn.WireDriver.reset_controls(self: &mut Self)` | Clears the query timeout and detaches previously issued cancellation handles. |
 | `MySqlConn.execute_batch` | fn | `pub fn MySqlConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError` | Executes a batch of SQL operations in order using pipelined MySQL wire commands with interleaved non-blocking write-drain and response-reading (preventing >4 MiB deadlocks). |
-| `MySqlConn.WireDriver.execute_batch` | fn | `pub fn MySqlConn.WireDriver.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError` |  |
-| `MySqlConn.ColReader.col_type` | fn | `pub fn MySqlConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
-| `MySqlConn.ColReader.col_int64` | fn | `pub fn MySqlConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
-| `MySqlConn.ColReader.col_double` | fn | `pub fn MySqlConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
-| `MySqlConn.ColReader.col_text` | fn | `pub fn MySqlConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
-| `MySqlConn.ColReader.col_blob` | fn | `pub fn MySqlConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
-| `MySqlConn.ColReader.col_typed_value` | fn | `pub fn MySqlConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
-| `MySqlConn.ColReader.col_bool` | fn | `pub fn MySqlConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
-| `MySqlConn.ColReader.col_date` | fn | `pub fn MySqlConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
-| `MySqlConn.ColReader.col_time` | fn | `pub fn MySqlConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
-| `MySqlConn.ColReader.col_timestamp` | fn | `pub fn MySqlConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
-| `MySqlConn.ColReader.col_decimal` | fn | `pub fn MySqlConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
-| `MySqlConn.ColReader.col_uuid` | fn | `pub fn MySqlConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
-| `MySqlConn.max_bulk_packet_bytes` | fn | `pub fn MySqlConn.max_bulk_packet_bytes(self: &Self): usize` |  |
+| `MySqlConn.WireDriver.execute_batch` | fn | `pub fn MySqlConn.WireDriver.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError` | Runs the batch in order and collects one result per operation. |
+| `MySqlConn.ColReader.col_type` | fn | `pub fn MySqlConn.ColReader.col_type(self: &Self, idx: usize): i32` | Returns the current row's `COL_*` storage tag for column `idx`. |
+| `MySqlConn.ColReader.col_int64` | fn | `pub fn MySqlConn.ColReader.col_int64(self: &Self, idx: usize): i64` | Reads the integer at `idx` after a `COL_INTEGER` check. |
+| `MySqlConn.ColReader.col_double` | fn | `pub fn MySqlConn.ColReader.col_double(self: &Self, idx: usize): f64` | Reads the floating-point value at `idx` after a `COL_FLOAT` check. |
+| `MySqlConn.ColReader.col_text` | fn | `pub fn MySqlConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` | Borrows the text at `idx` after a `COL_TEXT` check. |
+| `MySqlConn.ColReader.col_blob` | fn | `pub fn MySqlConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` | Borrows the bytes at `idx` after a `COL_BLOB` check. |
+| `MySqlConn.ColReader.col_typed_value` | fn | `pub fn MySqlConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` | Converts a typed column at `idx` to an owned SQL value. |
+| `MySqlConn.ColReader.col_bool` | fn | `pub fn MySqlConn.ColReader.col_bool(self: &Self, idx: usize): bool` | Reads the Boolean at `idx` after a `COL_BOOL` check. |
+| `MySqlConn.ColReader.col_date` | fn | `pub fn MySqlConn.ColReader.col_date(self: &Self, idx: usize): Date` | Reads the date at `idx` after a `COL_DATE` check. |
+| `MySqlConn.ColReader.col_time` | fn | `pub fn MySqlConn.ColReader.col_time(self: &Self, idx: usize): Time` | Reads the time at `idx` after a `COL_TIME` check. |
+| `MySqlConn.ColReader.col_timestamp` | fn | `pub fn MySqlConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` | Reads the timestamp without a time zone at `idx` after a `COL_TIMESTAMP` check. |
+| `MySqlConn.ColReader.col_decimal` | fn | `pub fn MySqlConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` | Borrows the decimal text at `idx` after a `COL_DECIMAL` check. |
+| `MySqlConn.ColReader.col_uuid` | fn | `pub fn MySqlConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` | Reserved by the column reader interface. |
+| `MySqlConn.max_bulk_packet_bytes` | fn | `pub fn MySqlConn.max_bulk_packet_bytes(self: &Self): usize` | Returns the packet size limit for batched inserts. |
 
 ## `std::sql::mysql::packet`
 
@@ -7817,83 +7817,83 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `CLIENT_LONG_PASSWORD:` | const | `pub const CLIENT_LONG_PASSWORD: u32 = 0x00000001` |  |
-| `CLIENT_FOUND_ROWS:` | const | `pub const CLIENT_FOUND_ROWS: u32 = 0x00000002` |  |
-| `CLIENT_LONG_FLAG:` | const | `pub const CLIENT_LONG_FLAG: u32 = 0x00000004` |  |
-| `CLIENT_CONNECT_WITH_DB:` | const | `pub const CLIENT_CONNECT_WITH_DB: u32 = 0x00000008` |  |
-| `CLIENT_COMPRESS:` | const | `pub const CLIENT_COMPRESS: u32 = 0x00000020` |  |
-| `CLIENT_LOCAL_FILES:` | const | `pub const CLIENT_LOCAL_FILES: u32 = 0x00000080` |  |
-| `CLIENT_PROTOCOL_41:` | const | `pub const CLIENT_PROTOCOL_41: u32 = 0x00000200` |  |
-| `CLIENT_SSL:` | const | `pub const CLIENT_SSL: u32 = 0x00000800` |  |
-| `CLIENT_TRANSACTIONS:` | const | `pub const CLIENT_TRANSACTIONS: u32 = 0x00002000` |  |
-| `CLIENT_SECURE_CONNECTION:` | const | `pub const CLIENT_SECURE_CONNECTION: u32 = 0x00008000` |  |
-| `CLIENT_MULTI_STATEMENTS:` | const | `pub const CLIENT_MULTI_STATEMENTS: u32 = 0x00010000` |  |
-| `CLIENT_MULTI_RESULTS:` | const | `pub const CLIENT_MULTI_RESULTS: u32 = 0x00020000` |  |
-| `CLIENT_PS_MULTI_RESULTS:` | const | `pub const CLIENT_PS_MULTI_RESULTS: u32 = 0x00040000` |  |
-| `CLIENT_PLUGIN_AUTH:` | const | `pub const CLIENT_PLUGIN_AUTH: u32 = 0x00080000` |  |
-| `CLIENT_CONNECT_ATTRS:` | const | `pub const CLIENT_CONNECT_ATTRS: u32 = 0x00100000` |  |
-| `CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA:` | const | `pub const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x00200000` |  |
-| `CLIENT_DEPRECATE_EOF:` | const | `pub const CLIENT_DEPRECATE_EOF: u32 = 0x01000000` |  |
-| `CLIENT_ZSTD_COMPRESSION_ALGORITHM:` | const | `pub const CLIENT_ZSTD_COMPRESSION_ALGORITHM: u32 = 0x04000000` |  |
-| `DEFAULT_ZSTD_COMPRESSION_LEVEL:` | const | `pub const DEFAULT_ZSTD_COMPRESSION_LEVEL: u8 = 3` |  |
-| `SERVER_STATUS_IN_TRANS:` | const | `pub const SERVER_STATUS_IN_TRANS: u16 = 0x0001` |  |
-| `SERVER_STATUS_AUTOCOMMIT:` | const | `pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002` |  |
-| `SERVER_MORE_RESULTS_EXISTS:` | const | `pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008` |  |
-| `SERVER_STATUS_NO_BACKSLASH_ESCAPES:` | const | `pub const SERVER_STATUS_NO_BACKSLASH_ESCAPES: u16 = 0x0200` |  |
-| `COM_QUIT:` | const | `pub const COM_QUIT: u8 = 0x01` |  |
-| `COM_INIT_DB:` | const | `pub const COM_INIT_DB: u8 = 0x02` |  |
-| `COM_QUERY:` | const | `pub const COM_QUERY: u8 = 0x03` |  |
-| `COM_PING:` | const | `pub const COM_PING: u8 = 0x0E` |  |
-| `COM_STMT_PREPARE:` | const | `pub const COM_STMT_PREPARE: u8 = 0x16` |  |
-| `COM_STMT_EXECUTE:` | const | `pub const COM_STMT_EXECUTE: u8 = 0x17` |  |
-| `COM_STMT_CLOSE:` | const | `pub const COM_STMT_CLOSE: u8 = 0x19` |  |
-| `COM_STMT_RESET:` | const | `pub const COM_STMT_RESET: u8 = 0x1A` |  |
-| `CURSOR_TYPE_NO_CURSOR:` | const | `pub const CURSOR_TYPE_NO_CURSOR: u8 = 0x00` |  |
-| `NEW_PARAMS_BOUND_FLAG:` | const | `pub const NEW_PARAMS_BOUND_FLAG: u8 = 0x01` |  |
-| `PKT_OK:` | const | `pub const PKT_OK: u8 = 0x00` |  |
-| `PKT_AUTH_MORE_DATA:` | const | `pub const PKT_AUTH_MORE_DATA: u8 = 0x01` |  |
-| `PKT_LOCAL_INFILE:` | const | `pub const PKT_LOCAL_INFILE: u8 = 0xFB` |  |
-| `PKT_EOF:` | const | `pub const PKT_EOF: u8 = 0xFE` |  |
-| `PKT_ERR:` | const | `pub const PKT_ERR: u8 = 0xFF` |  |
-| `MYSQL_TYPE_DECIMAL:` | const | `pub const MYSQL_TYPE_DECIMAL: u8 = 0` |  |
-| `MYSQL_TYPE_TINY:` | const | `pub const MYSQL_TYPE_TINY: u8 = 1` |  |
-| `MYSQL_TYPE_SHORT:` | const | `pub const MYSQL_TYPE_SHORT: u8 = 2` |  |
-| `MYSQL_TYPE_LONG:` | const | `pub const MYSQL_TYPE_LONG: u8 = 3` |  |
-| `MYSQL_TYPE_FLOAT:` | const | `pub const MYSQL_TYPE_FLOAT: u8 = 4` |  |
-| `MYSQL_TYPE_DOUBLE:` | const | `pub const MYSQL_TYPE_DOUBLE: u8 = 5` |  |
-| `MYSQL_TYPE_NULL:` | const | `pub const MYSQL_TYPE_NULL: u8 = 6` |  |
-| `MYSQL_TYPE_TIMESTAMP:` | const | `pub const MYSQL_TYPE_TIMESTAMP: u8 = 7` |  |
-| `MYSQL_TYPE_LONGLONG:` | const | `pub const MYSQL_TYPE_LONGLONG: u8 = 8` |  |
-| `MYSQL_TYPE_INT24:` | const | `pub const MYSQL_TYPE_INT24: u8 = 9` |  |
-| `MYSQL_TYPE_DATE:` | const | `pub const MYSQL_TYPE_DATE: u8 = 10` |  |
-| `MYSQL_TYPE_TIME:` | const | `pub const MYSQL_TYPE_TIME: u8 = 11` |  |
-| `MYSQL_TYPE_DATETIME:` | const | `pub const MYSQL_TYPE_DATETIME: u8 = 12` |  |
-| `MYSQL_TYPE_YEAR:` | const | `pub const MYSQL_TYPE_YEAR: u8 = 13` |  |
-| `MYSQL_TYPE_NEWDATE:` | const | `pub const MYSQL_TYPE_NEWDATE: u8 = 14` |  |
-| `MYSQL_TYPE_VARCHAR:` | const | `pub const MYSQL_TYPE_VARCHAR: u8 = 15` |  |
-| `MYSQL_TYPE_BIT:` | const | `pub const MYSQL_TYPE_BIT: u8 = 16` |  |
-| `MYSQL_TYPE_TIMESTAMP2:` | const | `pub const MYSQL_TYPE_TIMESTAMP2: u8 = 17` |  |
-| `MYSQL_TYPE_DATETIME2:` | const | `pub const MYSQL_TYPE_DATETIME2: u8 = 18` |  |
-| `MYSQL_TYPE_TIME2:` | const | `pub const MYSQL_TYPE_TIME2: u8 = 19` |  |
-| `MYSQL_TYPE_VECTOR:` | const | `pub const MYSQL_TYPE_VECTOR: u8 = 242` |  |
-| `MYSQL_TYPE_JSON:` | const | `pub const MYSQL_TYPE_JSON: u8 = 245` |  |
-| `MYSQL_TYPE_NEWDECIMAL:` | const | `pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246` |  |
-| `MYSQL_TYPE_ENUM:` | const | `pub const MYSQL_TYPE_ENUM: u8 = 247` |  |
-| `MYSQL_TYPE_SET:` | const | `pub const MYSQL_TYPE_SET: u8 = 248` |  |
-| `MYSQL_TYPE_TINY_BLOB:` | const | `pub const MYSQL_TYPE_TINY_BLOB: u8 = 249` |  |
-| `MYSQL_TYPE_MEDIUM_BLOB:` | const | `pub const MYSQL_TYPE_MEDIUM_BLOB: u8 = 250` |  |
-| `MYSQL_TYPE_LONG_BLOB:` | const | `pub const MYSQL_TYPE_LONG_BLOB: u8 = 251` |  |
-| `MYSQL_TYPE_BLOB:` | const | `pub const MYSQL_TYPE_BLOB: u8 = 252` |  |
-| `MYSQL_TYPE_VAR_STRING:` | const | `pub const MYSQL_TYPE_VAR_STRING: u8 = 253` |  |
-| `MYSQL_TYPE_STRING:` | const | `pub const MYSQL_TYPE_STRING: u8 = 254` |  |
-| `MYSQL_TYPE_GEOMETRY:` | const | `pub const MYSQL_TYPE_GEOMETRY: u8 = 255` |  |
-| `CHARSET_BINARY:` | const | `pub const CHARSET_BINARY: u16 = 63` |  |
-| `UNSIGNED_FLAG:` | const | `pub const UNSIGNED_FLAG: u16 = 0x0020` |  |
-| `BINARY_FLAG:` | const | `pub const BINARY_FLAG: u16 = 0x0080` |  |
-| `MAX_COLUMNS:` | const | `pub const MAX_COLUMNS: usize = 4096` |  |
-| `MAX_SKIPPED_RESULTS:` | const | `pub const MAX_SKIPPED_RESULTS: usize = 4096` |  |
-| `MAX_AUTH_SWITCHES:` | const | `pub const MAX_AUTH_SWITCHES: usize = 3` |  |
-| `COLL_UTF8MB4_0900_AI_CI:` | const | `pub const COLL_UTF8MB4_0900_AI_CI: u8 = 255` |  |
+| `CLIENT_LONG_PASSWORD:` | const | `pub const CLIENT_LONG_PASSWORD: u32 = 0x00000001` | Capability bit for the extended password authentication format. |
+| `CLIENT_FOUND_ROWS:` | const | `pub const CLIENT_FOUND_ROWS: u32 = 0x00000002` | Requests matched row counts instead of changed row counts for updates. |
+| `CLIENT_LONG_FLAG:` | const | `pub const CLIENT_LONG_FLAG: u32 = 0x00000004` | Capability bit for extended column flags. |
+| `CLIENT_CONNECT_WITH_DB:` | const | `pub const CLIENT_CONNECT_WITH_DB: u32 = 0x00000008` | Indicates a database name in the handshake response. |
+| `CLIENT_COMPRESS:` | const | `pub const CLIENT_COMPRESS: u32 = 0x00000020` | Capability bit for compressed protocol packets. |
+| `CLIENT_LOCAL_FILES:` | const | `pub const CLIENT_LOCAL_FILES: u32 = 0x00000080` | Capability bit permitting local file requests. |
+| `CLIENT_PROTOCOL_41:` | const | `pub const CLIENT_PROTOCOL_41: u32 = 0x00000200` | Indicates the protocol 4.1 packet layout. |
+| `CLIENT_SSL:` | const | `pub const CLIENT_SSL: u32 = 0x00000800` | Requests a TLS handshake before sending authentication data. |
+| `CLIENT_TRANSACTIONS:` | const | `pub const CLIENT_TRANSACTIONS: u32 = 0x00002000` | Indicates support for transaction status flags. |
+| `CLIENT_SECURE_CONNECTION:` | const | `pub const CLIENT_SECURE_CONNECTION: u32 = 0x00008000` | Capability bit for a length-prefixed authentication response. |
+| `CLIENT_MULTI_STATEMENTS:` | const | `pub const CLIENT_MULTI_STATEMENTS: u32 = 0x00010000` | Allows multiple SQL statements in one query command. |
+| `CLIENT_MULTI_RESULTS:` | const | `pub const CLIENT_MULTI_RESULTS: u32 = 0x00020000` | Allows multiple results from a single command. |
+| `CLIENT_PS_MULTI_RESULTS:` | const | `pub const CLIENT_PS_MULTI_RESULTS: u32 = 0x00040000` | Allows multiple results from prepared statement execution. |
+| `CLIENT_PLUGIN_AUTH:` | const | `pub const CLIENT_PLUGIN_AUTH: u32 = 0x00080000` | Enables negotiation of the authentication plugin by name. |
+| `CLIENT_CONNECT_ATTRS:` | const | `pub const CLIENT_CONNECT_ATTRS: u32 = 0x00100000` | Indicates connection attributes in the handshake response. |
+| `CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA:` | const | `pub const CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA: u32 = 0x00200000` | Uses a length-encoded integer for the authentication data length. |
+| `CLIENT_DEPRECATE_EOF:` | const | `pub const CLIENT_DEPRECATE_EOF: u32 = 0x01000000` | Allows OK packets to replace EOF result terminators. |
+| `CLIENT_ZSTD_COMPRESSION_ALGORITHM:` | const | `pub const CLIENT_ZSTD_COMPRESSION_ALGORITHM: u32 = 0x04000000` | Capability bit for Zstandard packet compression. |
+| `DEFAULT_ZSTD_COMPRESSION_LEVEL:` | const | `pub const DEFAULT_ZSTD_COMPRESSION_LEVEL: u8 = 3` | Zstandard level proposed when none is configured. |
+| `SERVER_STATUS_IN_TRANS:` | const | `pub const SERVER_STATUS_IN_TRANS: u16 = 0x0001` | Server status bit for an open transaction. |
+| `SERVER_STATUS_AUTOCOMMIT:` | const | `pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002` | Server status bit for enabled autocommit. |
+| `SERVER_MORE_RESULTS_EXISTS:` | const | `pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008` | Signals another result in the same command response. |
+| `SERVER_STATUS_NO_BACKSLASH_ESCAPES:` | const | `pub const SERVER_STATUS_NO_BACKSLASH_ESCAPES: u16 = 0x0200` | Indicates that backslashes do not escape characters in string literals. |
+| `COM_QUIT:` | const | `pub const COM_QUIT: u8 = 0x01` | Command byte for ending the connection. |
+| `COM_INIT_DB:` | const | `pub const COM_INIT_DB: u8 = 0x02` | Command byte for selecting the default database. |
+| `COM_QUERY:` | const | `pub const COM_QUERY: u8 = 0x03` | Command byte for executing SQL via the text protocol. |
+| `COM_PING:` | const | `pub const COM_PING: u8 = 0x0E` | Command byte for checking whether a connection is alive. |
+| `COM_STMT_PREPARE:` | const | `pub const COM_STMT_PREPARE: u8 = 0x16` | Command byte for preparing SQL on the server. |
+| `COM_STMT_EXECUTE:` | const | `pub const COM_STMT_EXECUTE: u8 = 0x17` | Command byte for executing a prepared statement. |
+| `COM_STMT_CLOSE:` | const | `pub const COM_STMT_CLOSE: u8 = 0x19` | Command byte for releasing a prepared statement. |
+| `COM_STMT_RESET:` | const | `pub const COM_STMT_RESET: u8 = 0x1A` | Command byte for clearing prepared statement execution state. |
+| `CURSOR_TYPE_NO_CURSOR:` | const | `pub const CURSOR_TYPE_NO_CURSOR: u8 = 0x00` | Execute flag requesting results without a server-side cursor. |
+| `NEW_PARAMS_BOUND_FLAG:` | const | `pub const NEW_PARAMS_BOUND_FLAG: u8 = 0x01` | Indicates new parameter type descriptors in a statement execution. |
+| `PKT_OK:` | const | `pub const PKT_OK: u8 = 0x00` | Leading byte of a successful command response. |
+| `PKT_AUTH_MORE_DATA:` | const | `pub const PKT_AUTH_MORE_DATA: u8 = 0x01` | Leading byte for additional plugin authentication data. |
+| `PKT_LOCAL_INFILE:` | const | `pub const PKT_LOCAL_INFILE: u8 = 0xFB` | Leading byte of a request to upload a local file. |
+| `PKT_EOF:` | const | `pub const PKT_EOF: u8 = 0xFE` | Leading byte of an EOF packet or authentication switch request. |
+| `PKT_ERR:` | const | `pub const PKT_ERR: u8 = 0xFF` | Leading byte of a server error packet. |
+| `MYSQL_TYPE_DECIMAL:` | const | `pub const MYSQL_TYPE_DECIMAL: u8 = 0` | MySQL wire type code for legacy DECIMAL. |
+| `MYSQL_TYPE_TINY:` | const | `pub const MYSQL_TYPE_TINY: u8 = 1` | MySQL wire type code for TINYINT. |
+| `MYSQL_TYPE_SHORT:` | const | `pub const MYSQL_TYPE_SHORT: u8 = 2` | MySQL wire type code for SMALLINT. |
+| `MYSQL_TYPE_LONG:` | const | `pub const MYSQL_TYPE_LONG: u8 = 3` | MySQL wire type code for INT. |
+| `MYSQL_TYPE_FLOAT:` | const | `pub const MYSQL_TYPE_FLOAT: u8 = 4` | MySQL wire type code for FLOAT. |
+| `MYSQL_TYPE_DOUBLE:` | const | `pub const MYSQL_TYPE_DOUBLE: u8 = 5` | MySQL wire type code for DOUBLE. |
+| `MYSQL_TYPE_NULL:` | const | `pub const MYSQL_TYPE_NULL: u8 = 6` | MySQL wire type code for NULL. |
+| `MYSQL_TYPE_TIMESTAMP:` | const | `pub const MYSQL_TYPE_TIMESTAMP: u8 = 7` | MySQL wire type code for TIMESTAMP. |
+| `MYSQL_TYPE_LONGLONG:` | const | `pub const MYSQL_TYPE_LONGLONG: u8 = 8` | MySQL wire type code for BIGINT. |
+| `MYSQL_TYPE_INT24:` | const | `pub const MYSQL_TYPE_INT24: u8 = 9` | MySQL wire type code for MEDIUMINT. |
+| `MYSQL_TYPE_DATE:` | const | `pub const MYSQL_TYPE_DATE: u8 = 10` | MySQL wire type code for DATE. |
+| `MYSQL_TYPE_TIME:` | const | `pub const MYSQL_TYPE_TIME: u8 = 11` | MySQL wire type code for TIME. |
+| `MYSQL_TYPE_DATETIME:` | const | `pub const MYSQL_TYPE_DATETIME: u8 = 12` | MySQL wire type code for DATETIME. |
+| `MYSQL_TYPE_YEAR:` | const | `pub const MYSQL_TYPE_YEAR: u8 = 13` | MySQL wire type code for YEAR. |
+| `MYSQL_TYPE_NEWDATE:` | const | `pub const MYSQL_TYPE_NEWDATE: u8 = 14` | MySQL wire type code for the NEWDATE representation. |
+| `MYSQL_TYPE_VARCHAR:` | const | `pub const MYSQL_TYPE_VARCHAR: u8 = 15` | MySQL wire type code for VARCHAR. |
+| `MYSQL_TYPE_BIT:` | const | `pub const MYSQL_TYPE_BIT: u8 = 16` | MySQL wire type code for BIT. |
+| `MYSQL_TYPE_TIMESTAMP2:` | const | `pub const MYSQL_TYPE_TIMESTAMP2: u8 = 17` | MySQL wire type code for TIMESTAMP with fractional seconds. |
+| `MYSQL_TYPE_DATETIME2:` | const | `pub const MYSQL_TYPE_DATETIME2: u8 = 18` | MySQL wire type code for DATETIME with fractional seconds. |
+| `MYSQL_TYPE_TIME2:` | const | `pub const MYSQL_TYPE_TIME2: u8 = 19` | MySQL wire type code for TIME with fractional seconds. |
+| `MYSQL_TYPE_VECTOR:` | const | `pub const MYSQL_TYPE_VECTOR: u8 = 242` | MySQL wire type code for VECTOR. |
+| `MYSQL_TYPE_JSON:` | const | `pub const MYSQL_TYPE_JSON: u8 = 245` | MySQL wire type code for JSON. |
+| `MYSQL_TYPE_NEWDECIMAL:` | const | `pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246` | MySQL wire type code for packed DECIMAL. |
+| `MYSQL_TYPE_ENUM:` | const | `pub const MYSQL_TYPE_ENUM: u8 = 247` | MySQL wire type code for ENUM. |
+| `MYSQL_TYPE_SET:` | const | `pub const MYSQL_TYPE_SET: u8 = 248` | MySQL wire type code for SET. |
+| `MYSQL_TYPE_TINY_BLOB:` | const | `pub const MYSQL_TYPE_TINY_BLOB: u8 = 249` | MySQL wire type code for TINYBLOB. |
+| `MYSQL_TYPE_MEDIUM_BLOB:` | const | `pub const MYSQL_TYPE_MEDIUM_BLOB: u8 = 250` | MySQL wire type code for MEDIUMBLOB. |
+| `MYSQL_TYPE_LONG_BLOB:` | const | `pub const MYSQL_TYPE_LONG_BLOB: u8 = 251` | MySQL wire type code for LONGBLOB. |
+| `MYSQL_TYPE_BLOB:` | const | `pub const MYSQL_TYPE_BLOB: u8 = 252` | MySQL wire type code for BLOB. |
+| `MYSQL_TYPE_VAR_STRING:` | const | `pub const MYSQL_TYPE_VAR_STRING: u8 = 253` | MySQL wire type code for a variable-length string. |
+| `MYSQL_TYPE_STRING:` | const | `pub const MYSQL_TYPE_STRING: u8 = 254` | MySQL wire type code for a fixed-length string. |
+| `MYSQL_TYPE_GEOMETRY:` | const | `pub const MYSQL_TYPE_GEOMETRY: u8 = 255` | MySQL wire type code for GEOMETRY. |
+| `CHARSET_BINARY:` | const | `pub const CHARSET_BINARY: u16 = 63` | Collation identifier for binary strings. |
+| `UNSIGNED_FLAG:` | const | `pub const UNSIGNED_FLAG: u16 = 0x0020` | Column flag for unsigned numeric values. |
+| `BINARY_FLAG:` | const | `pub const BINARY_FLAG: u16 = 0x0080` | Column flag for binary data. |
+| `MAX_COLUMNS:` | const | `pub const MAX_COLUMNS: usize = 4096` | Maximum accepted result column count. |
+| `MAX_SKIPPED_RESULTS:` | const | `pub const MAX_SKIPPED_RESULTS: usize = 4096` | Maximum number of additional results the driver may skip. |
+| `MAX_AUTH_SWITCHES:` | const | `pub const MAX_AUTH_SWITCHES: usize = 3` | Upper bound on plugin switches during one authentication exchange. |
+| `COLL_UTF8MB4_0900_AI_CI:` | const | `pub const COLL_UTF8MB4_0900_AI_CI: u8 = 255` | Collation ID for accent-insensitive, case-insensitive `utf8mb4_0900_ai_ci`. |
 | `ProtoError` | enum | `pub enum ProtoError impl fmt::Describe, Eq` | Why parsing or building a MySQL protocol message failed. |
 | `ProtoError.code` | fn | `pub fn ProtoError.code(self: &Self): u32` | Stable numeric id of `self`. |
 | `ProtoError.eq` | fn | `pub fn ProtoError.eq(self: &Self, other: &Self): bool` | Equality check for `ProtoError`. |
