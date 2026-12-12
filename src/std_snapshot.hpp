@@ -8,7 +8,7 @@
 // `<std_cache>/snapshot/<ctx_key>.cxmod`.
 //
 // Security & soundness invariants:
-//   - Magic `"CXMD01\0\0"`, version `4`, keyed BLAKE3 MAC verified in constant time over the
+//   - Magic `"CXMD01\0\0"`, version `5`, keyed BLAKE3 MAC verified in constant time over the
 //     entire header + payload BEFORE parsing any payload byte.
 //   - Hard file size cap (`std_snapshot_max_bytes = 64 MiB`), unit cap (`4096`), string cap,
 //     AST recursion depth cap (`512`), and EVERY count bounded against remaining bytes BEFORE
@@ -35,7 +35,8 @@ namespace crux {
 
 inline constexpr char std_snapshot_magic[8] = {'C', 'X', 'M', 'D', '0', '1', '\0', '\0'};
 // 3: closure env struct refs; 4: async fn operation types + polls (G5.0)
-inline constexpr uint32_t std_snapshot_version = 4;
+// 5: scoped type parameters and parametric instance names (L3.4)
+inline constexpr uint32_t std_snapshot_version = 5;
 inline constexpr size_t std_snapshot_header_bytes = 48; // 8 magic + 4 ver + 4 flags + 32 MAC
 inline constexpr size_t std_snapshot_max_bytes = size_t{64} << 20; // 64 MiB
 inline constexpr size_t std_snapshot_max_units = 4096;

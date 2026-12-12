@@ -16553,6 +16553,64 @@ fn main(): i32 {
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("P0001", run.stderr)
 
+    def test_generic_instance_parameter_identity(self):
+        # L3.4: a receiver's inherited V is local to each method, including methods
+        # checked before any concrete use. Only get may copy from the shared receiver.
+        head = "module tests::identity;\nstruct Box2<V> { v: V; }\n"
+        put = "fn Box2.put(self: &mut Self, val: V) { self.v = move val; }\n"
+        get = "fn Box2<V: Copy>.get(self: &Self): V { return self.v; }\n"
+        dup = "fn Box2.dup(self: &Self): V { return self.v; }\n"
+        for methods in (put + get, get + put):
+            source = self.fixture(head + methods +
+                                  "fn main(): i32 { var b = Box2<i32> { v: 1 };"
+                                  " b.put(2); return b.get() - 2; }\n")
+            result = self.invoke("check", source, "--format", "json")
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        for methods in (dup + get, get + dup):
+            for string in (False, True):
+                with self.subTest(methods=methods, string=string):
+                    if string:
+                        header = head.replace("struct", "import std::string::String;\nstruct")
+                        body = ('let b = Box2<String> { v: String.from("hello") };'
+                                ' let x = b.dup(); let y = b.dup();'
+                                ' return (x.len() + y.len()) as i32;')
+                    else:
+                        header = head
+                        body = "let b = Box2<i32> { v: 2 }; return b.get() + b.dup() - 4;"
+                    source = self.fixture(header + methods + "fn main(): i32 { " + body + " }\n")
+                    result = self.invoke("check", source, "--format", "json")
+                    data = self.envelope(result)
+                    self.assertNotEqual(result.returncode, 0, data)
+                    self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0205"], data)
+
+    def test_nested_parameter_identity(self):
+        # Every shape below used to carry the first function's Copy bound into dup.
+        for arg in ("U?", "(U, u8)", "Inner<U>", "Tag<U>"):
+            with self.subTest(arg=arg):
+                source = self.fixture(
+                    "module main; struct Box2<V> { v: V; } struct Inner<T> { val: T; }"
+                    " enum Tag<T> { some { v: T }, none }\n"
+                    f"fn get<U: Copy>(s: &Box2<{arg}>): {arg} {{ return s.v; }}\n"
+                    f"fn dup<U>(s: &Box2<{arg}>): {arg} {{ return s.v; }}\n"
+                    "fn main() {}\n")
+                result = self.invoke("check", source, "--format", "json")
+                data = self.envelope(result)
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0205"], data)
+                self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 3, data)
+
+    def test_parameter_identity_retains_marker_scope(self):
+        # Transfer does not change Copy or loan flags. Even with identical flags, the
+        # second function's field must refer to its own parameter for marker lookup.
+        source = self.fixture(
+            "module main; struct Box2<V> { v: V; }\n"
+            "fn no_bound<T>(x: &Box2<T>) {}\n"
+            "fn must_transfer<T: Transfer>(x: &T) {}\n"
+            "fn transfer<T: Transfer>(x: &Box2<T>) { must_transfer(&x.v); }\n"
+            "fn main() {}\n")
+        result = self.invoke("check", source, "--format", "json")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_df5b_const_generic_types_methods_and_destructors(self):
         text = (
             "module tests::df5b;\n"
@@ -16582,9 +16640,9 @@ fn main(): i32 {
             "    return BucketMap<K, V, N> { slots: [null; N], log: move log };\n"
             "}\n"
             "fn BucketMap.put(self: &mut Self, key: usize, val: V) {\n"
-            "    self.slots[key % N] = val;\n"
+            "    self.slots[key % N] = move val;\n"
             "}\n"
-            "fn BucketMap.get(self: &Self, key: usize): V? {\n"
+            "fn BucketMap<K, V: Copy, const N: usize>.get(self: &Self, key: usize): V? {\n"
             "    return self.slots[key % N];\n"
             "}\n"
             "fn main(): i32 {\n"

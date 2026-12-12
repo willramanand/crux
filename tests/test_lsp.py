@@ -778,6 +778,25 @@ class LspTests(unittest.TestCase):
         client.alive()
         self.assertEqual(client.stop(),0)
 
+    def test_parametric_receiver_hover_and_definition(self):
+        text = ('module main;\nstruct Box2<V> { v: V; }\n'
+                'fn Box2.put(self: &mut Self, val: V) { self.v = move val; }\n'
+                'fn Box2<V: Copy>.get(self: &Self): V { return self.v; }\n'
+                'fn main(): i32 { var b = Box2<i32> { v: 1 }; b.put(2); return b.get(); }\n')
+        main = self.write('main.cx', text)
+        client = self.client()
+        client.open(main, text)
+        self.assertEqual(errors(client.diagnostics(main)), [])
+        for start in (text.index('self.v'), text.rindex('self.v')):
+            request = {'textDocument': {'uri': uri(main)}, 'position': position(text, start, False)}
+            hover = client.result('textDocument/hover', request)['contents']['value']
+            self.assertIn('Box2<V>', hover)
+            self.assertNotIn('@{', hover)
+            request['position'] = position(text, start + 5, False)
+            target = client.result('textDocument/definition', request)
+            self.assertEqual(target['range']['start'], position(text, text.index('v: V'), False))
+        self.assertEqual(client.stop(), 0)
+
     def test_hover_after_a_semantic_error(self):
         self.write('shapes/geometry.cx',self.FEATURE_LIBRARY)
         text=self.FEATURE_MAIN.replace('pick(k);','pick(k) + missing;')

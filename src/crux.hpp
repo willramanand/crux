@@ -807,6 +807,8 @@ struct Type {
     // R4c c5 slice 5: the parser's `Self` substitution in an impl method (written `Self`, not
     // the target's name): only these become the parametric `Holder<T>` of a generic target.
     bool self_spelled = false;
+    // Stable declaration identity for opaque parameters. Keep name bare for substitution.
+    CompactString parameter_scope;
     // Array length; `unsized` marks the internal `T[]` referent of a `Slice<T>` view.
     static constexpr uint64_t unsized = UINT64_MAX;
     TypeName name = TypeName::void_name();
@@ -832,6 +834,7 @@ struct Type {
     Type& operator=(Type value) noexcept {
         std::swap(form, value.form);
         std::swap(self_spelled, value.self_spelled);
+        parameter_scope.swap(value.parameter_scope);
         name.swap(value.name);
         std::swap(length, value.length);
         length_text.swap(value.length_text);

@@ -808,8 +808,14 @@ struct AstWriter {
         if (t.params) {
             flags |= (1u << 13);
         }
+        if (!t.parameter_scope.empty()) {
+            flags |= (1u << 14);
+        }
         w.u16(flags);
         w.str(t.name.str());
+        if (!t.parameter_scope.empty()) {
+            w.str(t.parameter_scope);
+        }
         if (t.length != 0) {
             w.varu(t.length);
         }
@@ -2539,6 +2545,9 @@ struct AstReader {
         t.form = static_cast<Type::Form>(form);
         t.self_spelled = (flags & (1u << 4)) != 0;
         t.name = r.type_name();
+        if (flags & (1u << 14)) {
+            t.parameter_scope = r.str();
+        }
         t.length = (flags & (1u << 5)) != 0 ? r.varu() : 0;
         if (flags & (1u << 6)) {
             t.length_text = r.str();

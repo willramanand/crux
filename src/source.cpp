@@ -204,6 +204,13 @@ std::string display_name(std::string_view internal) {
         at = dotted ? end + 1 : end;
     }
     for (; at < internal.size(); ++at) {
+        // Parametric instance keys contain declaration identities (see append_parameter_key).
+        if (internal[at] == '@' && internal.substr(at, 2) == "@{") {
+            if (const auto end = internal.find('}', at + 2); end != std::string_view::npos) {
+                at = end;
+                continue;
+            }
+        }
         if (internal[at] == '.') {
             result += "::";
         } else {
@@ -1106,6 +1113,7 @@ struct TypePartKey {
     SymbolId spelling = kEmptySymbolId;
     Type::Form form = Type::Named;
     bool self_spelled = false;
+    SymbolId parameter_scope = kEmptySymbolId;
     const TypeTraits* traits = nullptr;
     const Type* element = nullptr;
     const Type* error = nullptr;
@@ -1117,13 +1125,16 @@ struct TypePartKey {
     bool operator==(const TypePartKey&) const = default;
 };
 inline TypePartKey make_part_key(const Type& t) noexcept {
-    return {t.name.memo_key(), t.spelling.id(),     t.form,        t.self_spelled,
-            t.traits.get(),    t.element.get(),     t.error.get(), t.args.get(),
-            t.params.get(),    t.length_expr.get(), t.length,      t.length_text.id()};
+    return {t.name.memo_key(), t.spelling.id(),        t.form,
+            t.self_spelled,    t.parameter_scope.id(), t.traits.get(),
+            t.element.get(),   t.error.get(),          t.args.get(),
+            t.params.get(),    t.length_expr.get(),    t.length,
+            t.length_text.id()};
 }
 inline size_t hash_part_key(const TypePartKey& p) noexcept {
     size_t h = std::hash<uint64_t>{}(p.name);
     h = h * 1000003u ^ std::hash<SymbolId>{}(p.spelling);
+    h = h * 1000003u ^ std::hash<SymbolId>{}(p.parameter_scope);
     h = h * 1000003u ^ (static_cast<size_t>(p.form) + (p.self_spelled ? 256u : 0u));
     h = h * 1000003u ^ std::hash<const void*>{}(p.traits);
     h = h * 1000003u ^ std::hash<const void*>{}(p.element);
