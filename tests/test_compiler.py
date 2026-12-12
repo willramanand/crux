@@ -2020,6 +2020,27 @@ fn main(): i32 {
         self.reject(prefix + "fn main(){let t=Plain<Txn>{k:1};}", "E0126")
         self.accept(prefix + "fn main(){let t=Tag<u32>{k:1};}")
 
+    @mock.patch.dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+    def test_linear_generic_receiver_recheck(self):
+        # Substitution makes Tag<Txn> a linear root. A consuming method ends only
+        # the root, never an outstanding field or the owner behind a shared borrow.
+        prefix = """module main;
+linear struct Txn { id: i32; }
+struct Tag<linear T> { k: i32; }
+fn Tag.finish(self: Self): i32 { return self.k; }
+fn Tag.peek(self: &Self): i32 { return self.k; }
+"""
+        self.native(prefix + """
+fn main(): i32 {
+    let t = Tag<Txn> { k: 21 };
+    return t.peek() + (move t).finish();
+}
+""", 42)
+        self.reject(prefix + "fn lose(x: Tag<Txn>) {} fn main() {}", "E0208")
+        self.reject(prefix + "fn main() { let t = Tag<Txn> { k: 1 }; let v = t.peek(); }", "E0208")
+        self.reject(prefix + "struct Holder<linear T> { token: Txn; } "
+                    "fn Holder.lose(self: Self) {} fn main() {}", "E0208")
+
     def test_result_indirection_rejections(self):
         cases = [
             # The owner keeps the obligation (E0301 on exit / on overwrite).
@@ -22890,6 +22911,7 @@ fn main(): i32 {
 }""".replace("WORKER", worker)
                 self.assertEqual(self.native(code, 1).stdout.splitlines(), ["drop"])
 
+    @mock.patch.dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
     def test_async_cancellation_hidden_elements(self):
         head = self.CANCEL_LINEAR.replace("import std::iter;", """import std::iter;
 import std::collection::ArrayList;

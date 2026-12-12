@@ -770,6 +770,21 @@ class Instantiator {
             copy.type = substitute(p.type);
             f->parameters.push_back(std::move(copy));
         }
+        // A <linear T> argument can make its owner a linear root only after
+        // substitution. A by-value method in the defining module consumes that
+        // root. The borrow checker still tracks obligations inside its fields.
+        if (!f->linear_consumer && g.receiver && g.owner_generics && !f->parameters.empty()) {
+            const auto& self = f->parameters.front().type;
+            if (self.form == Type::Named && self.traits && self.traits->linear_root) {
+                const auto owner = program.structures->find(self.name);
+                if (owner != program.structures->end() && owner->second->instance_of) {
+                    const auto& decl = *owner->second->instance_of;
+                    f->linear_consumer =
+                        !decl.linear && !decl.ref_struct &&
+                        decl.module_name == program.units[current_unit]->module.name;
+                }
+            }
+        }
         if (f->receiver_view_written) {
             resolve_receiver_view(*program.units[current_unit]->source, program, *f);
         }

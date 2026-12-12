@@ -78,6 +78,19 @@ field can then stay empty across suspension. This rule uses declarations,
 so a dynamically allocated list can require element rollback even when
 the list happens to be empty.
 
+When a concrete argument makes a generic struct a linear root, a by-value
+`self` method in its defining module consumes that root under the same rule
+as a declared linear struct. Instantiation in `src/codegen/instances.cpp`
+uses the substituted receiver's root flag. A borrowed receiver cannot end
+the root, and the method must still consume all linear fields.
+
+For storage behind a raw pointer, the defining module must uphold the
+container contract. For example, `ArrayList.destroy_empty` checks that the
+caller has removed every element. Cancellation and error exits instead
+run the list destructor. It destroys each remaining initialized slot in
+order before freeing the block. Destruction in place avoids moving a
+linear element into a fresh local during rollback.
+
 ## Measuring frames inside generic values
 
 The checker can instantiate a container before the async transform has
