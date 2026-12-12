@@ -3,7 +3,7 @@
 `cruxc doc` checks every doc comment of the std tree (missing docs / unknown tags are errors in std, D331)
 and writes the JSON; the `@example` blocks of the `std` / `std::*` modules then run through
 `test_manual.py --doc-json` with the std tree as module root, so examples can import std.
-The std tree = the shipped `stdlib/`; ENTRY = a generated module importing every std module (D554).
+The std tree = the shipped `stdlib/`; ENTRY = a generated module importing every applicable std module (D554).
 Usage: test_doc_examples_std.py CRUXC WORK_DIR
 """
 from __future__ import annotations
@@ -21,6 +21,16 @@ import test_manual as manual  # noqa: E402
 STD_ROOT = ROOT / "stdlib"
 
 
+def module_import(module: str) -> str:
+    # Let the compiler select the ABI even when cross-compiling. The pure Windows
+    # command-line parser and other portable submodules still run on every host.
+    gate = {
+        "std::sys::posix": '@target::family("posix")\n',
+        "std::sys::windows": '@target::os("windows")\n',
+    }.get(module, "")
+    return f"{gate}import {module} as {module.replace('::', '_')};\n"
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 3:
         print(__doc__, file=sys.stderr)
@@ -34,7 +44,7 @@ def main(argv: list[str]) -> int:
     entry = work / "main.cx"
     # Aliased: several std modules share a last segment (`error`, `os`), which would collide.
     entry.write_text("module doc_entry;\n"
-                     + "".join(f"import {m} as {m.replace('::', '_')};\n" for m in modules)
+                     + "".join(module_import(m) for m in modules)
                      + "fn main() {}\n", encoding="utf-8")
     result = subprocess.run([cruxc, "doc", str(entry), "--format", "json", "--out", str(full),
                              "--std-root", str(STD_ROOT / "std")],

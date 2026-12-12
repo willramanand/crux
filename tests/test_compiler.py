@@ -4572,6 +4572,23 @@ fn main():i32{
     def doc_check(self, source):
         return self.envelope(self.invoke("check", source, "--format", "json", "--doc-check"))["diagnostics"]
 
+    def test_doc_checks_requirements(self):
+        prefix = ("module m;\n/// Error.\npub enum E {\n/// Bad input.\nbad,\n}\n"
+                  "/// Reader.\npub interface Reader {\n/// Read a value.\n")
+        signature = "fn read(self: &Self, n: i32): i32 fails E;\n}\nfn main() {}"
+        valid = "/// @param n length\n/// @returns value\n/// @fails bad invalid length\n"
+        for tags, codes in [
+            (valid, []),
+            (valid.replace("param n", "param unknown"), ["E0702"]),
+            (valid.replace("fails bad", "fails other"), ["E0704", "W0706"]),
+            (valid + "/// @fails bad repeated\n", ["E0704"]),
+        ]:
+            with self.subTest(tags=tags):
+                source = self.fixture(prefix + tags + signature)
+                self.assertEqual(sorted(d["code"] for d in self.doc_check(source)), codes)
+        plain = self.fixture(prefix + valid + signature.replace(" fails E", ""))
+        self.assertEqual([d["code"] for d in self.doc_check(plain)], ["E0704"])
+
     def test_doc_checks_methods_links_modules(self):
         # C nits 2: `self` is no documentable parameter, method / module-alias link targets,
         # a two-module project, diagnostics in source order (orphan, item check, link mixed).
