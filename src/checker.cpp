@@ -644,7 +644,7 @@ static void bind_builtin(Program& program, const Unit& unit, Function& function)
                               function.span);
         }
         program.builtin_declarations[slot] = &function;
-        function.builtin_slot = slot;
+        function.builtin_slot = static_cast<uint8_t>(slot);
         return;
     }
     unit.source->fail("E0801",

@@ -2150,7 +2150,10 @@ struct Function {
     // compiler provides the semantics. The parser records the marker. Only the
     // checker can bind a slot after verifying the selected unit's provenance.
     bool builtin = false;
-    size_t builtin_slot = builtin_roles.size();
+    // The unbound sentinel is one past the last slot. Keep it in the padding
+    // beside the declaration flags rather than growing every Function.
+    static_assert(builtin_roles.size() <= UINT8_MAX);
+    uint8_t builtin_slot = builtin_roles.size();
     BuiltinFamily bound_builtin() const {
         return builtin_slot < builtin_roles.size() ? builtin_roles[builtin_slot].family
                                                    : BuiltinFamily::None;

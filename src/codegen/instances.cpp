@@ -38,6 +38,8 @@ static_assert(sizeof(Stmt) == 312, "Stmt changed: copy the new field in Instanti
 // UA.1: user_annotations (+32 bytes) copied in create().
 // test_serial / test_tags (+32 bytes) are only on non-generic `test` declarations (skipped).
 // GE.2: receiver_view_* + exported/inferred_receiver_view copied in create() (+128 bytes).
+// LC2: builtin_slot belongs to the declaration. create() rejects bodiless builtins,
+// so instances keep the unbound sentinel.
 static_assert(sizeof(Function) == 1496,
               "Function changed: copy the new field in Instantiator::create if the borrow "
               "check or lowering reads it on instances");
