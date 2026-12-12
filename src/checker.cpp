@@ -4106,10 +4106,47 @@ const char* foreign_type_note(std::string_view name) {
     }
     return nullptr;
 }
-// Fails `code` at `span`, plus the foreign-spelling note for `name` when there is one.
-[[noreturn]] void fail_unknown_type(Source& source, const char* code, std::string message,
-                                    Span span, std::string_view name) {
-    Diagnostic diagnostic{code, std::move(message), span, source.locate(span)};
+// Type annotations may carry only the enclosing parameter's span. The first
+// argument anchors the written name, even for nested or qualified types.
+Span generic_name_span(const Source& source, const std::string& path, const TypeArguments& args,
+                       Span fallback) {
+    if (args.empty() || args.front().resolved) {
+        return fallback;
+    }
+    const auto before = args.front().span.start;
+    const auto name = path.substr(path.rfind('.') + 1);
+    auto at = identifier_before(source.text, before, '<');
+    if (!at.end || source.text.compare(at.start, at.end - at.start, name) != 0) {
+        // Comments between the name and the argument can interrupt the backwards scan.
+        at = identifier_span(source.text, {fallback.start, before}, name);
+    }
+    return at.end ? at : fallback;
+}
+std::string generic_path(const Expr& e) {
+    return e.type_args_on_type ? e.text.substr(0, e.text.rfind('.')) : e.text;
+}
+Span generic_name_span(const Source& source, const Expr& e) {
+    return generic_name_span(source, generic_path(e), *e.type_args, e.span);
+}
+bool memory_layout_query(std::string_view name) {
+    return name == "size_of" || name == "align_of" || name == "offset_of";
+}
+// Suggest the public facade, so callers need not depend on its internal modules.
+std::string import_hint(std::string_view name, bool type) {
+    std::string_view module;
+    if (type && (name == "ArrayList" || name == "Map" || name == "Set" || name == "OrderedMap" ||
+                 name == "OrderedSet" || name == "InlineList" || name == "SmallList")) {
+        module = "std::collection";
+    } else if (!type && memory_layout_query(name)) {
+        module = "std::memory";
+    } else {
+        return {};
+    }
+    return ": import it with `import " + std::string(module) + "::" + std::string(name) + ";`";
+}
+[[noreturn]] void fail_unknown_type(Source& source, const std::string& name, Span span) {
+    Diagnostic diagnostic{"E0100", "unknown type '" + name + "'" + import_hint(name, true), span,
+                          source.locate(span)};
     if (const char* note = foreign_type_note(name)) {
         diagnostic.related.push_back({source.locate(span), note});
     }
@@ -4128,10 +4165,12 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                            ? nullptr
                            : find_generic_alias(program, unit, type.name.str(), &target);
     if (!structure && !enumeration && !alias) {
-        // R4c c1 (D114): `Name<..>` on a non-generic type stays refused.
-        fail_unknown_type(*unit.source, "E0901",
-                          "generic type arguments are parsed but not checked yet",
-                          written.empty() ? span : written.front().span, type.name.str());
+        // Resolve the bare name first so unknown names, private types and
+        // unsupported interface values keep their ordinary diagnostics.
+        const auto at = generic_name_span(*unit.source, type.name.str(), written, span);
+        resolve_type(program, unit, Type{type.name}, at, locals);
+        unit.source->fail("E0102",
+                          "type '" + type.name + "' is not generic; drop the type arguments", at);
     }
     const bool is_public = structure     ? structure->public_symbol
                            : enumeration ? enumeration->public_symbol
@@ -4166,7 +4205,7 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         unit.source->fail("E0102",
                           "type '" + type.name + "' takes " + std::to_string(generics.size()) +
                               " type argument(s), got " + std::to_string(written.size()),
-                          span);
+                          generic_name_span(*unit.source, type.name.str(), written, span));
     }
     std::vector<Type> args;
     for (size_t i = 0; i < written.size(); ++i) {
@@ -5650,8 +5689,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                                   span);
             }
         }
-        fail_unknown_type(*unit.source, "E0100", "unknown type '" + type.name + "'", span,
-                          type.name.str());
+        fail_unknown_type(*unit.source, type.name.str(), span);
     }
     if (target != &unit.module && !found->second->public_symbol) {
         unit.source->fail("E0111", "type '" + type.name + "' is private to module " + target->name,
@@ -10366,9 +10404,7 @@ class Checker {
         }
         qualified_member_call(e);
         alias_owner_call(e);
-        // R4c c1 (D114): `f<T>()` / `Type<T>.member` parse. A call's explicit args (local,
-        // qualified `m::f<T>()`, method `S.m<T>()` / `v.m<T>()`; c3 slices 2-3, D468) are
-        // checked where the call resolves its callee (generic_call); other uses wait.
+        // Explicit arguments on a resolved callee are checked in generic_call.
         // A method of a call result (`p.f().cast<u8>()`) resolves its args like `v.m<T>()`.
         // D476: `Pair<u8>.make()` binds a generic struct's params on its method.
         const auto owner_args = [&] {
@@ -10393,6 +10429,11 @@ class Checker {
                 }
                 owner_end = mid;
             }
+            // A local template with no matching method is not a module alias.
+            if (owner == &module && !functions.contains(e->text) && !module_import(e->text) &&
+                !static_bound_param(e->text)) {
+                return false;
+            }
             const auto* f = find_function(e->text, e->span);
             return f && f->owner_generics &&
                    (owner_end == dot ||
@@ -10410,7 +10451,30 @@ class Checker {
             (e->kind != Expr::Call || (e->type_args_on_type && !owner_args()) ||
              ((e->text.find('.') == std::string::npos || !local_root(e->text)) &&
               !memory_intrinsic_name(e->text) && !find_function(e->text, e->span)))) {
-            s.fail("E0901", "explicit type arguments are parsed but not checked yet", e->span);
+            const auto path = generic_path(*e);
+            const auto at = generic_name_span(s, path, *e->type_args, e->span);
+            if (local_root(path)) {
+                s.fail("E0102", "binding '" + path + "' is not generic; drop the type arguments",
+                       at);
+            }
+            if (e->kind == Expr::Initializer || e->type_args_on_type) {
+                // A qualifier like Vec.Mul<u8>.mul names a member, not a module
+                // or a type called Vec.Mul. A failed qualifier lookup stays here.
+                if (static_cast<size_t>(std::ranges::count(path, '.')) == e->module_segments) {
+                    Type owner{path};
+                    owner.args = e->type_args;
+                    resolve_type(program, unit, owner, at);
+                    if (path.size() < e->text.size() && !e->type_args->empty()) {
+                        const auto member = e->text.substr(path.size() + 1);
+                        const auto where = identifier_span(
+                            s.text, {e->type_args->back().span.end, e->span.end}, member);
+                        s.fail("E0100", "unknown member '" + member + "' on type '" + path + "'",
+                               where.end ? where : at);
+                    }
+                }
+                s.fail("E0100", "unknown member '" + e->text + "' for these type arguments", at);
+            }
+            s.fail("E0100", "unknown function '" + path + "'" + import_hint(path, false), at);
         }
         if (e->kind != Expr::Name && e->kind != Expr::Call && e->kind != Expr::Initializer) {
             return;
@@ -10585,6 +10649,12 @@ class Checker {
         auto imported = module_member(program, unit, name);
         if (!imported) {
             probe_name(name);
+            if (alias == "memory" && dot != std::string::npos &&
+                memory_layout_query(std::string_view(name).substr(dot + 1))) {
+                const auto at = identifier_span(s.text, span, alias);
+                s.fail("E0110", "unknown module alias 'memory': add `import std::memory;`",
+                       at.end ? at : span);
+            }
             s.fail("E0110", "unknown module alias '" + alias + "'", span);
         }
         return *imported;
@@ -11814,7 +11884,7 @@ class Checker {
                        "'" + e->text + "' takes " + std::to_string(want) + " type argument" +
                            (want == 1 ? "" : "s") + (e->type_args_on_type ? " on its type" : "") +
                            ", got " + std::to_string(written.size()),
-                       e->span);
+                       generic_name_span(s, *e));
             }
             for (size_t i = 0; i < written.size(); ++i) {
                 const auto& param = f.generics[first + i];
@@ -20344,7 +20414,7 @@ class Checker {
                 // R4d d2: a named function as a value is its `fn(..)` pointer.
                 if (e->type_args && !e->type_args_on_type && named->generics.empty()) {
                     s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
-                           e->span);
+                           generic_name_span(s, *e));
                 }
                 // RF2.d.7 (Veyl): a non-capturing literal naming the enclosing fn's type params
                 // (`fn(p: &mut Pass<B>) {..}`) is that fn's own instance, `$closure<N><B..>`,
@@ -20993,7 +21063,7 @@ class Checker {
             Type result_type = f.result;
             if (e->type_args && f.generics.empty()) {
                 s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
-                       e->span);
+                       generic_name_span(s, *e));
             }
             if (!f.generics.empty()) {
                 // D115: the body checked once at its definition; the call binds each type
@@ -25553,11 +25623,10 @@ class Phases {
     // The declare pass: a parser placeholder (D227) registers like any declaration and stays
     // poisoned, so uses abort silently. One that fails to register (a duplicate) is an ordinary
     // poisoned duplicate from then on.
-    // R4c c1 (D114): generic declarations parse and stay in the tree for tools; checking them
-    // arrives with c3 (fns) / c5 (types). The declaration is poisoned, so uses stay quiet.
-    static void refuse_generics(Source& source, const std::vector<GenericParam>& generics) {
+    static void refuse_member_generics(Source& source, const std::vector<GenericParam>& generics,
+                                       const char* kind) {
         if (!generics.empty()) {
-            source.fail("E0901", "generic declarations are parsed but not checked yet",
+            source.fail("E0901", std::string("generic ") + kind + " are not supported",
                         generics.front().span);
         }
     }
@@ -26425,7 +26494,7 @@ class Phases {
                     }
                     std::set<std::string> members;
                     for (const auto& r : interface.requirements) {
-                        refuse_generics(source, r.generics);
+                        refuse_member_generics(source, r.generics, "interface requirements");
                         if (!members.insert(r.name).second) {
                             source.fail("E0101", "duplicate interface member '" + r.name + "'",
                                         r.span);
@@ -26512,7 +26581,7 @@ class Phases {
                                     f.span);
                     }
                     declare(key, f.span, f.placeholder);
-                    refuse_generics(source, f.generics);
+                    refuse_member_generics(source, f.generics, "conformance methods");
                     // D479: a method of a statement for Holder takes Holder's params like `fn
                     // Holder.m`.
                     adopt_owner_generics(*unit, f, &source);

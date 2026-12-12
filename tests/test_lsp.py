@@ -5602,6 +5602,29 @@ class LspTests(unittest.TestCase):
         self.assertEqual(self.recheck(client,main,fixed,2),[])
         self.assertEqual(client.stop(),0)
 
+    def test_code_action_imports_generic_names(self):
+        app,library,files=self.packages()
+        main=app/'src/main.cx'; lib=library/'src/lib.cx'
+        lib.write_text(files[lib]+'pub struct Packet<T> { pub value: T; }\n'
+                       'pub fn first<T: Copy>(x: T): T { return x; }\n')
+        text=('module main;\nfn read(p: &Packet<i32>): i32 { return p.value; }\n'
+              'fn main(): i32 { return first<i32>(42); }\n')
+        main.write_text(text)
+        client=self.client(folders=[self.root])
+        client.open(main,text)
+        diagnostics=client.diagnostics(main)['diagnostics']
+        self.assertEqual([d['code'] for d in diagnostics],['E0100','E0100'])
+        for name in ('Packet','first'):
+            at=text.index(name)
+            self.assertIn({'start':position(text,at,False),'end':position(text,at+len(name),False)},
+                          [d['range'] for d in diagnostics])
+        fixes=self.actions(client,main,text)
+        self.assertEqual(set(fixes),{'Import shared::Packet','Import shared::first'})
+        for name in ('Packet','first'):
+            text=self.applied(text,fixes['Import shared::'+name][0])
+        self.assertEqual(self.recheck(client,main,text,2),[])
+        self.assertEqual(client.stop(),0)
+
     def test_code_action_imports_pub_symbol_and_makes_pub(self):
         app,library,files=self.packages()
         helper=app/'src/helper.cx'; main=app/'src/main.cx'

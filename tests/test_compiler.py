@@ -6138,7 +6138,7 @@ fn main():i32{
             ("postfix ?", "module m; enum E { bad } fn f(): i32 fails E { return ok(1); }"
              " fn g(): i32 fails E { let x = f()?; return ok(x); } fn main() {}", "E0003",
              "Crux propagates an error with a prefix `try`: `let v = try f();` (no postfix `?`)"),
-            ("Vec", "module m; fn f(v: &Vec<i32>) {} fn main() {}", "E0901",
+            ("Vec", "module m; fn f(v: &Vec<i32>) {} fn main() {}", "E0100",
              "Crux's growable list is `std::collection::ArrayList<T>` (`ArrayList<T>.new()`)"),
             ("str", "module m; fn f(s: &str) {} fn main() {}", "E0100",
              "text views are `StringView`; owned text is `std::string::String` (import it)"),
@@ -14428,9 +14428,9 @@ fn main(): i32 {
                     "fn Coin.Score.score(self: &Coin): i32 { return 2; }\n"
                     "fn main(): i32 { let s = Sq { v: 5 }; let c = Coin.heads;\n"
                     "  return Sq.Score.score(&s) + Coin.Score.score(&c); }\n", exit_code=7)
-        # Wrong args on the qualifier: no such member -> not a qualified call (E0901 generic path).
+        # Wrong arguments on the qualifier name no such member.
         self.reject(head + "fn main() { let v = Vec3 { x: 1.0 }; let w = Vec3.Mul<u8>.mul(v, 2); }\n",
-                    "E0901", status="unsupported")
+                    "E0100")
         # Cascade (debt :858): a conformance failing first (missing type) reports once, with
         # no follow-on E0413 for its qualified member.
         data = self.reject(head.replace("type Vec3.Mul<f32>.Output = Vec3;\n", "") + "fn main() {}\n", "E0412")
@@ -14475,9 +14475,9 @@ fn main(): i32 {
             "ops.cx": "module ops;\npub interface Mul<R> { fn mul(self: Self, r: R): i32; }\n"}, exit_code=5)
         # Other args still name no member / statement.
         self.reject(head + "type F = u8;\nfn main() { let v = Vec3 { x: 1.0 }; let w = Vec3.Mul<F>.mul(v, 2); }\n",
-                    "E0901", status="unsupported")
+                    "E0100")
         data = self.reject(statement_alias.replace("u32 impl Mul<V>;\n", "u32 impl Mul<i64>;\n"), "E0413",
-                           status="unsupported")
+                           status="error")
         self.assertIn("u32.Mul<f32>.mul", data["diagnostics"][0]["message"])
 
     def test_interface_is1_qualified_call_caller_interface_shadows(self):
@@ -14495,7 +14495,7 @@ fn main(): i32 {
         result = self.invoke("check", source, "--format", "json")
         data = self.envelope(result)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("E0901", [d["code"] for d in data["diagnostics"]], data)
+        self.assertIn("E0100", [d["code"] for d in data["diagnostics"]], data)
 
     def test_interface_is1_explicit_owner_params_one_spelling(self):
         # IS1 A8 (D727, user 2026-11-22): one spelling for a generic owner's members, params
@@ -14940,35 +14940,82 @@ fn main(): i32 {
                 self.assertTrue(any(d["code"] == "E0111" and "through an alias" in d["message"]
                                     for d in data["diagnostics"]), data)
 
-    def test_generics_parse_then_refused(self):
-        # R4c c1 (D114): generic declarations and type arguments parse; the checker refuses each
-        # use with E0901 (never a crash) until generics are checked. c3 slice 1 checks free generic
-        # fns (test_generic_fn_checked_once); const params, impl methods with type params stay E0901 (D468).
-        # c5 slice 1 checks generic structs / enums (test_generic_types); args on a non-generic type stay E0901.
-        refused = [
-            "interface I<const N: usize> { fn m(self: &Self): i32; } fn main() {}",
-            "type Bytes<const N: usize> = u8[N]; fn main() {}",
-            "struct Holder { x: i32; } fn f(b: &Map<u8, Holder>) {} fn main() {}",
-            "fn f(m: Mat<3, -4>) {} fn main() {}",
+    def test_generic_lookup_diagnostics(self):
+        # Missing names point to the identifier, including when a parameter
+        # span names the binding. Each suggested import must fix the program.
+        prefix = "module tests::generic;\n"
+        for body, name, path in (
+                ("fn f(v: &ArrayList<u8>) {}", "ArrayList", "std::collection::ArrayList"),
+                ("fn f(v: &ArrayList /*a*/ < /*b*/ u8>) {}", "ArrayList", "std::collection::ArrayList"),
+                ("fn f() { let v = ArrayList<u8>.new(); }", "ArrayList", "std::collection::ArrayList"),
+                ("fn f(): usize { return size_of<u32>(); }", "size_of", "std::memory::size_of"),
+                ("fn f(): usize { return align_of<u32>(); }", "align_of", "std::memory::align_of"),
+                ("fn f(v: &Map<u8, i32>) {}", "Map", "std::collection::Map"),
+                ("fn f(m: Mat<3, -4>) {}", "Mat", None),
+                ("struct Wrap<T> { v: T; } fn f(v: &Wrap<Missing<u8>>) {}", "Missing", None),
+                ("fn f() { missing<u8>(); }", "missing", None),
+                ("fn f() { let g = missing<u8>; }", "missing", None),
+                ("import std::memory; fn f() { memory::missing<u8>(); }", "missing", None),
+                ("struct X<T> { x: T; } fn f() { X<u8>.missing(); }", "missing", None),
+                ("fn f() { let v = Missing<u8>{x:0}; }", "Missing", None),
+                ("struct S { a: Vec<u8>; }", "Vec", None),
+                ("fn f(x: &mut Vec<u8>) {}", "Vec", None),
+                ("type A = Vec<u8>;", "Vec", None),
+                ("enum E { A { v: Vec<u8> } }", "Vec", None)):
+            with self.subTest(body=body):
+                text = prefix + body + " fn main() {}"
+                data = self.reject(text, "E0100")
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0100"])
+                diagnostic = data["diagnostics"][0]
+                span = diagnostic["primary_span"]
+                self.assertEqual(text[span["start_byte"]:span["end_byte"]], name)
+                if path:
+                    addition = "import " + path + ";"
+                    self.assertIn(addition, diagnostic["message"])
+                    self.accept(prefix + addition + body + " fn main() {}")
+        body = "fn main() { let n = memory::size_of<u8>(); }"
+        data = self.reject(prefix + body, "E0110")
+        self.assertIn("import std::memory;", data["diagnostics"][0]["message"])
+        self.accept(prefix + "import std::memory;" + body)
+
+    def test_generic_argument_misuse(self):
+        for body in (
             "struct Pair { a: u8; } fn main() { let p = new Pair<u8> { a: 1 }; }",
             "struct Pair { a: u8; } fn main() { let p: Pair<u8> = { a: 1 }; }",
             "struct Pair { a: u8; } fn main() { let p = Pair<u8>.make(); }",
-            # Every other checker site that resolves a written type (c1 review nit).
             "fn main() { let x = 1 as i32<u8>; }",
             "fn f(): void<u8> {} fn main() {}",
             "fn f(): (i32<u8>)? { return null; } fn main() {}",
             "fn f(): i32<u8>[2] { return [1, 2]; } fn main() {}",
-            "fn f(x: &mut Vec<u8>) {} fn main() {}",
-            "struct S { a: Vec<u8>; } fn main() {}",
             "const C: i32<u8> = 1; fn main() {}",
-            "type A = Vec<u8>; fn main() {}",
-            "enum E { A { v: Vec<u8> } } fn main() {}",
             "enum Err { Bad } fn f(): i32 fails Err<u8> { return 1; } fn main() {}",
             "fn main() { var x: i32<u8> = 1; }",
-        ]
-        for body in refused:
+            "fn main() { let x = 1; let v = x<u8>; }",
+            "fn f() {} fn main() { f<i32>(); }",
+            "fn f() {} fn main() { let g = f<i32>; }",
+            "fn f<T>(v: T<u8>) {} fn main() {}",
+        ):
             with self.subTest(body=body):
-                self.reject("module tests::generic;\n" + body, "E0901", "unsupported")
+                data = self.reject("module tests::generic;\n" + body, "E0102")
+                self.assertIn("not generic", data["diagnostics"][0]["message"])
+        for body, name in (
+                ("struct One<T> { x: T; } fn f(v: &One<u8, i32>) {} fn main() {}", "One"),
+                ("fn take<T>(v: T) {} fn main() { take<i32, u8>(1); }", "take")):
+            text = "module tests::generic;\n" + body
+            data = self.reject(text, "E0102")
+            diagnostic = data["diagnostics"][0]
+            self.assertIn("takes 1 type argument", diagnostic["message"])
+            span = diagnostic["primary_span"]
+            self.assertEqual((span["start_byte"], span["end_byte"]),
+                             (text.rindex(name), text.rindex(name) + len(name)))
+        for body, form in (
+                ("interface I<const N: usize> { fn m(self: &Self): i32; }", "interface"),
+                ("type Bytes<const N: usize> = u8[N];", "generic aliases"),
+                ("interface I { fn m<T>(self: &Self, x: T); }", "interface requirement")):
+            with self.subTest(body=body):
+                data = self.reject("module tests::generic;\n" + body + " fn main() {}", "E0901",
+                                   "unsupported")
+                self.assertIn(form, data["diagnostics"][0]["message"])
         # IS1 A5 (was a legacy impl block, E0901): a generic `fn S.get<T>` meeting a non-generic
         # requirement is a signature mismatch.
         self.reject("module tests::generic;\ninterface I { fn get(self: &Self): i32; } struct S impl I { a: i32; }"
@@ -16066,10 +16113,10 @@ fn main(): i32 {
                 self.reject(prelude + body, code)
         # Bounds on struct params check since c5 slice 3 (test_generic_type_bounds); const params
         # on struct / enum types / methods / fns check cleanly; interface const params still wait.
-        for body in ("interface I<const N: usize> { fn m(self: &Self); } fn main() {}",
-                     "struct Holder { a: u8; } fn main() { let b = new Holder<u8> { a: 1 }; }"):
-            with self.subTest(body=body):
-                self.reject("module tests::gbad;\n" + body, "E0901", "unsupported")
+        self.reject(prelude + "interface I<const N: usize> { fn m(self: &Self); } fn main() {}",
+                    "E0901", "unsupported")
+        self.reject(prelude + "struct Holder { a: u8; } fn main() { let b = new Holder<u8> { a: 1 }; }",
+                    "E0102")
 
     def test_generic_aliases(self):
         # c5 slice 2 (D474): `type Twin<T> = Pair<T, T>;` checks its target once with T opaque and
