@@ -9197,6 +9197,36 @@ fn main():i32{
                     "    return ap(r) + once(r) + once(move next);\n"
                     "}\n", 42)
 
+    def test_boxed_linear_captures(self):
+        # Type erasure must not allow a live linear value into droppable storage.
+        head = """module main;
+linear struct Ticket { n: i32; }
+fn Ticket.finish(self: Ticket) {}
+"""
+        bad = (
+            "fn box(x: Ticket): own FnOnce(): void { "
+            "return new fn [move x]() { (move x).finish(); }; }",
+            "fn box(x: Ticket): own FnOnce(): Ticket { "
+            "return new fn [move x](): Ticket => move x; }",
+            "fn box<linear T>(x: T): own FnOnce(): T { "
+            "return new fn [move x](): T => move x; }",
+            "fn box(x: Ticket): own Fn(): i32 { return new fn [move x](): i32 => x.n; }",
+        )
+        for body in bad:
+            with self.subTest(body=body):
+                data = self.reject(head + body + "fn main() {}", "E0208")
+                self.assertIn("linear capture", data["diagnostics"][0]["message"])
+        self.reject(head + "fn box(x: &Ticket): own Fn(): i32 { "
+                    "return new fn(): i32 => x.n; } fn main() {}", "E0207")
+        self.native(head + """fn main(): i32 {
+    let t = Ticket { n: 42 };
+    let read = fn(): i32 => t.n;
+    let n = read();
+    let finish = fn [move t]() { (move t).finish(); };
+    finish();
+    return n;
+}""", 42)
+
     def test_owned_closure_rules(self):
         # R4d d4 slice 3 (D753): the all-owned rule at `new`, owned closure kinds, consumption.
         pre = ("module main;\nstruct Res { id: i32; }\ndrop fn Res(self: &mut Res) { }\n"

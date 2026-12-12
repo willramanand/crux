@@ -11586,6 +11586,11 @@ class Checker {
                        borrowed + "; move them in with `fn [move x, ..]`",
                    e->span);
         }
+        // Like any other `new`, the box can be dropped without consuming its
+        // payload. Check captured fields before erasing the environment.
+        if (env.contains_linear()) {
+            s.fail("E0208", "a boxed closure cannot own a linear capture", e->span);
+        }
         e->type = Type::compose(Type::Owner, env);
     }
     // `own Env` -> `own Fn(..)`: the d1 vtable Cast of fn_interface_coercion over an owner (the
