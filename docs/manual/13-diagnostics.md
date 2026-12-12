@@ -504,7 +504,7 @@ A reserved code identifies a planned check. The compiler does not yet issue that
 | `E0862` | `static` type not `Share`, its initializer not constant, or an assignment to a static | [22](22-atomics.md) |
 | `E0863` | `Share` / `Transfer` bound not met (the text names the failing field path), `impl unsafe Share` / `impl unsafe Transfer` without a `///` invariant comment directly above the declaration, or the safe spelling `impl Share` | [15](15-interior-mutability.md) |
 | `E0864` | `ReloadSafe` bound not met (the text names the failing field path; required for hot-reload state across `std::dylib::reload`) | [17](17-c-interop.md) |
-| `E0865` | reserved for violations of transfer or sharing guarantees in an operation frame | |
+| `E0865` | an operation keeps an incompatible local or child across `await`. End its scope before suspension, suppress `Share` with `@task::no_share`, or suppress both `Transfer` and `Share` with `@task::local` | [26](26-async.md) |
 | `E0870` | argument to a C variadic (`...`) not of a C default-promoted type: `f32` (`as f64`), `bool` / 8 / 16-bit integers (`as c_int`), aggregates, `c enum` / `distinct` (`.repr()`), slices / `StringView` / references, untyped `null`, an integer literal over `c_int` | [17](17-c-interop.md) |
 | `E0871` | `...` outside an `extern C fn` import or an `extern C fn(..)` pointer type (a Crux definition or `export C fn`), or not the last parameter | [17](17-c-interop.md) |
 | `E0872` | `std::dylib` `Library.symbol<F>` with an `F` that is not an `extern C fn(..)` pointer type or a raw pointer; `load_table<T>` / `resolve_table<T>` with a `T` that is not a `reflect c struct` of `pub` such fields (or their optionals), naming the field | [17](17-c-interop.md) |

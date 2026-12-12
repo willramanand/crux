@@ -525,6 +525,7 @@ async fn finish_boxed_async_pool(
     );
 }
 
+@task::no_share
 async fn connect_pg_owned_async(pg_cfg: PgConfig, cfg: PoolConfig): Pool fails SqlError {
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
     let first = try await AsyncConnection.connect_pg(&pg_cfg);
@@ -567,6 +568,7 @@ pub fn Pool.connect_mysql_async(mysql_cfg: &MySqlConfig, cfg: PoolConfig): Async
     );
 }
 
+@task::no_share
 async fn connect_tds_owned_async(tds_cfg: TdsConfig, cfg: PoolConfig): Pool fails SqlError {
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
     let first = try await AsyncConnection.connect_tds(&tds_cfg);
@@ -588,6 +590,7 @@ pub fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): AsyncResult
     );
 }
 
+@task::no_share
 async fn connect_url_owned_async(url: String, cfg: PoolConfig): Pool fails SqlError {
     let sync_conn = try wire::connector_for_url(url.view());
     let max_conns: usize = if (cfg.max_size == 0) { 1 as usize } else { cfg.max_size };
@@ -1241,6 +1244,7 @@ fn validate_async_pool_backend(inner: &PoolInner) fails SqlError {
     }
 }
 
+@task::no_share
 async fn open_pool_conn_async(inner: AtomicShared<PoolInner>): AsyncConnection fails SqlError {
     var op_opt: AsyncResultOp<AsyncConnection>? = null;
     match &inner.get().backend {
@@ -1298,6 +1302,7 @@ async fn check_idle_async_conn(mut_c: &mut AsyncConnection, test_on_acquire: boo
     return true;
 }
 
+@task::no_share
 async fn pool_acquire_async_impl(inner: AtomicShared<PoolInner>, max_connections: usize): AsyncPooledConn fails SqlError {
     try validate_async_pool_backend(inner.get());
     let now0 = Instant.now();

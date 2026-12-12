@@ -22309,6 +22309,157 @@ fn main(): i32 { let op = total(); return 0; }'''
                                    status="unsupported" if code == "E0901" else "error")
                 self.assertIn(needle, data["diagnostics"][0]["message"])
 
+    ASYNC_HANDOFF = """module main;
+import std::task;
+import std::thread;
+import std::shared::Shared;
+import std::cell::Cell;
+fn send<T: Transfer>(x: &T) {}
+fn share<T: Share>(x: &T) {}
+async fn one(): u32 { return 1; }
+"""
+
+    def test_async_operation_handoff(self):
+        start = """fn main(): i32 {
+    let original = Shared.new(41 as u32);
+    let op = holds(original.clone());
+    let h = thread::start(fn [move op](): u32 { return task::block_on(move op); });
+    return (move h).join() as i32;
+}"""
+        for decl in [
+            "async fn holds(s: Shared<u32>): u32 { let w = await one(); return *s.get() + w; }",
+            # The constructor owns every argument before the first poll, even if never read.
+            "async fn holds(s: Shared<u32>): u32 { return 1; }",
+            "async fn holds<T>(s: T): u32 { return await one(); }",
+        ]:
+            with self.subTest(decl=decl):
+                data = self.reject(self.ASYNC_HANDOFF + decl + "\n" + start, "E0863")
+                msg = data["diagnostics"][0]["message"]
+                self.assertIn("thread::start", msg)
+                self.assertIn("parameter 's'", msg)
+        good = self.ASYNC_HANDOFF + """async fn holds<T>(s: T): u32 { return await one(); }
+fn main(): i32 {
+    let op = holds(7);
+    send(&op);
+    share(&op);
+    let h = thread::start(fn [move op](): u32 { return task::block_on(move op); });
+    return (move h).join() as i32;
+}"""
+        self.native(good, 1)
+
+    def test_async_operation_frame_markers(self):
+        head = self.ASYNC_HANDOFF
+        live = """async fn holds(): u32 {
+    let s = Shared.new(41 as u32);
+    let w = await one();
+    return *s.get() + w;
+}
+"""
+        local = "@task::local " + live
+        main = "fn main() {}"
+        d = self.reject(head + live + main, "E0865")["diagnostics"][0]
+        self.assertIn("s: ", d["message"])
+        self.assertIn("@task::local", d["message"])
+        self.assertEqual(d["primary_span"]["start_byte"], (head + live).index("await one"))
+        self.native(head + local + "fn main(): i32 { return task::block_on(holds()) as i32; }", 42)
+        for need in ["send", "share"]:
+            data = self.reject(head + local + "fn main() { let op = holds(); " + need +
+                               "(&op); }", "E0863")
+            self.assertIn("@task::local", data["diagnostics"][0]["message"])
+        self.reject(head + local + """fn main() {
+    let op = holds();
+    let h = thread::start(fn [move op](): u32 { return task::block_on(move op); });
+    discard (move h).join();
+}""", "E0863")
+        for child in ["return await holds();", "var c = holds(); return await c;"]:
+            reject = self.reject(head + local + "async fn parent(): u32 { " + child + " } " + main,
+                                 "E0865")
+            self.assertNotIn("$op", reject["diagnostics"][0]["message"])
+        # A destructor can observe a value even if its name is never read again.
+        self.reject(head + "async fn pending() { let s = Shared.new(1); discard await one(); }"
+                    + main, "E0865")
+        # Scope ends before suspension. The result itself exists only after resumption.
+        self.accept(head + """async fn make(): Shared<i32> { return Shared.new(1); }
+async fn next() {
+    if (true) { let s = Shared.new(1); }
+    let s = await make();
+}
+fn main() { let op = next(); send(&op); share(&op); }""")
+        self.reject(head + "@task::local fn plain() {} " + main, "E0801")
+        self.reject(head + "@task::local @task::local " + live + main, "E0803")
+
+    def test_async_operation_independent_markers(self):
+        head = self.ASYNC_HANDOFF + """/// Invariant: exclusive owner of its cell.
+struct OnlyMove impl unsafe Transfer { value: Cell<i32>; }
+async fn consume(s: OnlyMove) { discard await one(); }
+"""
+        self.accept(head + """fn main() {
+    let op = consume(OnlyMove { value: Cell.new(1) });
+    send(&op);
+}""")
+        self.reject(head + """fn main() {
+    let op = consume(OnlyMove { value: Cell.new(1) });
+    share(&op);
+}""", "E0863")
+        # A function with no parameters promises both markers. Its local is Transfer only.
+        data = self.reject(head + """async fn hold() {
+    let v = OnlyMove { value: Cell.new(1) };
+    discard await one();
+    discard v.value.get();
+}
+fn main() {}""", "E0865")
+        self.assertIn("promises Share", data["diagnostics"][0]["message"])
+        self.assertIn("@task::no_share", data["diagnostics"][0]["message"])
+
+    def test_async_operation_no_share(self):
+        head = self.ASYNC_HANDOFF + """@task::no_share
+async fn wrap<T>(x: T): u32 { return await one(); }
+"""
+        self.accept(head + "fn main() { let op = wrap(1); send(&op); }")
+        self.reject(head + "fn main() { let op = wrap(1); share(&op); }", "E0863")
+        self.reject(head + "fn main() { let op = wrap(Shared.new(1)); send(&op); }", "E0863")
+        self.reject(head + """@task::no_share
+async fn body() { let s = Shared.new(1); discard await one(); }
+fn main() {}""", "E0865")
+        self.reject(head + "@task::no_share fn plain() {} fn main() {}", "E0801")
+        self.reject(head + "@task::no_share(1) async fn bad() {} fn main() {}", "E0802")
+        self.reject(head + "@task::no_share @task::local async fn bad() {} fn main() {}", "E0803")
+        self.reject(head + "@task::local @task::no_share async fn bad() {} fn main() {}", "E0803")
+        # Each concrete frame must respect the promise even when its only parameter is generic.
+        source = self.fixture(head + """async fn frame<T>(x: T): u32 {
+    let s = Shared.new(1);
+    return await one();
+}
+fn main(): i32 { return task::block_on(frame(1)) as i32; }""")
+        data = self.envelope(self.invoke("build", source, "-o", source.parent / "bad.exe",
+                                         "--format", "json"))
+        self.assertIn("E0865", [d["code"] for d in data["diagnostics"]], data)
+
+    def test_async_operation_imported_policy(self):
+        api = "module api; import std::task; pub async fn start(): i32 { return 7; }"
+        source = self.module_fixture({
+            "main.cx": ("module main; import api; fn need<T: Share>(x: &T) {} "
+                        "fn main() { let op = api::start(); need(&op); }"),
+            "api.cx": api,
+        })
+        output = source.parent / "contract.exe"
+        for policy in ["", "@task::no_share ", "", "@task::local "]:
+            (source.parent / "api.cx").write_text(api.replace("pub async", policy + "pub async"))
+            run = self.invoke("build", source, "-o", output, "--format", "json")
+            data = self.envelope(run)
+            if policy:
+                self.assertIn("E0863", [d["code"] for d in data["diagnostics"]], data)
+            else:
+                self.assertEqual(run.returncode, 0, data)
+        # The failure originates in an imported body. It must reach the entry diagnostic stream.
+        (source.parent / "api.cx").write_text(
+            self.ASYNC_HANDOFF.replace("module main;", "module api;") +
+            "pub async fn start(): i32 { let s = Shared.new(1); discard await one(); return 1; }")
+        data = self.envelope(self.invoke("check", source, "--format", "json"))
+        self.assertEqual(data["status"], "error", data)
+        self.assertEqual(data["diagnostics"][0]["code"], "E0865", data)
+        self.assertEqual(Path(data["diagnostics"][0]["primary_span"]["file"]).name, "api.cx")
+
     def test_async_await_generic_operation_instance(self):
         # RF2.d.6 (Rhift F-046): `await GenOp<Tag> { .. }` in an async fn was E0901 "awaiting
         # an instance of a generic operation type is not implemented yet"; it now polls the
@@ -27643,6 +27794,7 @@ test "unannotated_always_checked" {{
                                     'runtime::panic',  # RO.5: process panic hook
                                     'meta::annotation','meta::fields',  # UA.1 / UA.6: user annotations & field reflection
                                     'codegen::target_feature',  # H7.4
+                                    'task::local','task::no_share',
                                     'test::tag','test::serial'})
         self.assertEqual(rows['runtime::lang_item']['choices'],['StringView','CStr','WStr'])  # D785
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
@@ -27654,6 +27806,7 @@ test "unannotated_always_checked" {{
                           'link::dllimport','link::name','runtime::lang_item',
                           'runtime::builtin','runtime::print','runtime::panic',
                           'meta::annotation','meta::fields','codegen::target_feature',
+                          'task::local','task::no_share',
                           'test::tag','test::serial'})  # bits: c struct since H3.3a; gpu + vec H3.4a
 
     def test_test_tag_and_serial_annotations(self):

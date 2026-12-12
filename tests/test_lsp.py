@@ -7815,6 +7815,13 @@ class LspTests(unittest.TestCase):
             ['FnTag'],
         )
         self.assertEqual(
+            complete_at(main_text + '@task::\npub async fn go() {}\n', '@task::\n', 7),
+            ['local', 'no_share'],
+        )
+        self.assertEqual(
+            complete_at(main_text + '@task::\nfn go() {}\n', '@task::\n', 7), [],
+        )
+        self.assertEqual(
             complete_at(main_text.replace('@net::Wire', '@meta::\n@net::Wire'), '@meta::\n', 7),
             ['annotation', 'fields'],
         )

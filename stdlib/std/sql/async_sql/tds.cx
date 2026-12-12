@@ -1157,6 +1157,7 @@ fn negotiate_result_into_io(var neg: NegotiateResult): AsyncIoPair {
     return move neg.io;
 }
 
+@task::no_share
 async fn establish_tls8_async(var tcp: AsyncTcpStream, cfg: TdsConfig, deadline: Instant?): AsyncIoPair fails SqlError {
     let ctx = try build_tds_tls_context(&cfg, true);
     var sess = match ctx.new_session_sql(cfg.host.view(), cfg.verify_hostname) {
@@ -1349,6 +1350,7 @@ struct NegotiateResult {
     pub tls_active: bool;
 }
 
+@task::no_share
 async fn negotiate_tds_transport_async(
     var tcp: AsyncTcpStream,
     cfg: TdsConfig,
@@ -1707,6 +1709,7 @@ enum LoginConnectStep {
     route { host: String, port: u16 },
 }
 
+@task::no_share
 async fn login_step_async(var tcp: AsyncTcpStream, var cfg: TdsConfig, deadline: Instant?): LoginConnectStep fails SqlError {
     let neg = try await negotiate_tds_transport_async(move tcp, cfg.clone(), deadline);
     let tls_active = neg.tls_active;
@@ -1952,6 +1955,7 @@ async fn login_step_async(var tcp: AsyncTcpStream, var cfg: TdsConfig, deadline:
     return ok(LoginConnectStep.connected { conn: finish_login_state(move st) });
 }
 
+@task::no_share
 async fn connect_tds_owned_async(var cfg: TdsConfig): AsyncTdsConn fails SqlError {
     if let err(e) = login::validate_config(&cfg) {
         cfg.password.wipe();
@@ -2041,17 +2045,20 @@ async fn connect_tds_owned_async(var cfg: TdsConfig): AsyncTdsConn fails SqlErro
 }
 
 /// Connects and authenticates asynchronously to SQL Server using `cfg`.
+@task::no_share
 pub async fn AsyncTdsConn.connect(cfg: &TdsConfig): AsyncTdsConn fails SqlError {
     return await connect_tds_owned_async(cfg.clone());
 }
 
 /// Connects asynchronously using `cfg` and returns an erased `AsyncWireConn`.
+@task::no_share
 pub(std) async fn connect_wire_async(cfg: &TdsConfig): AsyncWireConn fails SqlError {
     let conn = try await connect_tds_owned_async(cfg.clone());
     return ok(AsyncWireConn.new<AsyncTdsConn>(move conn));
 }
 
 /// Connects asynchronously using `var cfg` (owned) and returns an erased `AsyncWireConn`.
+@task::no_share
 pub(std) async fn connect_wire_cfg_owned_async(var cfg: TdsConfig): AsyncWireConn fails SqlError {
     let conn = try await connect_tds_owned_async(move cfg);
     return ok(AsyncWireConn.new<AsyncTdsConn>(move conn));

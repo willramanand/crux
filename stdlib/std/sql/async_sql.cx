@@ -930,6 +930,7 @@ async fn collect_rows_and_close(var rows: AsyncRows): ArrayList<Row> fails SqlEr
     return ok(move out);
 }
 
+@task::no_share
 async fn query_rows_sv_wire(conn: AtomicShared<AsyncConnBox>, sql: StringView): ArrayList<Row> fails SqlError {
     let stmt_id = try await prepare_id_raw(conn.clone(), sql);
     var rows_opt: AsyncRows? = null;
@@ -966,6 +967,7 @@ fn materialize_reader_row(rd: &ColReader, header: &RowHeader): Row fails SqlErro
     return ok(move row);
 }
 
+@task::no_share
 async fn query_rows_params(
     conn: AtomicShared<AsyncConnBox>,
     sql: StringView,
@@ -1147,6 +1149,7 @@ fn AsyncConnection.from_wire(wire: AsyncWireConn): AsyncConnection {
     return AsyncConnection { conn: AsyncConnBox.new(move wire), not_share: null, };
 }
 
+@task::no_share
 async fn connect_pg_owned_async(var cfg: PgConfig): AsyncConnection fails SqlError {
     let wire = try await async_pg::connect_wire_cfg_owned_async(move cfg);
     return ok(AsyncConnection.from_wire(move wire));
@@ -1157,6 +1160,7 @@ async fn connect_mysql_owned_async(var cfg: MySqlConfig): AsyncConnection fails 
     return ok(AsyncConnection.from_wire(move wire));
 }
 
+@task::no_share
 async fn connect_tds_owned_async(var cfg: TdsConfig): AsyncConnection fails SqlError {
     let wire = try await async_tds::connect_wire_cfg_owned_async(move cfg);
     return ok(AsyncConnection.from_wire(move wire));
@@ -1208,11 +1212,13 @@ pub fn AsyncConnection.connect_tds(cfg: &TdsConfig): AsyncResultOp<AsyncConnecti
 }
 
 /// Pool helper: opens an async connection from `url` cleanly.
+@task::no_share
 pub(std) async fn connect_for_pool_async(url: StringView): AsyncConnection fails SqlError {
     return await connect_for_pool_owned_async(String.from(url));
 }
 
 /// Pool helper: opens an async connection from owned `url` without borrowing `url` across `await`.
+@task::no_share
 pub(std) async fn connect_for_pool_owned_async(url: String): AsyncConnection fails SqlError {
     if (scheme_is_ci(url.view(), "postgres") || scheme_is_ci(url.view(), "postgresql")) {
         let cfg = try PgConfig.from_url(url.view());
@@ -1446,11 +1452,13 @@ async fn exec_sv_owned(conn: AtomicShared<AsyncConnBox>, sql: String): u64 fails
     return finish_exec_stmt_sql(move conn, stmt_id, move res);
 }
 
+@task::no_share
 async fn query_rows_sv_owned(conn: AtomicShared<AsyncConnBox>, sql: String): ArrayList<Row> fails SqlError {
     let rows = try await open_cursor_sv_sql_owned(move conn, move sql);
     return await collect_rows_and_close(move rows);
 }
 
+@task::no_share
 async fn scalar_sv_owned<T: SqlDecode + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     sql: String
@@ -1560,6 +1568,7 @@ async fn open_cursor_sql_owned_params(
     }
 }
 
+@task::no_share
 async fn query_rows_owned_params(
     conn: AtomicShared<AsyncConnBox>,
     sql: String,
@@ -1569,6 +1578,7 @@ async fn query_rows_owned_params(
     return await collect_rows_and_close(move rows);
 }
 
+@task::no_share
 async fn query_typed_owned<T: meta::Record + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     sql: String,
@@ -1578,6 +1588,7 @@ async fn query_typed_owned<T: meta::Record + Transfer>(
     return await collect_typed_and_close<T>(move rows);
 }
 
+@task::no_share
 async fn query_one_typed_owned<T: meta::Record + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     sql: String,
@@ -1587,6 +1598,7 @@ async fn query_one_typed_owned<T: meta::Record + Transfer>(
     return await single_typed_and_close<T>(move rows);
 }
 
+@task::no_share
 async fn scalar_opt_owned<T: SqlDecode + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     sql: String,
@@ -1596,6 +1608,7 @@ async fn scalar_opt_owned<T: SqlDecode + Transfer>(
     return await scalar_opt_and_close<T>(move rows);
 }
 
+@task::no_share
 async fn scalar_req_owned<T: SqlDecode + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     sql: String,
@@ -2376,6 +2389,7 @@ fn AsyncStatement.check_open(self: &Self) fails SqlError {
     return ok();
 }
 
+@task::no_share
 async fn stmt_query_rows_owned(
     conn: AtomicShared<AsyncConnBox>,
     stmt_id: u32,
@@ -2392,6 +2406,7 @@ async fn stmt_query_rows_owned(
     return await collect_rows_and_close(move rows);
 }
 
+@task::no_share
 async fn stmt_query_rows_sv_owned(
     conn: AtomicShared<AsyncConnBox>,
     stmt_id: u32,
@@ -2404,6 +2419,7 @@ async fn stmt_query_rows_sv_owned(
     return await collect_rows_and_close(move rows);
 }
 
+@task::no_share
 async fn stmt_query_typed_owned<T: meta::Record + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     stmt_id: u32,
@@ -2420,6 +2436,7 @@ async fn stmt_query_typed_owned<T: meta::Record + Transfer>(
     return await collect_typed_and_close<T>(move rows);
 }
 
+@task::no_share
 async fn stmt_query_one_typed_owned<T: meta::Record + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     stmt_id: u32,
@@ -2436,6 +2453,7 @@ async fn stmt_query_one_typed_owned<T: meta::Record + Transfer>(
     return await single_typed_and_close<T>(move rows);
 }
 
+@task::no_share
 async fn stmt_scalar_opt_owned<T: SqlDecode + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     stmt_id: u32,
@@ -2452,6 +2470,7 @@ async fn stmt_scalar_opt_owned<T: SqlDecode + Transfer>(
     return await scalar_opt_and_close<T>(move rows);
 }
 
+@task::no_share
 async fn stmt_scalar_req_owned<T: SqlDecode + Transfer>(
     conn: AtomicShared<AsyncConnBox>,
     stmt_id: u32,
@@ -3608,6 +3627,7 @@ async fn tx_exec_owned(
     return tx_record_err<u64>(&tx, move r);
 }
 
+@task::no_share
 async fn tx_query_rows_owned(
     tx: AtomicShared<Mutex<AsyncTxState>>,
     sql: String,
@@ -3619,6 +3639,7 @@ async fn tx_query_rows_owned(
     return tx_record_err<ArrayList<Row>>(&tx, move r);
 }
 
+@task::no_share
 async fn tx_query_rows_sv_owned(tx: AtomicShared<Mutex<AsyncTxState>>, sql: String): ArrayList<Row> fails SqlError {
     let conn = try tx_active_conn(&tx);
     let rows = match await open_cursor_sv_sql_owned(move conn, move sql) {
@@ -3631,6 +3652,7 @@ async fn tx_query_rows_sv_owned(tx: AtomicShared<Mutex<AsyncTxState>>, sql: Stri
     return tx_record_err<ArrayList<Row>>(&tx, move r);
 }
 
+@task::no_share
 async fn tx_query_typed_owned<T: meta::Record + Transfer>(
     tx: AtomicShared<Mutex<AsyncTxState>>,
     sql: String,
@@ -3642,6 +3664,7 @@ async fn tx_query_typed_owned<T: meta::Record + Transfer>(
     return tx_record_err<ArrayList<T>>(&tx, move r);
 }
 
+@task::no_share
 async fn tx_query_one_typed_owned<T: meta::Record + Transfer>(
     tx: AtomicShared<Mutex<AsyncTxState>>,
     sql: String,
@@ -3653,6 +3676,7 @@ async fn tx_query_one_typed_owned<T: meta::Record + Transfer>(
     return tx_record_err<T>(&tx, move r);
 }
 
+@task::no_share
 async fn tx_scalar_opt_owned<T: SqlDecode + Transfer>(
     tx: AtomicShared<Mutex<AsyncTxState>>,
     sql: String,
@@ -3664,6 +3688,7 @@ async fn tx_scalar_opt_owned<T: SqlDecode + Transfer>(
     return tx_record_err<T?>(&tx, move r);
 }
 
+@task::no_share
 async fn tx_scalar_req_owned<T: SqlDecode + Transfer>(
     tx: AtomicShared<Mutex<AsyncTxState>>,
     sql: String,

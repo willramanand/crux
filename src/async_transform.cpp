@@ -4,6 +4,7 @@
 // per such statement and nothing else crosses one), then the operation type's frame is laid out:
 // a `$state` word plus a value field (and a drop flag when it needs cleanup) per local symbol.
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -105,6 +106,7 @@ void each_symbol(const Stmt& st, const std::function<void(int)>& visit) {
 }
 
 class Transform {
+    const Program& program;
     Source& source;
     Function& f;
     int next = 0;
@@ -457,7 +459,45 @@ class Transform {
             frame.push_back({symbol, {name, type}});
         }
     }
-    void collect(const Stmt& st) {
+    // A slot is observable by another thread only if the poll can return pending
+    // with the slot live. Keep the first incompatible binding in each lexical
+    // scope, even if its only remaining use is cleanup on cancellation.
+    struct Conflict {
+        std::string name;
+        const Type* type;
+        ThreadMarker marker;
+    };
+    std::optional<Conflict> conflict;
+    bool transfer = false;
+    bool share = false;
+    void retain(const std::string& name, const Type& type) {
+        if (conflict) {
+            return;
+        }
+        if (transfer && !thread_marker(program, type, ThreadMarker::Transfer)) {
+            conflict = Conflict{name, &type, ThreadMarker::Transfer};
+        } else if (share && !thread_marker(program, type, ThreadMarker::Share)) {
+            conflict = Conflict{name, &type, ThreadMarker::Share};
+        }
+    }
+    void check_child(const Expr& e) {
+        retain("awaited operation", e.args[0]->type);
+        if (conflict) {
+            const auto& [name, type, marker] = *conflict;
+            std::string shown = name.starts_with('$') ? "temporary" : name;
+            shown += ": " + display_diagnostic_type(program, *type);
+            const auto promise = marker == ThreadMarker::Transfer ? "Transfer" : "Share";
+            const auto policy =
+                marker == ThreadMarker::Transfer ? "@task::local" : "@task::no_share";
+            source.fail("E0865",
+                        "`" + shown + "` is kept across `await` in an operation that promises " +
+                            promise + ". End its scope before suspension or mark the async fn `" +
+                            policy + "`",
+                        e.span);
+        }
+    }
+    void collect(const Stmt& st, bool arm_scope = false) {
+        const auto outer = conflict;
         if ((st.kind == Stmt::Binding || st.kind == Stmt::IfLet) && st.symbol >= 0) {
             slot(st.symbol, st.name, st.type);
         }
@@ -466,15 +506,30 @@ class Transform {
                 collect(**e);
             }
         }
+        if ((st.kind == Stmt::Binding || st.kind == Stmt::IfLet) && st.symbol >= 0) {
+            // The value of `let x = await child` does not exist while child is pending.
+            retain(st.name, st.type);
+        }
         for (const auto& inner : st.statements) {
             if (inner) {
                 collect(*inner);
             }
         }
-        for (const S* inner : {&st.init, &st.body, &st.otherwise, &st.increment}) {
-            if (*inner) {
-                collect(**inner);
-            }
+        if (st.init) {
+            collect(*st.init);
+        }
+        if (st.body) {
+            collect(*st.body);
+        }
+        if (st.otherwise) {
+            conflict = outer;
+            collect(*st.otherwise);
+        }
+        if (st.increment) {
+            collect(*st.increment);
+        }
+        if (st.kind != Stmt::Binding && !arm_scope) {
+            conflict = outer;
         }
     }
     void collect(const Expr& e) {
@@ -484,22 +539,33 @@ class Transform {
             }
         }
         // A checker temporary dies with its statement, which never spans a suspension.
+        if (e.kind == Expr::Await && !f.generator) {
+            check_child(e);
+        }
         if (e.kind == Expr::Await && !e.args[0]->is_place) {
             slot(e.symbol, "$awaiting", e.args[0]->type);
         }
         for (const auto& arm : e.arms) {
+            const auto outer = conflict;
             for (size_t i = 0; i < arm->symbols.size() && i < arm->types.size(); ++i) {
                 slot(arm->symbols[i], i < arm->bindings.size() ? arm->bindings[i] : "$arm",
                      arm->types[i]);
-            }
-            for (const E* x : {&arm->guard, &arm->expr}) {
-                if (*x) {
-                    collect(**x);
+                if (arm->symbols[i] >= 0) {
+                    retain(i < arm->bindings.size() ? arm->bindings[i] : "$arm", arm->types[i]);
                 }
             }
-            if (arm->body) {
-                collect(*arm->body);
+            if (arm->guard) {
+                collect(*arm->guard);
             }
+            if (arm->body) {
+                // In an expression arm the final value remains in the scope of the arm's
+                // statements, including an `if` value that can itself suspend.
+                collect(*arm->body, true);
+            }
+            if (arm->expr) {
+                collect(*arm->expr);
+            }
+            conflict = outer;
         }
     }
 
@@ -789,7 +855,8 @@ class Transform {
     }
 
   public:
-    Transform(Source& source, Function& f) : source(source), f(f) {}
+    Transform(const Program& program, Source& source, Function& f)
+        : program(program), source(source), f(f) {}
     void run() {
         int top = -1;
         const auto highest = [&](int s) { top = std::max(top, s); };
@@ -808,6 +875,10 @@ class Transform {
         }
         auto& op = *f.async_op;
         op.async_states = awaits;
+        if (awaits && !f.generator) {
+            transfer = thread_marker(program, op.type, ThreadMarker::Transfer);
+            share = thread_marker(program, op.type, ThreadMarker::Share);
+        }
         for (const auto& p : f.parameters) {
             slot(p.symbol, p.name, p.type);
         }
@@ -879,10 +950,11 @@ bool holds(const Type& type, const Structure& target, std::set<const Structure*>
 }
 } // namespace
 
-void async_transform(Program& program, bool root_only) {
+static void transform_bodies(Program& program, bool root_only) {
     std::vector<std::pair<Unit*, Function*>> done;
     const size_t limit =
         root_only ? std::min<size_t>(1, program.units.size()) : program.units.size();
+    bool failed = false;
     for (size_t ui = 0; ui < limit; ++ui) {
         auto& unit = program.units[ui];
         AstArenaScope arena_scope(ensure_arena(unit->module).get());
@@ -900,9 +972,15 @@ void async_transform(Program& program, bool root_only) {
                 }
                 continue;
             }
-            Transform(*unit->source, f).run();
+            if (!recover(*unit->source, [&] { Transform(program, *unit->source, f).run(); })) {
+                failed = true;
+                continue;
+            }
             done.emplace_back(unit.get(), &f);
         }
+    }
+    if (failed) {
+        throw Stop{};
     }
     for (const auto& [unit, f] : done) {
         std::set<const Structure*> open;
@@ -922,8 +1000,16 @@ void async_transform(Program& program, bool root_only) {
         measure_async_frame(program, *f->async_op, *unit->source);
     }
 }
+void async_transform(Program& program, bool root_only) {
+    if (root_only || program.units.empty()) {
+        transform_bodies(program, root_only);
+        return;
+    }
+    with_merged_diagnostics(*program.units.front()->source, program.units,
+                            [&] { transform_bodies(program, false); });
+}
 void async_transform_instance(Program& program, Source& source, Function& f) {
-    Transform(source, f).run();
+    Transform(program, source, f).run();
     std::set<const Structure*> open;
     open.insert(f.async_op);
     for (const auto& field : f.async_op->fields) {

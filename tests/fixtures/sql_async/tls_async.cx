@@ -1679,6 +1679,7 @@ fn test_tls_errors_and_raw_eof(): i32 {
     return 0;
 }
 
+@task::no_share
 async fn async_tls_connect_tcp(ctx: tls::ClientContext, addr: SocketAddr): AsyncTlsStream<AsyncTcpStream> fails tls::TlsError {
     let session = try ctx.new_session("localhost");
     let net_ctx = Context.none();
@@ -1755,6 +1756,7 @@ fn ServerAcceptTlsOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<A
     }
 }
 
+@task::no_share
 async fn spawn_tls_connect_tcp(ctx: tls::ClientContext, addr: SocketAddr): AsyncTlsStream<AsyncTcpStream>? {
     match await async_tls_connect_tcp(move ctx, addr) {
         ok(s) => {

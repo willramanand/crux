@@ -1556,6 +1556,14 @@ void each_named_parameter(const std::vector<GenericParam>* scope, const std::str
 // (type name, MarkerKind) pairs whose parts are being checked (marker_rule's coinductive set).
 enum class MarkerKind : uint8_t { Share = 0, Transfer = 1, ReloadSafe = 2 };
 using MarkerOpen = std::set<std::pair<std::string, uint8_t>>;
+std::string_view task_policy(const Function& f) {
+    for (const auto& a : f.annotations) {
+        if (a.space == "task") {
+            return a.name;
+        }
+    }
+    return {};
+}
 // H4.1 (spec 12 rules 6-7) + RO.7 (`ReloadSafe`): whether `t` satisfies `Share`, `Transfer`,
 // or `ReloadSafe`. Unified coinductive structural walk.
 bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerOpen& open,
@@ -1710,6 +1718,47 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
         if (auto found = program.structures->find(name); found != program.structures->end()) {
             const auto& s = *found->second;
             const auto* root = s.instance_of ? s.instance_of : &s;
+            if (const auto* fn = root->async_fn;
+                fn && !fn->generator && kind != MarkerKind::ReloadSafe) {
+                // Async callers see a stable contract, even after the transform replaces the
+                // placeholder fields with a frame. A generic instance starts with substituted
+                // parameter fields. In a laid-out frame the same parameters occupy the first
+                // slots, before all locals and children. Never consult the instance's transient
+                // Function pointer after partitioning.
+                const auto policy = task_policy(*fn);
+                if (policy == "local" || (kind == MarkerKind::Share && policy == "no_share")) {
+                    return fail([&] {
+                        return "operation '" + fn->name + "' is @task::" + std::string(policy);
+                    });
+                }
+                if (!open.insert({name, kind_id}).second) {
+                    return true;
+                }
+                for (size_t i = 0; i < fn->parameters.size(); ++i) {
+                    const auto& p = fn->parameters[i];
+                    const auto* type = &p.type;
+                    if (s.instance_of) {
+                        if (!s.async_slots.empty() && i >= s.async_slots.size()) {
+                            return false;
+                        }
+                        const size_t index = s.async_slots.empty() ? i : s.async_slots[i].value;
+                        if (index >= s.fields.size()) {
+                            return false;
+                        }
+                        type = &s.fields[index].type;
+                    }
+                    std::string inner;
+                    if (!marker_rule(program, *type, kind, open, why ? &inner : nullptr)) {
+                        open.erase({name, kind_id});
+                        return fail([&] {
+                            return "operation '" + fn->name + "' holds parameter '" + p.name +
+                                   "': " + inner;
+                        });
+                    }
+                }
+                open.erase({name, kind_id});
+                return true;
+            }
             const bool opted = kind == MarkerKind::Share      ? root->unsafe_share
                                : kind == MarkerKind::Transfer ? root->unsafe_transfer
                                                               : root->unsafe_reload_safe;
@@ -4814,7 +4863,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                 if (structure->closure || structure->async_fn) {
                     // d3 slice 7 (D755): a generic closure env has resolved field types (no
                     // written syntax): substitute the template's parameters. R9 s5: so has a
-                    // generic async fn's operation (its borrowed parameters).
+                    // generic async fn's operation (all its parameter types).
                     const auto& bound_args = instance.instance_args;
                     std::function<Type(const Type&)> map = [&](const Type& t) -> Type {
                         if (t.form == Type::Parameter) {
@@ -6265,6 +6314,9 @@ Measured measure_layout(Program& program, std::set<std::string>& active, const T
     return {result, depth};
 }
 } // namespace
+bool thread_marker(const Program& program, const Type& type, ThreadMarker marker) {
+    return marker_type(program, type, marker == ThreadMarker::Share);
+}
 void measure_async_frame(Program& program, const Structure& op, Source& source) {
     program.nominal_layouts->erase(op.type.name.str());
     program.nominal_depths->erase(op.type.name.str());
@@ -17631,15 +17683,18 @@ class Checker {
         op.type.traits->cleanup = true;
         // R9 step 5 (D1088): the operation holds every borrowed argument's loans until it is
         // dropped (spec 12), so it is a `ref struct`; until the transform lays out the frame its
-        // fields are one per borrowed parameter, the paths the borrow check puts those loans at.
+        // fields carry the borrowed parameters, the paths the borrow check puts those loans at.
+        // Generic instances also need the substituted owned types for marker checks at calls.
         for (const auto& p : f.parameters) {
             if (p.type.contains_borrow()) {
                 op.ref_struct = true;
                 op.type.traits->borrows = true;
                 op.type.traits->mutable_borrows =
                     op.type.traits->mutable_borrows || p.type.contains_mutable_borrow();
+            }
+            if (p.type.contains_borrow() || !f.generics.empty()) {
                 Field held;
-                held.name = p.name;
+                held.name = p.type.contains_borrow() ? p.name : "$arg_" + p.name;
                 held.type = p.type;
                 held.span = p.span;
                 op.fields.push_back(std::move(held));
@@ -34014,6 +34069,10 @@ std::string interface_text(const Module& module) {
             out += " async=";
             append_bool(out, f.async_function);
             append_bool(out, f.generator);
+            if (f.async_function && !task_policy(f).empty()) {
+                out += " task=";
+                out += task_policy(f);
+            }
             out += " const=";
             append_bool(out, f.const_fn);
             out += " features=";

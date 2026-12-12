@@ -458,6 +458,7 @@ fn finish_pg_connect(var st: PgConnectState): AsyncPgConn {
     };
 }
 
+@task::no_share
 async fn upgrade_async_tls(
     tcp: AsyncTcpStream,
     var cfg: PgConfig,
@@ -511,6 +512,7 @@ fn ssl_reply_into_tcp(reply: TcpSslReply): AsyncTcpStream {
     return move reply.tcp;
 }
 
+@task::no_share
 async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlError {
     if (cfg.unix_socket_path() != null) {
         return err(
@@ -670,6 +672,7 @@ async fn open_async_state_owned(var cfg: PgConfig): PgConnectState fails SqlErro
     }
 }
 
+@task::no_share
 async fn open_async_state(cfg: &PgConfig): PgConnectState fails SqlError {
     return await open_async_state_owned(cfg.clone());
 }
@@ -2096,18 +2099,21 @@ async fn run_startup_async(var st: PgConnectState): AsyncPgConn fails SqlError {
 
 /// Connects and authenticates asynchronously to PostgreSQL using `cfg`.
 /// @fails SqlError on TCP, TLS, authentication, or protocol error.
+@task::no_share
 pub async fn AsyncPgConn.connect(cfg: &PgConfig): AsyncPgConn fails SqlError {
     let st = try await open_async_state(cfg);
     return await run_startup_async(move st);
 }
 
 /// Connects asynchronously using `cfg` and returns an erased `AsyncWireConn`.
+@task::no_share
 pub(std) async fn connect_wire_async(cfg: &PgConfig): AsyncWireConn fails SqlError {
     let c = try await AsyncPgConn.connect(cfg);
     return ok(AsyncWireConn.new(move c));
 }
 
 /// Connects asynchronously using `var cfg` (owned) and returns an erased `AsyncWireConn`.
+@task::no_share
 pub(std) async fn connect_wire_cfg_owned_async(var cfg: PgConfig): AsyncWireConn fails SqlError {
     let st = try await open_async_state_owned(move cfg);
     let c = try await run_startup_async(move st);
@@ -2115,6 +2121,7 @@ pub(std) async fn connect_wire_cfg_owned_async(var cfg: PgConfig): AsyncWireConn
 }
 
 /// Parses `url` synchronously and connects asynchronously to PostgreSQL without borrowing across `await`.
+@task::no_share
 pub(std) async fn connect_wire_url_async(url: StringView): AsyncWireConn fails SqlError {
     let cfg = try PgConfig.from_url(url);
     return await connect_wire_cfg_owned_async(move cfg);

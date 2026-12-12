@@ -1548,6 +1548,10 @@ class Parser {
     // Whether the declaration after an `@` stack can take built-in directives: `[pub] struct`,
     // `[pub] let` / `var`. Any other kind refuses the stack before it parses (E0801).
     bool directive_attachable() const {
+        if (std::ranges::any_of(builtins, [](const auto& a) { return a.space == "task"; })) {
+            // Includes `pub(std) async fn`. The function parser validates the async modifier.
+            return user_annotation_attachable();
+        }
         size_t at_token = pos;
         if (at_token < ts.size() && ts[at_token].text == "pub") {
             ++at_token;
@@ -1634,7 +1638,11 @@ class Parser {
                 (ts[pos + 1].text == "feature" || ts[pos + 1].text == "profile" ||
                  ts[pos + 1].text == "test");
             if (space.text != "target" && !build_condition) {
-                if (annotations::reserved_namespace(space.text)) {
+                // Reserve only these spellings. A user module named task may still define
+                // annotations with other names.
+                if (annotations::reserved_namespace(space.text) ||
+                    (space.text == "task" && at("::") && pos + 1 < ts.size() &&
+                     annotations::find("task", ts[pos + 1].text))) {
                     builtin_annotation(start, space);
                 } else {
                     user_annotation(start, space);
@@ -5121,7 +5129,19 @@ class Parser {
                     f.builtin = std::ranges::any_of(f.annotations, [](const auto& a) {
                         return a.space == "runtime" && a.name == "builtin";
                     });
+                    bool task_policy = false;
                     for (const auto& a : f.annotations) {
+                        if (a.space == "task") {
+                            if (!f.async_function || f.generator) {
+                                s.fail("E0801", directive_name(a) + " attaches to an async fn",
+                                       a.span);
+                            }
+                            if (task_policy) {
+                                s.fail("E0803", "choose either @task::local or @task::no_share",
+                                       a.span);
+                            }
+                            task_policy = true;
+                        }
                         if (a.space == "codegen" && a.name == "target_feature" && a.text) {
                             f.target_features.push_back(*a.text);
                             f.target_features.insert(f.target_features.end(), a.more_texts.begin(),

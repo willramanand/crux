@@ -106,6 +106,42 @@ async fn twice(n: u32): u32 {
 fn main() {}
 ```
 
+### Moving an operation between threads
+
+An async call stores its arguments immediately. A worker may receive the operation
+before the first poll, so every parameter must implement `Transfer` for the operation
+to implement it. The same rule applies independently to `Share`. A receiver counts as
+a parameter. A call to `thread::start` that captures a non-transferable operation
+fails with E0863.
+
+The body must keep those promises whenever it can suspend. The compiler checks all
+bindings still in scope at each `await`, including any that only need cleanup, and the
+pending child. A mismatch produces E0865. End the binding's scope before suspension,
+use a thread-safe value or declare the operation local. A local operation has neither
+marker and can run on the calling thread.
+
+Use `@task::no_share` for a frame that owns an exclusive resource, such as a SQL cursor,
+and may still move between threads. This annotation withholds `Share` only. Every
+parameter and retained value still needs `Transfer` for handoff. Choose at most one
+of these annotations and place it before the declaration, including any `pub` modifier.
+
+```crux
+module manual::local_task;
+import std::shared::Shared;
+import std::task;
+
+async fn one(): i32 { return 1; }
+
+@task::local
+async fn total(): i32 {
+    let n = Shared.new(41);
+    let delta = await one();
+    return *n.get() + delta;
+}
+
+fn main() { discard task::block_on(total()); }
+```
+
 ### Borrowed parameters
 
 An `async fn` may take borrows. The operation a call returns holds every borrowed argument's

@@ -3221,6 +3221,8 @@ void check_borrows(Program& program, uint64_t& work, bool root_only = false,
 // all other units' borrow state untouched; valid only while `program.borrows_checked` is true.
 void check_borrows_units(Program& program, const std::vector<size_t>& units, uint64_t& work);
 void refuse_std_only(const Unit& unit);
+enum class ThreadMarker { Transfer, Share };
+bool thread_marker(const Program& program, const Type& type, ThreadMarker marker);
 // R9 step 4 (async_transform.cpp, docs/architecture/async.md 2.1): after the borrow check, lifts
 // every `await` of an `async fn` body into its own `let $awaitN = await op;` statement and lays
 // out the operation's frame (Structure::async_slots); lowering then emits the poll state machine.

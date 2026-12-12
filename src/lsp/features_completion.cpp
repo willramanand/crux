@@ -1081,6 +1081,7 @@ enum AnnTarget : uint8_t {
     AnnField = 1U << 2,
     AnnVariant = 1U << 3,
     AnnFn = 1U << 4,
+    AnnAsync = 1U << 5,
 };
 char enclosing_decl_keyword(const std::string& text, const TextScan& scan, int32_t frame) {
     if (frame < 0) {
@@ -1220,6 +1221,7 @@ uint8_t annotation_target_mask(const std::string& text, size_t start, size_t end
         }
     };
     size_t p = end;
+    bool async = false;
     while (p < text.size()) {
         skip_ws_comments(p);
         if (p >= text.size()) {
@@ -1258,8 +1260,9 @@ uint8_t annotation_target_mask(const std::string& text, size_t start, size_t end
                 return AnnEnum;
             }
             if (word == "fn") {
-                return AnnFn;
+                return async ? AnnFn | AnnAsync : AnnFn;
             }
+            async = async || word == "async";
             if (word == "pub" || word == "c" || word == "ref" || word == "reflect" ||
                 word == "linear" || word == "unsafe" || word == "const" || word == "async" ||
                 word == "gen" || word == "inline" || word == "noinline" || word == "extern" ||
@@ -1270,7 +1273,7 @@ uint8_t annotation_target_mask(const std::string& text, size_t start, size_t end
         }
         break;
     }
-    return AnnStruct | AnnEnum | AnnFn;
+    return AnnStruct | AnnEnum | AnnFn | AnnAsync;
 }
 std::optional<std::pair<std::string, uint8_t>>
 annotation_slot(const std::string& text, size_t start, size_t end, const Lexical& lexical) {
@@ -1310,7 +1313,8 @@ std::vector<Candidate> annotation_candidates(const Program& program, const Unit&
     std::vector<Candidate> out;
     std::set<std::string> seen;
     Docs docs;
-    if (annotations::reserved_namespace(qualifier)) {
+    const bool reserved = annotations::reserved_namespace(qualifier);
+    if (reserved || (qualifier == "task" && (mask & AnnAsync))) {
         unsigned builtin_mask = 0;
         if (mask & AnnStruct) {
             builtin_mask |= annotations::Struct | annotations::CStruct | annotations::CUnion |
@@ -1340,7 +1344,9 @@ std::vector<Candidate> annotation_candidates(const Program& program, const Unit&
                                {}});
             }
         }
-        return out;
+        if (reserved) {
+            return out;
+        }
     }
     const Unit* target_unit = exact_unit(program, root, qualifier);
     if (!target_unit) {

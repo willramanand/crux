@@ -35,3 +35,29 @@ copy the private `cxfront` library or generated bridge header. No source syntax 
 From the compiler checkout, put the new compiler on your path and run
 `cruxc check examples/arithmetic.cx`. Expect exit code zero. Then rerun your project's normal
 build and tests using the updated command or wrapper.
+
+## L10.0 — Check async operation handoffs
+
+Find the introducing revision with
+`git log -1 --format=%h --diff-filter=A -- docs/architecture/async-handoff.md`.
+Earlier versions could send an operation holding a non-atomic reference count to
+another thread. Search for `async fn`, `await`, `thread::start` and `thread::scope`
+in application and library code.
+
+An operation that accepts a `Shared<T>` argument now fails a `Transfer` bound at
+handoff (E0863). For example, replace a worker closure that calls
+`task::block_on(move op)` with `task::block_on(move op)` on the caller when the
+operation needs to stay local. For a worker, pass transferable inputs instead.
+
+An operation can also retain a local value that violates the markers promised
+by its parameters (E0865). If the value is needed after suspension, change
+`async fn total(): i32` to `@task::local async fn total(): i32` and run the operation
+locally. An enclosing operation awaiting it must also permit a local child. When
+the local only serves the current poll, end its scope before the next `await`.
+For exclusive resources that can still transfer, use `@task::no_share` instead.
+The asynchronous SQL drivers use this policy while holding a cursor, transport
+or pooled connection. It never grants permission to move a thread-local value.
+See [the working example](../manual/26-async.md#moving-an-operation-between-threads).
+
+Run `cruxc check` on the entry point and rebuild the application to check concrete
+generic frames. Exercise local execution and every remaining worker handoff.

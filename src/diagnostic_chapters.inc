@@ -324,6 +324,7 @@ static constexpr DiagnosticChapter links_E0864[] = {
     {"17-c-interop.md", "C interop", "", ""},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0865[] = {
+    {"26-async.md", "Async: `std::task`, `async fn`, `await`", "`async fn` and `await`", "async-fn-and-await"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0870[] = {
     {"17-c-interop.md", "C interop", "C variadics: `...`", "c-variadics"},

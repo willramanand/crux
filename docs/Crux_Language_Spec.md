@@ -793,6 +793,14 @@ Borrowed arguments captured into an operation retain their loans through complet
 
 v1 (R9, D1088): an `async fn` call's operation is a `ref struct` holding every borrowed argument's loans (an executor takes it as a `ref` generic). With no moved-after-poll check yet, a value in the operation's frame that is live across an `await` may not hold a loan on the frame itself (a local, a by-value parameter, a loop view): E0209. Loans reached through a borrowed parameter may be held across an `await`.
 
+An operation returned by an `async fn` implements `Transfer` if each parameter type implements
+`Transfer`, and independently implements `Share` if each parameter type implements `Share`.
+This includes the receiver and all arguments stored before the first poll. The function may
+declare `@task::local` to withhold both markers or `@task::no_share` to withhold only
+`Share`. The declarations are mutually exclusive. Each binding in scope across an `await` and
+each pending child must satisfy every marker promised by the operation (E0865). Generic
+operations satisfy this rule for each concrete instantiation.
+
 Task-scope semantics:
 
 1. Every child is complete before exit, including exits caused by `return`, `try`, or cancellation.

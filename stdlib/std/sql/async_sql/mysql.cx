@@ -1069,6 +1069,7 @@ pub(std) async fn connect_wire_cfg_owned_async(var cfg: MySqlConfig): AsyncWireC
 }
 
 /// Parses `url` synchronously and connects asynchronously to MySQL without borrowing across `await`.
+@task::no_share
 pub(std) async fn connect_wire_url_async(url: StringView): AsyncWireConn fails SqlError {
     let cfg = try MySqlConfig.from_url(url);
     return await connect_wire_cfg_owned_async(move cfg);
