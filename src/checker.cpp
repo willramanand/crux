@@ -611,9 +611,10 @@ static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind
             const auto* label = spec.kind == LangItemKind::Enum        ? "enum "
                                 : spec.kind == LangItemKind::RefStruct ? "ref struct "
                                                                        : "struct ";
-            unit.source->fail("E0801",
-                              "lang item '" + name + "' is the `" + label + name + "` of " + module,
-                              marker->span);
+            std::string message = "lang item '";
+            message.append(name).append("' is the `").append(label).append(name);
+            message.append("` of ").append(module);
+            unit.source->fail("E0801", std::move(message), marker->span);
         }
         auto& slot = slots[static_cast<size_t>(spec.id)];
         if (slot && slot != &decl) {

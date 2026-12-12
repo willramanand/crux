@@ -2201,6 +2201,7 @@ const char* fault_name(Fault fault) {
 }
 
 struct ReceiverViewLookup {
+    explicit ReceiverViewLookup(const Program& program);
     std::unordered_map<std::string_view, std::pair<size_t, const Function*>> by_link;
     std::unordered_map<const Function*, size_t> unit_of;
 };
@@ -9409,31 +9410,29 @@ void infer_receiver_views(Program& program, const ReceiverViewLookup& lookup,
     }
 }
 
-ReceiverViewLookup receiver_view_lookup(const Program& program) {
-    ReceiverViewLookup rv_lookup;
+ReceiverViewLookup::ReceiverViewLookup(const Program& program) {
     size_t total_fns = 0;
     for (const auto& u : program.units) {
         total_fns += u->module.functions.size() + u->module.synthesized_methods.size();
     }
-    rv_lookup.unit_of.reserve(total_fns);
-    rv_lookup.by_link.reserve(total_fns);
+    unit_of.reserve(total_fns);
+    by_link.reserve(total_fns);
     for (size_t u = 0; u < program.units.size(); ++u) {
         for (const auto& f : program.units[u]->module.functions) {
-            rv_lookup.unit_of.emplace(&f, u);
+            unit_of.emplace(&f, u);
             if (!f.link_name.empty()) {
-                rv_lookup.by_link.emplace(f.link_name, std::pair{u, &f});
+                by_link.emplace(f.link_name, std::pair{u, &f});
             }
         }
         for (const auto& fp : program.units[u]->module.synthesized_methods) {
             if (fp) {
-                rv_lookup.unit_of.emplace(fp.get(), u);
+                unit_of.emplace(fp.get(), u);
                 if (!fp->link_name.empty()) {
-                    rv_lookup.by_link.emplace(fp->link_name, std::pair{u, fp.get()});
+                    by_link.emplace(fp->link_name, std::pair{u, fp.get()});
                 }
             }
         }
     }
-    return rv_lookup;
 }
 
 void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
@@ -9484,7 +9483,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
     if (summaries) {
         apply_summary_bits(program);
     }
-    const auto rv_lookup = receiver_view_lookup(program);
+    const ReceiverViewLookup rv_lookup(program);
     const size_t rv_workers = frontend_workers(order.size());
     infer_receiver_views(program, rv_lookup, order, rv_workers);
     // One unit's bodies in order; `spent` sums their meter readings (saturating).
@@ -9698,7 +9697,7 @@ void set_borrow_engine_for_testing(std::optional<bool> dense) {
 }
 
 void check_frame_cancellation(Program& program, Source& source, Function& function) {
-    const auto views = receiver_view_lookup(program);
+    const ReceiverViewLookup views(program);
     const auto unit =
         std::ranges::find_if(program.units, [&](const auto& u) { return u->source == &source; });
     Replay replay;
