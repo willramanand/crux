@@ -1976,6 +1976,8 @@ static int run_compiler(int argc, char** argv) {
                     sec, std::string_view(reinterpret_cast<const char*>(std_snap_ctx_digest.data()),
                                           hash_size));
                 if (std_cache && std_cache->enabled()) {
+                    // The main loader starts later. Include this lookup in its total too.
+                    StageScope load_scope("load_modules");
                     timings.measure("load_modules.std_snapshot", [&] {
                         std_snapshot = std_cache->load_snapshot(std_snap_key, std_snap_ctx_digest);
                     });
@@ -3457,7 +3459,7 @@ static int run_compiler(int argc, char** argv) {
                     if (!llvm_misses.empty()) {
                         // Lazy LLVM-C.dll load + target setup ONLY when needed!
                         {
-                            StageScope llvm_setup("lowering_setup");
+                            StageScope llvm_setup("cgu_codegen.llvm_setup");
                             fatal_scope.emplace(llvm_api());
                             initialize_llvm_target(triple);
                             if (fuzzer) {

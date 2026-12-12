@@ -73,8 +73,8 @@ struct Timings {
     void adopt_driver_origin();
     // The value the driver puts in CRUX_INTERNAL_TIMINGS_ORIGIN for a build started at `start`.
     static std::string driver_origin(std::chrono::steady_clock::time_point start);
-    // Nested stages (summed inside a top-level one): `<parent>.<part>` plus the per-CGU codegen
-    // parts. Everything else is top-level and counts against untimed_ms.
+    // Nested stages include `<parent>.<part>`, the per-CGU codegen parts and summary_write
+    // inside metadata. Everything else is top-level and counts against untimed_ms.
     static bool nested_stage(const std::string& name);
     // A stage measured more than once (llvm_ir / object_generation once per CGU) sums its runs.
     template <class F> auto measure(const std::string& name, F action) {

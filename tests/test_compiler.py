@@ -25285,6 +25285,29 @@ fn main(): i32 {
         self.assertEqual(relink["counters"]["link_input_bytes"],counters["link_input_bytes"])
         # The crux driver's stage `driver`: tests/test_project.py (timings pass-through).
 
+    def test_timings_lazy_llvm_setup(self):
+        # The fast backend can skip lazy LLVM initialization. Force it on a cold build.
+        root = self.fixture("module main; fn main(): i32 { return 0; }")
+        timing = root.parent / "llvm.json"
+        result = self.invoke("build", root, "-o", root.parent / "llvm.exe",
+                             "--backend=llvm", "--timings", timing, "--format", "json",
+                             env={"CLYNX_STD_CACHE": str(root.parent / "std-cache"),
+                                  "CLYNX_STD_SNAPSHOT": "on", "CRUX_INTERNAL_SUMMARIES": "on"})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        cold = json.loads(timing.read_text())
+        stages = cold["milliseconds"]
+        nested = set(cold["nested_stages"])
+        for parent, part in (("cgu_codegen", "cgu_codegen.llvm_setup"),
+                             ("metadata", "summary_write"),
+                             ("load_modules", "load_modules.std_snapshot")):
+            self.assertIn(part, nested)
+            self.assertNotIn(parent, nested)
+            self.assertGreaterEqual(stages[parent], stages[part])
+        self.assertNotIn("lowering_setup", nested)
+        top = sum(ms for name, ms in stages.items() if name not in nested)
+        self.assertGreaterEqual(cold["total_ms"], top)
+        self.assertAlmostEqual(cold["untimed_ms"], cold["total_ms"] - top, delta=0.01)
+
     def test_cache_invalidation(self):
         source=self.fixture("module cache; pub fn f():i32{return 1;} fn main():i32{return f();}","cache with spaces & characters")
         output=source.parent/"program with spaces.exe"
