@@ -5678,6 +5678,7 @@ class Parser {
             s.fail("E0210", "a destructor has an implicit void result and cannot fail",
                    peek().span);
         }
+        f.infer_closure_result = f.closure && at("=>");
         if (eat(":")) {
             f.result = type(FailsOwner::Enclosing);
         }

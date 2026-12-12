@@ -152,3 +152,18 @@ the executor and cancel it from another thread. Then run it with just a deadline
 Both waits should finish without a polling loop. With `OsReactor`, `len()` now
 counts pending timers, and cancellation alone takes no socket registration.
 See [the design](../architecture/reactor-deadlines.md).
+
+## L3.7 — Expression closure results
+
+A closure such as `fn(x: i32) => x * 2` now returns the expression's value.
+Previously the missing result type made it a void closure. Code with a
+written result type or a block body keeps its meaning.
+
+Check callbacks that require a void result. If you intended to ignore an
+ordinary value, write `fn(x: i32): void => x * 2` or use a block. If the
+expression returns a `Result`, handle it in the callback or let the caller
+handle it. A void annotation alone cannot discard a `Result`.
+
+If the expression needs context, supply the result at the literal, for
+example `fn(): i32 fails E => ok(42)`. Adding a type to a later call does
+not affect the closure. See [closure results](../architecture/closure-expression-results.md).

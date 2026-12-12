@@ -1565,6 +1565,7 @@ struct AstWriter {
         set_bit(39, f.panic_hook);
         set_bit(40, f.async_function);
         set_bit(41, f.generator);
+        set_bit(42, f.infer_closure_result);
         w.varu(flags);
         w.u8(static_cast<uint8_t>(f.c_abi));
         write_store_plan(f.store_into);
@@ -3552,6 +3553,7 @@ struct AstReader {
         f.panic_hook = get_bit(39);
         f.async_function = get_bit(40);
         f.generator = get_bit(41);
+        f.infer_closure_result = get_bit(42);
         if ((f.generator && !f.async_function) || (as_poll && f.async_function)) {
             r.fail(); // a `gen fn` is an async fn; a poll is not (no nested polls)
             return;
@@ -3698,6 +3700,12 @@ struct AstReader {
             }
         }
         f.body = read_opt_stmt();
+        if (f.infer_closure_result &&
+            (!f.closure || !f.expression_body || as_poll || f.async_function || !f.body ||
+             f.body->kind != Stmt::Block || f.body->statements.empty())) {
+            r.fail();
+            return;
+        }
         f.lazy_body = r.span();
         read_target_preds(f.target_conditions);
         {

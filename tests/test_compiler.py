@@ -8509,6 +8509,109 @@ fn main():i32{
             self.assertIn("call i32 @crux_fn_main$$closure0(", ir)
             self.assertNotRegex(ir, r"call i32 %")
 
+    def test_closure_expression_result(self):
+        # LD-032. No call can supply a result type to an earlier binding.
+        source = """module main;
+fn apply<F: Fn(i32): i32>(f: F): i32 => f(3);
+fn invoke<R, F: FnOnce(): R>(f: F): R => f();
+fn empty<T>(): T? {
+    let f: fn(): T? = fn() => null;
+    return f();
+}
+fn twice<T: Copy>(x: T): T {
+    let f = fn(v: T) => v;
+    return f(f(x));
+}
+fn main(): i32 {
+    let f = fn(v: i32) => v * 2;
+    let scale = 4;
+    let captured = apply(fn(v: i32) => v * scale);
+    let zero = invoke(fn() => 24);
+    return twice(f(3)) + captured + (empty<i32>() ?? zero);
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_closure_expression_context(self):
+        self.native("""module main;
+enum E { bad }
+fn apply<F: Fn(): u8 fails E>(f: F): u8 fails E => f();
+fn read(f: &Fn(): u8 fails E): u8 fails E => f();
+fn owner(f: own FnOnce(): u8 fails E): u8 fails E => f();
+fn main(): i32 {
+    let small: fn(): u8 = fn() => 6;
+    let i: u8 = 11;
+    let a = apply(fn() => ok(10));
+    let x = match a { ok(v) => v, err(e) => { return 1; }, };
+    let b = read(&fn() => ok(i));
+    let y = match b { ok(v) => v, err(e) => { return 2; }, };
+    let c = owner(new fn [move i]() => ok(i + 4));
+    let z = match c { ok(v) => v, err(e) => { return 3; }, };
+    return (small() + x + y + z) as i32;
+}""", 42)
+
+    def test_closure_expression_result_handling(self):
+        pre = "module main; enum E { bad } fn value(): i32 fails E => ok(42); "
+        self.native(pre + """fn main(): i32 {
+    let f = fn() => value();
+    return match f() { ok(v) => v, err(e) => 1, };
+}""", 42)
+        for statement in ("f();", "let unused = f();"):
+            text = pre + "fn main() { let f = fn() => value(); " + statement + " }"
+            diag = self.reject(text, "E0301")["diagnostics"][0]
+            # A discarded call fails at the statement. A live binding fails at function exit.
+            start = text.index(statement) if statement == "f();" else text.index("fn main")
+            self.assertEqual(diag["primary_span"]["start_byte"], start)
+        self.reject(pre + "fn main() { let f = fn(): void => value(); }", "E0301")
+        self.reject(pre + "fn main() { let f = fn() => ok(1); }", "E0102")
+        self.reject(pre + "fn main() { let f = fn() => null; }", "E0102")
+        # Interpolated printing introduces a handler block around the result.
+        self.accept('module m; import std::io; fn main() { '
+                    'let print = fn() => io::println($"x {1}"); discard print(); }')
+
+    def test_closure_expression_scope(self):
+        self.native("""module main;
+fn step(n: &mut i32): i32 { *n += 1; return *n; }
+fn main(): i32 {
+    var n = 40;
+    var inc = fn() => step(&mut n);
+    let nested = fn() => fn() => 1;
+    let one = nested();
+    if (inc() != 41) { return 1; }
+    return inc() * one();
+}""", 42)
+        self.reject("module m; unsafe fn danger(): i32 => 42; "
+                    "fn main() { unsafe { let f = fn() => danger(); } }", "E0830")
+        diag = self.reject("module m; fn main() { let k = 1; let f = fn() => &k; }",
+                           "E0204")["diagnostics"][0]
+        self.assertIn("explicit result type", diag["message"])
+        self.reject("module m; fn apply<F: Fn(): &i32>(f: F) {} "
+                    "fn main() { let n = 1; apply(fn() => &n); }", "E0204")
+        self.accept("module m; fn apply<F: Fn(&i32): &i32>(f: F) {} fn main() { "
+                    "let k = 1; apply(fn(x: &i32) => if k == 1 { x } else { x }); }")
+        self.reject("module m; fn apply<F: Fn(&i32, &i32): &i32>(f: F) {} fn main() { "
+                    "let k = 1; apply(fn(x: &i32, y: &i32) => if k == 1 { x } else { y }); }", "E0212")
+        self.reject("module m; fn main() { let f = fn(x: i32) => "
+                    "if x < 0 { return; } else { x }; }", "E0102")
+
+    def test_closure_expression_void_controls(self):
+        self.accept("""module main;
+fn mark() {}
+fn main() {
+    let a: fn() = fn() => mark();
+    let b: fn() = fn(): void => 1;
+    let c: fn() = fn() { 1; };
+    a(); b(); c();
+}""")
+        self.reject("module m; fn main() { let f: fn() = fn() => 42; }", "E0102")
+        for calls in ("let ok1: i32 = f(); let bad: bool = f();",
+                      "let bad: bool = f(); let ok1: i32 = f();"):
+            text = "module m; fn main() { let f = fn() => 42; " + calls + " }"
+            diag = self.reject(text, "E0102")["diagnostics"][0]
+            self.assertIn("expected bool, found i32", diag["message"])
+            self.assertEqual(diag["primary_span"]["start_byte"], text.index("f()", text.index("bad")))
+
     def test_callable_fails_bounds_and_references(self):
         # The bound and the borrowed dynamic call both return Result<void, E>.
         # An error from the callback propagates through the surrounding function.

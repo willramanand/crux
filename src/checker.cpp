@@ -7960,6 +7960,12 @@ class Checker {
         }
     };
     Type result;
+    // Keep the source statement as rewrites insert helper statements around it.
+    // A bare early return may precede the value that determines the result.
+    struct InferredReturn {
+        const Stmt* site = nullptr;
+        std::optional<Span> void_return;
+    } inferred_return;
     // The function whose body is being checked (null outside bodies: constants, defaults).
     Function* current_function = nullptr;
     // The expression statement being checked: the one place a block `static_assert` may sit.
@@ -11578,8 +11584,10 @@ class Checker {
     // R4d d4 slice 3 (D753): `new fn [move x](..) { .. }` -> `own Env`, coerced to `own Fn(..)`
     // where one is expected. All-owned rule: an env holding a borrow cannot leave its frame, so
     // every capture must be a `[move x]` (or a copied value without loans).
-    void boxed_closure(E& e) {
-        expression(e->args[0]);
+    void boxed_closure(E& e, ExpectedType expected) {
+        expression(e->args[0], {},
+                   expected && expected->owned_closure() ? expected->element->element.get()
+                                                         : nullptr);
         const Type env = e->args[0]->type;
         const auto found = program.structures->find(env.name.str());
         if (env.form != Type::Named || found == program.structures->end() ||
@@ -12064,7 +12072,23 @@ class Checker {
             if (deferrable && bare_generic_call(e->args[i])) {
                 return true;
             }
-            expression(e->args[i]);
+            // An immediate Fn bound can supply a concrete result (e.g. for ok(v)).
+            // Give the other arguments one chance to bind R in Fn(): R first.
+            std::optional<Type> callback_result;
+            if (pattern.form == Type::Parameter && e->args[i]->kind == Expr::Name &&
+                e->args[i]->text.starts_with("$closure") && functions.contains(e->args[i]->text) &&
+                functions.at(e->args[i]->text)->infer_closure_result) {
+                const auto index = parameter_index(f, pattern);
+                if (index && f.generics[*index].fn_signature) {
+                    const auto& output = *f.generics[*index].fn_signature->element;
+                    if (!mentions_unbound(f, output, bound)) {
+                        callback_result = substitute(f, output, bound);
+                    } else if (deferrable) {
+                        return true;
+                    }
+                }
+            }
+            expression(e->args[i], {}, callback_result);
             checked[i] = true;
             if (!unify(f, pattern, e->args[i]->type, bound)) {
                 s.fail("E0102",
@@ -13970,11 +13994,103 @@ class Checker {
         }
         return f->closure_captures.empty() ? nullptr : f;
     }
+    // A lifted expression closure must check before its value gets a type. Isolate
+    // function-local state just as for a separately checked body. Keep the module
+    // scope, symbol counter, call edges and generated methods on the same checker.
+    class ClosureScope {
+        Checker& checker;
+        std::unique_ptr<Checker> saved;
+
+        void exchange() {
+            using std::swap;
+            swap(checker.scopes, saved->scopes);
+            swap(checker.scopes.front(), saved->scopes.front());
+            swap(checker.current_function, saved->current_function);
+            swap(checker.result, saved->result);
+            swap(checker.inferred_return, saved->inferred_return);
+            swap(checker.scope_floor, saved->scope_floor);
+            swap(checker.unsafe_depth, saved->unsafe_depth);
+            swap(checker.loop_breaks, saved->loop_breaks);
+            swap(checker.feature_guards, saved->feature_guards);
+            swap(checker.exit_guard, saved->exit_guard);
+            swap(checker.const_for_params, saved->const_for_params);
+            swap(checker.allow_meta_receiver, saved->allow_meta_receiver);
+            swap(checker.callable_field_probe, saved->callable_field_probe);
+            swap(checker.if_statement_form_needed, saved->if_statement_form_needed);
+            swap(checker.statement_forms, saved->statement_forms);
+            swap(checker.constant_initializer, saved->constant_initializer);
+            swap(checker.infer_hint, saved->infer_hint);
+            swap(checker.allow_unsized, saved->allow_unsized);
+            swap(checker.generic_operator, saved->generic_operator);
+            swap(checker.assert_statement, saved->assert_statement);
+            swap(checker.cast_site, saved->cast_site);
+            swap(checker.hint_cache, saved->hint_cache);
+        }
+
+      public:
+        explicit ClosureScope(Checker& owner)
+            : checker(owner), saved(std::make_unique<Checker>(owner.program, owner.unit)) {
+            exchange();
+        }
+        ~ClosureScope() {
+            exchange();
+        }
+    };
+    void infer_closure(Function& f, ExpectedType output) {
+        if (!f.infer_closure_result) {
+            return;
+        }
+        // An outer T can occur solely in the expected result, as in
+        // `let f: fn(): T? = fn() => null;`. Its pointer still needs substitution.
+        if (output && current_function && f.generics.empty() && mentions_parameter(*output)) {
+            f.generics = current_function->generics;
+        }
+        const ClosureScope scope(*this);
+        // Only an explicit : void permits a value to be ignored. A void target
+        // must still check the actual expression type before matching the target.
+        if (output && output->name != "void") {
+            if (output->contains_borrow()) {
+                if (references_borrowing(*output)) {
+                    s.fail("E0902", "returning a reference to a ref struct is not supported yet",
+                           f.span);
+                }
+                // A bound may supply a borrowed result. Only a user parameter
+                // can carry its loan, never the newly inserted environment.
+                for (size_t i = 0; i < f.parameters.size(); ++i) {
+                    const auto& p = f.parameters[i];
+                    if (p.name != "$env" && p.type.contains_borrow()) {
+                        if (f.borrow_source) {
+                            s.fail("E0212",
+                                   "ambiguous returned borrow; write the closure result "
+                                   "type and 'from NAME'",
+                                   f.span);
+                        }
+                        f.borrow_source = i;
+                    }
+                }
+                if (!f.borrow_source && !static_text_result(*output)) {
+                    s.fail("E0204", "a returned borrow requires a borrowed input", f.span);
+                }
+                if (output->contains_mutable_borrow() &&
+                    (!f.borrow_source ||
+                     !f.parameters[*f.borrow_source].type.contains_mutable_borrow())) {
+                    s.fail("E0204", "a mutable returned borrow requires an exclusive input",
+                           f.span);
+                }
+            }
+            f.result = *output;
+            f.body->statements.front()->kind = Stmt::Return;
+        } else {
+            inferred_return.site = f.body->statements.front().get();
+        }
+        body(f);
+    }
     // R4d d3 (D746): a capturing closure literal = an initializer of its anonymous ref struct
     // `mod.$closure<N>$env` whose fields borrow the captures (`&x`, or `&mut x` when the body
     // mutates x), so the b6 / b7 engine holds the loans to the value's last use. The closure fn
     // gets the hidden first param `$env: &Env` (Fn) / `&mut Env` (FnMut).
-    void closure_value(E& e, Function& closure, const std::optional<Type>& expected) {
+    void closure_value(E& e, Function& closure, const std::optional<Type>& expected,
+                       ExpectedType output) {
         ++program.body_effects; // P2 b4
         // d3 slice 4 (D749): a closure nested in a closure captures the enclosing closure's own
         // params / locals like any local. d3 slice 5 (D750): a name from beyond it is the
@@ -14260,6 +14376,7 @@ class Checker {
             closure.closure_rewritten = true;
             rewrite_closure(closure);
         }
+        infer_closure(closure, output);
         e->kind = Expr::Initializer;
         e->text.clear();
         e->field_names.clear();
@@ -19044,7 +19161,8 @@ class Checker {
             }
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
-                if ((e->type_args || parametric_closure(*named)) && !named->generics.empty()) {
+                if (named->infer_closure_result ||
+                    ((e->type_args || parametric_closure(*named)) && !named->generics.empty())) {
                     return std::nullopt; // D-C369: typed where it is checked
                 }
                 return function_pointer_of(*named, e->span);
@@ -19843,11 +19961,11 @@ class Checker {
         return true;
     }
     // Every value borrow analysis and lowering track spends its result positions here.
-    void expression(E& e, ExpectedType expected = {}) {
-        expression_value(e, expected);
+    void expression(E& e, ExpectedType expected = {}, ExpectedType callback_result = {}) {
+        expression_value(e, expected, callback_result);
         charge_value_results(program, s, e->type, e->span);
     }
-    void expression_value(E& e, ExpectedType expected) {
+    void expression_value(E& e, ExpectedType expected, ExpectedType callback_result = {}) {
         if (e->prechecked) {
             allow_unsized = false;
             return;
@@ -20121,7 +20239,7 @@ class Checker {
                 if (fallible) {
                     s.fail("E0901", "`try new` of a closure is not supported yet", e->span);
                 }
-                boxed_closure(e);
+                boxed_closure(e, expected);
                 break;
             }
             validate_qualification(e->args[0]); // `new Pair<T> { .. }`: E0901 (R4c c1)
@@ -20191,7 +20309,10 @@ class Checker {
                      op_kind == Expr::Unary)) {
                     operand_expected = *expected->element;
                 }
-                expression(e->args[0], operand_expected);
+                expression(e->args[0], operand_expected,
+                           expected && expected->reference() && expected->element->fn_interface()
+                               ? expected->element->element.get()
+                               : nullptr);
             }
             allow_unsized = false;
             // A fat closure owner has no addressable Fn payload. Leave the borrow on
@@ -20413,7 +20534,7 @@ class Checker {
             refuse_capture(e->text, e->span);
             if (auto* closure = capturing_closure(e->text, e->span)) {
                 inherit_target_features(*closure);
-                closure_value(e, *closure, expected);
+                closure_value(e, *closure, expected, callback_result);
                 return;
             }
             if (variant_named(e->text, e->span, expected, e.get())) {
@@ -20427,6 +20548,9 @@ class Checker {
             if (auto* named = named_function_value(e->text, e->span)) {
                 refuse_builtin_reference(*named, e->span);
                 inherit_target_features(*named);
+                infer_closure(*named, expected && expected->fn_pointer()
+                                          ? ExpectedType(expected->element.get())
+                                          : callback_result);
                 // R4d d2: a named function as a value is its `fn(..)` pointer.
                 if (e->type_args && !e->type_args_on_type && named->generics.empty()) {
                     s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
@@ -21725,6 +21849,9 @@ class Checker {
         block.span = st.span;
         block.statements.push_back(std::move(binding));
         block.statements.push_back(make_stmt(std::move(st)));
+        if (inferred_return.site == &st) {
+            inferred_return.site = block.statements.back().get();
+        }
         st = std::move(block);
         return true;
     }
@@ -22154,6 +22281,21 @@ class Checker {
             assert_statement = st.expr.get();
             expression(st.expr);
             assert_statement = nullptr;
+            if (inferred_return.site == &st && st.expr->type.name != "void") {
+                if (inferred_return.void_return) {
+                    s.fail("E0102", "return requires a " + display_type(st.expr->type) + " value",
+                           *inferred_return.void_return);
+                }
+                if (st.expr->type.contains_borrow()) {
+                    s.fail("E0204",
+                           "a closure returning a borrow needs an explicit result type "
+                           "and a source for the returned borrow",
+                           st.span);
+                }
+                current_function->result = st.expr->type;
+                st.kind = Stmt::Return;
+                return true;
+            }
             if (st.expr->type.contains_result()) {
                 s.fail("E0301",
                        "a result must be handled, propagated, returned, or explicitly discarded",
@@ -22260,6 +22402,9 @@ class Checker {
         case Stmt::Return:
             if (current_function && current_function->never_result) {
                 s.fail("E0815", "a `never` function cannot return", st.span);
+            }
+            if (inferred_return.site && !inferred_return.void_return) {
+                inferred_return.void_return = st.span;
             }
             if (current_function && current_function->generator && st.expr) {
                 s.fail("E0102",
@@ -24457,6 +24602,9 @@ class Checker {
             return out;
         };
         const auto check_body = [&](Function& f) {
+            if (f.infer_closure_result) {
+                return; // Checked at the literal, after rewriting any captures.
+            }
             // A body the parser resynced (D227) lost statements: checking it would report
             // their missing bindings, so only its signature is checked.
             if (f.builtin && !unit.shipped_std) {

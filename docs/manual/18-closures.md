@@ -48,6 +48,12 @@ expression` is the same as `{ return expression; }`. Neither form implicitly ret
 expression of a block. A literal that names nothing from its surroundings is a plain function
 pointer: pass it, store it in a field or an array, or bind it to a local.
 
+For an expression body, you can leave out the result type. The compiler uses
+the expression and any immediate callable type. For example, `let byte: fn(): u8 = fn() => 42;`
+checks the literal as a byte. A later call cannot change the signature. If the
+expression needs more context, give the closure a result type. Keep parameter
+types explicit.
+
 ```crux run expect-exit=30
 module closures::literals;
 
@@ -56,7 +62,7 @@ fn apply(f: fn(i32): i32, x: i32): i32 {
 }
 
 fn main(): i32 {
-    let twice = fn(v: i32): i32 => v * 2;
+    let twice = fn(v: i32) => v * 2;
     let square = fn(v: i32): i32 {
         let n = v * v;
         return n;

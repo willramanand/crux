@@ -2178,6 +2178,9 @@ struct Function {
     // R4b b2 (spec 4): written `=> expr;`; `body` is the desugared `{ return expr; }` (or
     // `{ expr; }` for a plain void result). Tooling only: semantics read `body`.
     bool expression_body = false;
+    // LD-032: `fn(..) => e` without a result annotation. The checker must type e
+    // at the literal before publishing the lifted function's signature.
+    bool infer_closure_result = false;
     // R4d d2: a lifted closure literal (`$closure<N>`); `closure_outer` = the enclosing params /
     // locals it may capture.
     bool closure = false;
