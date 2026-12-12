@@ -2254,6 +2254,7 @@ int daemon_tests(const fs::path& scratch) {
     }
     {
         DaemonCompileReq req_in;
+        req_in.build_id = fingerprint("compile-request");
         req_in.stdin_tty = true;
         req_in.stdout_tty = false;
         req_in.stderr_tty = true;
@@ -2274,8 +2275,20 @@ int daemon_tests(const fs::path& scratch) {
         require(decode_compile_req(decoded.payload, req_out), "daemon: decode CompileReq");
         require(req_out.stdin_tty == req_in.stdin_tty && req_out.stdout_tty == req_in.stdout_tty &&
                     req_out.stderr_tty == req_in.stderr_tty && req_out.cwd == req_in.cwd &&
-                    req_out.argv == req_in.argv && req_out.env == req_in.env,
+                    req_out.argv == req_in.argv && req_out.env == req_in.env &&
+                    req_out.build_id == req_in.build_id,
                 "daemon: CompileReq round-trip mismatch");
+        auto old = *frame_bytes;
+        old[8] = 1;
+        require(!decode_daemon_frame(old, decoded), "daemon: reject v1 compile frame");
+        for (const auto& malformed :
+             {std::string(63, 'a'), std::string(65, 'a'), std::string(64, 'A'),
+              std::string(64, 'g'), std::string(64, '\0')}) {
+            req_in.build_id = malformed;
+            require(!encode_compile_req(req_in) &&
+                        !decode_compile_req(malformed + payload->substr(64), req_out),
+                    "daemon: malformed build ID");
+        }
     }
     {
         DaemonCompileResp resp_in;
@@ -2349,44 +2362,44 @@ int daemon_tests(const fs::path& scratch) {
     }
 
     // 3. Count clamping BEFORE .reserve(...) (forged counts must fail cleanly without OOM).
-    // Wire layout of CompileReq: cwd(str), argc(u32), argv[argc](str), envc(u32),
-    // env[envc](str,str), stdin_tty(u8), stdout_tty(u8), stderr_tty(u8).
+    // Wire layout of CompileReq: build ID (64 hex bytes), cwd(str), argc(u32), argv[argc](str),
+    // envc(u32), env[envc](str,str), stdin_tty(u8), stdout_tty(u8), stderr_tty(u8).
     {
         DaemonCompileReq req;
         // Forged cwd_len = 0xFFFFFFFF
-        std::string bad_cwd;
+        std::string bad_cwd(64, 'b');
         push_u32(bad_cwd, 0xFFFFFFFFu);
         require(!decode_compile_req(bad_cwd, req), "daemon: reject forged cwd_len");
 
         // Forged argc = 0xFFFFFFFF
-        std::string bad_argc_max;
+        std::string bad_argc_max(64, 'b');
         push_u32(bad_argc_max, 0u);          // cwd_len = 0
         push_u32(bad_argc_max, 0xFFFFFFFFu); // argc
         require(!decode_compile_req(bad_argc_max, req), "daemon: reject argc=0xFFFFFFFF");
 
         // Forged argc > daemon_max_argv_count (even with plenty of trailing bytes)
-        std::string bad_argc_cap;
+        std::string bad_argc_cap(64, 'b');
         push_u32(bad_argc_cap, 0u); // cwd_len = 0
         push_u32(bad_argc_cap, daemon_max_argv_count + 1);
         bad_argc_cap.append((static_cast<size_t>(daemon_max_argv_count) + 2U) * 4U, '\0');
         require(!decode_compile_req(bad_argc_cap, req), "daemon: reject argc > cap");
 
         // Forged argc > remaining / 4 (e.g. argc=100 with only 20 bytes left)
-        std::string bad_argc_rem;
+        std::string bad_argc_rem(64, 'b');
         push_u32(bad_argc_rem, 0u); // cwd_len = 0
         push_u32(bad_argc_rem, 100u);
         bad_argc_rem.append(20, '\0');
         require(!decode_compile_req(bad_argc_rem, req), "daemon: reject argc > remaining/4");
 
         // Forged envc = 0xFFFFFFFF
-        std::string bad_envc_max;
+        std::string bad_envc_max(64, 'b');
         push_u32(bad_envc_max, 0u);          // cwd_len = 0
         push_u32(bad_envc_max, 0u);          // argc = 0
         push_u32(bad_envc_max, 0xFFFFFFFFu); // envc
         require(!decode_compile_req(bad_envc_max, req), "daemon: reject envc=0xFFFFFFFF");
 
         // Forged envc > daemon_max_env_count (even with plenty of trailing bytes)
-        std::string bad_envc_cap;
+        std::string bad_envc_cap(64, 'b');
         push_u32(bad_envc_cap, 0u); // cwd_len = 0
         push_u32(bad_envc_cap, 0u); // argc = 0
         push_u32(bad_envc_cap, daemon_max_env_count + 1);
@@ -2394,7 +2407,7 @@ int daemon_tests(const fs::path& scratch) {
         require(!decode_compile_req(bad_envc_cap, req), "daemon: reject envc > cap");
 
         // Forged envc > remaining / 8
-        std::string bad_envc_rem;
+        std::string bad_envc_rem(64, 'b');
         push_u32(bad_envc_rem, 0u); // cwd_len = 0
         push_u32(bad_envc_rem, 0u); // argc = 0
         push_u32(bad_envc_rem, 100u);
@@ -2642,9 +2655,9 @@ int daemon_tests(const fs::path& scratch) {
                 "daemon-p6b: env overrides must merge forwarded keys and filter CLYNX_DAEMON");
 
         // Non-blocking STATUS test against a live in-process daemon_serve server.
-        const std::string unique_bid =
+        const std::string unique_bid = fingerprint(
             "p6b-nonblock-" +
-            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+            std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
         std::promise<void> compile_started;
         std::promise<void> release_compile;
         std::shared_future<void> release_future = release_compile.get_future().share();

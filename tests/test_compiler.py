@@ -25,6 +25,7 @@ import unittest
 from unittest import mock
 
 import borrow_shapes as shapes
+import compiler_pair
 import ctest_shard
 from ctest_shard import load_tests  # noqa: F401  (CRUX_TEST_SHARD=i/n: ctest shards, T2 D-T2.2)
 from host_timing import SCALE  # hang guards x shared-host load (D337)
@@ -72425,6 +72426,42 @@ fn main(): i32 {
         self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
 
     @normal_backend_and_daemon
+    def test_resident_daemon_rejects_another_build(self):
+        # A shared socket overrides normal endpoint isolation. The worker must
+        # reject a different build before the compile queue or caches see it.
+        env = compiler_pair.daemon_environment(f"build-id-{os.getpid()}-{time.monotonic_ns()}")
+        source = self.fixture("module main; fn main(): i32 { return 26; }")
+        work = source.parent
+        output = work / ("out.exe" if os.name == "nt" else "out")
+        other = work / ("other" + COMPILER.suffix)
+
+        def status():
+            return json.loads(self.invoke("--daemon-status", "--format", "json", env=env).stdout)
+
+        original = status()
+        expected = compiler_pair.alternate_compiler(COMPILER, other, original["build_id"])
+        second = json.loads(subprocess.run([str(other), "--daemon-status", "--format", "json"],
+                                           env=env, capture_output=True, timeout=15 * SCALE).stdout)
+        self.assertEqual(second["build_id"], expected)
+        self.assertNotEqual(second["endpoint"], original["endpoint"])
+        try:
+            for count in (1, 2):
+                warm = self.invoke("check", source, "--daemon", env=env)
+                self.assertEqual(warm.returncode, 0, warm.stderr)
+                running = status()
+                self.assertEqual(running["status"], "running", running)
+                self.assertEqual(running["requests_served"], count)
+            shared = {**env, "CLYNX_DAEMON_SOCKET": running["endpoint"]}
+            result = subprocess.run([str(other), "build", str(source), "--daemon", "-o", str(output)],
+                                    capture_output=True, env=shared, timeout=60 * SCALE)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(subprocess.run([str(output)], timeout=15 * SCALE).returncode, 26)
+            after = status()
+            for key in ("pid", "requests_served", "cache_entries"):
+                self.assertEqual(after[key], running[key], key)
+        finally:
+            self.invoke("--daemon-stop", env=env)
+
     def test_resident_daemon_lifecycle_and_bypass(self):
         # Phase 4A: verify daemon auto-spawn, status/stop CLI, CLYNX_DAEMON_ID isolation,
         # CLYNX_DAEMON=off & --no-daemon bypass, and clean idle-timeout exit.

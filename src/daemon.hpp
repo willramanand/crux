@@ -10,9 +10,8 @@
 //     `$HOME/.cache/clynx/daemon-<endpoint_key>.sock`), parent dir `0700`, socket `0600`, peer UID
 //     verified via `SO_PEERCRED` / `getpeereid` before reading requests.
 //   - Never placed in `%TEMP%` / `$TMPDIR`.
-//   - Endpoint key hashes `(build_id, canonical compiler exe path, user SID/UID, optional
-//     CLYNX_DAEMON_ID / CLYNX_DAEMON_SOCKET)`, so rebuilding `cruxc` automatically isolates a new
-//     binary from any stale daemon.
+//   - The default endpoint key includes the build ID. An explicit CLYNX_DAEMON_SOCKET
+//     bypasses that key, so each compile also carries the expected build ID.
 
 #include <cstddef>
 #include <cstdint>
@@ -27,7 +26,7 @@
 namespace crux {
 
 inline constexpr char daemon_magic[8] = {'C', 'L', 'X', 'D', '0', '1', '\0', '\0'};
-inline constexpr uint32_t daemon_protocol_version = 1;
+inline constexpr uint32_t daemon_protocol_version = 2;
 inline constexpr uint32_t daemon_header_bytes = 20;
 inline constexpr uint32_t daemon_max_frame_bytes = 4U * 1024U * 1024U; // 4 MiB
 inline constexpr uint32_t daemon_max_argv_count = 4096;
@@ -71,6 +70,7 @@ struct DaemonWorkerStatus {
 };
 
 struct DaemonCompileReq {
+    std::string build_id; // fixed-width lowercase SHA-256, set by daemon_try_compile
     std::string cwd;
     std::vector<std::string> argv;
     std::vector<std::pair<std::string, std::string>> env;
@@ -175,7 +175,7 @@ bool daemon_start_detached(const std::filesystem::path& compiler_exe, std::strin
                            std::optional<uint64_t> max_rss_mib = std::nullopt,
                            uint32_t pool_slot = 0);
 bool daemon_try_compile(std::string_view build_id, const std::filesystem::path& compiler_exe,
-                        const DaemonCompileReq& req, DaemonCompileResp& resp, bool auto_spawn,
+                        DaemonCompileReq req, DaemonCompileResp& resp, bool auto_spawn,
                         uint32_t pool_slot = 0);
 
 // Formats status reports consistently across `crux daemon status` and `cruxc --daemon-status`.

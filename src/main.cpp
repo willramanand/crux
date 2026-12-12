@@ -5318,9 +5318,10 @@ int main(int argc, char** argv) {
         const bool use_daemon = cli_daemon.value_or(crux::daemon_env_enabled().value_or(false)) &&
                                 !crux::daemon_should_bypass(argc, argv);
         if (use_daemon) {
-            const auto req = crux::build_daemon_compile_req(argc, argv);
+            auto req = crux::build_daemon_compile_req(argc, argv);
             crux::DaemonCompileResp resp;
-            if (crux::daemon_try_compile(CRUX_BUILD_ID, crux::executable_path(), req, resp, true)) {
+            if (crux::daemon_try_compile(CRUX_BUILD_ID, crux::executable_path(), std::move(req),
+                                         resp, true)) {
                 if (!resp.stdout_bytes.empty()) {
                     std::cout.write(resp.stdout_bytes.data(),
                                     static_cast<std::streamsize>(resp.stdout_bytes.size()));

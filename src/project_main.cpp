@@ -3396,10 +3396,10 @@ int run_project(int argc, char** argv) {
                             }
                         }
                     }
-                    const auto req = crux::build_daemon_compile_req(command, daemon_env, true);
+                    auto req = crux::build_daemon_compile_req(command, daemon_env, true);
                     crux::DaemonCompileResp resp;
-                    if (crux::daemon_try_compile(CRUX_BUILD_ID, compiler, req, resp, true,
-                                                 daemon_pool_slot)) {
+                    if (crux::daemon_try_compile(CRUX_BUILD_ID, compiler, std::move(req), resp,
+                                                 true, daemon_pool_slot)) {
                         out.compiler =
                             crux::ProcessOutput{resp.exit_code, std::move(resp.stdout_bytes),
                                                 std::move(resp.stderr_bytes), false};

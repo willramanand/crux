@@ -1,5 +1,6 @@
 #include "daemon.hpp"
 
+#include "compiler_identity.hpp"
 #include "crux.hpp"
 #include "hash.hpp"
 #include "process_tuning.hpp"
@@ -1109,10 +1110,11 @@ bool decode_stop_resp(std::string_view payload, bool& ok_out) {
 }
 
 std::optional<std::string> encode_compile_req(const DaemonCompileReq& req) {
-    if (req.argv.size() > daemon_max_argv_count || req.env.size() > daemon_max_env_count) {
+    if (!valid_compiler_id(req.build_id) || req.argv.size() > daemon_max_argv_count ||
+        req.env.size() > daemon_max_env_count) {
         return std::nullopt;
     }
-    std::string out;
+    std::string out = req.build_id;
     if (!append_str(out, req.cwd, daemon_max_frame_bytes)) {
         return std::nullopt;
     }
@@ -1145,11 +1147,13 @@ std::optional<std::string> encode_compile_req(const DaemonCompileReq& req) {
 }
 
 bool decode_compile_req(std::string_view payload, DaemonCompileReq& out) {
-    if (payload.size() > daemon_max_frame_bytes) {
+    const auto id = payload.substr(0, compiler_id_size);
+    if (payload.size() > daemon_max_frame_bytes || !valid_compiler_id(id)) {
         return false;
     }
-    WireReader r(payload);
+    WireReader r(payload.substr(compiler_id_size));
     DaemonCompileReq parsed;
+    parsed.build_id = id;
     if (!r.read_str(parsed.cwd)) {
         return false;
     }
@@ -1902,8 +1906,12 @@ bool daemon_start_detached(const fs::path& compiler_exe, std::string_view build_
 }
 
 bool daemon_try_compile(std::string_view build_id, const fs::path& compiler_exe,
-                        const DaemonCompileReq& req, DaemonCompileResp& resp, bool auto_spawn,
+                        DaemonCompileReq req, DaemonCompileResp& resp, bool auto_spawn,
                         uint32_t pool_slot) {
+    if (!valid_compiler_id(build_id)) {
+        return false;
+    }
+    req.build_id = build_id;
     const uint32_t clamped_slot = pool_slot < daemon_max_pool_workers ? pool_slot : 0;
     const std::string addr = daemon_endpoint_address(build_id, compiler_exe, clamped_slot);
     if (addr.empty()) {
@@ -2423,7 +2431,8 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
             if (req_frame.type == DaemonMsgType::CompileReq) {
                 DaemonCompileReq creq;
                 bool queued = false;
-                if (decode_compile_req(req_frame.payload, creq)) {
+                if (decode_compile_req(req_frame.payload, creq) &&
+                    creq.build_id == options.build_id) {
                     bool under_cap = false;
                     {
                         const std::lock_guard<std::mutex> lock(queue_mu);
@@ -2646,7 +2655,8 @@ int daemon_serve(const DaemonServeOptions& options, const DaemonCompileHandler& 
             }
             if (req_frame.type == DaemonMsgType::CompileReq) {
                 DaemonCompileReq creq;
-                if (decode_compile_req(req_frame.payload, creq)) {
+                if (decode_compile_req(req_frame.payload, creq) &&
+                    creq.build_id == options.build_id) {
                     bool queued = false;
                     {
                         const std::lock_guard<std::mutex> lock(queue_mu);
