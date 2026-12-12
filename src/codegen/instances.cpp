@@ -341,6 +341,7 @@ class Instantiator {
                 unit_of_link.emplace(f.link_name, u);
                 if (f.async_poll) {
                     // R9 step 4: an async fn's poll belongs to the fn's unit.
+                    has_generic_frames = has_generic_frames || !f.generics.empty();
                     unit_of.emplace(f.async_poll, u);
                     unit_of_link.emplace(f.async_poll->link_name, u);
                 }
@@ -522,6 +523,35 @@ class Instantiator {
     Type substitute(const Type& t) const {
         return substitute_in(t, generic, arguments, true);
     }
+    // A standalone T[N] or T? has no entry in the nominal layout graph.
+    // Retain one site per concrete type until generic frames have their fields.
+    struct StructuralStorage {
+        Type type;
+        size_t unit;
+        Span span;
+    };
+    mutable std::map<std::string, StructuralStorage> structural_storage;
+    bool has_generic_frames = false;
+    void remember_storage(const Type& type) const {
+        if (!has_generic_frames) {
+            return;
+        }
+        const auto* child = &type;
+        while (child->form == Type::Array || child->form == Type::Optional) {
+            child = child->element.get();
+        }
+        if (child->traits && !child->traits->parametric) {
+            structural_storage.try_emplace(type.name.str(), type, request_unit, request_span);
+        }
+    }
+    void check_storage(const Type& type, size_t unit, Span span) const {
+        if (storage_layout(program, type).size > storage_limit) {
+            fail(unit, "E0002",
+                 "implementation limit: a value may occupy at most 1 MiB (" +
+                     std::to_string(storage_limit) + " bytes)",
+                 span);
+        }
+    }
     Type substitute_in(const Type& t, const Function* g, const std::vector<Type>* args,
                        bool use_meta_scopes) const {
         if (t.form == Type::Parameter) {
@@ -629,16 +659,17 @@ class Instantiator {
                     return nullptr;
                 },
                 program.units[request_unit]->source, request_span);
-            if (!made.length_expr && made.length != Type::unsized &&
-                storage_layout(program, made).size > storage_limit) {
-                fail(request_unit, "E0002",
-                     "implementation limit: a value may occupy at most 1 MiB (" +
-                         std::to_string(storage_limit) + " bytes)",
-                     request_span);
+            if (!made.length_expr && made.length != Type::unsized) {
+                check_storage(made, request_unit, request_span);
+                remember_storage(made);
             }
             return made;
         }
-        return Type::compose(t.form, std::move(element));
+        auto made = Type::compose(t.form, std::move(element));
+        if (made.form == Type::Optional) {
+            remember_storage(made);
+        }
+        return made;
     }
     [[noreturn]] void fail(size_t unit, const std::string& code, const std::string& message,
                            Span span) const {
@@ -806,8 +837,20 @@ class Instantiator {
         return made;
     }
 
-  public:
     std::vector<const Structure*> frames; // R9 s5: the operation instances laid out here
+
+  public:
+    void finish_frame_layouts() {
+        if (frames.empty()) {
+            return;
+        }
+        auto& mutable_program = const_cast<Program&>(program);
+        mutable_program.partition_mutated_async = true;
+        remeasure_async_frames(mutable_program, frames);
+        for (const auto& [name, storage] : structural_storage) {
+            check_storage(storage.type, storage.unit, storage.span);
+        }
+    }
 
   private:
     void note_callee(const std::string& link) {
@@ -3654,11 +3697,7 @@ void place_instances_in(const Program& program, Partition& result) {
         }
         result.instance_layout_types[i].assign(names.begin(), names.end());
     }
-    if (!instantiator.frames.empty()) {
-        auto& mutable_program = const_cast<Program&>(program);
-        mutable_program.partition_mutated_async = true;
-        remeasure_async_frames(mutable_program, instantiator.frames);
-    }
+    instantiator.finish_frame_layouts();
     if (result.instances_owned) {
         own_instances(program, instantiator, result);
     }
@@ -3900,11 +3939,7 @@ void finalize_reachable_instances(const Program& program, Partition& result, Rea
             }
             result.instance_layout_types[i].assign(names.begin(), names.end());
         }
-        if (!instantiator.frames.empty()) {
-            auto& mutable_program = const_cast<Program&>(program);
-            mutable_program.partition_mutated_async = true;
-            remeasure_async_frames(mutable_program, instantiator.frames);
-        }
+        instantiator.finish_frame_layouts();
         if (result.instances_owned) {
             own_instances(program, instantiator, result);
         }

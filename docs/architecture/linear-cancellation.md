@@ -78,6 +78,26 @@ field can then stay empty across suspension. This rule uses declarations,
 so a dynamically allocated list can require element rollback even when
 the list happens to be empty.
 
+## Measuring frames inside generic values
+
+The checker can instantiate a container before the async transform has
+collected a child operation's fields. Give the child a provisional layout
+so the checker can validate storage such as a generic pointer's pointee.
+The transform replaces this layout when the fields are known.
+
+In `src/checker.cpp`, follow by-value fields from a changed frame back to
+its parents. These include other frames, structs, tuples and enum payloads.
+Follow arrays and optionals through to the element. Pointers, borrows and
+owning indirection stop the walk. Clear cached sizes and depths for the
+whole group before measuring any member. A parent declared before its child
+then gets the same size and the same 1 MiB limit check as a parent declared
+after it.
+
+Run this pass after the ordinary transform and again after concrete generic
+frames have their fields. Standalone generic arrays and optionals have no
+record in the field graph. The instantiator in `src/codegen/instances.cpp`
+keeps one use site per concrete storage type to check after this second pass.
+
 ## Verification
 
 In `tests/test_compiler.py`, demonstrate the old compiler accepting a missing
@@ -86,4 +106,7 @@ joins, consumption before suspension, concrete generic calls and generators.
 Trace rollback before the first poll and at successive suspensions in debug
 and release. Include completion and a move into a child to check for double
 destruction. Check the cleanup and async chapters, the specification and
-the migration guide together.
+the migration guide together. Verify the size and alignment of a single-field
+wrapper against its operation and run both operations to completion. Check
+that two 600,000-byte payloads exceed the storage limit in either declaration
+order and through generic containers.

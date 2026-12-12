@@ -22531,6 +22531,80 @@ fn main() {
         self.accept(source)
         self.assertEqual(self.native(source, 0).stdout.splitlines(), ["op", "gen"])
 
+    def test_async_final_frame_layouts(self):
+        head = """module main;
+import std::task;
+import std::memory;
+struct Big { bytes: u64[8]; }
+struct Holder<T> { v: T; }
+fn pack<T>(v: T): Holder<T> { return Holder<T> { v: move v }; }
+fn fits<T>(x: &Holder<T>): bool {
+    return memory::size_of<T>() >= 64 &&
+        memory::size_of<Holder<T>>() == memory::size_of<T>() &&
+        memory::align_of<Holder<T>>() == memory::align_of<T>();
+}
+"""
+        parent = "async fn parent(big: Big): u64 { return await child(big); }"
+        child = "async fn child(big: Big): u64 { return big.bytes[7]; }"
+        generic = ("async fn child<T>(x: T): u64 { "
+                   "let big = Big { bytes: [0, 0, 0, 0, 0, 0, 0, 42] }; return big.bytes[7]; }")
+        main = """
+fn main(): i32 {
+    let big = Big { bytes: [0, 0, 0, 0, 0, 0, 0, 42] };
+    let leaf = pack(child(big));
+    let outer = pack(parent(big));
+    if (!fits(&leaf) || !fits(&outer)) { return 1; }
+    let total: u64 = task::block_on(move leaf.v) + task::block_on(move outer.v);
+    return total as i32;
+}"""
+        for leaf in (child, generic):
+            for declarations in (parent + leaf, leaf + parent):
+                with self.subTest(declarations=declarations):
+                    self.native(head + declarations + main, 84)
+
+    def test_async_frame_layout_limit(self):
+        # One frame fits the 1 MiB bound. Two in the same aggregate do not.
+        header = "module main; import std::task; struct Big { bytes: u8[600000]; } "
+        leaf = "async fn child(big: Big): u32 { return 1; } "
+        parent = "async fn parent(big: Big): u32 { return await child(big); } "
+        for declarations in (leaf + parent, parent + leaf):
+            with self.subTest(declarations=declarations):
+                self.reject(header + declarations + "fn main() {}", "E0002")
+        pair = ("struct Pair<T> { a: T; b: T; } "
+                "fn pack<T>(a:T, b:T): Pair<T> {return Pair<T> { a: move a, b: move b };} ")
+        either = ("enum Pair<T> { both { a: T, b: T }, empty } "
+                  "fn pack<T>(a:T, b:T): Pair<T> {return Pair<T>.both { a: move a, b: move b };} ")
+        tuple_pair = "fn pack<T>(a:T, b:T): (T, T) {return (move a, move b);} "
+        array = "fn pack<T>(a:T, b:T): T[2] {return [move a, move b];} "
+        nested = ("struct Box<T> { items: T[2]; } "
+                  "fn pack<T>(a:T, b:T): Box<T> {return Box<T> {items:[move a, move b]};} ")
+        main = """
+fn main() {
+    let big = Big { bytes: [0; 600000] };
+    let held = pack(child(big), child(big));
+}"""
+        for wrapper in (pair, either, tuple_pair, nested):
+            with self.subTest(wrapper=wrapper):
+                self.reject(header + leaf + wrapper + main, "E0002")
+
+        # Standalone generic arrays and generic function bodies get concrete
+        # storage at instantiation, during build.
+        def reject_build(text):
+            source = self.fixture(header + text)
+            data = self.envelope(self.invoke("build", source, "-o", source.parent / "bad.exe",
+                                             "--format", "json"))
+            self.assertIn("E0002", [d["code"] for d in data["diagnostics"]], data)
+
+        reject_build(leaf + array + main)
+        generic = ("async fn child<T>(x: T): u8 { let big = Big { bytes: [0; 600000] }; "
+                   "return big.bytes[0]; } ")
+        for wrapper in (pair, either, tuple_pair, array, nested):
+            with self.subTest(generic=wrapper):
+                reject_build(generic + wrapper +
+                             "fn main(){let held = pack(child(1 as u32), child(1 as u32));}")
+        reject_build(generic + "async fn parent(big: Big): u8 {return await child(1 as u32);} "
+                     "fn main(){let held = parent(Big {bytes:[0;600000]});}")
+
     def test_async_cancellation_scoped_handoff(self):
         for worker in ("thread", "jobs"):
             with self.subTest(worker=worker):

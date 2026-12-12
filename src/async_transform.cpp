@@ -1003,10 +1003,12 @@ static void transform_bodies(Program& program, bool root_only) {
             }
         }
     }
-    // Inner frames first does not matter: measure_layout recurses into a child operation.
+    std::vector<const Structure*> frames;
+    frames.reserve(done.size());
     for (const auto& [unit, f] : done) {
-        measure_async_frame(program, *f->async_op, *unit->source);
+        frames.push_back(f->async_op);
     }
+    remeasure_async_frames(program, frames);
 }
 void async_transform(Program& program, bool root_only) {
     if (root_only || program.units.empty()) {
@@ -1027,58 +1029,6 @@ void async_transform_instance(Program& program, Source& source, Function& f) {
                             "' awaits itself) needs the recursive call boxed: its frame would "
                             "hold itself",
                         f.span);
-        }
-    }
-}
-void remeasure_async_frames(Program& program, const std::vector<const Structure*>& extra) {
-    // Every concrete frame, after the instance frames got their fields: a frame holding a child
-    // instance's operation measured that child's pre-transform stub (R9 s5).
-    std::vector<std::pair<const Structure*, Source*>> frames;
-    for (auto& unit : program.units) {
-        for (const auto& f : unit->module.functions) {
-            if (f.async_function && f.async_op && f.async_poll && f.body && f.generics.empty()) {
-                frames.emplace_back(f.async_op, unit->source);
-            }
-        }
-    }
-    Source* fallback = program.units.empty() ? nullptr : program.units[0]->source;
-    for (const auto* op : extra) {
-        frames.emplace_back(op, fallback);
-    }
-    // Concrete structs holding a frame by value (`Task<run$op<Tag>>` slots) measured it stale too.
-    std::set<const Structure*> stale;
-    for (const auto& [op, source] : frames) {
-        stale.insert(op);
-    }
-    std::vector<std::pair<std::string_view, const Structure*>> extra_frames;
-    for (const auto& [name, s] : *program.structures) {
-        if (stale.contains(s) || !s->generics.empty() ||
-            (s->type.traits && s->type.traits->parametric)) {
-            continue;
-        }
-        for (const auto* op : extra) {
-            std::set<const Structure*> open;
-            if (std::ranges::any_of(s->fields, [&](const Field& field) {
-                    return holds(field.type, *op, open, program);
-                })) {
-                extra_frames.emplace_back(name, s);
-                stale.insert(s);
-                break;
-            }
-        }
-    }
-    std::ranges::sort(extra_frames, [](const auto& a, const auto& b) { return a.first < b.first; });
-    for (const auto& [name, s] : extra_frames) {
-        (void)name;
-        frames.emplace_back(s, fallback);
-    }
-    for (const auto& [op, source] : frames) {
-        program.nominal_layouts->erase(op->type.name.str());
-        program.nominal_depths->erase(op->type.name.str());
-    }
-    for (const auto& [op, source] : frames) {
-        if (source && !program.nominal_layouts->contains(op->type.name.str())) {
-            measure_async_frame(program, *op, *source);
         }
     }
 }
