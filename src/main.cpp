@@ -2549,6 +2549,10 @@ static int run_compiler(int argc, char** argv) {
             fs::create_directories(output);
             settle_lowering_memos(program);
             const bool allow_fast_obj = backend_key == "fast";
+            // Same backend choice as the linking build, which sends every CGU through LLVM
+            // under the sink check: the emitted objects stay byte-identical to the stored ones.
+            const bool check_sinks_obj =
+                environment_value("CRUX_INTERNAL_SINK_CHECK") == std::optional<std::string>("1");
             std::optional<LlvmFatalScope> emit_obj_fatal;
             bool llvm_ready = false;
             auto ensure_llvm_ready = [&]() {
@@ -2568,7 +2572,8 @@ static int run_compiler(int argc, char** argv) {
             for (size_t cgu = 0; cgu < cgus.cgus.size(); ++cgu) {
                 const progress::Step step(nullptr);
                 if (allow_fast_obj && fast_x64_eligible(*selected, opt_level, lowering_options,
-                                                        cgus.cgus[cgu], false, thin_lto, false)) {
+                                                        cgus.cgus[cgu], false, thin_lto,
+                                                        check_sinks_obj)) {
                     auto fast = emit_cgu_fast_x64(program, cgus, cgu, lowering_options);
                     if (fast.supported) {
                         write_file(output / ("cgu-" + std::to_string(cgu) + ".o"), fast.object);
@@ -2593,7 +2598,8 @@ static int run_compiler(int argc, char** argv) {
                     built.api.LLVMDisposeMessage(message);
                 }
                 const auto emitted =
-                    emit_object(built.module, {triple, optimize, true, false, false, false, false,
+                    emit_object(built.module, {triple, optimize, true, check_sinks_obj, false, false,
+                                               false,
                                                llvm_target_cpu(build), llvm_target_features(build),
                                                opt_level, thin_lto});
                 if (!emitted.error.empty()) {
