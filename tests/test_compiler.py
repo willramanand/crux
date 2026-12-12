@@ -1738,6 +1738,45 @@ fn main() { let x = A{}; lose(&x, true); }
         data = self.reject(bad, "E0301")
         self.assertIn("'I.Inner.Item'", data["diagnostics"][0]["message"])
 
+        # Keeping the wrapper on the recursive edge avoids an endless
+        # sequence of I.Inner.Inner...Item obligations in the open body.
+        wrapper = """struct Wrap<X: Get> impl Get { inner: X; }
+type Wrap.Item = X.Item;
+type Wrap.Inner = X.Inner;
+fn Wrap.get(self: &Self): X.Item { return self.inner.get(); }
+fn Wrap.next(self: &Self): X.Inner { return self.inner.next(); }
+"""
+        for params, args in (("X: Get", "I.Inner"), ("K, X: Get", "i32, I.Inner"),
+                             ("X: Get, Y: Get", "I.Inner, I.Inner")):
+            with self.subTest(params=params):
+                def wrapped(text):
+                    defs = wrapper.replace("Wrap<X: Get>", f"Wrap<{params}>")
+                    call = f"let w = Wrap<{args}>{{inner: move inner}}; lose(&w, false);"
+                    return text.replace("fn lose", defs + "fn lose").replace("lose(&inner, false);", call)
+
+                self.accept(wrapped(source))
+                data = self.reject(wrapped(bad), "E0301")
+                self.assertIn("'I.Inner.Item'", data["diagnostics"][0]["message"])
+                # The wrapper can expose a different Item from its argument.
+                self.accept(wrapped(bad).replace("Wrap.Item = X.Item", "Wrap.Item = i32").replace(
+                    "X.Item { return self.inner.get(); }", "i32 { return 1; }"))
+                self.reject(wrapped(source).replace("Wrap.Item = X.Item", "Wrap.Item = Result<i32, i32>")
+                            .replace("X.Item { return self.inner.get(); }",
+                                     "Result<i32, i32> { return ok(1); }"), "E0301")
+
+        # K is a separate open argument. A Result in K matters only if
+        # the wrapper exposes it through Item.
+        defs = wrapper.replace("Wrap<X: Get>", "Wrap<K, X: Get>")
+        call = "let w = Wrap<K, I.Inner>{inner: move inner}; lose<K, Wrap<K, I.Inner>>(&w, false);"
+        independent = (source.replace("fn lose<I:", defs + "fn lose<K, I:")
+                       .replace("lose(&inner, false);", call)
+                       .replace("lose(&x, true);", "lose<Result<i32, i32>, A>(&x, true);"))
+        self.accept(independent)
+        exposed = independent.replace("Wrap.Item = X.Item", "Wrap.Item = K").replace(
+            "X.Item { return self.inner.get(); }", "K { assert(false); while (true) {} }")
+        data = self.reject(exposed, "E0301")
+        self.assertIn("'K'", data["diagnostics"][0]["message"])
+
     def test_result_arguments_across_early_match_returns(self):
         head = ("module main; fn read(): i32 fails i32 { return ok(1); } "
                 "fn take<T>(x: T, n: i32) { discard move x; }\n")

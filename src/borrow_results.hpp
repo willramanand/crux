@@ -29,12 +29,16 @@ struct Slot {
     GenericParam* owner;
     std::string member;
 
-    bool require(const Function* target = nullptr, size_t parameter = 0) const {
+    bool require(const Function* target = nullptr, size_t parameter = 0,
+                 const Type* wrapper = nullptr) const {
         if (member.empty()) {
             return !std::exchange(owner->requires_result_free, true);
         }
         auto& members = owner->result_members;
         ResultMember requirement{member, target, parameter};
+        if (wrapper) {
+            requirement.wrapper = *wrapper;
+        }
         if (std::ranges::find(members, requirement) != members.end()) {
             return false;
         }
@@ -366,6 +370,42 @@ inline std::optional<Type> resolve_member(const Program& program, const GenericP
     return actual;
 }
 
+// A recursive call can pass Wrap<I.Inner> instead of I.Inner itself.
+// Retain the wrapper on the edge for the projection that supplied the
+// member. Other arguments retain their own storage and projection checks.
+inline const Type* wrapped_projection(const Program& program, const Type& wrapper,
+                                      const Type& member, void (*charge)(uint64_t)) {
+    if (wrapper.form != Type::Named || !wrapper.traits || !wrapper.traits->parametric) {
+        return nullptr;
+    }
+    const auto& args = wrapper.traits->enumeration
+                           ? program.enumerations->at(wrapper.name)->instance_args
+                           : program.structures->at(wrapper.name)->instance_args;
+    charge(1 + args.size());
+    const Type* single = nullptr;
+    bool independent = false;
+    for (const auto& arg : args) {
+        if (arg.form == Type::Named && (!arg.traits || !arg.traits->parametric)) {
+            continue;
+        }
+        if (!projection_parts(arg)) {
+            independent = true;
+            continue;
+        }
+        if (member.form == Type::Parameter && arg.parameter_scope == member.parameter_scope &&
+            (member == arg || member.name.str().starts_with(arg.name.str() + "."))) {
+            return &arg;
+        }
+        if (single && (*single != arg || single->parameter_scope != arg.parameter_scope)) {
+            independent = true;
+        }
+        single = &arg;
+    }
+    // With only one open slot the whole wrapper, including a concrete
+    // override of its Item type, travels through that slot.
+    return independent ? nullptr : single;
+}
+
 // A call through T.Inner can turn I.Item into T.Inner.Item. Keep the
 // forwarding edge instead of concatenating an unbounded path for recursive
 // calls. Each concrete use follows that edge once per distinct receiver.
@@ -414,7 +454,8 @@ inline void validate(Program& program, const std::vector<Edges>& units, void (*c
         work.pop_front();
         charge(1 + requirement.name.size());
         const auto* edge = use->root;
-        const auto propagate = [&](const Type& type, const Function* target, size_t parameter) {
+        const auto propagate = [&](const Type& type, const Function* target, size_t parameter,
+                                   const Type* wrapper = nullptr) {
             if (edge->caller->generics.empty()) {
                 return;
             }
@@ -422,24 +463,46 @@ inline void validate(Program& program, const std::vector<Edges>& units, void (*c
                                 .first->second;
             storage.each(type, [&](const Slot& slot) {
                 charge(1 + slot.owner->result_members.size());
-                if (slot.require(target, parameter)) {
+                if (slot.require(target, parameter, wrapper)) {
                     charge(callers[slot.owner].size());
                     for (const auto* incoming : callers[slot.owner]) {
-                        work.emplace_back(incoming, ResultMember{slot.member, target, parameter});
+                        work.emplace_back(incoming, slot.member.empty()
+                                                        ? ResultMember{}
+                                                        : slot.owner->result_members.back());
                     }
                 }
             });
         };
-        if (!requirement.name.empty() && projection_parts(use->argument)) {
-            propagate(use->argument, use->target, use->parameter);
+        if (std::ranges::count(requirement.name, '.') >= 256) {
+            excessive.insert(edge);
             continue;
         }
+        if (!requirement.name.empty()) {
+            if (projection_parts(use->argument)) {
+                propagate(use->argument, use->target, use->parameter);
+                continue;
+            }
+        }
         const auto& owner = use->owner();
-        const auto resolved =
-            resolve_member(program, owner, use->argument, requirement.name, charge);
+        auto resolved = resolve_member(program, owner, use->argument, requirement.name, charge);
         if (!resolved) {
             unresolved.insert(edge);
             continue;
+        }
+        if (!requirement.name.empty()) {
+            if (const auto* inner = wrapped_projection(program, use->argument, *resolved, charge)) {
+                propagate(*inner, use->target, use->parameter, &use->argument);
+                continue;
+            }
+        }
+        if (requirement.wrapper) {
+            const auto name = owner.name + "." + requirement.name;
+            *resolved = substitute_instance_type(program, *requirement.wrapper, [&](const Type& t) {
+                return t.form == Type::Parameter &&
+                               t.parameter_scope == owner.type.parameter_scope && t.name == name
+                           ? *resolved
+                           : t;
+            });
         }
         const auto& actual = *resolved;
         const auto path = use->prefix.empty() || requirement.name.empty()

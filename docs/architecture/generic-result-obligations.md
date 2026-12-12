@@ -113,6 +113,14 @@ with different receivers. The checker follows each distinct receiver
 once per call and declaration, subject to the borrow work budget and a
 limit of 256 forwarding steps for growing receivers.
 
+A method call on `T.Inner` can also produce `T.Inner.Item` directly.
+The checker resolves `Inner` first, then uses that member's bounds to
+look up `Item`. When a wrapper depends on a single projection, the
+forwarding edge retains the wrapper. For example, a recursive call on
+`Wrap<I.Inner>` must check the item type that the wrapper exposes.
+Specializing that edge lets the checker recognize a repeated receiver
+without growing the path on every pass through the generic body.
+
 Editor root checks reuse these requirements on imported declarations.
 Editing a generic provider invalidates its dependent checks. Standard
 library snapshot version 10 stores the direct requirement, projected

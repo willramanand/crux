@@ -1355,6 +1355,9 @@ struct ResultMember {
     std::string name;
     const Function* target = nullptr;
     size_t parameter = 0;
+    // A call on Wrap<I.Inner> passes the specialized wrapper to the
+    // target, which may define different associated types than I.Inner.
+    OptionalType wrapper = {};
     bool operator==(const ResultMember&) const = default;
 };
 struct GenericParam {

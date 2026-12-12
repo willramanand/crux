@@ -930,9 +930,17 @@ struct AstWriter {
         w.varu(g.result_members.size());
         for (const auto& member : g.result_members) {
             w.str(member.name);
+            // A new ref tag keeps v10's ordinary edges unchanged. Older
+            // readers reject unknown tags before decoding a target.
+            if (member.wrapper) {
+                w.u8(4);
+            }
             write_fn_ref(member.target);
             if (member.target) {
                 w.varu(member.parameter);
+                if (member.wrapper) {
+                    write_type(*member.wrapper);
+                }
             }
         }
         w.varu(g.projections.size());
@@ -2250,8 +2258,15 @@ struct AstReader {
         ref.iface_idx = static_cast<uint32_t>(r.varu());
         return ref;
     }
-    SnapFnRef read_fn_ref() {
-        const uint8_t kind = r.u8();
+    SnapFnRef read_fn_ref(bool* wrapped = nullptr) {
+        auto kind = r.u8();
+        if (kind == 4 && wrapped) {
+            *wrapped = true;
+            kind = r.u8();
+            if (kind == 0) {
+                r.fail();
+            }
+        }
         if (r.failed || kind == 0) {
             return {};
         }
@@ -2724,13 +2739,19 @@ struct AstReader {
         g.result_members.resize(members);
         for (auto& member : g.result_members) {
             member.name = r.str();
-            auto target = read_fn_ref();
+            bool wrapped = false;
+            auto target = read_fn_ref(&wrapped);
             if (target.kind != 0) {
                 if (!fixups) {
                     r.fail();
                     return;
                 }
                 member.parameter = static_cast<size_t>(r.varu());
+                if (wrapped) {
+                    Type wrapper;
+                    read_type(wrapper, false);
+                    member.wrapper = std::move(wrapper);
+                }
                 fixups->result_members.push_back({&member, std::move(target)});
             }
         }
