@@ -69,6 +69,12 @@ catch-all can discard payloads from variants that earlier arms did not
 fully cover. A guard can fail, so a guarded arm leaves its variant open
 to the catch-all. A borrowed match leaves the payload with its owner.
 
+When every arm is a catch-all, the patterns alone do not identify the
+scrutinee. Lowering uses the checked type to distinguish a struct or
+tuple from an enum. A by-value catch-all drops the whole struct on exit
+from the selected arm. Nested matches use separate drop flags so that
+cleaning up an inner value leaves the outer cleanup active.
+
 Each worker records generic calls in its unit. Calls use the resolved
 declaration and type argument positions. A call that maps `U` to `Box<U>`
 carries a duty only through fields that actually store it. The worker
@@ -104,19 +110,6 @@ fn main() { let s = S {}; lose(&s); }
 Separately, forced checking of `iter::count(iter::once(1))` already
 reports E9000 enclosing E0902 for the receiver loan. There is no
 result-bearing value in that example.
-
-Code generation also has an independent issue with a struct matched by
-value when the only arm is a catch-all. Checking succeeds, then building
-reports E9000 with an invalid map key. This also happens without a
-generic parameter or a result. Keep the following reproducer for the
-lowering fix.
-
-```crux
-module main;
-struct B { n: i32; }
-fn lose(x: B) { match move x { _ => {}, } }
-fn main() { lose(B { n: 1 }); }
-```
 
 ## Verification
 

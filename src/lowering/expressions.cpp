@@ -2732,12 +2732,12 @@ Value Backend::matching(const Expr& e, const Addr& dest) {
         e.args[0]->type == Type{"bool"}) {
         return matching_values(e, dest);
     }
-    if (!e.arms.empty() && std::any_of(e.arms.begin(), e.arms.end(),
-                                       [](const auto& a) { return a->is_struct_pattern; })) {
-        return matching_struct(e, dest);
-    }
     const bool borrowed = e.args[0]->type.reference();
     const auto& type = borrowed ? *e.args[0]->type.element : e.args[0]->type;
+    // A struct or tuple may have only catch-all arms, with no destructuring pattern.
+    if (!type.traits || !type.traits->enumeration) {
+        return matching_struct(e, dest);
+    }
     const auto& enumeration = *program.enumerations->at(type.name);
     const auto* storage = borrowed ? nullptr : &match_slot(e, enumeration);
     // An owned scrutinee is snapshotted into its match slot; bindings copy out of that slot.

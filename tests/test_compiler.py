@@ -43887,6 +43887,52 @@ fn main(): i32 {
         self.assertIn("if let", data["diagnostics"][0]["message"])
 
 
+    def test_struct_match_only_wildcards(self):
+        # The arms alone cannot distinguish a struct, tuple or enum scrutinee.
+        program = """module main;
+struct B { n: i32; }
+struct Box<T> { value: T; }
+enum Tag { a, b }
+fn consume(x: B) { match move x { _ => {}, } }
+fn consume_box<T>(x: Box<T>) { match move x { _ => {}, } }
+fn peek<T>(x: &Box<T>): i32 { return match x { _ => 20, }; }
+fn main(): i32 {
+    consume(B { n: 1 });
+    consume_box(Box<i32> { value: 2 });
+    let box = Box<Result<i32, i32>> { value: ok(1) };
+    let n = peek(&box);
+    discard move box;
+    let pair = match (1, 2) { _ => 21, };
+    let tag = match Tag.a { _ => 1, };
+    return n + pair + tag;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(program, exit_code=42, mode=mode)
+        self.reject(program.replace("discard move box;", "consume_box(move box);"), "E0301")
+
+    def test_struct_match_only_wildcards_cleanup(self):
+        body = """
+struct Item { n: i32; }
+drop fn Item(self: &mut Item) {}
+struct Box { item: own Item; }
+drop fn Box(self: &mut Box) {}
+fn peek(x: &Box): i32 { return match x { _ => x.item.n, }; }
+fn main(): i32 {
+    let a = Box { item: new Item { n: 40 } };
+    let b = Box { item: new Item { n: 2 } };
+    let n = peek(&a) + peek(&b);
+    match move a {
+        _ if false => { return 1; },
+        _ => { match move b { _ => { return n; }, } },
+    }
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, frees=[2, 1], drops=["Box", "Item"] * 2, mode=mode)
+
     def test_nested_struct_match_drop_flags(self):
         # An inner match may finish while an outer field or whole-value drop is still live.
         head = """
