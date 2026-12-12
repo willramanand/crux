@@ -93,10 +93,22 @@ user builds is independent.
 
 ## Enforce the boundary
 
-- In `src/noop.hpp` and `src/noop.cpp`, pass the compiled ID from both `src/main.cpp` and
-  `src/project_main.cpp` into the versioned no-op toolchain context. Keep the existing compiler
-  path, size and modification time checks. A different ID must miss even when those fields match.
-  Reuse on a matched tool pair must still avoid starting the compiler or loading LLVM.
+- In `src/project_main.cpp`, `is_sibling_compiler` checks only a path. After upgrading just `cruxc`,
+  the old driver could contact its old resident worker with their shared ID. Before either
+  `noop_in_process` or direct daemon IPC, verify the ID **of the selected executable** against the
+  driver's compiled ID. Require a verified sibling for both paths and direct daemon management.
+  Neither matching size and timestamp nor a sidecar proves that the binary still matches.
+- Emit the same ID in a retained, read-only section of `cruxc` via `src/main.cpp` and the platform
+  link rules. Read it without spawning the compiler or loading LLVM. Use a versioned record and a
+  bounded PE or ELF section lookup on the resolved file. Check offsets, lengths and counts against
+  file size and fixed limits. Require exactly one well-formed record. Recheck file identity before
+  reuse and repeat verification if the selected file changes. Never cache a verdict by path, size
+  and timestamp alone.
+- For a different ID, unsupported format, missing or invalid record, or unstable file, bypass both
+  project shortcuts. Invoke the selected compiler directly with `--no-daemon`, leaving its own no-op
+  check enabled and omitting `CRUX_INTERNAL_NOOP_CHECKED`. For matched pairs, pass the verified ID
+  into the versioned `NoopToolchain` context in `src/noop.hpp` and `src/noop.cpp`. The compiler uses
+  its own compiled ID for this context. Keep path, size and modification time checks as well.
 - In `src/daemon.cpp`, the default endpoint key includes the ID. An explicit `CLYNX_DAEMON_SOCKET`
   overrides that address. `DaemonCompileReq` in `src/daemon.hpp` currently carries no ID. Bump the
   protocol version and include the expected ID in the compile request from `daemon_try_compile`.
@@ -120,7 +132,12 @@ user builds is independent.
    `tests/test_project.py`. Cover equal metadata with unequal IDs, normal endpoint separation,
    a forced shared endpoint, malformed and old-version requests, matching worker reuse and a clean
    fallback with zero requests executed by the wrong worker. Update synthetic worker IDs in fixtures.
-   Review the wire changes for size bounds and rejection before side effects.
+   Warm the no-op cache and resident worker with driver A and compiler A. Replace only the selected
+   compiler with B at the same path, preserving size and modification time. Run driver A on unchanged
+   inputs, then after an edit. Assert no driver no-op hit, no request executed by worker A and results
+   matching a clean B build in both cases. Repeat with an explicit shared socket. A matched pair must
+   still take a warm no-op without spawning a compiler. Test truncated, duplicate and out-of-bounds
+   identity records. Review both binary and wire readers for bounds and rejection before side effects.
 4. Warm caches with build A, repeat with changed build B in the same cache root and compare against
    a clean B build. Check diagnostics, executable behavior, summary and object misses on the change,
    then hits on an unchanged repeat. Run `--verify-incremental` and the existing no-op and daemon
