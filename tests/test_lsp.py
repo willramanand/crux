@@ -1543,10 +1543,11 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
-    def test_meta_lang_items_require_shipped_markers(self):
+    def test_lang_item_templates_require_shipped_markers(self):
         stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
         for module, names in [('meta', ('Record', 'Enum', 'Field', 'Variant', 'Type', 'Method')),
-                              ('reflect', ('LayoutId', 'TypeId'))]:
+                              ('reflect', ('LayoutId', 'TypeId')), ('ops', ('Range', 'RangeInclusive')),
+                              ('flags', ('Flags',))]:
             with self.subTest(module=module):
                 path = stdlib / 'std' / (module + '.cx')
                 source = path.read_text(encoding='utf-8')
@@ -1564,6 +1565,31 @@ class LspTests(unittest.TestCase):
                 self.change(client, path, 2, source)
                 self.assertEqual(errors(client.diagnostics(path, 2)), [])
                 self.assertEqual(client.stop(), 0)
+
+    def test_range_syntax_requires_registered_template(self):
+        # A re-export in a partial std::ops edit can satisfy the parser's
+        # synthetic import without supplying the required declaration.
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        client = self.client(folders=[stdlib])
+        cell = stdlib / 'std' / 'cell.cx'
+        client.open(cell, 'module std::cell; pub struct Cell<T: Copy> { pub start: T; pub end: T; }')
+        self.assertEqual(errors(client.diagnostics(cell, 1)), [])
+        ops = stdlib / 'std' / 'ops.cx'
+        client.open(ops, 'module std::ops; pub import std::cell::Cell as Range; '
+                         'pub import std::cell::Cell as RangeInclusive;')
+        self.assertEqual(errors(client.diagnostics(ops, 1)), [])
+        path = stdlib / 'std' / 'test.cx'
+        for version, (name, dots) in enumerate([('Range', '..'), ('RangeInclusive', '..=')], 1):
+            text = f'module std::test; fn local() {{ let value = 1{dots}2; }}'
+            if version == 1:
+                client.open(path, text)
+            else:
+                self.change(client, path, version, text)
+            diagnostics = errors(client.diagnostics(path, version))
+            self.assertFalse(any(d['code'] == 'E9000' for d in diagnostics), diagnostics)
+            self.assertTrue(any(d['code'] == 'E0801' and f"missing shipped lang item '{name}'" in d['message']
+                                for d in diagnostics), diagnostics)
+        self.assertEqual(client.stop(), 0)
 
     def test_missing_reflect_descriptor_reports_lang_item(self):
         # A partial editor buffer can still include the compiler operation

@@ -121,6 +121,19 @@ The compiler instantiates the registered `Type`, `Field`, `Variant` and
 An incomplete editor buffer that omits a required descriptor reports E0801.
 These bindings reuse the struct and interface annotations in snapshot format 8.
 
+## Range values and flag sets
+
+The parser imports the registered paths for `Range` and `RangeInclusive` under
+private aliases when a range appears as a value. The checker verifies the
+resolved template before constructing the value. Iterating over a stored
+range selects the counting loop and its end condition by template identity.
+A loop written directly over two bounds needs no range value.
+
+Only the registered `std::flags::Flags` template gives a variant literal its
+one-bit meaning. Aliasing the import preserves that behavior. Declaring a
+local struct with the same fields leaves it subject to ordinary type checking.
+Snapshot format 8 already carries these struct annotations.
+
 ## Builtin functions
 
 The parser records `@runtime::builtin` on a bodiless function. The checker

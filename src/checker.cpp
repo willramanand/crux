@@ -10020,6 +10020,16 @@ class Checker {
         }
         Structure* generic =
             variant_of ? nullptr : find_template(program, unit, e->text, &owner).first;
+        // A re-export in an incomplete std::ops overlay cannot redirect range syntax.
+        if (e->text == range_alias || e->text == inclusive_range_alias) {
+            const auto role = e->text == range_alias ? LangItem::Range : LangItem::RangeInclusive;
+            if (!program.is_lang_item(role, generic)) {
+                s.fail("E0801",
+                       "missing shipped lang item '" + std::string(lang_item_spec(role).name()) +
+                           "'",
+                       e->span);
+            }
+        }
         if (!generic && !variant_of) {
             return {};
         }
@@ -18370,8 +18380,7 @@ class Checker {
             return nullptr;
         }
         const Structure& structure = *found->second;
-        if (!structure.instance_of || structure.instance_of->name != "Flags" ||
-            structure.instance_of->module_name != "std.flags" ||
+        if (!program.is_lang_item(LangItem::Flags, &structure) ||
             structure.instance_args.size() != 1) {
             return nullptr;
         }
@@ -21865,21 +21874,16 @@ class Checker {
             !program.structures->contains(base.name)) {
             return; // views, arrays and anything else keep the index form (its errors)
         }
-        if (const Structure* range_type = program.structures->at(base.name);
-            range_type->module_name == "std.ops") {
-            const auto& declared = range_type->instance_of ? *range_type->instance_of : *range_type;
-            const std::string_view declared_name = declared.name;
-            if (declared_name == "Range" || declared_name == "RangeInclusive") {
-                if (range_type->instance_args.size() != 1 ||
-                    !range_type->instance_args[0].integer()) {
-                    s.fail("E0102",
-                           "a `for` over a range needs integer bounds, found " +
-                               display_type(*told),
-                           st.statements[at]->span);
-                }
-                range_value_form(st, at, declared_name == "RangeInclusive", told->reference());
-                return;
+        const auto* range_type = program.structures->at(base.name);
+        const bool inclusive = program.is_lang_item(LangItem::RangeInclusive, range_type);
+        if (inclusive || program.is_lang_item(LangItem::Range, range_type)) {
+            if (range_type->instance_args.size() != 1 || !range_type->instance_args[0].integer()) {
+                s.fail("E0102",
+                       "a `for` over a range needs integer bounds, found " + display_type(*told),
+                       st.statements[at]->span);
             }
+            range_value_form(st, at, inclusive, told->reference());
+            return;
         }
         auto& view = *st.statements[at];
         auto& receiver = view.expr->args[0]->args[0];

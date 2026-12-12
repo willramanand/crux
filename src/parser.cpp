@@ -3761,7 +3761,7 @@ class Parser {
         const bool inclusive = dots.text == "..=";
         (inclusive ? inclusive_range_used : range_value_used) = true;
         auto last = expr();
-        auto range = synthetic(Expr::Initializer, inclusive ? "$RangeInclusive" : "$Range",
+        auto range = synthetic(Expr::Initializer, inclusive ? inclusive_range_alias : range_alias,
                                {first->span.start, last->span.end});
         range->field_names = {"start", "end"};
         range->args.push_back(std::move(first));
@@ -5302,10 +5302,14 @@ class Parser {
         }
         closures.clear();
         if (range_value_used) {
-            m.imports.push_back({"std.ops.Range", "$Range", {}, {}, false});
+            m.imports.push_back({lang_item_spec(LangItem::Range).path, range_alias, {}, {}, false});
         }
         if (inclusive_range_used) {
-            m.imports.push_back({"std.ops.RangeInclusive", "$RangeInclusive", {}, {}, false});
+            m.imports.push_back({lang_item_spec(LangItem::RangeInclusive).path,
+                                 inclusive_range_alias,
+                                 {},
+                                 {},
+                                 false});
         }
         return m;
     }

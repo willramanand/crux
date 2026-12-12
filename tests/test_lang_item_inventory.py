@@ -72,12 +72,11 @@ class LangItemInventory(unittest.TestCase):
         self.assertIn('program.lang_struct(id)', resolver[0])
         self.assertNotRegex(resolver[0], r'\bcanonical_type\(|\bType\s*\{')
 
-    def test_no_interface_lookup_by_module(self):
-        # Only Range still uses the ops module spelling. An interface query must
-        # start from the bound role, including in code generation.
-        module = re.compile(r'"(std\.(?:iter|task|ops|hash|meta))"')
+    def test_no_role_lookup_by_module(self):
+        # Only the registry for builtin functions needs the std.meta spelling.
+        module = re.compile(r'"(std\.(?:iter|task|ops|hash|meta|flags))"')
         found = [(source, name) for source, text in sources() for name in module.findall(text)]
-        self.assertCountEqual(found, [('builtin_roles.hpp', 'std.meta'), ('checker.cpp', 'std.ops')])
+        self.assertCountEqual(found, [('builtin_roles.hpp', 'std.meta')])
 
     def test_builtin_registry_matches_shipped_sources(self):
         text = (SOURCE / 'builtin_roles.hpp').read_text(encoding='utf-8')
@@ -110,7 +109,7 @@ class LangItemInventory(unittest.TestCase):
         # when migrating that family. A new use in any file fails the inventory.
         expected = {
             'checker.cpp': {
-                'std.ops': 1, 'std.flags': 1, 'std.test': 2,
+                'std.test': 2,
                 'std.arch.x86_64': 1, 'std.arch.aarch64': 1,
             },
             'layout.cpp': {'std.math.linalg': 1},

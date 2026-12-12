@@ -52,6 +52,9 @@ enum class LangItem {
     Method,
     LayoutId,
     TypeId,
+    Range,
+    RangeInclusive,
+    Flags,
     Count
 };
 enum class LangItemKind { Struct, RefStruct, Enum, Interface };
@@ -118,7 +121,14 @@ inline constexpr std::array<LangItemSpec, static_cast<size_t>(LangItem::Count)> 
     {LangItem::Method, "std.meta.Method", LangItemKind::Struct, 1},
     {LangItem::LayoutId, "std.reflect.LayoutId", LangItemKind::Struct, 0},
     {LangItem::TypeId, "std.reflect.TypeId", LangItemKind::Struct, 0},
+    {LangItem::Range, "std.ops.Range", LangItemKind::Struct, 1},
+    {LangItem::RangeInclusive, "std.ops.RangeInclusive", LangItemKind::Struct, 1},
+    {LangItem::Flags, "std.flags.Flags", LangItemKind::Struct, 1},
 }};
+
+// Parser-only import aliases for range values. Neither is a source identifier.
+inline constexpr char range_alias[] = "$Range";
+inline constexpr char inclusive_range_alias[] = "$RangeInclusive";
 
 constexpr const LangItemSpec& lang_item_spec(LangItem id) {
     return lang_item_specs[static_cast<size_t>(id)];

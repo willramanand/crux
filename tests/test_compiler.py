@@ -32589,6 +32589,9 @@ fn main(): i32 {
         'Method': 'pub struct Method<linear ref T> { _sealed: u8; }',
         'LayoutId': 'pub struct LayoutId { pub hi: u64; pub lo: u64; }',
         'TypeId': 'pub struct TypeId { pub hi: u64; pub lo: u64; }',
+        'Range': 'pub struct Range<T: Copy> { pub start: T; pub end: T; }',
+        'RangeInclusive': 'pub struct RangeInclusive<T: Copy> { pub start: T; pub end: T; }',
+        'Flags': 'pub struct Flags<E> { pub bits: u32; }',
     }
 
     def test_lang_items_require_shipped_declaration(self):
@@ -32711,6 +32714,37 @@ fn main(): i32 {
     if (identity != r::type_id<Row>() || shape != r::layout_id<Row>()) { return 2; }
     let local = Type<i32> { value: 0 };
     return local.name();
+}
+"""
+        self.snapshot_cold_warm_off(root, env, program, warm_hit=1)
+
+    def test_range_and_flag_lang_item_twins(self):
+        for name in ('Range', 'RangeInclusive'):
+            with self.subTest(twin=name):
+                self.reject(f'module main; import std::ops; {self.LANG_ITEM_TWINS[name]} '
+                            f'fn main() {{ let local = {name}<i32> {{ start: 0, end: 2 }}; '
+                            'for (i in local) {} }', 'E0102')
+        self.reject('module main; import std::flags; ' + self.LANG_ITEM_TWINS['Flags'] +
+                    ' enum Mode { a } fn main() { let local: Flags<Mode> = Mode.a; }', 'E0102')
+
+    def test_range_and_flag_lang_items_cold_warm_off(self):
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix='snap_ranges_'))
+        env = {'CLYNX_STD_CACHE': str(root / 'std_cache'), 'CLYNX_STD_SNAPSHOT': 'on',
+               'CLYNX_DAEMON': '0', 'CRUX_DAEMON': '0', 'CRUX_INTERNAL_STD_SNAPSHOT_STRICT': '1'}
+        program = """
+module main;
+import std::ops::Range as Span;
+import std::ops::RangeInclusive as Closed;
+import std::flags::Flags as Bits;
+enum Mode { a, b, c }
+fn main(): i32 {
+    let r: Span<i32> = 1..4;
+    let last: Closed<u8> = 253..=255;
+    var total: i32 = 0;
+    for (i in &r) { total += i; }
+    for (i in last) { total += 10; }
+    let mask: Bits<Mode> = .b | .c;
+    return total + (mask.raw() as i32);
 }
 """
         self.snapshot_cold_warm_off(root, env, program, warm_hit=1)

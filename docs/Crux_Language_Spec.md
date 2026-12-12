@@ -1021,6 +1021,9 @@ The same rule applies to the enums `MemoryOrder`, `AllocError` and `Poll`, the o
 The compiler recognizes the inferred bounds `std::meta::Record` and `std::meta::Enum` by declaration.
 It also uses sealed declarations for `Type`, `Field`, `Variant` and `Method` in `std::meta` and for
 `TypeId` and `LayoutId` in `std::reflect`.
+Range values and iteration over them use the registered `std::ops::Range` and
+`std::ops::RangeInclusive` templates. One-bit flag literals require the registered
+`std::flags::Flags` template.
 Generic instances use the identity of their template. Imports and re-exports preserve declaration
 identity even when renamed. Using a marker outside shipped std, placing it on another declaration
 or omitting it from the designated declaration gives E0801. A local struct, enum or interface with
