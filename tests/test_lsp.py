@@ -3351,6 +3351,37 @@ class LspTests(unittest.TestCase):
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':version},
                                                 'contentChanges':[{'text':text}]})
 
+    def test_generic_result_requirements_follow_edits(self):
+        good="module util; pub fn finish<T>(x: T) { discard move x; }\n"
+        bad=good.replace("discard move x;","")
+        util=self.write("util.cx",bad)
+        self.write("relay.cx","module relay; import util; "
+                   "pub fn relay<U>(x: U) { util::finish(move x); }\n")
+        plain="module main; import relay; fn main() { relay::relay(1); }\n"
+        result=plain.replace("relay(1)","relay<Result<i32, i32>>(ok(1))")
+        main=self.write("main.cx",plain)
+        client=self.client()
+        client.open(util,bad)
+        self.assertEqual(errors(client.diagnostics(util,1)),[])
+        client.open(main,plain)
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+
+        def check(version,rejected):
+            ds=errors(client.diagnostics(main,version))
+            self.assertEqual([d["code"] for d in ds],["E0301"] if rejected else [],ds)
+            if rejected:
+                self.assertEqual(ds[0]["range"]["start"],position(result,result.index("relay::"),False))
+
+        # Root-only rechecks keep the inferred restriction from the provider.
+        for version,text in enumerate((result,plain,result),2):
+            self.change(client,main,version,text)
+            check(version,text==result)
+        # A provider body edit changes the restriction without changing its signature.
+        for version,text in enumerate((good,bad),2):
+            self.change(client,util,version,text)
+            self.assertEqual(errors(client.diagnostics(util,version)),[])
+            check(4,text==bad)
+
     def test_hover_answers_during_a_long_dependent_analysis(self):
         # D212: the worker analyzes; the main thread answers from finished snapshots meanwhile.
         util=self.write('util.cx',self.UTIL_TEXT)

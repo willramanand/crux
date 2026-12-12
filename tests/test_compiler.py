@@ -1522,6 +1522,119 @@ fn sink<T>(x: T) {}
             with self.subTest(call=call):
                 self.reject(head + body + "let lost = " + call + "; return 0; }", "E0208")
 
+    def test_generic_result_obligations(self):
+        # Each body has an ordinary valid use. Only the second call can
+        # abandon a result. The call, not the declaration, owns the error.
+        cases = (
+            ("fn lose<T>(x: T) {}", "lose(1);", "lose(read());"),
+            ("fn lose<T>(x: T) { let y = move x; }", "lose(1);", "lose(read());"),
+            ("fn lose<T>(x: T, b: bool) { if (b) { discard move x; } }",
+             "lose(1, true);", "lose(read(), true);"),
+            ("fn lose<T>(var x: T, y: T) { x = move y; discard move x; }",
+             "lose(1, 2);", "lose(read(), read());"),
+            ("fn put<T>(x: &mut T, y: T) { *x = move y; } "
+             "fn lose<T>(var x: T, y: T) { put(&mut x, move y); discard move x; }",
+             "lose(1, 2);", "lose(read(), read());"),
+            ("fn lose<linear T>(x: T) fails i32 { return err(1); }",
+             "discard lose(1);", "discard lose(read());"),
+            ("fn take<T>(x: T, n: i32) { discard move x; } "
+             "fn lose<T>(x: T) fails i32 { take(move x, try read()); return ok(); }",
+             "discard lose(1);", "discard lose(read());"),
+            ("fn lose<T>(x: T) { let a: T[1][1] = [[move x]]; }", "lose(1);", "lose(read());"),
+            ("struct Tab<T> { a: T[1]; } fn lose<T>(x: T) { let t = Tab<T>{a: [move x]}; }",
+             "lose(1);", "lose(read());"),
+            ("struct Box<T> { item: T; n: i32; } "
+             "fn lose<T>(x: T) { let Box { n, .. } = Box<T>{ item: move x, n: 1 }; }",
+             "lose(1);", "lose(read());"),
+            ("fn lose<T>(f: fn(): T) { f(); }", "lose(number);", "lose(read);"),
+            ("fn lose<T>(f: fn(): T) { let x = f(); }", "lose(number);", "lose(read);"),
+            ("fn lose<T>(f: own FnOnce(): T) { let x = f(); }",
+             "let n = 1; let f: own FnOnce(): i32 = new fn [move n](): i32 => n; lose(move f);",
+             "let k = 1; let g: own FnOnce(): Result<i32, i32> = "
+             "new fn [move k](): Result<i32, i32> => ok(k); lose(move g);"),
+            ("fn sink<T>(x: T) {} fn lose<T>(x: T) { "
+             "let f = fn [move x](): T => move x; sink(move f); }",
+             "lose(1);", "lose(read());"),
+            ("fn lose<A, B>(x: A, y: B) { discard move y; }",
+             "lose(1, read());", "lose(read(), 1);"),
+        )
+        head = ("module main; fn read(): i32 fails i32 { return ok(1); } "
+                "fn number(): i32 { return 1; }\n")
+        for body, good, bad in cases:
+            with self.subTest(body=body):
+                prefix = head + body + "\nfn main() {\n    " + good + "\n"
+                self.accept(prefix + "}\n")
+                data = self.reject(prefix + "    " + bad + "\n}\n", "E0301")
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
+                self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 5)
+
+    def test_generic_result_consuming_methods(self):
+        for bound in ("", "linear "):
+            head = ("module main;\nstruct Holder<" + bound + "T> { item: T?; }\n"
+                    "drop fn Holder(self: &mut Self) {}\nfn Holder.finish(self: Self) {}\n")
+            self.native(head + "fn main() { let h = Holder<i32>{ item: 1 }; (move h).finish(); }", 0)
+            for item in ("null", "move r"):
+                with self.subTest(bound=bound, item=item):
+                    init = "" if item == "null" else "let r: Result<i32, i32> = ok(1); "
+                    text = (head + "fn main() { " + init + "let h = Holder<Result<i32, i32>>"
+                            "{ item: " + item + " };\n    (move h).finish();\n}\n")
+                    source = self.fixture(text)
+                    for cmd, recheck in (("check", "0"), ("build", "0"), ("build", "1")):
+                        result = self.invoke(cmd, source, "--format", "json",
+                                             env={"CRUX_INTERNAL_RECHECK_INSTANCES": recheck})
+                        diag = self.envelope(result)["diagnostics"]
+                        self.assertEqual([d["code"] for d in diag], ["E0301"], diag)
+                        self.assertEqual(diag[0]["primary_span"]["start_line"], 6)
+                        self.assertIn("Holder.finish", diag[0]["message"])
+
+    def test_generic_result_transfers(self):
+        self.native("""module main;
+struct Box<T> { item: T; }
+struct Tag<T> { n: i32; }
+enum Maybe<T> { none, one { item: T } }
+fn pass<linear T>(x: T): T { return move x; }
+fn get<T>(x: Box<T>): T { return move x.item; }
+fn keep<T>(x: T): T {
+    let a: T? = null;
+    let b = Maybe<T>.none;
+    return move x;
+}
+fn sink<T>(x: T) {}
+fn callback<T>(f: fn(): T) { sink(f); discard f(); }
+fn ignore_callback<T>(f: own FnOnce(): T) {}
+fn ignore<T>(x: &T, raw: const T*) { sink(Tag<T>{ n: 1 }); }
+fn read(): i32 fails i32 { return ok(42); }
+fn main(): i32 {
+    callback(read);
+    let n = 7;
+    let f: own FnOnce(): Result<i32, i32> = new fn [move n](): Result<i32, i32> => ok(n);
+    ignore_callback(move f);
+    let x = read();
+    ignore(&x, &raw x);
+    let y = get(Box<Result<i32, i32>>{ item: pass(keep(move x)) });
+    return match y { ok(n) => n, err(_) => 0, };
+}
+""", 42)
+
+    def test_generic_result_recursive_relay(self):
+        # A cycle must stabilize, and only storage-bearing slots propagate
+        # a requirement even through a wrapper and a reordered call.
+        head = """module main;
+struct Box<T> { value: T; }
+fn first<A, B>(a: A, b: B, n: i32) {
+    if (n > 0) { second(move b, move a, n - 1); }
+    else { discard move a; discard move b; }
+}
+fn second<A, B>(a: A, b: B, n: i32) {
+    if (n > 0) { first(move b, move a, n - 1); }
+    else { discard move a; }
+}
+fn relay<T, U>(x: T, y: U) { first(Box<T>{ value: move x }, move y, 1); }
+fn read(): i32 fails i32 { return ok(42); }
+"""
+        self.native(head + "fn main() { relay(1, read()); }", 0)
+        self.reject(head + "fn main() { relay(read(), 1); }", "E0301")
+
     def test_result_obligation_rejections(self):
         prefix="module result_obligations; enum E{bad,} fn read():i32 fails E{return ok(1);} "
         cases=[
@@ -77249,6 +77362,28 @@ fn main(): i32 {
                     saw_user_iface_in_local = True
         self.assertTrue(saw_user_iface_in_local,
                         "expected UserIface generic instances in local <instances> CGU")
+
+    def test_std_snapshot_generic_result_requirements(self):
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="result_snapshot_"))
+        env = {"CLYNX_STD_CACHE": str(root / "std"), "CLYNX_STD_SNAPSHOT": "on",
+               "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0", "CRUX_INTERNAL_STD_SNAPSHOT_STRICT": "1"}
+        head = "module main; import std::iter; fn main() { "
+        # Cold and warm projects use the same generic function. A later
+        # project supplies a result-bearing iterator to the hydrated body.
+        for i in (0, 1):
+            source = self.fixture(head + f"discard iter::count(iter::once({i})); }}")
+            timings = source.parent / "timings.json"
+            result = self.invoke("check", source, "--timings", timings, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            counters = json.loads(timings.read_text(encoding="utf-8"))["counters"]
+            self.assertEqual(counters["std_snapshot_hit"], i, counters)
+        item = "iter::once<Result<i32, i32>>(ok(1))"
+        for mode in ("on", "off"):
+            with self.subTest(mode=mode):
+                env["CLYNX_STD_SNAPSHOT"] = mode
+                self.accept(head + "discard " + item + "; }", env=env)
+                data = self.reject(head + "discard iter::count(" + item + "); }", "E0301", env=env)
+                self.assertIn("count", data["diagnostics"][0]["message"])
 
     def test_std_snapshot_excludes_user_parameter_scopes(self):
         # Non-root user modules can instantiate tuples and std templates. Their declaration

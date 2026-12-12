@@ -22,9 +22,9 @@ holder. It must be valid for a populated one too. The same rule applies
 when the owner admits linear values. The runtime guard on optional linear
 fields does not handle results.
 
-Ordinary checking currently sees a parameter with no result path. Forced
-instance checking sees the substituted field and reports E9000 enclosing
-E0301. The type checker, borrow checker and editor should agree on E0301 at
+Previously ordinary checking saw a parameter with no result path. Forced
+instance checking saw the substituted field and reported E9000 enclosing
+E0301. The check command, build command and editor now agree on E0301 at
 the call that supplies the incompatible argument.
 
 ## Alternatives
@@ -43,30 +43,59 @@ the call that supplies the incompatible argument.
   there. Returning `T` or explicitly discarding it imposes no such
   requirement. Validate summaries against calls after checking the bodies.
 
-## Recommendation
+## Decision
 
-Use the last approach. Keep existing definite result and linear duties
-intact. Represent possible results in the existing sparse projections
-during the check of an open body. When a projection is abandoned, record
-which parameter must be result-free and the site of that loss. An opaque
+The ownership analysis infers requirements. It keeps existing definite
+result and linear duties intact. It represents possible results in the
+existing sparse projections during the check of an open body. At a loss
+site it records which parameters must be result-free. An opaque
 linear parameter can carry both duties. An error exit or a guarded
 destructor may release its linear duty, while a result still needs
 handling. An optional known to be empty contributes no payload. A
 reference, a raw pointer and the signature of a callback store no
 result. A call returning a parameter produces the corresponding duty.
 
-Propagate requirements back across generic calls using the checked type
-arguments. A call that maps `U` to `Box<U>` carries a duty only through
-the fields that actually store it. Follow the existing generic call edges
-and stop once each function and parameter pair has been reached. A
-concrete call whose argument contains a result is an E0301 at the call,
-with the cause tied to the generic body. Preserve summaries across library
-reuse, editor root rechecks and standard library snapshot hydration.
+Earlier arguments stay live while a later `try` can exit the function.
+An interned set of indices records their possible result duties beside
+the definite result flag. Matching or propagating a result restores the
+outer argument state. An array whose element could hold a result imposes
+the same restriction when its layout is used, even if the array is moved.
 
-Keep work bounded by generic bodies, stored type positions and call edges.
-Record summaries in unit-local storage while borrow checks run in parallel.
-Propagate after joining workers. Measure the cost on code with no relevant
-calls, many substitutions, recursive wrappers and standard library imports.
+Each worker records generic calls in its unit. Calls use the resolved
+declaration and type argument positions. A call that maps `U` to `Box<U>`
+carries a duty only through fields that actually store it. The worker
+follows stored types with a visited set and checks parameter scopes.
+After the workers join, a queue propagates each requirement to callers
+once, including across recursive calls. The checker reports E0301 on a
+concrete call that violates a restriction. It names the callee, parameter
+and actual type.
+
+The requirement bit lives on the generic function parameter. Editor
+root rechecks can reuse imported declarations. Editing a generic provider
+invalidates its dependent checks. Standard library snapshot version 9
+serializes the bit and rejects older snapshots.
+
+## Boundaries
+
+The bit describes a function's declared type parameter. An associated
+type such as `I.Item` can carry results even when `I` stores none. It needs
+a separate restriction keyed by the projection and resolved at each call.
+For example, a `Get` implementation can return a result from an empty
+struct. The following use can still produce E9000 enclosing E0301 under
+forced instance checking.
+
+```crux
+interface Get { type Item; fn get(self: &Self): Self.Item; }
+struct S impl Get {}
+type S.Item = Result<i32, i32>;
+fn S.get(self: &Self): Result<i32, i32> { return ok(1); }
+fn lose<I: Get>(x: &I) { let y = x.get(); }
+fn main() { let s = S {}; lose(&s); }
+```
+
+Separately, forced checking of `iter::count(iter::once(1))` already
+reports E9000 enclosing E0902 for the receiver loan. There is no
+result-bearing value in that example.
 
 ## Verification
 

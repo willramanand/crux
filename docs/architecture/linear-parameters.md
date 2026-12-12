@@ -57,16 +57,14 @@ ownership of the root, overwrites and cancellation checks retain their
 usual rules. A null niche represents a raw pointer or a C function pointer.
 Neither type can contain a linear obligation.
 
-## Existing limitation for hidden results
+## Hidden results
 
-A result visible to the checker still needs handling on every exit. An
-opaque parameter can also acquire a result obligation only after concrete
-substitution. With a generic owner holding `item: T?`, an empty destructor
-and an empty consuming method, `T = Result<i32, i32>` already passed normal
-checking and building before this change. Forced instance checking reported
-E9000 with an inner E0301. This issue needs separate work to propagate
-result obligations back to the consuming call. It applies even if the
-owner admits only non-linear arguments.
+A result still needs handling on every exit. An opaque parameter can
+acquire a result obligation after substitution. For example, an empty
+consuming method that leaves `item: T?` in a generic owner requires a
+result-free `T`, including when the owner admits linear arguments.
+See [Result obligations in generic bodies](generic-result-obligations.md)
+for the call check and the limits on associated types.
 
 ## Verification
 
