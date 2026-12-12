@@ -2567,7 +2567,7 @@ class BorrowChecker {
         }
         // An opaque linear parameter has one duty and no visible fields.
         if (type.form == Type::Parameter) {
-            paths.insert(std::move(prefix));
+            paths.insert(prefix);
             return;
         }
         // DF.4a (spec 9 Linear): a linear root is itself one obligation (E0208), beside the
