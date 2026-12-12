@@ -18771,6 +18771,39 @@ fn main(): i32 {
                     "fn g<linear T>(){ let u = memory::Uninit<T>.new(); memory::forget(move u); }"
                     "fn main(){}")
 
+    @mock.patch.dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+    def test_uninit_linear_slot(self):
+        # D589 applies only to the sealed storage type. A value taken back out
+        # has its own obligation, even when the slot was formed through a generic.
+        head = """module main;
+import std::memory;
+linear struct Txn { id: i32; }
+fn Txn.finish(self: Txn): i32 { return self.id; }
+"""
+        self.native(head + """
+fn round_trip<linear T>(v: T): T {
+    var u = memory::Uninit<T>.new();
+    unsafe {
+        u.write(move v);
+        return u.assume_init();
+    }
+}
+fn main(): i32 {
+    let empty = memory::Uninit<Txn>.new();
+    memory::forget(memory::Uninit<Txn>.new());
+    let t = round_trip(Txn { id: 42 });
+    return (move t).finish();
+}
+""", 42)
+        slot = "fn main() { var u = memory::Uninit<Txn>.new(); "
+        self.reject(head + slot + "u.write(Txn { id: 1 }); }", "E0830")
+        self.reject(head + slot + "unsafe { u.write(Txn { id: 1 }); "
+                    "let t = u.assume_init(); } }", "E0208")
+        self.reject(head + "struct Uninit<linear T> { tag: i32; } "
+                    "fn main() { let u = Uninit<Txn> { tag: 1 }; }", "E0208")
+        self.reject(head + "struct Pair { slot: memory::Uninit<Txn>; token: Txn; } "
+                    "fn Pair.lose(self: Self) {} fn main() {}", "E0208")
+
     def test_uninit_holder_matrix(self):
         # HX1.5 matrix (L1131): an Uninit<D> held in a struct field, an array, an enum payload
         # and a generic holder never drops D until assume_init; a written then initialized D

@@ -3903,7 +3903,9 @@ bool instance_linear_root(const Instance& instance, bool declared_linear) {
     // `<linear T>` argument alone does not make it linear (`MutexGuard<T>` over a linear T is a
     // view of the mutex); a field holding a linear value by value still does.
     if constexpr (requires { instance.instance_of->ref_struct; }) {
-        if (instance.instance_of->ref_struct) {
+        // D589: a sealed uninitialized slot may be empty. Its element becomes
+        // an owned value only when the caller takes it out with assume_init.
+        if (instance.instance_of->ref_struct || instance.type.traits->never_drops) {
             return declared_linear;
         }
     } else {

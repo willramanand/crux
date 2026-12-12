@@ -91,6 +91,12 @@ run the list destructor. It destroys each remaining initialized slot in
 order before freeing the block. Destruction in place avoids moving a
 linear element into a fresh local during rollback.
 
+The sealed `memory::Uninit<T>` slot can be empty even when `T` is linear.
+The slot itself carries no obligation. Writing a linear value requires
+unsafe code, which must account for the initialized contents. Taking a
+value out with `assume_init` restores all obligations of `T`. An owning
+list that uses these slots still has its own root and its own destructor.
+
 ## Measuring frames inside generic values
 
 The checker can instantiate a container before the async transform has
