@@ -370,41 +370,133 @@ inline std::optional<Type> resolve_member(const Program& program, const GenericP
     return actual;
 }
 
-// A recursive call can pass Wrap<I.Inner> instead of I.Inner itself.
-// Retain the wrapper on the edge for the projection that supplied the
-// member. Other arguments retain their own storage and projection checks.
-inline const Type* wrapped_projection(const Program& program, const Type& wrapper,
-                                      const Type& member, void (*charge)(uint64_t)) {
-    if (wrapper.form != Type::Named || !wrapper.traits || !wrapper.traits->parametric) {
-        return nullptr;
+// A projection can occur anywhere inside a wrapper, even in a phantom
+// argument. Walk the type expression separately from storage.
+// Discovery and substitution use exactly the same edges. Shared subgraphs
+// finish once, and a back edge cannot grow the stack or the worklist.
+class WrapperExpression {
+    Program& program;
+    std::vector<const Type*> order;
+
+    template <class Visit> void children(const Type& t, Visit visit) const {
+        if (t.form == Type::Named) {
+            if (t.traits && t.traits->parametric) {
+                const auto& args = t.traits->enumeration
+                                       ? program.enumerations->at(t.name)->instance_args
+                                       : program.structures->at(t.name)->instance_args;
+                for (const auto& arg : args) {
+                    visit(arg);
+                }
+            }
+            return;
+        }
+        if (t.params) {
+            for (const auto& arg : *t.params) {
+                visit(arg);
+            }
+        }
+        if (t.element) {
+            visit(*t.element);
+        }
+        if (t.error) {
+            visit(*t.error);
+        }
     }
-    const auto& args = wrapper.traits->enumeration
-                           ? program.enumerations->at(wrapper.name)->instance_args
-                           : program.structures->at(wrapper.name)->instance_args;
-    charge(1 + args.size());
-    const Type* single = nullptr;
-    bool independent = false;
-    for (const auto& arg : args) {
-        if (arg.form == Type::Named && (!arg.traits || !arg.traits->parametric)) {
-            continue;
+
+  public:
+    explicit WrapperExpression(Program& program) : program(program) {}
+    bool collect(const Type& root, void (*charge)(uint64_t)) {
+        std::vector<std::pair<const Type*, bool>> work{{&root, false}};
+        std::unordered_map<const Type*, bool> finished;
+        while (!work.empty()) {
+            const auto [node, closing] = work.back();
+            work.pop_back();
+            charge(1);
+            if (closing) {
+                finished.at(node) = true;
+                order.push_back(node);
+                continue;
+            }
+            const auto [entry, fresh] = finished.try_emplace(node, false);
+            if (!fresh) {
+                if (!entry->second) {
+                    return false;
+                }
+                continue;
+            }
+            work.emplace_back(node, true);
+            children(*node, [&](const Type& arg) {
+                charge(1);
+                work.emplace_back(&arg, false);
+            });
         }
-        if (!projection_parts(arg)) {
-            independent = true;
-            continue;
-        }
-        if (member.form == Type::Parameter && arg.parameter_scope == member.parameter_scope &&
-            (member == arg || member.name.str().starts_with(arg.name.str() + "."))) {
-            return &arg;
-        }
-        if (single && (*single != arg || single->parameter_scope != arg.parameter_scope)) {
-            independent = true;
-        }
-        single = &arg;
+        return true;
     }
-    // With only one open slot the whole wrapper, including a concrete
-    // override of its Item type, travels through that slot.
-    return independent ? nullptr : single;
-}
+    // Keep the edge for the argument that supplied the member. With
+    // one open slot even a concrete override travels through that slot.
+    const Type* projection(const Type* member = nullptr) const {
+        const Type* single = nullptr;
+        bool independent = false;
+        for (const Type* arg : order) {
+            if (arg->form != Type::Parameter) {
+                continue;
+            }
+            if (!projection_parts(*arg)) {
+                independent = true;
+                continue;
+            }
+            if (member && member->form == Type::Parameter &&
+                arg->parameter_scope == member->parameter_scope &&
+                (*member == *arg || member->name.str().starts_with(arg->name.str() + "."))) {
+                return arg;
+            }
+            if (single && (*single != *arg || single->parameter_scope != arg->parameter_scope)) {
+                independent = true;
+            }
+            single = arg;
+        }
+        return independent ? nullptr : single;
+    }
+    Type substitute(const GenericParam& owner, const std::string& member, const Type& value) const {
+        const auto name = owner.name + "." + member;
+        std::unordered_map<const Type*, Type> changed;
+        const auto map = [&](const Type& arg) -> const Type& {
+            const auto found = changed.find(&arg);
+            return found == changed.end() ? arg : found->second;
+        };
+        for (const Type* t : order) {
+            if (t->form == Type::Parameter) {
+                if (t->parameter_scope == owner.type.parameter_scope && t->name == name) {
+                    changed.emplace(t, value);
+                }
+                continue;
+            }
+            bool rebuild = false;
+            children(*t, [&](const Type& arg) { rebuild |= changed.contains(&arg); });
+            if (!rebuild) {
+                continue;
+            }
+            if (t->form == Type::Named) {
+                changed.emplace(t, substitute_instance_type(program, *t, map));
+            } else if (t->signature_leaf()) {
+                changed.emplace(t, t->map_signature(map));
+            } else if (t->form == Type::Tuple) {
+                std::vector<Type> elements;
+                for (const auto& arg : *t->params) {
+                    elements.push_back(map(arg));
+                }
+                changed.emplace(t, Type::tuple(std::move(elements)));
+            } else if (t->form == Type::Result) {
+                changed.emplace(t, Type::result(map(*t->element), map(*t->error)));
+            } else if (t->form == Type::Array) {
+                changed.emplace(t, rebuild_array_type(map(*t->element), *t));
+            } else {
+                changed.emplace(t, Type::compose(t->form, map(*t->element)));
+            }
+        }
+        return map(*order.back());
+    }
+};
 
 // A call through T.Inner can turn I.Item into T.Inner.Item. Keep the
 // forwarding edge instead of concatenating an unbounded path for recursive
@@ -477,9 +569,19 @@ inline void validate(Program& program, const std::vector<Edges>& units, void (*c
             excessive.insert(edge);
             continue;
         }
-        if (!requirement.name.empty()) {
-            if (projection_parts(use->argument)) {
-                propagate(use->argument, use->target, use->parameter);
+        if (!requirement.name.empty() && projection_parts(use->argument)) {
+            propagate(use->argument, use->target, use->parameter);
+            continue;
+        }
+        WrapperExpression argument(program);
+        if (!requirement.name.empty() && use->argument.form == Type::Named &&
+            use->argument.traits && use->argument.traits->parametric) {
+            if (!argument.collect(use->argument, charge)) {
+                unresolved.insert(edge);
+                continue;
+            }
+            if (const auto* inner = argument.projection()) {
+                propagate(*inner, use->target, use->parameter, &use->argument);
                 continue;
             }
         }
@@ -489,20 +591,17 @@ inline void validate(Program& program, const std::vector<Edges>& units, void (*c
             unresolved.insert(edge);
             continue;
         }
-        if (!requirement.name.empty()) {
-            if (const auto* inner = wrapped_projection(program, use->argument, *resolved, charge)) {
-                propagate(*inner, use->target, use->parameter, &use->argument);
-                continue;
-            }
+        if (const auto* inner = argument.projection(&*resolved)) {
+            propagate(*inner, use->target, use->parameter, &use->argument);
+            continue;
         }
         if (requirement.wrapper) {
-            const auto name = owner.name + "." + requirement.name;
-            *resolved = substitute_instance_type(program, *requirement.wrapper, [&](const Type& t) {
-                return t.form == Type::Parameter &&
-                               t.parameter_scope == owner.type.parameter_scope && t.name == name
-                           ? *resolved
-                           : t;
-            });
+            WrapperExpression wrapper(program);
+            if (!wrapper.collect(*requirement.wrapper, charge)) {
+                unresolved.insert(edge);
+                continue;
+            }
+            *resolved = wrapper.substitute(owner, requirement.name, *resolved);
         }
         const auto& actual = *resolved;
         const auto path = use->prefix.empty() || requirement.name.empty()

@@ -1746,6 +1746,19 @@ type Wrap.Inner = X.Inner;
 fn Wrap.get(self: &Self): X.Item { return self.inner.get(); }
 fn Wrap.next(self: &Self): X.Inner { return self.inner.next(); }
 """
+        for depth in (2, 3):
+            with self.subTest(depth=depth):
+                receiver, expr = "I.Inner", "move inner"
+                for _ in range(depth):
+                    receiver = f"Wrap<{receiver}>"
+                    expr = f"{receiver}{{inner: {expr}}}"
+                call = f"let w = {expr}; lose(&w, false);"
+                good = source.replace("fn lose", wrapper + "fn lose").replace("lose(&inner, false);", call)
+                lost = bad.replace("fn lose", wrapper + "fn lose").replace("lose(&inner, false);", call)
+                self.native(good, 0)
+                data = self.reject(lost, "E0301")
+                self.assertIn("'I.Inner.Item'", data["diagnostics"][0]["message"])
+
         for params, args in (("X: Get", "I.Inner"), ("K, X: Get", "i32, I.Inner"),
                              ("X: Get, Y: Get", "I.Inner, I.Inner")):
             with self.subTest(params=params):
@@ -1776,6 +1789,35 @@ fn Wrap.next(self: &Self): X.Inner { return self.inner.next(); }
             "X.Item { return self.inner.get(); }", "K { assert(false); while (true) {} }")
         data = self.reject(exposed, "E0301")
         self.assertIn("'K'", data["diagnostics"][0]["message"])
+
+    def test_projected_wrapper_type_expressions(self):
+        # The reader is empty. Its Item may store the same projection
+        # multiple times, or mention it only in a pointer or signature.
+        source = """module main;
+interface Outer { type Inner; }
+struct A impl Outer {}
+type A.Inner = i32;
+struct B impl Outer {}
+type B.Inner = Result<i32, i32>;
+interface Read { type Item; fn get(self: &Self): Self.Item; }
+struct Carry<X> impl Read {}
+type Carry.Item = X;
+fn Carry.get(self: &Self): X { assert(false); while (true) {} }
+struct Box<T> { v: T; }
+fn take<I: Read>(x: &I) { let item = x.get(); }
+fn via<T: Outer>() { let c = Carry<SHAPE>{}; take(&c); }
+fn main() { via<A>(); }
+"""
+        for shape in ("T.Inner?", "(i32, T.Inner)", "(T.Inner?, T.Inner?)",
+                      "Box<(T.Inner?, T.Inner?)>?", "Box<Box<Box<T.Inner>>>", "T.Inner[2]"):
+            with self.subTest(shape=shape):
+                plain = source.replace("SHAPE", shape)
+                self.accept(plain)
+                data = self.reject(plain.replace("via<A>();", "via<B>();"), "E0301")
+                self.assertIn("'T.Inner.Item'", data["diagnostics"][0]["message"])
+        for shape in ("fn(): T.Inner", "const T.Inner*"):
+            with self.subTest(shape=shape):
+                self.accept(source.replace("SHAPE", shape).replace("via<A>();", "via<B>();"))
 
     def test_result_arguments_across_early_match_returns(self):
         head = ("module main; fn read(): i32 fails i32 { return ok(1); } "

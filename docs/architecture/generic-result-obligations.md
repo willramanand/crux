@@ -120,6 +120,11 @@ forwarding edge retains the wrapper. For example, a recursive call on
 `Wrap<I.Inner>` must check the item type that the wrapper exposes.
 Specializing that edge lets the checker recognize a repeated receiver
 without growing the path on every pass through the generic body.
+Nested wrappers keep the full type expression on the edge. The checker
+walks type arguments and composite types from their leaves upward. It
+visits shared nodes once and rebuilds only the parts that contain the
+selected projection. A callback signature or pointer can mention a
+result type while the value itself stores no result.
 
 Editor root checks reuse these requirements on imported declarations.
 Editing a generic provider invalidates its dependent checks. Standard
