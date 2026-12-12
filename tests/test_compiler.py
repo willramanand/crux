@@ -27202,12 +27202,26 @@ fn main(): i32 {
         def finish(process):
             out,err=process.communicate(timeout=60 * SCALE)
             self.assertEqual(process.returncode,0,out+err)
-        def rewrite(text):
+        def rewrite(text, active_build=None):
             # Replace, never truncate in place: a build still reading the old source must see a
             # whole file, not the empty one write_text leaves between truncate and write.
             staged=source.with_suffix(".staged")
             staged.write_text(text)
+            # Windows can deny replacing an open destination even with FILE_SHARE_DELETE.
+            # Retry only while the competing build runs, for at most 15 ms of requested sleep.
+            for delay in (0.001, 0.002, 0.004, 0.008):
+                try:
+                    os.replace(staged,source)
+                    return
+                except PermissionError as error:
+                    if (os.name != "nt" or getattr(error, "winerror", None) not in (5, 32, 33)
+                            or active_build is None or active_build.poll() is not None):
+                        raise
+                    time.sleep(delay)
+                    if active_build.poll() is not None:
+                        raise
             os.replace(staged,source)
+        overlapped = False
         for round in range(8):
             # Same source path and output, different content: the cache directory, key and
             # output are contended; the final cached result must match the final source.
@@ -27215,8 +27229,12 @@ fn main(): i32 {
             rewrite(f"module racing; fn main():i32{{return {first};}}")
             a=start(shared)
             time.sleep(0.05*(round%4))
-            rewrite(f"module racing; fn main():i32{{return {second};}}")
+            rewrite(f"module racing; fn main():i32{{return {second};}}", a)
             b=start(shared)
+            # Delayed rounds may finish the first build early. At least one pair
+            # must actually overlap while targeting the same output.
+            if a.poll() is None:
+                overlapped = True
             finish(a);finish(b)
             self.envelope(self.invoke("build",source,"-o",shared,"--cache-root",cache_root,"--format","json"))
             self.assertEqual(subprocess.run([str(shared)],timeout=10 * SCALE).returncode,second,f"round {round}")
@@ -27233,6 +27251,7 @@ fn main(): i32 {
                 finish(process)
             for target in outputs:
                 self.assertEqual(subprocess.run([str(target)],timeout=10 * SCALE).returncode,second,f"round {round}")
+        self.assertTrue(overlapped, "no shared-output builds ran concurrently")
 
     def test_cross_root_builds_share_output_lock(self):
         """Builds with different cache roots writing one output must never cache each other's binary."""
