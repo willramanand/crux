@@ -175,7 +175,7 @@ drop fn AtomicShared(self: &mut Self) {
     }
     discard self.inner().strong.load_explicit(.acquire);
     unsafe {
-        let _value = (&raw mut (*block).value).read();
+        (&raw mut (*block).value).drop_in_place();
     }
     release_weak(block);
 }

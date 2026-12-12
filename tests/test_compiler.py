@@ -24350,6 +24350,51 @@ fn main() { var t = Task.new(); discard t.take(); }
             with self.subTest(escape=text):
                 self.reject(prelude + text + "\n", "E0901", status="unsupported")
 
+    def test_linear_release_counts(self):
+        # The last strong reference drops once while weak references survive.
+        # A scoped child releases an unclaimed packet before its scope returns.
+        # A joined packet instead transfers the value to its caller.
+        source = """module main;
+import std::atomic::Atomic;
+import std::jobs;
+import std::sync::AtomicShared;
+import std::thread;
+static DROPS: Atomic<u32> = Atomic.new(0);
+struct Tracked { n: i32; }
+drop fn Tracked(self: &mut Tracked) { DROPS.fetch_add_wrapping(1); }
+fn main(): i32 {
+    let shared = AtomicShared.new(Tracked { n: 1 });
+    let weak = shared.downgrade();
+    { let other = shared.clone(); }
+    if (DROPS.load() != 0) { return 1; }
+    { let last = move shared; }
+    if (DROPS.load() != 1 || weak.upgrade() != null) { return 2; }
+    thread::scope(fn(s: &thread::Scope) {
+        let unclaimed = s.start(fn(): Tracked { return Tracked { n: 2 }; });
+    });
+    if (DROPS.load() != 2) { return 3; }
+    let pool = jobs::Pool.new(0);
+    pool.scope(fn(s: &jobs::Scope) {
+        let unclaimed = s.start(fn(): Tracked { return Tracked { n: 3 }; });
+    });
+    if (DROPS.load() != 3) { return 4; }
+    {
+        let h = thread::start(fn(): Tracked { return Tracked { n: 19 }; });
+        let first = (move h).join();
+        let second = pool.scope(fn(s: &jobs::Scope): Tracked {
+            let job = s.start(fn(): Tracked { return Tracked { n: 23 }; });
+            return (move job).join();
+        });
+        if (first.n + second.n != 42 || DROPS.load() != 3) { return 5; }
+    }
+    if (DROPS.load() != 5) { return 6; }
+    return 42;
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
     def test_std_jobs_scope(self):
         # R8.7 (concurrency.md section 7, D-B15): std::jobs pool + jobs::scope. Jobs borrow what
         # lives outside the scope body under the thread::scope rules (S1-S4); nested scopes on

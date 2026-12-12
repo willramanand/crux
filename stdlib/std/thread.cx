@@ -154,12 +154,16 @@ fn release<linear R>(packet: Packet<R>*) {
         if (refs.fetch_sub_wrapping(1) != 1) {
             return;
         }
-        let _left = (&raw mut (*packet).result).read();
+        // The last reference owns the initialized optional. Move it out so
+        // the packet is freed before the unclaimed result's destructor runs.
+        var left = memory::Uninit<R?>.new();
+        left.write((&raw mut (*packet).result).read());
         memory::free(
             memory::transmute<BytePtr>(packet),
             memory::size_of<Packet<R>>(),
             memory::align_of<Packet<R>>()
         );
+        left.as_mut_ptr().drop_in_place();
     }
 }
 
