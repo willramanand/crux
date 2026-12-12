@@ -28,10 +28,13 @@
      "instances": 0,
      "modules_checked": 21,
      "object_bytes_rehashed": 0,
-     "link_input_bytes": 2528684,
+     "link_input_bytes": 3354036,
      "units_summarized": 0,
      "bodies_unparsed": 0,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 21,
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     },
     "noop": {
      "functions_lowered": 0,
@@ -47,7 +50,10 @@
      "link_input_bytes": 0,
      "units_summarized": 0,
      "bodies_unparsed": 0,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 0,
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     },
     "one-body": {
      "functions_lowered": 18,
@@ -59,11 +65,14 @@
      "borrow_work": 19223,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1659312,
-     "link_input_bytes": 2528804,
+     "object_bytes_rehashed": 2441736,
+     "link_input_bytes": 3354204,
      "units_summarized": 20,
      "bodies_unparsed": 342,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 1,
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     },
     "public": {
      "functions_lowered": 36,
@@ -75,15 +84,18 @@
      "borrow_work": 57976,
      "instances": 0,
      "modules_checked": 21,
-     "object_bytes_rehashed": 1571992,
-     "link_input_bytes": 2529140,
+     "object_bytes_rehashed": 2313840,
+     "link_input_bytes": 3354628,
      "units_summarized": 18,
      "bodies_unparsed": 306,
-     "instances_placed": 0
+     "instances_placed": 0,
+     "fast_cgus": 2,
+     "llvm_cgus": 0,
+     "std_snapshot_hit": 0
     }
    },
-   "recorded_utc": "2026-12-02T02:06:52+00:00",
-   "reason": "R10: split Slice/SliceMut (ptr, i64) ABI + unsigned add/sub icmp lowering (-2.87% IR instructions)",
+   "recorded_utc": "2026-12-12T08:06:52+00:00",
+   "reason": "Linux x86-64 O0 now uses fast codegen (+823896 cold object bytes). Signal handling adds 1456 runtime bytes. Track backend and std snapshot counters.",
    "crux_version": "crux 0.4.1-prototype"
   },
   "windows-amd64": {
@@ -504,6 +516,11 @@
    "platform": "windows-amd64",
    "recorded_utc": "2026-12-07T20:42:49+00:00",
    "reason": "Phase 8B: Windows crux_trace resolves executable image base via GetModuleHandleW(NULL) when runtime is hosted in dev-deps DLL (+111B runtime object)"
+  },
+  {
+   "platform": "linux-x86_64",
+   "recorded_utc": "2026-12-12T08:06:52+00:00",
+   "reason": "Linux x86-64 O0 now uses fast codegen (+823896 cold object bytes). Signal handling adds 1456 runtime bytes. Track backend and std snapshot counters."
   }
  ]
 }
