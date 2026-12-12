@@ -9,6 +9,7 @@ module std::task;
 import std::io;
 import std::memory;
 import std::os::wait;
+import std::time::instant::Instant;
 
 /// One poll's outcome.
 @runtime::lang_item("Poll")
@@ -170,6 +171,24 @@ pub fn Context.register_socket(
     return ok(null);
 }
 
+/// Registers a one-shot wake at the absolute monotonic deadline. Returns null without a reactor.
+pub fn Context.register_timer(self: &mut Context, at: Instant): Registration? fails io::Error {
+    if let reactor = &mut self.hook {
+        let registration = try reactor.register_timer(at, self.current.clone());
+        return ok(move registration);
+    }
+    return ok(null);
+}
+
+/// A cancellation hook may need to interrupt the reactor as well as schedule the task.
+pub(std) fn Context.reactor_waker(self: &mut Context): Waker? {
+    if let reactor = &mut self.hook {
+        let waker = reactor.waker();
+        return move waker;
+    }
+    return null;
+}
+
 /// Native wake sources for leaves (docs/architecture/async.md 2.3): a backend watches each
 /// registered handle / descriptor and wakes its waker once when it is signalled.
 pub interface Reactor {
@@ -179,6 +198,10 @@ pub interface Reactor {
     /// Watches raw socket `socket` for `interest` (`SOCKET_READABLE` / `SOCKET_WRITABLE`) until
     /// ready, then wakes `waker` (once). The registration deregisters when dropped.
     fn register_socket(self: &mut Self, socket: usize, interest: u32, waker: Waker): Registration fails io::Error;
+    /// Wakes once at or after `at`. Dropping the registration cancels a pending wake.
+    fn register_timer(self: &mut Self, at: Instant, waker: Waker): Registration fails io::Error;
+    /// Interrupts the current or next wait from any thread. Must be safe after shutdown.
+    fn waker(self: &Self): Waker;
 }
 
 /// One reactor watch; dropping it deregisters (a no-op once it fired). Cancelling a leaf =

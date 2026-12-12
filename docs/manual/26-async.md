@@ -320,21 +320,21 @@ fn main(): i32 {
 }
 ```
 
-`ctx.check()` fails with `io::ErrorKind.cancelled` or `.timed_out`; `ctx.reason()` says which.
-`on_done(f)` returns a `DoneHook`: dropping it deregisters and, if `f` is running on another
-thread, waits for it to finish (a callback may drop its own hook). Deadline expiry alone does not
-run hooks. `ctx.done()` is the async wait (a `task::Operation` with the reason as output): a
-cancel wakes the task, and under an `OsReactor` executor so does the deadline (one OS timer
-while pending); under any reactor executor (`run_local` included) a cancel from another thread
-also ends the reactor's wait. It holds its own handle on the scope, so it can be a task or move
-threads; dropping it before either event wakes nothing. Once polled under an `OsReactor`, drop it
-on its polling thread or while that reactor is not waiting (elsewhere its timer and wake object
-close while the reactor may still wait on them).
+`ctx.check()` fails with `io::ErrorKind.cancelled` or `.timed_out`. Use `ctx.reason()`
+to distinguish the two. Calling `on_done(f)` returns a `DoneHook`. Dropping it
+deregisters the callback and waits for a callback running on another thread to
+finish. A callback can drop its own hook. Deadline expiry alone never runs hooks.
 
-Limit on Windows: an `OsReactor` waits on at most about 63 handles, and each pending deadline
-wait (a `Done` with a deadline, or a `timer::Sleep`) takes one. Beyond that the deadline wake is
-missing: only a cancel, or a polling executor, finishes the wait. A later pending poll tries
-again. Linux has no such cap (one timer descriptor each, bounded by the descriptor limit).
+Use `ctx.done()` to await either cancellation or a deadline. It owns a handle on
+the scope. Cancellation marks the task ready and interrupts the reactor wait,
+including during `OsReactor.run_local` on another thread. Dropping the operation
+cancels its pending timer and removes the cancellation hook.
+
+`OsReactor` shares a timer heap across pending deadlines and `timer::sleep`
+operations. These consume no OS wait handles. The Windows limit of 63 raw
+`WaitHandle` registrations still applies to `OsReactor.register`. Without a
+reactor, `timer::sleep` blocks the polling thread and `ctx.done()` needs a polling
+executor such as `task::block_on` to notice deadline expiry.
 
 Blocking `std::net` operations and `std::http` servers and clients (`Server.serve*`,
 `App.serve*`, `h3::serve*`, `Client`, `H3Client`) take `&Context` directly so the same scope

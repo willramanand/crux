@@ -1,0 +1,319 @@
+// One-shot timer behavior under cancellation, reuse, re-entry and IO.
+module test_reactor_timers;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::io;
+import std::net::addr::SocketAddr;
+import std::net::udp;
+import std::sync::Mutex;
+import std::sync::Once;
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+import std::task::reactor::OsReactor;
+import std::task::timer;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+static WAKES: Atomic<u32> = Atomic.new(0);
+static RELEASES: Atomic<u32> = Atomic.new(0);
+static SELF_DROP: Once<Mutex<task::Registration?>> = Once.new();
+static SOCKET_READY: Atomic<bool> = Atomic.new(false);
+static REARMED: Atomic<bool> = Atomic.new(false);
+static IN_WAKE: Atomic<bool> = Atomic.new(false);
+static DROPPING: Atomic<bool> = Atomic.new(false);
+static FINISHED: Atomic<bool> = Atomic.new(false);
+
+fn wake(id: usize) {
+    discard WAKES.fetch_add_wrapping(1);
+    if (id == 1) {
+        if let cell = SELF_DROP.get() {
+            var guard = cell.lock();
+            *guard.get_mut() = null;
+        }
+    }
+    if (id == 2) {
+        SOCKET_READY.store(true);
+    }
+    if (id == 3) {
+        IN_WAKE.store(true);
+        while (!DROPPING.load()) {
+            thread::yield_now();
+        }
+        thread::sleep(Duration.from_millis(10));
+        FINISHED.store(true);
+    }
+    if (id == 4) {
+        REARMED.store(true);
+    }
+}
+
+fn same(id: usize): usize {
+    return id;
+}
+
+fn release(_id: usize) {
+    discard RELEASES.fetch_add_wrapping(1);
+}
+
+// Each registration consumes one fresh waker without cloning. Count releases even
+// on the stale, cancelled, and shutdown paths.
+fn counted(id: usize): task::Waker {
+    // SAFETY: all state is static and protected by atomics or the registration lock.
+    unsafe {
+        return task::Waker.from_raw(
+            id,
+            task::WakerVtable { wake: wake, clone: same, release: release }
+        );
+    }
+}
+
+fn churn(): bool fails io::Error {
+    var reactor = try OsReactor.new();
+    let now = Instant.now();
+    let far = now.checked_add(Duration.from_secs(60)) ?? now;
+    var old: task::Registration? = try reactor.register_timer(now, counted(0));
+    try reactor.wait(Duration.from_secs(0));
+    if (reactor.len() != 0 || WAKES.load() != 1 || RELEASES.load() != 1) {
+        return ok(false);
+    }
+    {
+        let later = try reactor.register_timer(far, counted(0));
+        old = null;
+        if (reactor.len() != 1) {
+            return ok(false);
+        }
+        // Insert in a permuted order, then cancel every third timer by its original
+        // registration. All survivors precede the stale registration's replacement.
+        var regs = ArrayList<task::Registration?>.new();
+        for (var i: u64 = 0; i < 99; i += 1) {
+            let at = now.checked_add(Duration.from_millis((i * 37) % 99)) ?? now;
+            regs.push(try reactor.register_timer(at, counted(0)));
+        }
+        for (var j: usize = 0; j < 99; j += 3) {
+            regs[j] = null;
+        }
+        if (reactor.len() != 67 || RELEASES.load() != 34) {
+            return ok(false);
+        }
+        while (reactor.len() > 1 && now.elapsed() < Duration.from_secs(5)) {
+            try reactor.wait(Duration.from_secs(1));
+        }
+        if (reactor.len() != 1 || WAKES.load() != 67 || RELEASES.load() != 100) {
+            return ok(false);
+        }
+    }
+    return ok(reactor.len() == 0 && RELEASES.load() == 101);
+}
+
+fn cancel_and_drop(): bool fails io::Error {
+    WAKES.store(0);
+    RELEASES.store(0);
+    var survivor: task::Registration? = null;
+    {
+        var reactor = try OsReactor.new();
+        let cell = SELF_DROP.get_or_init(
+            fn(): Mutex<task::Registration?> => Mutex<task::Registration?>.new(null)
+        );
+        {
+            var guard = cell.lock();
+            *guard.get_mut() = try reactor.register_timer(Instant.now(), counted(1));
+        }
+        // The callback drops the registration for its own in-flight wake.
+        try reactor.wait(Duration.from_secs(0));
+        if (reactor.len() != 0 || WAKES.load() != 1 || RELEASES.load() != 1) {
+            return ok(false);
+        }
+        {
+            let guard = cell.lock();
+            if (*guard.get() != null) {
+                return ok(false);
+            }
+        }
+        let now = Instant.now();
+        let far = now.checked_add(Duration.from_secs(60)) ?? now;
+        let reg = try reactor.register_timer(far, counted(0));
+        let h = thread::start(
+            fn [move reg](): bool {
+                thread::sleep(Duration.from_millis(10));
+                discard move reg;
+                return true;
+            }
+        );
+        try reactor.wait(Duration.from_secs(5));
+        discard (move h).join();
+        if (now.elapsed() >= Duration.from_secs(5) || reactor.len() != 0 || RELEASES.load() != 2) {
+            return ok(false);
+        }
+        // Destroy the reactor with one timer still pending.
+        survivor = try reactor.register_timer(far, counted(0));
+    }
+    if (RELEASES.load() != 3) {
+        return ok(false);
+    }
+    survivor = null;
+    return ok(WAKES.load() == 1 && RELEASES.load() == 3);
+}
+
+fn drop_registration(reg: task::Registration) {
+    discard move reg;
+}
+
+// The foreign drop starts inside a callback. It may only return once the wake has finished.
+fn race_wake(): bool fails io::Error {
+    var reactor = try OsReactor.new();
+    let reg = try reactor.register_timer(Instant.now(), counted(3));
+    let h = thread::start(
+        fn [move reg](): bool {
+            while (!IN_WAKE.load()) {
+                thread::yield_now();
+            }
+            DROPPING.store(true);
+            drop_registration(move reg);
+            return FINISHED.load();
+        }
+    );
+    try reactor.wait(Duration.from_secs(0));
+    return ok((move h).join());
+}
+
+fn repoll_sleep(): bool fails io::Error {
+    WAKES.store(0);
+    var reactor = try OsReactor.new();
+    let first = counted(0);
+    let second = counted(4);
+    let span = Duration.from_millis(200);
+    var op = timer::sleep(span);
+    let start = Instant.now();
+    {
+        var cx = task::Context.with_reactor(&first, &mut reactor);
+        if (op.poll(&mut cx).is_ready()) {
+            return ok(false);
+        }
+    }
+    {
+        var cx = task::Context.with_reactor(&second, &mut reactor);
+        if (op.poll(&mut cx).is_ready()) {
+            return ok(false);
+        }
+    }
+    if (reactor.len() != 1) {
+        return ok(false);
+    }
+    while (reactor.len() != 0 && start.elapsed() < Duration.from_secs(5)) {
+        try reactor.wait(Duration.from_secs(1));
+    }
+    if (start.elapsed() < span || WAKES.load() != 1 || !REARMED.load()) {
+        return ok(false);
+    }
+    var cx = task::Context.with_reactor(&second, &mut reactor);
+    return ok(op.poll(&mut cx).is_ready());
+}
+
+fn io_progress(): bool fails io::Error {
+    var reactor = try OsReactor.new();
+    let sock = try udp::UdpSocket.bind(
+        SocketAddr.v4(127, 0, 0, 1, 0),
+        udp::UdpOptions.default()
+    );
+    let watch = try reactor.register_socket(
+        sock.raw_socket(),
+        task::SOCKET_READABLE,
+        counted(2)
+    );
+    let one: u8[1] = [1];
+    discard try sock.send_to(one[..], try sock.local_addr());
+    let start = Instant.now();
+    // A continuously due timer must still let IO through, and ready IO cannot skip
+    // the due timer. IO completion can take multiple backend polls on Windows.
+    while (!SOCKET_READY.load() && start.elapsed() < Duration.from_secs(5)) {
+        let due = try reactor.register_timer(Instant.now(), counted(0));
+        try reactor.wait(Duration.from_secs(1));
+        if (reactor.len() > 1) {
+            return ok(false);
+        }
+    }
+    return ok(SOCKET_READY.load() && reactor.len() == 0);
+}
+
+struct Sleeper impl task::Operation {
+    op: timer::Sleep;
+}
+type Sleeper.Output = bool;
+
+fn Sleeper.poll(self: &mut Self, cx: &mut task::Context): task::Poll<bool> {
+    match self.op.poll(cx) {
+        .pending => {
+            return task::Poll<bool>.pending;
+        },
+        .ready { value } => {
+            return task::Poll<bool>.ready { value: value == null };
+        },
+    }
+}
+
+const COUNT: usize = 10000;
+
+fn many_sleeps(): bool fails io::Error {
+    var reactor = try OsReactor.new();
+    var ex = LocalExecutor.new(COUNT);
+    var jobs = ArrayList<Task<Sleeper>>.new();
+    jobs.reserve(COUNT);
+    for (i in 0..COUNT) {
+        jobs.push_within_capacity(
+            Task.new(Sleeper { op: timer::sleep(Duration.from_millis(100)) })
+        );
+        // SAFETY: storage is fixed until all tasks finish or drop.
+        unsafe {
+            if (!ex.spawn_in(&mut jobs[i])) {
+                return ok(false);
+            }
+        }
+    }
+    discard ex.run_until_stalled_with(&mut reactor);
+    if (reactor.len() != COUNT) {
+        return ok(false);
+    }
+    try reactor.run_local(&mut ex);
+    for (i in 0..COUNT) {
+        if (!(jobs[i].take() ?? false)) {
+            return ok(false);
+        }
+    }
+    return ok(reactor.len() == 0);
+}
+
+fn run(): i32 fails io::Error {
+    if (!(try churn())) {
+        return ok(1);
+    }
+    if (!(try cancel_and_drop())) {
+        return ok(2);
+    }
+    if (!(try io_progress())) {
+        return ok(3);
+    }
+    if (!(try many_sleeps())) {
+        return ok(4);
+    }
+    if (!(try race_wake())) {
+        return ok(5);
+    }
+    if (!(try repoll_sleep())) {
+        return ok(6);
+    }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(code) => {
+            return code;
+        },
+        err(_) => {
+            return 99;
+        },
+    }
+}

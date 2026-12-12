@@ -1,0 +1,58 @@
+// Equal absolute deadlines must each wake their own task. Check registration count before
+// entering run_local so a missing deadline wake fails immediately instead of hanging.
+module test_context_deadlines;
+
+import std::collection::ArrayList;
+import std::context::Context;
+import std::context::Done;
+import std::context::Reason;
+import std::io;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+import std::task::reactor::OsReactor;
+import std::time::Duration;
+
+const COUNT: usize = 1000;
+
+fn run(): i32 fails io::Error {
+    var reactor = try OsReactor.new();
+    var ex = LocalExecutor.new(COUNT);
+    var jobs = ArrayList<Task<Done>>.new();
+    jobs.reserve(COUNT);
+    let ctx = Context.timeout(Duration.from_secs(1));
+    for (i in 0..COUNT) {
+        jobs.push_within_capacity(Task.new(ctx.done()));
+        // SAFETY: storage reserved for all jobs, executor stays in place until they drop.
+        unsafe {
+            if (!ex.spawn_in(&mut jobs[i])) {
+                return ok(1);
+            }
+        }
+    }
+    discard ex.run_until_stalled_with(&mut reactor);
+    if (reactor.len() != COUNT || ex.len() != COUNT) {
+        discard io::println($"registered {reactor.len()} timers for {ex.len()} pending deadlines");
+        return ok(2);
+    }
+    try reactor.run_local(&mut ex);
+    for (i in 0..COUNT) {
+        if ((jobs[i].take() ?? Reason.cancelled) != Reason.deadline_exceeded) {
+            return ok(3);
+        }
+    }
+    if (reactor.len() != 0) {
+        return ok(4);
+    }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(code) => {
+            return code;
+        },
+        err(_) => {
+            return 99;
+        },
+    }
+}

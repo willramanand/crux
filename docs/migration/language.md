@@ -132,3 +132,23 @@ Check the entry point, rebuild each concrete generic call and exercise
 dropping the operation before polling and after each pending poll. Check
 that each live transaction rolls back exactly once and completed work
 stays committed.
+
+## L10.11a — Add timers and wake support to custom reactors
+
+Search for `impl task::Reactor` and other implementations of
+`std::task::Reactor`. Programs using `OsReactor` directly need no source changes.
+Custom implementations must provide two more methods.
+
+- `register_timer(self: &mut Self, at: Instant, waker: Waker): Registration fails io::Error`
+  schedules a single wake at or after a monotonic deadline. Dropping the registration
+  cancels a pending wake, including from another thread. A stale registration must
+  leave a later timer intact.
+- `waker(self: &Self): Waker` returns a thread-safe handle that interrupts the current
+  or next wait. Waking it after reactor shutdown must be safe. Cancellation uses it
+  after marking the task ready.
+
+Check the implementation with `cruxc check`. Run a pending `ctx.done()` through
+the executor and cancel it from another thread. Then run it with just a deadline.
+Both waits should finish without a polling loop. With `OsReactor`, `len()` now
+counts pending timers, and cancellation alone takes no socket registration.
+See [the design](../architecture/reactor-deadlines.md).

@@ -1,5 +1,6 @@
 /// The OS reactor (R9 step 2, docs/architecture/async.md section 2.3): a `task::Reactor` over
-/// native wake sources and sockets plus a single-thread executor (`block_on`, `run_local`).
+/// native wake sources, sockets and a shared timer heap plus a single-thread executor
+/// (`block_on`, `run_local`).
 ///
 /// Socket readiness is backed by `std::task::poll::Poller` (Windows: IOCP + `\Device\Afd`, no
 /// 63-handle cap; Linux: epoll), while `WaitHandle`s use `WaitForMultipleObjectsEx` on Windows
@@ -19,11 +20,13 @@ import std::memory;
 import std::memory::InteriorMut;
 import std::os::wait;
 import std::sync::AtomicShared;
+import std::sync::Condvar;
 import std::sync::Mutex;
 import std::task;
 import std::task::local;
 import std::task::poll;
 import std::time::duration::Duration;
+import std::time::instant::Instant;
 
 /// Shared cross-thread wake target: wakes both the WaitHandle waiter (`os_wake`) and the socket
 /// `Poller` (`poll_waker`). Invariant: `os_wake` is immutable until drop and signalled only by
@@ -101,18 +104,20 @@ struct ReactorCore {
 ///
 /// Invariant: `core` lives at a fixed heap address independent of `OsReactor` moves, is mutated
 /// only on `owner_thread` while `alive` is true, and is replaced with `null` in `drop fn OsReactor`
-/// after clearing `cross.alive` and `alive`. Cross-thread drops queue cancellations into `cross`
-/// without touching `core`.
+/// after clearing `cross.alive` and `alive`. Cross-thread drops queue IO cancellations into
+/// `cross` or remove timers under their own lock without touching `core`.
 struct ReactorPin impl unsafe Share, unsafe Transfer {
     alive: Atomic<bool>;
     owner_thread: Atomic<u64>;
     has_cross: Atomic<bool>;
     wake: AtomicShared<ReactorWake>;
     cross: Mutex<CrossCancels>;
+    timers: Mutex<Timers>;
+    timer_done: Condvar;
     core: InteriorMut<ReactorCore?>;
 }
 
-/// Registered wake sources, watched sockets, and the wakers they fire (single-thread only:
+/// Registered wake sources, timers, sockets, and the wakers they fire (single-thread only:
 /// `!Share + !Transfer` via `local_only`).
 pub struct OsReactor impl task::Reactor {
     pin: AtomicShared<ReactorPin>;
@@ -247,6 +252,8 @@ pub fn OsReactor.new(): OsReactor fails io::Error {
                     sockets: ArrayList<u64>.new(),
                 }
             ),
+            timers: Mutex.new(Timers.new()),
+            timer_done: Condvar.new(),
             core: InteriorMut.new(move core),
         }
     );
@@ -294,7 +301,7 @@ fn drain_cross(pin: &ReactorPin, core: &mut ReactorCore) {
     }
 }
 
-/// The live registrations (both `WaitHandle` and socket watches).
+/// The live registrations (timers, `WaitHandle` and socket watches).
 pub fn OsReactor.len(self: &Self): usize {
     let pin = self.pin.get();
     if (!pin.alive.load_explicit(.acquire)) {
@@ -307,7 +314,8 @@ pub fn OsReactor.len(self: &Self): usize {
             if (sys::current_thread_id() == pin.owner_thread.load_explicit(.acquire)) {
                 drain_cross(pin, core);
             }
-            return core.ids.len() + core.sock_live;
+            let guard = pin.timers.lock();
+            return core.ids.len() + core.sock_live + guard.get().heap.len();
         }
     }
     return 0;
@@ -430,24 +438,65 @@ pub fn OsReactor.register_socket(
     return err(io::Error { kind: .invalid_input, code: 0 });
 }
 
-/// Sleeps until a registered source or socket is ready (its waker fires once, its registration
-/// ends), `wake` is signalled, or `timeout` runs out (null: no limit).
+/// Wakes `waker` once when the monotonic clock reaches `at`. Dropping the registration
+/// on any thread cancels the pending wake.
+pub fn OsReactor.register_timer(self: &mut Self, at: Instant, waker: task::Waker): task::Registration fails io::Error {
+    let pin = self.pin.get();
+    var id: u64 = 0;
+    {
+        var guard = pin.timers.lock();
+        let timers = guard.get_mut();
+        if (timers.free.is_empty() && timers.slots.len() > 4294967295) {
+            return err(io::Error { kind: .invalid_input, code: 0 });
+        }
+        id = timers.insert(at, move waker);
+    }
+    // SAFETY: release_timer consumes this strong ref and validates the slot generation.
+    unsafe {
+        let owner = pin_into_raw(self.pin.clone());
+        return ok(task::Registration.from_raw(owner, id, release_timer));
+    }
+}
+
+// Even with a timer already due, poll the backend once for IO. Keep finite waits below
+// both platforms' infinite sentinels. Long timers are checked again on the next wait.
+fn wait_limit(pin: &ReactorPin, timeout: Duration?): Duration? {
+    let guard = pin.timers.lock();
+    if let at = guard.get().next() {
+        var left = at.duration_since(Instant.now());
+        if let limit = timeout {
+            if (limit < left) {
+                left = limit;
+            }
+        }
+        if (left.as_millis() >= 2147483646) {
+            return Duration.from_millis(2147483646);
+        }
+        return left;
+    }
+    return timeout;
+}
+
+/// Sleeps until a source, socket or timer is ready, `wake` is signalled, or `timeout`
+/// runs out (null means no caller limit). Ready timers fire once after the IO poll.
 pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error {
+    let pin = self.pin.get();
+    let effective = wait_limit(pin, timeout);
     var millis = FOREVER;
-    if let limit = timeout {
+    if let limit = effective {
         millis = limit.as_millis();
         if (limit.subsec_nanos() % 1000000 != 0 && millis < FOREVER) {
             millis += 1;
         }
     }
-    let pin = self.pin.get();
     unsafe {
         var anchor: u8 = 0;
         let view = SliceMut.from_raw_parts_mut(&mut anchor, pin.core.get_ptr(), 1);
         if let core = &mut view[0] {
             drain_cross(pin, core);
-            let res = wait_backend(core, timeout, millis);
+            let res = wait_backend(core, effective, millis);
             drain_cross(pin, core);
+            fire_due(pin, Instant.now());
             return res;
         }
     }
@@ -493,6 +542,15 @@ drop fn OsReactor(self: &mut OsReactor) {
         pin.has_cross.store_explicit(false, .release);
     }
     pin.alive.store_explicit(false, .release);
+    {
+        var pending = Timers.new();
+        {
+            var guard = pin.timers.lock();
+            pending = memory::replace(guard.get_mut(), Timers.new());
+        }
+        // Waker release can itself drop a registration. Keep it outside the lock.
+        discard move pending;
+    }
     unsafe {
         var anchor: u8 = 0;
         let view = SliceMut.from_raw_parts_mut(&mut anchor, pin.core.get_ptr(), 1);
@@ -502,6 +560,179 @@ drop fn OsReactor(self: &mut OsReactor) {
                 sys::close_handle(c.poller);
                 c.poller = 0;
             }
+        }
+    }
+}
+
+// Four-way min-heap of stable slot indices. A registration carries the slot and generation.
+// Only the heap positions change during a sift. All heap access is under ReactorPin.timers.
+struct TimerSlot {
+    at: Instant;
+    pos: usize;
+    gen: u32;
+    waker: task::Waker?;
+}
+
+struct Timers {
+    slots: ArrayList<TimerSlot>;
+    free: ArrayList<usize>;
+    heap: ArrayList<usize>;
+    // Only the owner dispatches. Zero is invalid because generations start at one.
+    running: u64;
+    waiting: bool;
+}
+
+fn Timers.new(): Timers {
+    return Timers {
+        slots: ArrayList<TimerSlot>.new(),
+        free: ArrayList<usize>.new(),
+        heap: ArrayList<usize>.new(),
+        running: 0,
+        waiting: false,
+    };
+}
+
+fn Timers.id(self: &Self, idx: usize): u64 {
+    return ((self.slots[idx].gen as u64) << 32) | (idx as u64);
+}
+
+fn Timers.earlier(self: &Self, a: usize, b: usize): bool {
+    return self.slots[self.heap[a]].at < self.slots[self.heap[b]].at;
+}
+
+fn Timers.exchange(self: &mut Self, a: usize, b: usize) {
+    let x = self.heap[a];
+    let y = self.heap[b];
+    self.heap[a] = y;
+    self.heap[b] = x;
+    self.slots[x].pos = b;
+    self.slots[y].pos = a;
+}
+
+// A replacement can violate the order in one direction only.
+fn Timers.repair(self: &mut Self, var pos: usize) {
+    if (pos > 0 && self.earlier(pos, (pos - 1) / 4)) {
+        while (pos > 0) {
+            let parent = (pos - 1) / 4;
+            if (!self.earlier(pos, parent)) {
+                break;
+            }
+            self.exchange(pos, parent);
+            pos = parent;
+        }
+        return;
+    }
+    while (true) {
+        let first = pos * 4 + 1;
+        if (first >= self.heap.len()) {
+            return;
+        }
+        var best = first;
+        var child = first + 1;
+        while (child < first + 4 && child < self.heap.len()) {
+            if (self.earlier(child, best)) {
+                best = child;
+            }
+            child += 1;
+        }
+        if (!self.earlier(best, pos)) {
+            return;
+        }
+        self.exchange(pos, best);
+        pos = best;
+    }
+}
+
+fn Timers.insert(self: &mut Self, at: Instant, waker: task::Waker): u64 {
+    var idx = self.slots.len();
+    let pos = self.heap.len();
+    if let free = self.free.pop() {
+        idx = free;
+        self.slots[idx].at = at;
+        self.slots[idx].pos = pos;
+        self.slots[idx].waker = move waker;
+    } else {
+        self.slots.push(TimerSlot { at: at, pos: pos, gen: 1, waker: move waker });
+    }
+    self.heap.push(idx);
+    self.repair(pos);
+    return self.id(idx);
+}
+
+fn Timers.remove(self: &mut Self, id: u64): task::Waker? {
+    let idx = (id & 4294967295) as usize;
+    if (idx >= self.slots.len() || self.id(idx) != id || self.slots[idx].waker == null) {
+        return null;
+    }
+    let pos = self.slots[idx].pos;
+    let waker = memory::replace(&mut self.slots[idx].waker, null);
+    if let last = self.heap.pop() {
+        if (pos < self.heap.len()) {
+            self.heap[pos] = last;
+            self.slots[last].pos = pos;
+            self.repair(pos);
+        }
+    }
+    // Retire the slot rather than let a very old registration match after wraparound.
+    if (self.slots[idx].gen < 4294967295) {
+        self.slots[idx].gen += 1;
+        self.free.push(idx);
+    }
+    return move waker;
+}
+
+fn Timers.next(self: &Self): Instant? {
+    if (self.heap.is_empty()) {
+        return null;
+    }
+    return self.slots[self.heap[0]].at;
+}
+
+// Release may run on any thread. A callback may release its own registration. A foreign
+// drop waits for an already claimed wake so the task can release its storage on return.
+fn release_timer(owner: usize, id: u64) {
+    let pin_ref = pin_from_raw(owner);
+    let pin = pin_ref.get();
+    let foreign = sys::current_thread_id() != pin.owner_thread.load_explicit(.acquire);
+    var removed: task::Waker? = null;
+    {
+        var guard = pin.timers.lock();
+        while (foreign && guard.get().running == id) {
+            guard.get_mut().waiting = true;
+            pin.timer_done.wait(&mut guard);
+        }
+        removed = guard.get_mut().remove(id);
+    }
+    if (foreign && removed != null) {
+        wake_reactor_target(pin.wake.get());
+    }
+}
+
+fn fire_due(pin: &ReactorPin, now: Instant) {
+    while (true) {
+        var next: task::Waker? = null;
+        {
+            var guard = pin.timers.lock();
+            let timers = guard.get_mut();
+            if let at = timers.next() {
+                if (at <= now) {
+                    let id = timers.id(timers.heap[0]);
+                    timers.running = id;
+                    next = timers.remove(id);
+                }
+            }
+        }
+        if let waker = move next {
+            waker.wake();
+            var guard = pin.timers.lock();
+            let timers = guard.get_mut();
+            timers.running = 0;
+            if (timers.waiting) {
+                timers.waiting = false;
+                pin.timer_done.notify_all();
+            }
+        } else {
+            return;
         }
     }
 }

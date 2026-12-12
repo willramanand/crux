@@ -385,7 +385,7 @@ fn check_async_addrs(bh: &Blackhole, reactor: &mut OsReactor): bool {
 }
 
 // Bit 16: Context.none() + connect_host live echo, plus dropping a pending TcpConnectOp leaves
-// reactor.len() == 0 (no leaked socket reg, DoneHook, wake_watch, or timer).
+// reactor.len() == 0 (no leaked socket reg, DoneHook, or timer).
 fn check_async_live_and_drop(bh: &Blackhole, reactor: &mut OsReactor): bool {
     let pair = match live_listener() {
         ok(p) => move p,
@@ -455,8 +455,8 @@ fn check_async_live_and_drop(bh: &Blackhole, reactor: &mut OsReactor): bool {
                 return false;
             },
         }
-        if (reactor.len() != 3) {
-            discard io::println($"pending TcpConnectOp reactor.len()={reactor.len()}, want 3");
+        if (reactor.len() != 2) {
+            discard io::println($"pending TcpConnectOp reactor.len()={reactor.len()}, want 2 (socket and timer)");
             return false;
         }
     }

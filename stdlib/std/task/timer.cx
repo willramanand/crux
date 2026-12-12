@@ -1,6 +1,5 @@
-/// Timer leaves (R9 step 2, docs/architecture/async.md section 2.6): `sleep(d)` finishes once
-/// `d` has passed, through the polling executor's reactor (a waitable timer / timerfd) or, with
-/// no reactor in the context, by blocking in place.
+/// Timer leaves. A reactor executor shares one timer heap across its pending sleeps.
+/// Without a reactor the polling thread waits on a native timer in place.
 module std::task::timer;
 
 @target::os("windows")
@@ -11,12 +10,12 @@ import std::io;
 import std::os::wait;
 import std::task;
 import std::time::duration::Duration;
+import std::time::instant::Instant;
 
-/// The leaf `sleep` returns: an OS timer armed on its first poll. Dropping it (cancelling)
-/// deregisters and closes the timer.
+/// A one-shot timer armed on the first poll. Dropping it cancels its registration.
 pub struct Sleep impl task::Operation {
     span: Duration;
-    timer: wait::WaitHandle?;
+    deadline: Instant?;
     registration: task::Registration?;
 }
 
@@ -25,55 +24,43 @@ type Sleep.Output = io::Error?;
 
 /// An operation that finishes `span` after its first poll.
 pub fn sleep(span: Duration): Sleep {
-    return Sleep { span: span, timer: null, registration: null };
+    return Sleep { span: span, deadline: null, registration: null };
 }
 
-/// Arms the timer on the first poll; ready once it fired, else pending after registering it with
-/// the context's reactor (no reactor: blocks until it fires).
+/// A new poll replaces the registered waker and preserves the original deadline.
 pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?> {
-    if (self.timer == null) {
-        match arm(self.span) {
-            ok(timer) => {
-                self.timer = move timer;
+    self.registration = null;
+    let now = Instant.now();
+    let at = self.deadline ?? (now.checked_add(self.span) ?? Instant.from_nanos(
+        18446744073709551615
+    ));
+    self.deadline = at;
+    if (at <= now) {
+        return task::Poll<io::Error?>.ready { value: null };
+    }
+    if (!cx.has_reactor()) {
+        let handle = match arm(at.duration_since(now)) {
+            ok(timer) => move timer,
+            err(error) => {
+                return task::Poll<io::Error?>.ready { value: error };
+            },
+        };
+        match handle.wait_forever() {
+            ok() => {
+                return task::Poll<io::Error?>.ready { value: null };
             },
             err(error) => {
                 return task::Poll<io::Error?>.ready { value: error };
             },
         }
     }
-    if let timer = &self.timer {
-        match timer.wait(Duration.from_secs(0)) {
-            ok(state) => {
-                if (state.is_signalled()) {
-                    self.registration = null;
-                    return task::Poll<io::Error?>.ready { value: null };
-                }
-            },
-            err(error) => {
-                return task::Poll<io::Error?>.ready { value: error };
-            },
-        }
-        // Drop the old registration first: a second EPOLL_CTL_ADD of the same timerfd fails EEXIST.
-        self.registration = null;
-        match cx.register(timer) {
-            ok(registration) => {
-                if (registration == null) {
-                    // No reactor: block here (the executor polls nothing else meanwhile).
-                    match timer.wait_forever() {
-                        ok() => {
-                            return task::Poll<io::Error?>.ready { value: null };
-                        },
-                        err(error) => {
-                            return task::Poll<io::Error?>.ready { value: error };
-                        },
-                    }
-                }
-                self.registration = move registration;
-            },
-            err(error) => {
-                return task::Poll<io::Error?>.ready { value: error };
-            },
-        }
+    match cx.register_timer(at) {
+        ok(registration) => {
+            self.registration = move registration;
+        },
+        err(error) => {
+            return task::Poll<io::Error?>.ready { value: error };
+        },
     }
     return task::Poll<io::Error?>.pending;
 }

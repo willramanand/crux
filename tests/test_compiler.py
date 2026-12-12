@@ -66851,8 +66851,16 @@ fn main(): i32 {
         self.run_std_os_program("context", "hooks.cx", "context_hooks")
 
     def test_std_context_async_done(self):
-        """std::context Done under OsReactor + LocalExecutor: cross-thread cancel readies it, the deadline readies it (OS timer, deadline_exceeded, never early), dropping a pending Done wakes nothing + releases its timer, a different waker moves the cancel hook + timer; a pending Done moved to another thread and dropped there races a cross-thread cancel (either order leaves the reactor empty); a cancel from another thread wakes OsReactor.run_local without a wait slice; PollWaker.to_waker wakes a poller (std-context 1.3)."""
+        """Done under OsReactor and LocalExecutor handles cancellation, deadlines and waker changes."""
         self.run_std_os_program("context", "async_done.cx", "context_async_done")
+
+    def test_std_context_deadlines(self):
+        """Equal deadlines wake all 1,000 local tasks, even on the Windows handle backend."""
+        self.run_std_os_program("context", "deadlines.cx", "context_deadlines")
+
+    def test_std_reactor_timers(self):
+        """Timer cancellation, reuse, callback re-entry, shutdown, IO fairness and 10,000 sleeps."""
+        self.run_std_os_program("context", "timers.cx", "reactor_timers")
 
     def test_std_context_signal_cancel(self):
         """os::signal::cancel_on: a signal from the set cancels the scope < 50 ms x 20 (POSIX SIGTERM-to-self, Windows Ctrl-C to its own console), empty set rejected, one slot shared with SignalListener, drop restores the previous disposition (ignored SIGHUP stays ignored) and the default action (process ends) (std-context 1.4)."""

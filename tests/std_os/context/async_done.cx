@@ -1,6 +1,6 @@
 // std::context async leaf (G1.1 step 1.3, clynx-packages docs/architecture/std-context.md
 // section 6): `Done` wakes its task on a cancel from another thread and on the context deadline
-// (one OS timer per pending `Done`), under `OsReactor` (manual poll + wait loop) and under
+// (one reactor timer per pending `Done`), under `OsReactor` (manual poll + wait loop) and under
 // `LocalExecutor` (`Task<Done>`); dropping a pending `Done` before either wakes nothing and
 // releases its timer; polling with a different waker moves the registrations to the new waker.
 // `PollWaker.to_waker` wakes a poller from another thread. Every wait loop is capped, so a
@@ -141,8 +141,8 @@ fn drive_os(reactor: &mut OsReactor, ctx: &Context, limit: Duration): Reason? {
 
 // `Done` of `ctx` as the one task of a `LocalExecutor` driven by `OsReactor.run_local`: no
 // slice, no polling. A `LocalExecutor` waker only sets the entry's woken flag and cannot end a
-// reactor wait, so a cancel from another thread must end it through the reactor watch on the
-// scope's wake object. A lost wake hangs here (the test harness timeout is the guard).
+// reactor wait, so a cancel from another thread must end it through the second wake target of the
+// scope's cancellation hook. A lost wake hangs here (the test harness timeout is the guard).
 fn drive_run_local(reactor: &mut OsReactor, ctx: &Context): Reason? {
     var ex = LocalExecutor.new(1);
     var t = Task.new(ctx.done());
@@ -161,7 +161,7 @@ fn drive_run_local(reactor: &mut OsReactor, ctx: &Context): Reason? {
 }
 
 // The same by hand, sleeping in `reactor.wait(slice)` when nothing is woken and giving up after
-// `limit`: for the deadline cases, where the OS timer ends the wait itself.
+// `limit`: for the deadline cases, where the reactor timer ends the wait itself.
 fn drive_local(reactor: &mut OsReactor, ctx: &Context, limit: Duration, slice: Duration): Reason? {
     var ex = LocalExecutor.new(1);
     var t = Task.new(ctx.done());
@@ -300,7 +300,7 @@ fn check_cancel(local: bool): bool {
 }
 
 // A deadline readies a pending `Done` with deadline_exceeded, never before it and within 100 ms
-// x host load scale after it (OS timer granularity), with and without a cancellable scope.
+// x host load scale after it (reactor timer granularity), with and without a cancellable scope.
 fn check_deadline(local: bool): bool {
     var reactor = match OsReactor.new() {
         ok(r) => move r,
@@ -362,33 +362,33 @@ fn check_drop_before(): bool {
         if (poll_once(&mut d, &wa, &mut reactor) != null || poll_once(&mut d, &wa, &mut reactor) != null) {
             good = false;
         }
-        if (reactor.len() != 2) {
+        if (reactor.len() != 1) {
             discard io::println(
-                $"pending Done holds {reactor.len()} reactor registrations, want 2 (its timer, the wake object)"
+                $"pending Done holds {reactor.len()} reactor registrations, want 1 (its timer)"
             );
             good = false;
         }
     }
     if (reactor.len() != 0) {
-        discard io::println("a dropped Done left its timer or wake watch registered");
+        discard io::println("a dropped Done left its timer registered");
         good = false;
     }
     src.cancel();
 
-    // No deadline: no timer, one watch on the wake object (re-made, not stacked, on each poll),
+    // No deadline: no timer, no socket watch,
     // and the cancel hook is gone after the drop.
     let src2 = CancelSource.new();
     let plain = src2.context();
     {
         var d = plain.done();
         if (poll_once(&mut d, &wa, &mut reactor) != null || poll_once(&mut d, &wa, &mut reactor) != null
-            || reactor.len() != 1) {
-            discard io::println($"deadline-less pending Done holds {reactor.len()} registrations, want 1");
+            || reactor.len() != 0) {
+            discard io::println($"deadline-less pending Done holds {reactor.len()} registrations, want 0");
             good = false;
         }
     }
     if (reactor.len() != 0) {
-        discard io::println("a dropped deadline-less Done left its wake watch registered");
+        discard io::println("a dropped deadline-less Done left a registration");
         good = false;
     }
     src2.cancel();
@@ -404,8 +404,8 @@ fn check_drop_before(): bool {
                 return false;
             }
         }
-        if (ex.run_until_stalled_with(&mut reactor) != 1 || reactor.len() != 2) {
-            discard io::println("task Done: want one poll, a timer and a wake watch registered");
+        if (ex.run_until_stalled_with(&mut reactor) != 1 || reactor.len() != 1) {
+            discard io::println("task Done: want one poll, and one timer registered");
             good = false;
         }
     }
@@ -426,7 +426,7 @@ fn drop_done(d: Done) {
     discard move d;
 }
 
-// A pending `Done` (hook, deadline timer, wake watch) polled here, moved to thread B and dropped
+// A pending `Done` (hook and deadline timer) polled here, moved to thread B and dropped
 // there while thread C cancels its scope (50 rounds, C's start staggered): the drop and the
 // cancel race, whichever wins. Afterwards the reactor holds nothing and a reactor wait reports no
 // wake the waker did not already get before the drop finished (the count is stable).
@@ -444,7 +444,7 @@ fn check_move_drop(): bool {
         let src = CancelSource.new();
         let ctx = src.context().with_timeout(Duration.from_secs(30));
         var d = ctx.done();
-        if (poll_once(&mut d, &wa, &mut reactor) != null || reactor.len() != 2) {
+        if (poll_once(&mut d, &wa, &mut reactor) != null || reactor.len() != 1) {
             bad += 1;
         }
         let c = src.canceller();

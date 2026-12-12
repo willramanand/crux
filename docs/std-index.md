@@ -275,10 +275,10 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 - `std::sys::vendor::zlib` (25 items, `stdlib/std/sys/vendor/zlib.cx`)
 - `std::sys::vendor::zstd` (9 items, `stdlib/std/sys/vendor/zstd.cx`)
 - `std::sys::windows::cmdline` (2 items, `stdlib/std/sys/windows/cmdline.cx`)
-- `std::task` (22 items, `stdlib/std/task.cx`)
+- `std::task` (23 items, `stdlib/std/task.cx`)
 - `std::task::local` (14 items, `stdlib/std/task/local.cx`)
 - `std::task::poll` (16 items, `stdlib/std/task/poll.cx`)
-- `std::task::reactor` (9 items, `stdlib/std/task/reactor.cx`)
+- `std::task::reactor` (10 items, `stdlib/std/task/reactor.cx`)
 - `std::task::timer` (3 items, `stdlib/std/task/timer.cx`)
 - `std::term` (39 items, `stdlib/std/term.cx`)
 - `std::term::ansi` (22 items, `stdlib/std/term/ansi.cx`)
@@ -1361,7 +1361,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `Canceller` | struct | `pub struct Canceller` | Cancel trigger for other threads (signal listener, service handler). |
 | `Canceller.cancel` | fn | `pub fn Canceller.cancel(self: &Self)` | Cancels the scope (as `CancelSource.cancel`). |
 | `Canceller.clone` | fn | `pub fn Canceller.clone(self: &Self): Canceller` | Another trigger for the same scope. |
-| `Done` | struct | `pub struct Done impl task::Operation` | Async wait for a context: ready with the reason once it is done. |
+| `Done` | struct | `pub struct Done impl task::Operation` | Async wait for a context. |
 | `Done.poll` | fn | `pub fn Done.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Reason>` | Ready with the reason once the context is done, else pending. |
 
 ## `std::crash`
@@ -10019,6 +10019,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `SOCKET_WRITABLE:` | const | `pub const SOCKET_WRITABLE: u32 = 2` | Socket readiness interest bit: writable (send buffer space or finished non-blocking connect). |
 | `Context.register` | fn | `pub fn Context.register(self: &mut Context, source: &wait::WaitHandle): Registration? fails io::Error` | Registers `source` with the polling executor's reactor, to wake `cx.waker()` once it is signalled: the registration (dropping it deregisters), or null when the executor has no reactor (the leaf the... |
 | `Context.register_socket` | fn | `pub fn Context.register_socket(self: &mut Context, socket: usize, interest: u32 ): Registration? fails io::Error` | Registers raw OS socket `socket` (Windows `SOCKET` / POSIX fd) with the polling executor's reactor for `interest` (`SOCKET_READABLE` / `SOCKET_WRITABLE`), to wake `cx.waker()` once ready: the regis... |
+| `Context.register_timer` | fn | `pub fn Context.register_timer(self: &mut Context, at: Instant): Registration? fails io::Error` | Registers a one-shot wake at the absolute monotonic deadline. |
 | `Reactor` | interface | `pub interface Reactor` | Native wake sources for leaves (docs/architecture/async.md 2.3): a backend watches each registered handle / descriptor and wakes its waker once when it is signalled. |
 | `Registration` | struct | `pub struct Registration` | One reactor watch; dropping it deregisters (a no-op once it fired). |
 | `Registration.from_raw` | fn | `pub unsafe fn Registration.from_raw(owner: usize, id: u64, release: fn(usize, u64)): Registration` | A registration that runs `release(owner, id)` when dropped. |
@@ -10069,13 +10070,14 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `OsReactor` | struct | `pub struct OsReactor impl task::Reactor` | Registered wake sources, watched sockets, and the wakers they fire (single-thread only: `!Share + !Transfer` via `local_only`). |
+| `OsReactor` | struct | `pub struct OsReactor impl task::Reactor` | Registered wake sources, timers, sockets, and the wakers they fire (single-thread only: `!Share + !Transfer` via `local_only`). |
 | `OsReactor.new` | fn | `pub fn OsReactor.new(): OsReactor fails io::Error` | A reactor with no registrations. |
-| `OsReactor.len` | fn | `pub fn OsReactor.len(self: &Self): usize` | The live registrations (both `WaitHandle` and socket watches). |
+| `OsReactor.len` | fn | `pub fn OsReactor.len(self: &Self): usize` | The live registrations (timers, `WaitHandle` and socket watches). |
 | `OsReactor.waker` | fn | `pub fn OsReactor.waker(self: &Self): task::Waker` | A waker that interrupts `wait` from any thread (it signals the wake source; the task it names is the one `block_on` / `run_local` drives). |
 | `OsReactor.register` | fn | `pub fn OsReactor.register(self: &mut Self, source: &wait::WaitHandle, waker: task::Waker ): task::Registration fails io::Error` | Watches `source` until it is signalled, then wakes `waker` once (`task::Reactor`). |
 | `OsReactor.register_socket` | fn | `pub fn OsReactor.register_socket(self: &mut Self, socket: usize, interest: u32, waker: task::Waker ): task::Registration fails io::Error` | Watches raw OS socket `socket` for `interest` (`SOCKET_READABLE` / `SOCKET_WRITABLE`) through `std::task::poll::Poller` until ready, then wakes `waker` once (`task::Reactor`). |
-| `OsReactor.wait` | fn | `pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error` | Sleeps until a registered source or socket is ready (its waker fires once, its registration ends), `wake` is signalled, or `timeout` runs out (null: no limit). |
+| `OsReactor.register_timer` | fn | `pub fn OsReactor.register_timer(self: &mut Self, at: Instant, waker: task::Waker): task::Registration fails io::Error` | Wakes `waker` once when the monotonic clock reaches `at`. |
+| `OsReactor.wait` | fn | `pub fn OsReactor.wait(self: &mut Self, timeout: Duration?) fails io::Error` | Sleeps until a source, socket or timer is ready, `wake` is signalled, or `timeout` runs out (null means no caller limit). |
 | `OsReactor.block_on` | fn | `pub fn OsReactor.block_on<ref O: task::Operation>(self: &mut Self, var op: O): O.Output fails io::Error` | Runs `op` to completion on this thread: polls it with this reactor in its context, and sleeps in `wait` while it is pending. |
 | `OsReactor.run_local` | fn | `pub fn OsReactor.run_local(self: &mut Self, executor: &mut local::LocalExecutor) fails io::Error` | Drives all tasks spawned on `executor` to completion on this thread, using this reactor for socket and timer readiness whenever no tasks are immediately runnable. |
 
@@ -10083,9 +10085,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `Sleep` | struct | `pub struct Sleep impl task::Operation` | The leaf `sleep` returns: an OS timer armed on its first poll. |
+| `Sleep` | struct | `pub struct Sleep impl task::Operation` | A one-shot timer armed on the first poll. |
 | `sleep` | fn | `pub fn sleep(span: Duration): Sleep` | An operation that finishes `span` after its first poll. |
-| `Sleep.poll` | fn | `pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | Arms the timer on the first poll; ready once it fired, else pending after registering it with the context's reactor (no reactor: blocks until it fires). |
+| `Sleep.poll` | fn | `pub fn Sleep.poll(self: &mut Self, cx: &mut task::Context): task::Poll<io::Error?>` | A new poll replaces the registered waker and preserves the original deadline. |
 
 ## `std::term`
 
