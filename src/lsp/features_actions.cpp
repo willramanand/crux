@@ -4,7 +4,7 @@
 //   - E0310 fill the missing enum match arms;
 //   - E0100 import the pub symbol, one action per workspace candidate;
 //   - E0104 `let` -> `var` on the binding the immutable place names;
-//   - E0204 `from NAME` on an ambiguous returned borrow, one action per borrowed input;
+//   - E0212 `from NAME` on an ambiguous returned borrow, one action per borrowed input;
 //   - E0205 insert explicit `move` on a noncopyable value;
 //   - E0301 `discard` an unhandled Result statement, or propagate with `try` in a `fails` fn;
 //   - E0111 make the private declaration `pub` (only inside the workspace roots / open files);
@@ -725,8 +725,7 @@ Json Server::code_actions(Document& document, const Json& params) {
             }
             action("Wrap statement in 'unsafe { ... }'", source.path, text,
                    unsafe_wrap_edits(text, stmt_span), true);
-        } else if (diagnostic.code == "E0204" && message.starts_with("ambiguous returned borrow") &&
-                   root) {
+        } else if (diagnostic.code == "E0212" && root) {
             // One `from NAME` per borrowed input, before the body's `{` (D215, D254).
             for (const auto& function : root->module.functions) {
                 if (function.span.start != span.start || function.span.end != span.end ||

@@ -1756,9 +1756,9 @@ class CompilerTests(unittest.TestCase):
                 self.native(program, 56, mode=mode)
         for body, code, reason in [
             ("var l = ArrayList<Token>.new(); l.push(Token{id: 1});", "E0208", "ArrayList"),
-            ("var l = ArrayList<Token>.new(); l.clear(); (move l).destroy_empty();", "E0102",
+            ("var l = ArrayList<Token>.new(); l.clear(); (move l).destroy_empty();", "E0126",
              "'T' in 'clear' does not admit linear types"),
-            ("var l = ArrayList<Token>.new(); l.truncate(0); (move l).destroy_empty();", "E0102",
+            ("var l = ArrayList<Token>.new(); l.truncate(0); (move l).destroy_empty();", "E0126",
              "'T' in 'truncate' does not admit linear types"),
             ("var l = ArrayList<Token>.new(); l.push(Token{id: 1}); l[0] = Token{id: 2};"
              " (move l).destroy_empty();", "E0208", "cannot be overwritten"),
@@ -1784,7 +1784,7 @@ class CompilerTests(unittest.TestCase):
 
     def test_linear_parameter_admission_in_types(self):
         # HX1.4 (L1418, D824): a `<linear U>` parameter written as the argument of a type whose
-        # parameter does not admit linear types is E0102 in a `let` annotation and in a
+        # parameter does not admit linear types is E0126 in a `let` annotation and in a
         # signature (was checked only at generic call inference); `<linear T>` owners accept.
         head = ("module main; import std::shared::Shared; struct Bx<T> { v: T; }"
                 " struct Lx<linear T> { v: T; }\n")
@@ -1792,7 +1792,7 @@ class CompilerTests(unittest.TestCase):
                      "fn g<linear U>(b: Bx<U>?) {}",
                      "fn h<linear U>(x: U): Bx<U> { return Bx<U> { v: move x }; }"):
             with self.subTest(body=body):
-                data = self.reject(head + body + " fn main() {}", "E0102")
+                data = self.reject(head + body + " fn main() {}", "E0126")
                 self.assertIn("does not admit linear types", data["diagnostics"][0]["message"])
         self.accept(head + "fn k<linear U>(x: U): Lx<U> { return Lx<U> { v: move x }; }"
                     " fn main() {}")
@@ -1810,7 +1810,7 @@ class CompilerTests(unittest.TestCase):
         plain_box = "fn p<T>(x: T): T { let s: Bx<T>? = null; return move x; }"
         linear_box = "fn q<linear T>(x: T): T { let s: Bx<T>? = null; return move x; }"
         for first, second, code, status in ((plain_array, linear_array, "E0901", "unsupported"),
-                                            (plain_box, linear_box, "E0102", "error")):
+                                            (plain_box, linear_box, "E0126", "error")):
             for order in ((first, second), (second, first)):
                 with self.subTest(order=order):
                     self.reject(head + " ".join(order) + " fn main() {}", code, status)
@@ -1842,7 +1842,7 @@ class CompilerTests(unittest.TestCase):
             ("fn f(s:&mut Sink):u32 fails u32{let t=Txn.open(1);return ok(1);} fn main(){}", "E0208"),
             ("enum Slot{full{t:Txn},empty} fn main(){let x=Slot.full{t:Txn.open(1)};match move x{_=>{}}}", "E0208"),
             ("fn main(){memory::forget(Txn.open(1));}", "E0102"),
-            ("fn sink<T>(x:T){} fn main(){sink(Txn.open(1));}", "E0102"),
+            ("fn sink<T>(x:T){} fn main(){sink(Txn.open(1));}", "E0126"),
             ("fn main(){var s=Sink{total:0};let t=Txn.open(1);let u=t;take(move u,&mut s);}", "E0205"),
         ]
         for body, code in cases:
@@ -1940,7 +1940,7 @@ class CompilerTests(unittest.TestCase):
         # though no field holds a T; a plain phantom `T` does not admit a linear argument.
         prefix = "module linear_phantom; linear struct Txn{id:u32;} struct Tag<linear T>{k:u32;} struct Plain<T>{k:u32;} "
         self.reject(prefix + "fn main(){let t=Tag<Txn>{k:1};}", "E0208")
-        self.reject(prefix + "fn main(){let t=Plain<Txn>{k:1};}", "E0102")
+        self.reject(prefix + "fn main(){let t=Plain<Txn>{k:1};}", "E0126")
         self.accept(prefix + "fn main(){let t=Tag<u32>{k:1};}")
 
     def test_result_indirection_rejections(self):
@@ -8048,7 +8048,7 @@ fn main():i32{
                                     "fn put<F: Fn(): i32>(h: &mut H<F>, f: F) { }\nfn main() {}",
                                     # DF.3b slice 5 (D766): F is `ref` now, so the
                                     # general `<ref T>` admission rule reports it.
-                                    "E0204", "does not admit borrowed types"),
+                                    "E0213", "does not admit borrowed types"),
             "mutate during call": ("fn ap<F: Fn(): i32>(f: F, p: &mut i32): i32 { return f(); }\n"
                                    "fn main() { var x = 1; let c = fn(): i32 => x; "
                                    "ap(c, &mut x); }", "E0202", "access may conflict"),
@@ -8731,16 +8731,16 @@ fn main():i32{
 
     def test_closure_parameter_flow_rules(self):
         # HX1.4 (L1499, D911): a Fn-bounded F holds its closure's loans, so in a generic body it
-        # cannot flow into another generic's (or struct's) unbounded T (E0204, `<ref T>` rule)
+        # cannot flow into another generic's (or struct's) unbounded T (E0213, `<ref T>` rule)
         # and cannot be read out of raw memory (E0102, D665, at the instance). A raw write of F
         # is unsafe code like a raw write of any borrow (the read side is what is refused).
         for body, code in (
                 ("fn id<T>(x: T): T { return move x; }"
                  " fn run<F: Fn(): i32>(f: F): i32 { let g = id(move f); return g(); }"
-                 " fn main(): i32 { let x = 5; return run(fn(): i32 { return x; }); }", "E0204"),
+                 " fn main(): i32 { let x = 5; return run(fn(): i32 { return x; }); }", "E0213"),
                 ("struct Keep<T> { v: T; }"
                  " fn run<F: Fn(): i32>(f: F): i32 { let k = Keep<F> { v: move f }; return 0; }"
-                 " fn main(): i32 { let x = 5; return run(fn(): i32 { return x; }); }", "E0204"),
+                 " fn main(): i32 { let x = 5; return run(fn(): i32 { return x; }); }", "E0213"),
                 ("fn back<F: Fn(): i32>(p: &F, buf: &mut u64[8]): i32 { unsafe {"
                  " let q = memory::transmute<F*>(&raw mut *buf); let g = q.read(); return g(); } }"
                  " fn main(): i32 { var buf: u64[8] = [0; 8]; let x = 5;"
@@ -9518,7 +9518,7 @@ fn main():i32{
             "global": ("const k: i32 = 1;\nconst g: V = V { p: &k };\nfn main() {}", "E0207"),
             # D665 stays sound: type arguments never hold borrows (debt: d3 / generics).
             "generic arg": ("struct B<T> { t: T; }\n"
-                            "fn main() { let x = 1; let b = B<V> { t: V { p: &x } }; }", "E0204"),
+                            "fn main() { let x = 1; let b = B<V> { t: V { p: &x } }; }", "E0213"),
         }
         for name, (body, code) in cases.items():
             with self.subTest(name=name):
@@ -9618,7 +9618,7 @@ fn main():i32{
             "global": ("const k: i32 = 1;\nconst g: P = P.one { r: &k };", "E0207"),
             "owner": ("fn f(o: own P) {}", "E0207"),
             "generic arg": ("enum G<T> { a { t: T } }\n"
-                            "fn f() { let x = 1; let g = G<P>.a { t: P.one { r: &x } }; }", "E0204"),
+                            "fn f() { let x = 1; let g = G<P>.a { t: P.one { r: &x } }; }", "E0213"),
             "mutate while live": ("fn f(): i32 { var x = 1; let p = P.one { r: &x }; x = 2; "
                                   "match p { .one { r } => { return *r; }, _ => { return 0; } } }",
                                   "E0202"),
@@ -10378,13 +10378,13 @@ fn main():i32{
     def test_ref_generic_param_rejects(self):
         # Old compiler: plain `T` + `&u32` passed admission (E0902 later), `<ref T>` was E0003.
         data = self.reject("module m; fn id<T>(x:T):T{return move x;} "
-                           "fn main():i32{let a:u32=3;let r=id(&a);return (*r) as i32;}", "E0204")
+                           "fn main():i32{let a:u32=3;let r=id(&a);return (*r) as i32;}", "E0213")
         self.assertIn("declare `<ref T>`", data["diagnostics"][0]["message"])
-        self.reject("module m; struct B<T>{t:T;} fn main():i32{let a:u32=3;let b=B<&u32>{t:&a};return 0;}", "E0204")
+        self.reject("module m; struct B<T>{t:T;} fn main():i32{let a:u32=3;let b=B<&u32>{t:&a};return 0;}", "E0213")
         # A `ref T` value is not Copy (it may hold an exclusive loan) and not a plain arg.
         self.reject("module m; fn dup<ref T>(x:T):void{let a=x;let b=x;} fn main():i32{return 0;}", "E0205")
         self.reject("module m; fn inner<U>(x:U):void{} fn outer<ref T>(x:T):void{inner(move x);} "
-                    "fn main():i32{return 0;}", "E0204")
+                    "fn main():i32{return 0;}", "E0213")
         # Storage: only where a ref struct may live.
         self.reject("module m; struct H<ref T>{t:T;} fn main():i32{return 0;}", "E0207")
         # PF1.b (D1036): a fixed array of borrowed elements is a transparent loan level -> allowed.
@@ -10392,7 +10392,7 @@ fn main():i32{
         # The result borrows its input: no escape past the source's scope; two inputs need `from`.
         self.reject("module m; fn id<ref T>(x:T):T{return move x;} fn main():i32{let z:u32=0;var r:&u32=&z;"
                     "{let a:u32=3;r=id(&a);}return (*r) as i32;}", "E0204")
-        self.reject("module m; fn two<ref T>(x:T,y:T):T{return move y;} fn main():i32{return 0;}", "E0204")
+        self.reject("module m; fn two<ref T>(x:T,y:T):T{return move y;} fn main():i32{return 0;}", "E0212")
         self.reject("module m; fn keep<ref T>(x:T,y:T):void{} fn main():i32{var v:u32=1;keep(&mut v,&mut v);return 0;}",
                     "E0202")
         # DF.2 debt probe: a ref struct stored through `&mut T` (accepted before DF.3a). Plain T
@@ -10400,7 +10400,7 @@ fn main():i32{
         probe = ("module m; ref struct It{{rest:&u32;}} fn set<{}T>(p:&mut T,v:T):void{{*p=move v;}} "
                  "fn main():i32{{let a:u32=1;var it=It{{rest:&a}};{{let b:u32=2;set(&mut it,It{{rest:&b}});}}"
                  "return (*it.rest) as i32;}}")
-        self.reject(probe.format(""), "E0204")
+        self.reject(probe.format(""), "E0213")
         self.reject(probe.format("ref "), "E0204",
                     env=dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1"))
 
@@ -10421,13 +10421,13 @@ fn main():i32{
             with self.subTest(name):
                 self.accept(source, env=recheck)
                 self.native(source, exit_code=42)
-        # Plain params given a borrow, via method / explicit args / enum literal: E0204 + hint.
+        # Plain params given a borrow, via method / explicit args / enum literal: E0213 + hint.
         for source in (
                 "module m; struct S{k:u32;} fn S.pick<U>(self:&S,u:U):U{return move u;} "
                 "fn main():i32{let s=S{k:1};let a:u32=41;let r=s.pick(&a);return (*r) as i32;}",
                 "module m; fn id<T>(x:T):T{return move x;} fn main():i32{let a:u32=42;let r=id<&u32>(&a);return (*r) as i32;}",
                 "module m; enum E<T>{a { t: T }, b} fn main():i32{let x:u32=1;let e=E<&u32>.a{t:&x};return 0;}"):
-            data = self.reject(source, "E0204")
+            data = self.reject(source, "E0213")
             self.assertIn("declare `<ref", data["diagnostics"][0]["message"])
         # DF.3a review nits: the enum payload message names `ref T`; `ref` / `linear` + const.
         data = self.reject("module m; enum E<ref T>{a { t: T }, b} fn main():i32{return 0;}", "E0207")
@@ -10472,7 +10472,7 @@ fn main():i32{
         self.reject(head + "fn first<ref I: Iter>(var it: I,k:&u32):I.Item? from k{return it.next();} " + main,
                     "E0204")
         self.reject(head + "struct H<T>{t:T;} fn keep<ref I: Iter>(var it: I):void{"
-                    "if let x=it.next(){let h:H<I.Item>={t:move x};}} " + main, "E0204")
+                    "if let x=it.next(){let h:H<I.Item>={t:move x};}} " + main, "E0213")
         # DF.3b review: a requirement whose `ref type` result is `from key` (not the receiver)
         # let two live `&mut` items alias; refuse it at the requirement (also on instance recheck).
         probe = ("module m; interface Get{ ref type Item; fn get(self:&mut Self,key:&u32):Self.Item from key; } "
@@ -12384,7 +12384,7 @@ fn main(): i32 {
             "mut from shared": ("fn ms(a: &Buf, b: &Buf): &mut Buf from a, b { return a; }\n"
                                 "fn main() {}", "E0204"),
             "never inferred": ("fn ni(a: &Item, b: &Item): &Item { return a; }\nfn main() {}",
-                               "E0204"),
+                               "E0212"),
             "field path list": ("ref struct R { a: &i32; }\n"
                                 "fn fp(r: R, b: &i32): &i32 from r.a, b { return b; }\nfn main() {}",
                                 "E0204"),
@@ -15924,7 +15924,7 @@ fn main(): i32 {
             "bare variant": ("fn main() { let o = Opt.none; }", "E0102"),
             "field type": ("fn main() { let p = Pair<u8, bool> { a: 1, b: 2 }; }", "E0102"),
             "instance not copy": ("fn main() { let p = Pair<own Item, u8> { a: new Item { v: 1 }, b: 2 }; let q = p; let r = p; }", "E0205"),
-            "borrowed arg": ("fn main() { let x = 1; let p = Pair<&i32, u8> { a: &x, b: 2 }; }", "E0204"),
+            "borrowed arg": ("fn main() { let x = 1; let p = Pair<&i32, u8> { a: &x, b: 2 }; }", "E0213"),
         }
         for name, (body, code) in cases.items():
             with self.subTest(case=name):
@@ -16745,7 +16745,7 @@ fn main(): i32 {
         cases = {
             "uninferable": ("fn main() { let p = Pair { a: 1 as u8 }; }", "E0102", "cannot infer type parameter 'B' of 'Pair'"),
             "conflict": ("fn main() { let p = Same { a: 1 as u8, b: true }; }", "E0102", "expected u8, found bool"),
-            "borrow": ("fn main() { let x = 1; let h = Holder { item: &x, n: 1 }; }", "E0204", "cannot be borrowed"),
+            "borrow": ("fn main() { let x = 1; let h = Holder { item: &x, n: 1 }; }", "E0213", "cannot be borrowed"),
             "bare unit variant": ("fn main() { let o = Opt.none; }", "E0102", "needs type arguments here"),
         }
         for label, (body, code, message) in cases.items():
@@ -16801,7 +16801,7 @@ fn main(): i32 {
                                    "E0102", "VertexRange"),
             "no field inference": ("fn main() { let t = Tag { id: 1 }; }",
                                    "E0102", "cannot infer type parameter 'T' of 'Tag'"),
-            "borrowed arg": ("fn main() { let t = Tag<&u32> { id: 1 }; }", "E0204", "declare `<ref T>`"),
+            "borrowed arg": ("fn main() { let t = Tag<&u32> { id: 1 }; }", "E0213", "declare `<ref T>`"),
         }
         for label, (body, code, message) in cases.items():
             with self.subTest(rule=label):
@@ -17521,7 +17521,7 @@ fn main(): i32 {
             "let s=rd(p);}",
         ]:
             with self.subTest(generic=body):
-                data = self.reject(prelude + body, "E0204")
+                data = self.reject(prelude + body, "E0213")
                 self.assertIn("does not admit borrowed types", data["diagnostics"][0]["message"])
         # Plain pointees (scalars, structs, generic instances, pointers to borrows' targets)
         # and writes of a borrow stay accepted.
@@ -17558,11 +17558,11 @@ fn main(): i32 {
             dr + "fn main(){var xs:u8[2]=[1,2];var v=xs[0..2];let p=&raw v;"
             "let s=dr(p);}",
         ]:
-            # DF.3a (D760): a plain `<T>` refuses the borrowed instance at the call (E0204),
+            # DF.3a (D760): a plain `<T>` refuses the borrowed instance at the call (E0213),
             # before the per-instance E0102 could run; a `<ref T>` form cannot return T from a
             # raw pointer (no borrowed input, E0204), so the unsound copy has no spelling left.
             with self.subTest(generic=body):
-                data = self.reject(prelude + body, "E0204")
+                data = self.reject(prelude + body, "E0213")
                 self.assertIn("does not admit borrowed types", data["diagnostics"][0]["message"])
         # Plain pointees, plain fields / elements of any pointee, writes of a borrow and
         # generic instances over plain types stay accepted.
@@ -18148,12 +18148,12 @@ fn main(): i32 {
             ("let o = dup<Out>(Out{n: 1, o: Ow{b: new Pt{x: 1, y: 2}}});", "E0102",
              "field `o: main::Ow`: field `b: own main::Pt`: `own main::Pt` is an owner"),
             ("let d = dup<Dt>(Dt{a: 1});", "E0102", "`main::Dt` has a destructor"),
-            ("let x: u32 = 1; let v = View2{r: &x}; let t = dup<View2>(v);", "E0204",
+            ("let x: u32 = 1; let v = View2{r: &x}; let t = dup<View2>(v);", "E0213",
              "declare `<ref T>`"),
             ("var b: u8[64] = [0; 64]; var m = Mapping{buf: &mut b}; let x: u32 = 1;"
              " m.write<View2>(0, View2{r: &x});", "E0832", "field `r: &u32`: `&u32` is a reference"),
             ("var b: u8[64] = [0; 64]; var m = Mapping{buf: &mut b}; m.write<Tok>(0, Tok{a: 1});",
-             "E0102", "does not admit linear types"),
+             "E0126", "does not admit linear types"),
         ]:
             with self.subTest(body=body):
                 data = self.reject(prelude + "fn main() {" + body + "}", code)
@@ -19828,7 +19828,7 @@ fn main() {
                 path = self.fixture(source.replace("STATEMENT", statement), "user$closure7$env")
                 data = self.envelope(self.invoke("check", path, "--format", "json"))
                 item = data["diagnostics"][0]
-                self.assertEqual(item["code"], "E0204")
+                self.assertEqual(item["code"], "E0213")
                 text = self.invoke("check", path).stderr
                 self.assertIn("user$closure7$env", text)
                 for message in (text, item["message"]):
@@ -24327,7 +24327,7 @@ fn main(): i32 {
             ("fn f<linear T: Transfer>(h: JoinHandle<T>) { memory::forget(move h); }",
              "E0102", "error", "forget cannot end a Linear"),
             ("fn f<linear T: Transfer>(h: JoinHandle<T>) { sink(move h); }",
-             "E0102", "error", "JoinHandle<T> is linear"),
+             "E0126", "error", "JoinHandle<T> is linear"),
             ("fn f<linear T>(o: Owner<T>) { memory::forget(move o); }", "E0102", "error",
              "Linear"),
             ("fn f<linear T>(o: Owner<Owner<T>>?) { memory::forget(move o); }", "E0102",
@@ -24342,14 +24342,14 @@ fn main(): i32 {
              " memory::forget(thread::start<T, F>(move g)); }", "E0102", "error",
              "forget cannot end a Linear"),
             ("fn f<linear T: Transfer, F: FnOnce(): T + Transfer>(g: F) {"
-             " sink(thread::start<T, F>(move g)); }", "E0102", "error", "JoinHandle<T> is linear"),
+             " sink(thread::start<T, F>(move g)); }", "E0126", "error", "JoinHandle<T> is linear"),
             ("fn f<linear T: Transfer, F: FnOnce(): T + Transfer>(g: F) {"
              " match thread::Builder.new().start<T, F>(move g) {"
              " ok(h) => { memory::forget(move h); }, err(e) => {}, } }", "E0102", "error",
              "forget cannot end a Linear"),
             ("fn f<linear T: Transfer, F: FnOnce(): T + Transfer>(g: F) {"
              " match thread::Builder.new().start<T, F>(move g) {"
-             " ok(h) => { sink(move h); }, err(e) => {}, } }", "E0102", "error",
+             " ok(h) => { sink(move h); }, err(e) => {}, } }", "E0126", "error",
              "JoinHandle<T> is linear"),
         ]
         for body, code, status, text in rejects:
@@ -25068,7 +25068,6 @@ fn main(): i32 {
             "fn f(x:&i32):&i32{let local=1;return &local;}",
             "fn f(x:&i32,y:i32):&i32{return &y;}",
             "const n:i32=1;fn f(x:&i32):&i32{return &n;}",
-            "fn f(a:&i32,b:&i32):&i32{return a;}",
             "fn f(a:&i32,b:&i32):&i32 from a{return b;}",
             "fn f(a:&i32,b:&i32,flag:bool):&i32 from a{if(flag){return a;}return b;}",
             "fn f(a:&i32):&i32 from missing{return a;}",
@@ -25081,6 +25080,7 @@ fn main(): i32 {
             "fn id(x:&i32):&i32{return x;}fn main(){var outer=1;var escaped=&outer;{let inner=2;escaped=id(&inner);}let n=*escaped;}",
             "struct I{n:i32;}fn I.get(self:&I):&i32{return &self.n;}fn main(){let r=(I{n:1}).get();let n=*r;}",
         ]
+        self.reject("module returned_bad; fn f(a:&i32,b:&i32):&i32{return a;}", "E0212")
         for body in cases:
             with self.subTest(body=body):
                 self.reject("module returned_bad; " + body, "E0204")
@@ -29437,9 +29437,9 @@ fn main(): i32 {
                                   'crux.drop std.shared.Shared<resources.Node>',
                                   'crux.drop std.shared.Shared<resources.Node>'], run.stderr)
         # Linear and borrowed T are refused by the generic-parameter rules (D-C216, D824).
-        rejects = [('fn f<linear T>(v: T) { let s = Shared.new(move v); }', 'E0102', 'is linear'),
-                   ('fn f() { let x = 1; let s = Shared.new(&x); }', 'E0204', 'borrowed'),
-                   ('fn g<T>(v: T) {} fn f<linear T>(v: T) { g(move v); }', 'E0102', 'is linear')]
+        rejects = [('fn f<linear T>(v: T) { let s = Shared.new(move v); }', 'E0126', 'is linear'),
+                   ('fn f() { let x = 1; let s = Shared.new(&x); }', 'E0213', 'borrowed'),
+                   ('fn g<T>(v: T) {} fn f<linear T>(v: T) { g(move v); }', 'E0126', 'is linear')]
         for body, code, text in rejects:
             with self.subTest(reject=body):
                 data = self.reject(self.SHARED_PRELUDE + body + ' fn main() {}', code)
@@ -36489,7 +36489,7 @@ fn main(): i32 {
                 return 3;
             }
 
-            // Note: SliceMut<StringView>.sort() / .sort_by() are rejected with E0204 because
+            // Note: SliceMut<StringView>.sort() / .sort_by() are rejected with E0213 because
             // std::slice's SliceMut<T>.sort/sort_by do not declare `<ref T>` yet, and direct
             // `<`/`>` on non-generic StringView awaits `sv_order` in checker.cpp.
 

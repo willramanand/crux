@@ -5530,8 +5530,8 @@ class LspTests(unittest.TestCase):
         main=self.write('main.cx',text)
         client=self.client()
         client.open(main,text)
-        self.assertEqual([d['message'] for d in client.diagnostics(main)['diagnostics']],
-                         ["ambiguous returned borrow; specify 'from NAME'"])
+        self.assertEqual([(d['code'], d['message']) for d in client.diagnostics(main)['diagnostics']],
+                         [("E0212", "ambiguous returned borrow; specify 'from NAME'")])
         got=self.actions(client,main,text)
         self.assertEqual(sorted(got),["Return a borrow from 'first'","Return a borrow from 'second'"])
         fixed=self.applied(text,got["Return a borrow from 'first'"][0])
@@ -5558,7 +5558,7 @@ class LspTests(unittest.TestCase):
         client.open(second,other)
         self.assertEqual(errors(client.diagnostics(second)),[])
         self.assertIn(('from value',1,' /* k ',True,False),self.hints(client,second,other))
-        # c-debt-batch2: two E0204 functions in one request share one text scan; each edit
+        # c-debt-batch2: two E0212 functions in one request share one text scan; each edit
         # still lands on its own signature.
         two=('module main;\n\nfn pick(first: &i32, second: &i32): &i32 /* a */ {\n    return first;\n}\n\n'
              'fn take(left: &i32, right: &i32): &i32 // b\n{\n    return left;\n}\n\n'

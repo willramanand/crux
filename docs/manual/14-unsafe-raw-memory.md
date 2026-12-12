@@ -417,8 +417,8 @@ else `null`. Counts change only in `clone`, `downgrade`, `upgrade` and the drops
 A cycle of `Shared` values is never freed (a safe leak); point back with `Weak` instead. A count
 that would pass `usize::MAX` (only reachable by `memory::forget`-ing clones) stops the program
 with `P0009` "reference count overflow"; a failed block allocation is `P0009` "allocation
-failed". `T` follows the generic rules: a `<linear T>` value or a borrow cannot go in (E0102,
-E0204).
+failed". `T` follows the generic rules: a `<linear T>` value or a borrow cannot go in (E0126,
+E0213).
 
 ```crux run expect-exit=42
 module raw::shared_counts;

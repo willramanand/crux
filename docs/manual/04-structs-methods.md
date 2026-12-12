@@ -313,9 +313,9 @@ different types: passing one where the other is expected is `E0102`. Nothing is 
 fields (there are none to infer from), so a literal names its arguments, or a call takes them
 from its signature, an argument, or the expected type. Bounds and receiver-less calls on a
 phantom work as on any parameter (`Bind.slots()`). A phantom follows the usual admission rules:
-a borrowed argument needs `<ref T>`, `<linear T>` with a linear argument makes the instance
+a borrowed argument needs `<ref T>` (E0213), `<linear T>` with a linear argument makes the instance
 linear (it must be consumed like the argument, `E0208`), and a plain `T` given a linear argument
-is `E0102`.
+is `E0126`.
 
 ```crux run expect-exit=0
 module structs::phantom;

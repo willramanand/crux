@@ -92,6 +92,10 @@ static constexpr DiagnosticChapter links_E0124[] = {
 static constexpr DiagnosticChapter links_E0125[] = {
     {"03-types.md", "Types and numeric checks", "Text literals and `StringView`", "text-literals-and-stringview"},
     {nullptr, nullptr, nullptr, nullptr}};
+static constexpr DiagnosticChapter links_E0126[] = {
+    {"07-cleanup.md", "Cleanup: `defer` and destructors", "Linear types: cleanup that must not be skipped", "linear-types-cleanup-that-must-not-be-skipped"},
+    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Shared ownership", "shared-ownership"},
+    {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0201[] = {
     {"05-ownership.md", "Ownership and moves", "Use after move", "use-after-move"},
     {"18-closures.md", "Functions as values: `fn(A): R` and closures", "Closure bounds", "closure-bounds"},
@@ -129,6 +133,13 @@ static constexpr DiagnosticChapter links_E0210[] = {
     {"07-cleanup.md", "Cleanup: `defer` and destructors", "Destructors: `drop fn`", "destructors-drop-fn"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0211[] = {
+    {nullptr, nullptr, nullptr, nullptr}};
+static constexpr DiagnosticChapter links_E0212[] = {
+    {"06-borrowing.md", "Borrowing and `from`", "Borrowed returns and `from`", "borrowed-returns-and-from"},
+    {nullptr, nullptr, nullptr, nullptr}};
+static constexpr DiagnosticChapter links_E0213[] = {
+    {"06-borrowing.md", "Borrowing and `from`", "Borrowed structs (`ref struct`)", "borrowed-structs-ref-struct"},
+    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Shared ownership", "shared-ownership"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0301[] = {
     {"09-errors.md", "Errors: `fails` and `try`", "Results must be handled", "results-must-be-handled"},

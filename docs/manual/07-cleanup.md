@@ -181,4 +181,5 @@ fn main() {
 ```
 
 `discard`, overwriting a pending value, `new` of one, and storing over one through a reference are `E0208`
-too; `memory::forget` and a plain generic parameter reject linear values (`E0102`, declare `<linear T>`).
+too. A linear value cannot be forgotten with `memory::forget` (`E0102`). A generic parameter
+must declare `<linear T>` to accept a linear argument (`E0126`).

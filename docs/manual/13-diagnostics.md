@@ -429,6 +429,7 @@ A reserved code identifies a planned check. The compiler does not yet issue that
 | `E0123` | several active definitions for one target | [12](12-targets.md) |
 | `E0124` | invalid `params` parameter: not the last parameter (or a second one), type not `Slice<T>` (`SliceMut<T>` included), or on a closure | [11](11-arrays-views.md) |
 | `E0125` | invalid interpolation hole format: unknown specifier (integers take `D X x B`), minimum digits not 0 to 999999999, alignment not an integer literal, or a specifier on a `bool` / `char` / text hole | [3](03-types.md) |
+| `E0126` | generic parameter does not admit linear arguments (declare `<linear T>`) | [7](07-cleanup.md), [14](14-unsafe-raw-memory.md) |
 | `E0201` | use of a moved value (also: a name moved into a closure by `[move x]`, an `FnOnce` closure or `FnOnce`-bounded `f` called twice) | [5](05-ownership.md), [18](18-closures.md) |
 | `E0202` | access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives; an arena reset / move under a live `create` result) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md), [19](19-collections.md) |
 | `E0203` | use of a value moved on some paths | [5](05-ownership.md) |
@@ -440,6 +441,8 @@ A reserved code identifies a planned check. The compiler does not yet issue that
 | `E0209` | a borrow of an async operation's own frame (a local, a by-value parameter, a loop view) is live across an `await`; the operation may move once suspended | [26](26-async.md) |
 | `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
 | `E0211` | reserved for pinning violations | |
+| `E0212` | ambiguous returned borrow (name the source with `from a` or list sources with `from a, b`) | [6](06-borrowing.md) |
+| `E0213` | generic parameter does not admit borrowed arguments (declare `<ref T>`) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `E0301` | unhandled result | [9](09-errors.md) |
 | `E0302` | `try` outside a matching fallible function | [9](09-errors.md) |
 | `E0303` | fallible deferred call | [7](07-cleanup.md) |

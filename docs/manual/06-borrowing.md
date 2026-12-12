@@ -167,7 +167,7 @@ fn main(): i32 {
 A result that may come from several inputs lists them all: `from a, b`. The caller keeps every listed
 input borrowed while the result lives, and the body may return from any listed input (an unlisted one,
 a duplicate or a non-borrowed name is `E0204`, in an interface requirement too). Nothing is inferred:
-two borrowed inputs and no `from` stay `E0204`. A list takes whole inputs: a field path (`from p.f`)
+two borrowed inputs and no `from` stay `E0212`. A list takes whole inputs: a field path (`from p.f`)
 names one source only, so `from p.f, q` is `E0204`.
 
 ```crux run expect-exit=4
@@ -696,7 +696,7 @@ fn main() {
 
 ### Borrowed type arguments: `<ref T>`
 
-A plain type parameter `T` never holds a borrow: `id(&a)` with `fn id<T>(x: T): T` is `E0204`, and the message
+A plain type parameter `T` never holds a borrow: `id(&a)` with `fn id<T>(x: T): T` is `E0213`, and the message
 says to declare `<ref T>`. A `ref` parameter admits references, views and ref structs. Its values live where a
 ref struct may (locals, parameters, results, ref struct fields), move rather than copy (a `&mut` may hide
 inside), and a result typed `T` borrows from the `T` inputs like any returned borrow:
@@ -723,7 +723,7 @@ fn main(): u32 {
 }
 ```
 
-```crux expect-error=E0204
+```crux expect-error=E0213
 module borrowing::plain_param;
 
 fn id<T>(x: T): T {

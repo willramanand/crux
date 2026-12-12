@@ -253,7 +253,7 @@ bool imported_type(const Unit& unit, const std::string& name) {
 // never a struct / enum field, `own` payload or array element. The borrow engine still sees
 // StringView as a plain value; the storage ban is what keeps a borrowed view from escaping.
 // `stores_borrow` lives in crux.hpp (D665 instance check shares it).
-// DF.3a (D122): E0204 text for a borrowed argument bound to a plain `T` (hint: `<ref T>`).
+// DF.3a (D122): E0213 text for a borrowed argument bound to a plain `T` (hint: `<ref T>`).
 std::string borrowed_argument_message(const Program& program, const GenericParam& p,
                                       const Type& argument, std::string_view owner) {
     std::string message = "generic type arguments cannot be borrowed references: type ";
@@ -4052,7 +4052,7 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
             unit.source->fail("E0102", "a type argument must be a value type", written[i].span);
         }
         if (!param.ref && !param.fn_signature && stores_borrow(arg)) {
-            unit.source->fail("E0204",
+            unit.source->fail("E0213",
                               borrowed_argument_message(program, param, arg, type.name.str()),
                               written[i].span);
         } else if (!param.ref && param.fn_signature && param.transfer_bound && stores_borrow(arg)) {
@@ -4075,7 +4075,7 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
             message += "' does not admit linear types (declare `<linear ";
             message += param.name;
             message += ">`)";
-            unit.source->fail("E0102", message, written[i].span);
+            unit.source->fail("E0126", message, written[i].span);
         }
         args.push_back(std::move(arg));
     }
@@ -9798,7 +9798,7 @@ class Checker {
             if (!shape.generics[i].ref && !shape.generics[i].fn_signature &&
                 stores_borrow(*bound[i])) {
                 s.fail(
-                    "E0204",
+                    "E0213",
                     borrowed_argument_message(program, shape.generics[i], *bound[i], template_name),
                     e->span);
             } else if (!shape.generics[i].ref && shape.generics[i].fn_signature &&
@@ -11838,7 +11838,7 @@ class Checker {
             // drop or leak it (`Shared.new(move v)` with a `<linear T>` v).
             if (std::optional<std::unordered_set<std::string_view>> seen;
                 !p.linear && holds_linear(argument, seen)) {
-                s.fail("E0102",
+                s.fail("E0126",
                        "type " + display_type(argument) + " is linear, but '" + p.name + "' in '" +
                            e->text + "' does not admit linear types (declare `<linear " + p.name +
                            ">`)",
@@ -11858,7 +11858,7 @@ class Checker {
             // store it anywhere). A closure bound implies `ref` (D122, d3). After the bound
             // checks (D762): an argument that meets no bound reports that first (E0414).
             if (!p.ref && !p.fn_signature && stores_borrow(argument)) {
-                s.fail("E0204", borrowed_argument_message(program, p, argument, e->text), e->span);
+                s.fail("E0213", borrowed_argument_message(program, p, argument, e->text), e->span);
             } else if (!p.ref && p.fn_signature && p.transfer_bound && stores_borrow(argument)) {
                 // D861: a Transfer closure bound takes owned closures only.
                 std::string message = "closure for '";
@@ -25511,7 +25511,7 @@ class Phases {
             auto& p = generics[i];
             const auto& written = f.owner_bounds[i];
             // D1071: `fn List<T>.clear` on `struct List<linear T>` would drop linear elements,
-            // so a re-spelled param without `linear` admits only non-linear arguments (E0102).
+            // so a re-spelled param without `linear` admits only non-linear arguments (E0126).
             if (!p.const_type) {
                 p.linear = written.linear;
             }
@@ -27186,7 +27186,7 @@ class Phases {
                             if (f.parameters[i].type.contains_borrow()) {
                                 if (f.borrow_source) {
                                     unit->source->fail(
-                                        "E0204", "ambiguous returned borrow; specify 'from NAME'",
+                                        "E0212", "ambiguous returned borrow; specify 'from NAME'",
                                         f.span);
                                 }
                                 f.borrow_source = i;
