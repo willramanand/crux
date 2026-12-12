@@ -31,28 +31,48 @@ import std::time::system::SystemTime;
 
 const NTLMSSP_SIG: u8[8] = [0x4E, 0x54, 0x4C, 0x4D, 0x53, 0x53, 0x50, 0x00];
 
+/// Message type for the initial client negotiation.
 pub const MSG_NEGOTIATE: u32 = 1;
+/// Message type for the server challenge.
 pub const MSG_CHALLENGE: u32 = 2;
+/// Message type for the client authentication response.
 pub const MSG_AUTHENTICATE: u32 = 3;
 
 /// `[MS-NLMP]` 2.2.2.5 Negotiate Flags.
 pub const NTLMSSP_NEGOTIATE_UNICODE: u32 = 0x00000001;
+/// Indicates support for OEM character encoding.
 pub const NTLM_NEGOTIATE_OEM: u32 = 0x00000002;
+/// Requests the target name from the server.
 pub const NTLMSSP_REQUEST_TARGET: u32 = 0x00000004;
+/// Negotiation flag for message signing.
 pub const NTLMSSP_NEGOTIATE_SIGN: u32 = 0x00000010;
+/// Negotiation flag for message confidentiality.
 pub const NTLMSSP_NEGOTIATE_SEAL: u32 = 0x00000020;
+/// Negotiation flag for the legacy LAN Manager session key.
 pub const NTLMSSP_NEGOTIATE_LM_KEY: u32 = 0x00000080;
+/// Indicates support for NTLM authentication.
 pub const NTLMSSP_NEGOTIATE_NTLM: u32 = 0x00000200;
+/// Indicates an OEM domain name in the negotiation message.
 pub const NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED: u32 = 0x00001000;
+/// Indicates an OEM workstation name in the negotiation message.
 pub const NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED: u32 = 0x00002000;
+/// Negotiation flag for always including a signature.
 pub const NTLMSSP_NEGOTIATE_ALWAYS_SIGN: u32 = 0x00008000;
+/// Indicates that the target name identifies a domain.
 pub const NTLMSSP_TARGET_TYPE_DOMAIN: u32 = 0x00010000;
+/// Indicates that the target name identifies a server.
 pub const NTLMSSP_TARGET_TYPE_SERVER: u32 = 0x00020000;
+/// Negotiation flag for extended session security.
 pub const NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY: u32 = 0x00080000;
+/// Indicates target information in the challenge.
 pub const NTLMSSP_NEGOTIATE_TARGET_INFO: u32 = 0x00800000;
+/// Indicates version information in the message.
 pub const NTLMSSP_NEGOTIATE_VERSION: u32 = 0x02000000;
+/// Negotiation flag for 128-bit session security.
 pub const NTLMSSP_NEGOTIATE_128: u32 = 0x20000000;
+/// Negotiation flag for explicit session key exchange.
 pub const NTLMSSP_NEGOTIATE_KEY_EXCH: u32 = 0x40000000;
+/// Negotiation flag for 56-bit session security.
 pub const NTLMSSP_NEGOTIATE_56: u32 = 0x80000000;
 
 /// Default flags advertised in Type 1 `NEGOTIATE_MESSAGE`.
@@ -60,15 +80,25 @@ pub const DEFAULT_NEGOTIATE_FLAGS: u32 = NTLMSSP_NEGOTIATE_UNICODE | NTLM_NEGOTI
 
 /// `[MS-NLMP]` 2.2.2.1 `AV_PAIR` IDs.
 pub const AV_EOL: u16 = 0x0000;
+/// Attribute ID for the server's NetBIOS computer name.
 pub const AV_NB_COMPUTER_NAME: u16 = 0x0001;
+/// Attribute ID for the server's NetBIOS domain name.
 pub const AV_NB_DOMAIN_NAME: u16 = 0x0002;
+/// Attribute ID for the server's DNS name.
 pub const AV_DNS_COMPUTER_NAME: u16 = 0x0003;
+/// Attribute ID for the server's DNS domain.
 pub const AV_DNS_DOMAIN_NAME: u16 = 0x0004;
+/// Attribute ID for the DNS forest name.
 pub const AV_DNS_TREE_NAME: u16 = 0x0005;
+/// Attribute ID for target information flags.
 pub const AV_FLAGS: u16 = 0x0006;
+/// Attribute ID for the server timestamp.
 pub const AV_TIMESTAMP: u16 = 0x0007;
+/// Attribute ID for single-host information.
 pub const AV_SINGLE_HOST: u16 = 0x0008;
+/// Attribute ID for the target service name.
 pub const AV_TARGET_NAME: u16 = 0x0009;
+/// Attribute ID for the channel binding hash.
 pub const AV_CHANNEL_BINDINGS: u16 = 0x000A;
 
 /// `MsvAvFlags` bit indicating MIC presence (`[MS-NLMP]` 2.2.2.1).
@@ -315,7 +345,9 @@ pub fn ntowfv2(password: &Secret, user: StringView, domain: StringView): u8[16] 
 
 /// One parsed `AV_PAIR` entry from `CHALLENGE_MESSAGE.TargetInfo`.
 pub struct AvPair {
+    /// Tag identifying the target information attribute.
     pub av_id: u16;
+    /// Encoded bytes of this attribute.
     pub value: ArrayList<u8>;
 }
 
@@ -377,12 +409,19 @@ fn append_av_pair(out: &mut ArrayList<u8>, av_id: u16, val: Slice<u8>) {
 
 /// Parsed `[MS-NLMP]` Type 2 `CHALLENGE_MESSAGE`.
 pub struct ChallengeMsg {
+    /// Negotiation flags returned by the server.
     pub negotiate_flags: u32;
+    /// Eight challenge bytes supplied by the server.
     pub server_challenge: u8[8];
+    /// Encoded target name from the challenge.
     pub target_name: ArrayList<u8>;
+    /// Target information bytes before decoding.
     pub target_info_raw: ArrayList<u8>;
+    /// Decoded target information attributes in wire order.
     pub av_pairs: ArrayList<AvPair>;
+    /// Raw timestamp attribute, if supplied.
     pub server_timestamp: u8[8]?;
+    /// Target information flag bits, if supplied.
     pub av_flags: u32?;
 }
 
@@ -512,11 +551,17 @@ pub fn build_negotiate_message(flags_in: u32, domain: StringView, workstation: S
 
 /// Detailed outputs of deterministic Type 3 computation (used by `[MS-NLMP]` §4.2.4 vector tests).
 pub struct NtlmTestProof {
+    /// Response key recorded for comparison with a test vector.
     pub response_key_nt: u8[16];
+    /// Proof bytes recorded for the test exchange.
     pub nt_proof_str: u8[16];
+    /// Base session key captured by the test fixture.
     pub session_base_key: u8[16];
+    /// Exported key captured by the test fixture.
     pub exported_session_key: u8[16];
+    /// Message integrity code captured for comparison with the test vector.
     pub mic: u8[16];
+    /// Serialized authentication message produced by the test fixture.
     pub authenticate_msg: ArrayList<u8>;
 }
 

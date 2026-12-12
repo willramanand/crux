@@ -35,82 +35,150 @@ pub const MAX_ROUTING_HOPS: usize = 1;
 
 /// TDS Token IDs (`[MS-TDS]` 2.2.7).
 pub const TOK_RETURNSTATUS: u8 = 0x79;
+/// Token introducing result column metadata.
 pub const TOK_COLMETADATA: u8 = 0x81;
+/// Token naming the base tables of the result.
 pub const TOK_TABNAME: u8 = 0xA4;
+/// Token describing the origin and properties of result columns.
 pub const TOK_COLINFO: u8 = 0xA5;
+/// Token identifying the sort columns of a result.
 pub const TOK_ORDER: u8 = 0xA9;
+/// Token carrying a server error.
 pub const TOK_ERROR: u8 = 0xAA;
+/// Token carrying an informational message.
 pub const TOK_INFO: u8 = 0xAB;
+/// Token carrying an RPC output parameter.
 pub const TOK_RETURNVALUE: u8 = 0xAC;
+/// Token acknowledging login.
 pub const TOK_LOGINACK: u8 = 0xAD;
+/// Token acknowledging negotiated feature extensions.
 pub const TOK_FEATUREEXTACK: u8 = 0xAE;
+/// Token introducing row values in column order.
 pub const TOK_ROW: u8 = 0xD1;
+/// Token introducing a row with a NULL bitmap.
 pub const TOK_NBCROW: u8 = 0xD2;
+/// Token describing a change to the session environment.
 pub const TOK_ENVCHANGE: u8 = 0xE3;
+/// Token carrying integrated authentication data.
 pub const TOK_SSPI: u8 = 0xED;
+/// Token carrying federated authentication information.
 pub const TOK_FEDAUTHINFO: u8 = 0xEE;
+/// Completion token for a statement or batch.
 pub const TOK_DONE: u8 = 0xFD;
+/// Completion token for a stored procedure.
 pub const TOK_DONEPROC: u8 = 0xFE;
+/// Completion token for a statement within a stored procedure.
 pub const TOK_DONEINPROC: u8 = 0xFF;
 
 /// `DONE` / `DONEPROC` / `DONEINPROC` status flags (`[MS-TDS]` 2.2.7.5).
 pub const DONE_FINAL: u16 = 0x0000;
+/// Completion flag indicating more results follow.
 pub const DONE_MORE: u16 = 0x0001;
+/// Completion flag indicating an error.
 pub const DONE_ERROR: u16 = 0x0002;
+/// Completion flag indicating an open transaction.
 pub const DONE_INXACT: u16 = 0x0004;
+/// Completion flag indicating a valid row count.
 pub const DONE_COUNT: u16 = 0x0010;
+/// Completion flag acknowledging an attention request.
 pub const DONE_ATTN: u16 = 0x0020;
+/// Completion flag indicating a severe server error.
 pub const DONE_SRVERROR: u16 = 0x0100;
 
 /// `ENVCHANGE` type identifiers (`[MS-TDS]` 2.2.7.8).
 pub const ENV_DATABASE: u8 = 1;
+/// Environment change code for the session language.
 pub const ENV_LANGUAGE: u8 = 2;
+/// Environment change code for the character set.
 pub const ENV_CHARSET: u8 = 3;
+/// Environment change code for the negotiated packet size.
 pub const ENV_PACKET_SIZE: u8 = 4;
+/// Environment change code for the SQL collation.
 pub const ENV_SQL_COLLATION: u8 = 7;
+/// Environment change code for a new transaction.
 pub const ENV_BEGIN_TRANS: u8 = 8;
+/// Environment change code for a committed transaction.
 pub const ENV_COMMIT_TRANS: u8 = 9;
+/// Environment change code for a rolled-back transaction.
 pub const ENV_ROLLBACK_TRANS: u8 = 10;
+/// Environment change code for the end of a transaction.
 pub const ENV_TRANS_ENDED: u8 = 17;
+/// Environment change code acknowledging a session reset.
 pub const ENV_RESET_CONN_COMPLETION: u8 = 18;
+/// Environment change code for redirecting the connection.
 pub const ENV_ROUTING: u8 = 20;
 
 /// TDS Data Type IDs (`[MS-TDS]` 2.2.5.4).
 pub const TY_NULL: u8 = 0x1F;
+/// TDS type code for image.
 pub const TY_IMAGE: u8 = 0x22;
+/// TDS type code for text.
 pub const TY_TEXT: u8 = 0x23;
+/// TDS type code for uniqueidentifier.
 pub const TY_GUID: u8 = 0x24;
+/// TDS type code for variable-width integers.
 pub const TY_INTN: u8 = 0x26;
+/// TDS type code for date.
 pub const TY_DATEN: u8 = 0x28;
+/// TDS type code for time.
 pub const TY_TIMEN: u8 = 0x29;
+/// TDS type code for datetime2.
 pub const TY_DATETIME2N: u8 = 0x2A;
+/// TDS type code for datetimeoffset.
 pub const TY_DATETIMEOFFSETN: u8 = 0x2B;
+/// TDS type code for tinyint.
 pub const TY_INT1: u8 = 0x30;
+/// TDS type code for bit.
 pub const TY_BIT: u8 = 0x32;
+/// TDS type code for smallint.
 pub const TY_INT2: u8 = 0x34;
+/// TDS type code for int.
 pub const TY_INT4: u8 = 0x38;
+/// TDS type code for smalldatetime.
 pub const TY_DATETIM4: u8 = 0x3A;
+/// TDS type code for real.
 pub const TY_FLT4: u8 = 0x3B;
+/// TDS type code for money.
 pub const TY_MONEY: u8 = 0x3C;
+/// TDS type code for datetime.
 pub const TY_DATETIME: u8 = 0x3D;
+/// TDS type code for float.
 pub const TY_FLT8: u8 = 0x3E;
+/// TDS type code for sql_variant.
 pub const TY_SSVARIANT: u8 = 0x62;
+/// TDS type code for ntext.
 pub const TY_NTEXT: u8 = 0x63;
+/// TDS type code for nullable bit.
 pub const TY_BITN: u8 = 0x68;
+/// TDS type code for decimal.
 pub const TY_DECIMALN: u8 = 0x6A;
+/// TDS type code for numeric.
 pub const TY_NUMERICN: u8 = 0x6C;
+/// TDS type code for variable-width floats.
 pub const TY_FLTN: u8 = 0x6D;
+/// TDS type code for variable-width money.
 pub const TY_MONEYN: u8 = 0x6E;
+/// TDS type code for variable-width datetime.
 pub const TY_DATETIMN: u8 = 0x6F;
+/// TDS type code for smallmoney.
 pub const TY_MONEY4: u8 = 0x7A;
+/// TDS type code for bigint.
 pub const TY_INT8: u8 = 0x7F;
+/// TDS type code for varbinary.
 pub const TY_BIGVARBINARY: u8 = 0xA5;
+/// TDS type code for varchar.
 pub const TY_BIGVARCHAR: u8 = 0xA7;
+/// TDS type code for binary.
 pub const TY_BIGBINARY: u8 = 0xAD;
+/// TDS type code for char.
 pub const TY_BIGCHAR: u8 = 0xAF;
+/// TDS type code for nvarchar.
 pub const TY_NVARCHAR: u8 = 0xE7;
+/// TDS type code for nchar.
 pub const TY_NCHAR: u8 = 0xEF;
+/// TDS type code for a user-defined type.
 pub const TY_UDT: u8 = 0xF0;
+/// TDS type code for xml.
 pub const TY_XML: u8 = 0xF1;
 
 const PLP_NULL_LEN: u64 = 0xFFFFFFFFFFFFFFFF;
@@ -153,10 +221,15 @@ fn proto_err(msg: StringView): TokenError {
 
 /// Decoded 5-byte TDS SQL collation (`[MS-TDS]` 2.2.5.1.2).
 pub struct TdsCollation impl Eq {
+    /// Locale identifier extracted from the collation.
     pub lcid: u32;
+    /// Comparison and encoding flags.
     pub flags: u8;
+    /// Server sort order identifier.
     pub sort_id: u8;
+    /// Whether the collation uses UTF-8 for non-Unicode strings.
     pub is_utf8: bool;
+    /// Five bytes of the original wire collation.
     pub raw: u8[5];
 }
 
@@ -205,19 +278,29 @@ pub fn parse_collation_bytes(b: Slice<u8>): TdsCollation fails TokenError {
 
 /// Column or parameter `TYPE_INFO` metadata (`[MS-TDS]` 2.2.5.4).
 pub struct TdsTypeInfo {
+    /// Wire type code for this value.
     pub type_id: u8;
+    /// Maximum encoded length reported by the type metadata.
     pub max_len: u32;
+    /// Whether the value uses partially length-prefixed chunks.
     pub is_plp: bool;
+    /// Fractional scale for types that declare one.
     pub scale: u8;
+    /// Numeric precision for types that declare one.
     pub precision: u8;
+    /// Character encoding and comparison settings for text values.
     pub collation: TdsCollation;
 }
 
 /// One column described by `COLMETADATA` (`0x81`).
 pub struct ColumnMeta {
+    /// Column label in the result set.
     pub name: String;
+    /// User type identifier supplied by the server.
     pub user_type: u32;
+    /// Column attributes including nullability.
     pub flags: u16;
+    /// Wire type and decoding metadata.
     pub ti: TdsTypeInfo;
 }
 
@@ -241,21 +324,33 @@ pub fn clone_columns(src: Slice<ColumnMeta>): ArrayList<ColumnMeta> {
 
 /// Raw slice coordinates of one cell in a `ROW` / `NBCROW`.
 pub struct CellSpan {
+    /// Whether this cell is SQL NULL.
     pub is_null: bool;
+    /// Offset of the first value byte.
     pub start: usize;
+    /// Exclusive byte offset following the value.
     pub end: usize;
+    /// Whether offsets refer to the scratch buffer instead of the token buffer.
     pub from_scratch: bool;
 }
 
 /// Parsed `ERROR` (`0xAA`) or `INFO` (`0xAB`) diagnostic record.
 pub struct TdsDiag {
+    /// Whether this record came from an ERROR token.
     pub is_error: bool;
+    /// SQL Server diagnostic number.
     pub number: i32;
+    /// Server-defined state distinguishing occurrences of the same diagnostic.
     pub state: u8;
+    /// Diagnostic severity level.
     pub class: u8;
+    /// Diagnostic text.
     pub message: String;
+    /// Name of the reporting server.
     pub server: String;
+    /// Name of the procedure associated with the diagnostic.
     pub proc_name: String;
+    /// Line number reported by the server.
     pub line: u32;
 }
 
@@ -273,11 +368,17 @@ pub enum EnvChange {
 
 /// Parsed `RETURNVALUE` (`0xAC`) token.
 pub struct ReturnValueToken {
+    /// Parameter ordinal supplied by the server.
     pub ordinal: u16;
+    /// Name of the returned parameter.
     pub name: String;
+    /// Status byte describing the returned value.
     pub status: u8;
+    /// Type metadata for decoding the value.
     pub ti: TdsTypeInfo;
+    /// Whether the returned value is SQL NULL.
     pub is_null: bool;
+    /// Encoded bytes of the returned value.
     pub data: ArrayList<u8>;
 }
 
@@ -317,17 +418,29 @@ pub enum TokenStep {
 
 /// Incremental resume state for streaming multi-packet `ROW` / `NBCROW` / `PLP` cells in O(N) time.
 pub struct RowStreamState {
+    /// Whether row decoding is in progress.
     pub active: bool;
+    /// Whether the current row starts with a NULL bitmap.
     pub is_nbc: bool;
+    /// Number of columns required by the active metadata.
     pub cols_expected: usize;
+    /// Index of the column currently being decoded.
     pub col_idx: usize;
+    /// NULL indicators for a bitmap-compressed row.
     pub null_bmp: ArrayList<u8>;
+    /// Whether the decoder is assembling a chunked value.
     pub in_plp: bool;
+    /// Whether the total length field has been read.
     pub plp_have_total: bool;
+    /// Total length declared for the chunked value, including any sentinel.
     pub plp_declared_total: u64;
+    /// Number of value bytes consumed across chunks.
     pub plp_total_read: usize;
+    /// Bytes left to consume in the current chunk.
     pub plp_chunk_rem: usize;
+    /// Offset where the current chunked value begins in scratch space.
     pub plp_cell_start: usize;
+    /// Number of input bytes consumed before suspending for more data.
     pub consumed_on_pause: usize;
 }
 

@@ -21,19 +21,30 @@ import std::string::utf8;
 
 /// PRELOGIN option token numbers (`[MS-TDS]` 2.2.6.4).
 pub const OPT_VERSION: u8 = 0x00;
+/// Option identifier for encryption negotiation.
 pub const OPT_ENCRYPTION: u8 = 0x01;
+/// Option identifier for the server instance.
 pub const OPT_INSTOPT: u8 = 0x02;
+/// Option identifier for the client thread ID.
 pub const OPT_THREADID: u8 = 0x03;
+/// Option identifier for multiple active result sets.
 pub const OPT_MARS: u8 = 0x04;
+/// Option identifier for connection tracing.
 pub const OPT_TRACEID: u8 = 0x05;
+/// Option identifier for the federated authentication requirement.
 pub const OPT_FEDAUTHREQUIRED: u8 = 0x06;
+/// Option identifier for the authentication nonce.
 pub const OPT_NONCEOPT: u8 = 0x07;
+/// Marks the end of the PRELOGIN option table.
 pub const OPT_TERMINATOR: u8 = 0xFF;
 
 /// PRELOGIN `ENCRYPTION` values (`[MS-TDS]` 2.2.6.4).
 pub const ENCRYPT_OFF: u8 = 0x00;
+/// Negotiation value for enabled encryption.
 pub const ENCRYPT_ON: u8 = 0x01;
+/// Negotiation value indicating no encryption support.
 pub const ENCRYPT_NOT_SUP: u8 = 0x02;
+/// Negotiation value requiring encryption.
 pub const ENCRYPT_REQ: u8 = 0x03;
 
 const MAX_PRELOGIN_OPTIONS: usize = 32;
@@ -73,16 +84,27 @@ pub fn PreloginError.description(self: &Self): StringView {
 
 /// Parsed `PRELOGIN` response/request fields.
 pub struct PreloginData {
+    /// Whether a version option was present.
     pub has_version: bool;
+    /// Major version from the version option.
     pub version_major: u8;
+    /// Minor version from the version option.
     pub version_minor: u8;
+    /// Build number from the version option.
     pub version_build: u16;
+    /// Sub-build number from the version option.
     pub subbuild: u16;
+    /// Encryption negotiation byte, if supplied.
     pub encryption: u8?;
+    /// Instance name from the instance option.
     pub instance: String;
+    /// Client thread identifier, if supplied.
     pub thread_id: u32?;
+    /// Multiple active result sets setting, if supplied.
     pub mars: u8?;
+    /// Federated authentication requirement byte, if supplied.
     pub fedauth_required: u8?;
+    /// Authentication nonce bytes from the peer.
     pub nonce: ArrayList<u8>;
 }
 
@@ -218,7 +240,9 @@ pub fn write_prelogin_full(
 }
 
 /// Parses a `PRELOGIN` payload, validating every option's offset, length, bounds, and overlap.
-/// @fails PreloginError on malformed framing, OOB offsets, or overlapping/duplicate options.
+/// @fails malformed if the option table is truncated, unterminated or too large.
+/// @fails out_of_bounds if an option extends outside the data region.
+/// @fails overlapping_or_duplicate if options overlap or a token is repeated.
 pub fn parse_prelogin(payload: Slice<u8>): PreloginData fails PreloginError {
     var spans = ArrayList<OptionSpan>.new();
     var pos: usize = 0;

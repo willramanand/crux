@@ -8544,64 +8544,64 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `TdsParam` | enum | `pub enum TdsParam` | Tagged bound parameter collected in-place via `ParamSink` before RPC encoding. |
 | `TdsParamSink` | struct | `pub struct TdsParamSink impl ParamSink` | `ParamSink` collecting TDS parameters from `WireArgs.bind_all`. |
 | `TdsParamSink.new` | fn | `pub fn TdsParamSink.new(cap: usize): TdsParamSink` | Creates a `TdsParamSink` with initial capacity `cap`. |
-| `TdsParamSink.ParamSink.null_value` | fn | `pub fn TdsParamSink.ParamSink.null_value(self: &mut Self)` |  |
-| `TdsParamSink.ParamSink.int64` | fn | `pub fn TdsParamSink.ParamSink.int64(self: &mut Self, v: i64)` |  |
-| `TdsParamSink.ParamSink.double` | fn | `pub fn TdsParamSink.ParamSink.double(self: &mut Self, v: f64)` |  |
-| `TdsParamSink.ParamSink.text` | fn | `pub fn TdsParamSink.ParamSink.text(self: &mut Self, v: StringView)` |  |
-| `TdsParamSink.ParamSink.blob` | fn | `pub fn TdsParamSink.ParamSink.blob(self: &mut Self, v: Slice<u8>)` |  |
-| `TdsParamSink.ParamSink.param_copied` | fn | `pub fn TdsParamSink.ParamSink.param_copied(self: &mut Self, p: &SqlParam)` |  |
-| `TdsParamSink.ParamSink.date` | fn | `pub fn TdsParamSink.ParamSink.date(self: &mut Self, v: &Date): bool` |  |
-| `TdsParamSink.ParamSink.time` | fn | `pub fn TdsParamSink.ParamSink.time(self: &mut Self, v: &Time): bool` |  |
-| `TdsParamSink.ParamSink.timestamp` | fn | `pub fn TdsParamSink.ParamSink.timestamp(self: &mut Self, v: &Timestamp): bool` |  |
-| `TdsParamSink.ParamSink.decimal` | fn | `pub fn TdsParamSink.ParamSink.decimal(self: &mut Self, v: &Decimal): bool` |  |
-| `TdsParamSink.ParamSink.uuid` | fn | `pub fn TdsParamSink.ParamSink.uuid(self: &mut Self, v: &Uuid): bool` |  |
+| `TdsParamSink.ParamSink.null_value` | fn | `pub fn TdsParamSink.ParamSink.null_value(self: &mut Self)` | Binds SQL NULL as the next parameter. |
+| `TdsParamSink.ParamSink.int64` | fn | `pub fn TdsParamSink.ParamSink.int64(self: &mut Self, v: i64)` | Binds a signed 64-bit integer. |
+| `TdsParamSink.ParamSink.double` | fn | `pub fn TdsParamSink.ParamSink.double(self: &mut Self, v: f64)` | Binds a double-precision floating-point value. |
+| `TdsParamSink.ParamSink.text` | fn | `pub fn TdsParamSink.ParamSink.text(self: &mut Self, v: StringView)` | Copies a text parameter into the binding data. |
+| `TdsParamSink.ParamSink.blob` | fn | `pub fn TdsParamSink.ParamSink.blob(self: &mut Self, v: Slice<u8>)` | Copies a binary parameter into the binding data. |
+| `TdsParamSink.ParamSink.param_copied` | fn | `pub fn TdsParamSink.ParamSink.param_copied(self: &mut Self, p: &SqlParam)` | Binds a parameter without borrowing its storage. |
+| `TdsParamSink.ParamSink.date` | fn | `pub fn TdsParamSink.ParamSink.date(self: &mut Self, v: &Date): bool` | Binds a calendar date and signals that the sink handled it. |
+| `TdsParamSink.ParamSink.time` | fn | `pub fn TdsParamSink.ParamSink.time(self: &mut Self, v: &Time): bool` | Binds a time of day and signals that the sink handled it. |
+| `TdsParamSink.ParamSink.timestamp` | fn | `pub fn TdsParamSink.ParamSink.timestamp(self: &mut Self, v: &Timestamp): bool` | Binds a timestamp without a time zone and signals that the sink handled it. |
+| `TdsParamSink.ParamSink.decimal` | fn | `pub fn TdsParamSink.ParamSink.decimal(self: &mut Self, v: &Decimal): bool` | Binds a decimal and signals that the sink handled it. |
+| `TdsParamSink.ParamSink.uuid` | fn | `pub fn TdsParamSink.ParamSink.uuid(self: &mut Self, v: &Uuid): bool` | Binds a UUID and signals that the sink handled it. |
 
 ## `std::sql::tds::conn`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `TdsConnector.connect` | fn | `pub fn TdsConnector.connect(self: &Self): WireConn fails SqlError` |  |
+| `TdsConnector.connect` | fn | `pub fn TdsConnector.connect(self: &Self): WireConn fails SqlError` | Opens a wire connection with the stored configuration. |
 | `TdsConn` | struct | `pub struct TdsConn impl WireDriver, ColReader, unsafe Transfer` | Native synchronous SQL Server connection (`WireDriver` + `ColReader`). |
 | `TdsConn.connect` | fn | `pub fn TdsConn.connect(cfg: &TdsConfig): TdsConn fails SqlError` | Opens and authenticates a native SQL Server connection from `cfg` (supporting up to 1 `ENV_ROUTING` redirect). |
 | `TdsConn.ping` | fn | `pub fn TdsConn.ping(self: &mut Self) fails SqlError` | Public ping helper for direct `as_tds()` inspection or pool health checks. |
 | `TdsConn.reset_for_reuse` | fn | `pub fn TdsConn.reset_for_reuse(self: &mut Self) fails SqlError` | Public pool-return cleanup helper: closes any open cursor, clears controls, rolls back any open transaction, and makes the next request reset the server session (`RESETCONNECTION`). |
 | `TdsConn.current_database` | fn | `pub fn TdsConn.current_database(self: &Self): StringView from self` | The database the session is using (login database, then `USE` / `ENVCHANGE` updates). |
-| `TdsConn.WireDriver.driver_tag` | fn | `pub fn TdsConn.WireDriver.driver_tag(self: &Self): u32` |  |
-| `TdsConn.WireDriver.dialect` | fn | `pub fn TdsConn.WireDriver.dialect(self: &Self): Dialect` |  |
-| `TdsConn.WireDriver.prepare` | fn | `pub fn TdsConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` |  |
-| `TdsConn.WireDriver.close_stmt` | fn | `pub fn TdsConn.WireDriver.close_stmt(self: &mut Self, id: u32)` |  |
-| `TdsConn.WireDriver.execute` | fn | `pub fn TdsConn.WireDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` |  |
-| `TdsConn.WireDriver.open_cursor` | fn | `pub fn TdsConn.WireDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `TdsConn.WireDriver.header` | fn | `pub fn TdsConn.WireDriver.header(self: &Self): &RowHeader from self` |  |
-| `TdsConn.WireDriver.fetch` | fn | `pub fn TdsConn.WireDriver.fetch(self: &mut Self): bool fails SqlError` |  |
-| `TdsConn.WireDriver.row` | fn | `pub fn TdsConn.WireDriver.row(self: &Self): &ColReader from self` |  |
-| `TdsConn.WireDriver.close_cursor` | fn | `pub fn TdsConn.WireDriver.close_cursor(self: &mut Self)` |  |
-| `TdsConn.WireDriver.begin` | fn | `pub fn TdsConn.WireDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
-| `TdsConn.WireDriver.commit` | fn | `pub fn TdsConn.WireDriver.commit(self: &mut Self) fails SqlError` |  |
-| `TdsConn.WireDriver.rollback` | fn | `pub fn TdsConn.WireDriver.rollback(self: &mut Self) fails SqlError` |  |
-| `TdsConn.WireDriver.in_transaction` | fn | `pub fn TdsConn.WireDriver.in_transaction(self: &Self): bool` |  |
-| `TdsConn.WireDriver.is_broken` | fn | `pub fn TdsConn.WireDriver.is_broken(self: &Self): bool` |  |
-| `TdsConn.WireDriver.set_query_timeout` | fn | `pub fn TdsConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
-| `TdsConn.WireDriver.cancel_handle` | fn | `pub fn TdsConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
-| `TdsConn.WireDriver.reset_controls` | fn | `pub fn TdsConn.WireDriver.reset_controls(self: &mut Self)` |  |
-| `TdsConn.WireDriver.mark_session_reset` | fn | `pub fn TdsConn.WireDriver.mark_session_reset(self: &mut Self)` |  |
-| `TdsConn.WireDriver.supports_bulk_copy` | fn | `pub fn TdsConn.WireDriver.supports_bulk_copy(self: &Self): bool` |  |
-| `TdsConn.WireDriver.bulk_copy_begin` | fn | `pub fn TdsConn.WireDriver.bulk_copy_begin(self: &mut Self, quoted_table: StringView, cols: Slice<String> ) fails SqlError` |  |
-| `TdsConn.WireDriver.bulk_copy_row` | fn | `pub fn TdsConn.WireDriver.bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError` |  |
-| `TdsConn.WireDriver.bulk_copy_finish` | fn | `pub fn TdsConn.WireDriver.bulk_copy_finish(self: &mut Self): u64 fails SqlError` |  |
-| `TdsConn.WireDriver.bulk_copy_abort` | fn | `pub fn TdsConn.WireDriver.bulk_copy_abort(self: &mut Self, reason: StringView)` |  |
-| `TdsConn.ColReader.col_type` | fn | `pub fn TdsConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
-| `TdsConn.ColReader.col_int64` | fn | `pub fn TdsConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
-| `TdsConn.ColReader.col_double` | fn | `pub fn TdsConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
-| `TdsConn.ColReader.col_text` | fn | `pub fn TdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
-| `TdsConn.ColReader.col_blob` | fn | `pub fn TdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
-| `TdsConn.ColReader.col_typed_value` | fn | `pub fn TdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
-| `TdsConn.ColReader.col_bool` | fn | `pub fn TdsConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
-| `TdsConn.ColReader.col_date` | fn | `pub fn TdsConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
-| `TdsConn.ColReader.col_time` | fn | `pub fn TdsConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
-| `TdsConn.ColReader.col_timestamp` | fn | `pub fn TdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
-| `TdsConn.ColReader.col_decimal` | fn | `pub fn TdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
-| `TdsConn.ColReader.col_uuid` | fn | `pub fn TdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
+| `TdsConn.WireDriver.driver_tag` | fn | `pub fn TdsConn.WireDriver.driver_tag(self: &Self): u32` | Returns the driver tag for SQL Server. |
+| `TdsConn.WireDriver.dialect` | fn | `pub fn TdsConn.WireDriver.dialect(self: &Self): Dialect` | Returns the SQL dialect used by the server. |
+| `TdsConn.WireDriver.prepare` | fn | `pub fn TdsConn.WireDriver.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` | Prepares SQL with `?` placeholders and returns a statement ID. |
+| `TdsConn.WireDriver.close_stmt` | fn | `pub fn TdsConn.WireDriver.close_stmt(self: &mut Self, id: u32)` | Releases the prepared statement identified by `id`. |
+| `TdsConn.WireDriver.execute` | fn | `pub fn TdsConn.WireDriver.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` | Runs the prepared statement with `args` and returns the affected row count. |
+| `TdsConn.WireDriver.open_cursor` | fn | `pub fn TdsConn.WireDriver.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Runs the prepared statement and positions the cursor before its first row. |
+| `TdsConn.WireDriver.header` | fn | `pub fn TdsConn.WireDriver.header(self: &Self): &RowHeader from self` | Borrows the column names of the open cursor. |
+| `TdsConn.WireDriver.fetch` | fn | `pub fn TdsConn.WireDriver.fetch(self: &mut Self): bool fails SqlError` | Advances the cursor and returns false at the end of the result. |
+| `TdsConn.WireDriver.row` | fn | `pub fn TdsConn.WireDriver.row(self: &Self): &ColReader from self` | Borrows the current row until the cursor advances or closes. |
+| `TdsConn.WireDriver.close_cursor` | fn | `pub fn TdsConn.WireDriver.close_cursor(self: &mut Self)` | Closes the cursor and handles any unread results. |
+| `TdsConn.WireDriver.begin` | fn | `pub fn TdsConn.WireDriver.begin(self: &mut Self, opts: &TxOptions) fails SqlError` | Starts a transaction with the requested options. |
+| `TdsConn.WireDriver.commit` | fn | `pub fn TdsConn.WireDriver.commit(self: &mut Self) fails SqlError` | Commits the open transaction. |
+| `TdsConn.WireDriver.rollback` | fn | `pub fn TdsConn.WireDriver.rollback(self: &mut Self) fails SqlError` | Rolls back the open transaction. |
+| `TdsConn.WireDriver.in_transaction` | fn | `pub fn TdsConn.WireDriver.in_transaction(self: &Self): bool` | Reports whether a transaction is open on this connection. |
+| `TdsConn.WireDriver.is_broken` | fn | `pub fn TdsConn.WireDriver.is_broken(self: &Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `TdsConn.WireDriver.set_query_timeout` | fn | `pub fn TdsConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets a time limit for subsequent queries. |
+| `TdsConn.WireDriver.cancel_handle` | fn | `pub fn TdsConn.WireDriver.cancel_handle(self: &mut Self): SqlCancel` | Returns a handle for cancelling the active operation from another thread. |
+| `TdsConn.WireDriver.reset_controls` | fn | `pub fn TdsConn.WireDriver.reset_controls(self: &mut Self)` | Clears the query timeout and detaches previously issued cancellation handles. |
+| `TdsConn.WireDriver.mark_session_reset` | fn | `pub fn TdsConn.WireDriver.mark_session_reset(self: &mut Self)` | Requests a session reset on the next eligible packet before reuse. |
+| `TdsConn.WireDriver.supports_bulk_copy` | fn | `pub fn TdsConn.WireDriver.supports_bulk_copy(self: &Self): bool` | Reports whether the driver implements native streaming bulk copy. |
+| `TdsConn.WireDriver.bulk_copy_begin` | fn | `pub fn TdsConn.WireDriver.bulk_copy_begin(self: &mut Self, quoted_table: StringView, cols: Slice<String> ) fails SqlError` | Starts a bulk load into the named columns of the quoted table. |
+| `TdsConn.WireDriver.bulk_copy_row` | fn | `pub fn TdsConn.WireDriver.bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError` | Adds a row to the current bulk load. |
+| `TdsConn.WireDriver.bulk_copy_finish` | fn | `pub fn TdsConn.WireDriver.bulk_copy_finish(self: &mut Self): u64 fails SqlError` | Completes the bulk load and returns the inserted row count. |
+| `TdsConn.WireDriver.bulk_copy_abort` | fn | `pub fn TdsConn.WireDriver.bulk_copy_abort(self: &mut Self, reason: StringView)` | Aborts the current bulk copy after a client-side error. |
+| `TdsConn.ColReader.col_type` | fn | `pub fn TdsConn.ColReader.col_type(self: &Self, idx: usize): i32` | Returns the current row's `COL_*` storage tag for column `idx`. |
+| `TdsConn.ColReader.col_int64` | fn | `pub fn TdsConn.ColReader.col_int64(self: &Self, idx: usize): i64` | Reads the integer at `idx` after a `COL_INTEGER` check. |
+| `TdsConn.ColReader.col_double` | fn | `pub fn TdsConn.ColReader.col_double(self: &Self, idx: usize): f64` | Reads the floating-point value at `idx` after a `COL_FLOAT` check. |
+| `TdsConn.ColReader.col_text` | fn | `pub fn TdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` | Borrows the text at `idx` after a `COL_TEXT` check. |
+| `TdsConn.ColReader.col_blob` | fn | `pub fn TdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` | Borrows the bytes at `idx` after a `COL_BLOB` check. |
+| `TdsConn.ColReader.col_typed_value` | fn | `pub fn TdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` | Converts a typed column at `idx` to an owned SQL value. |
+| `TdsConn.ColReader.col_bool` | fn | `pub fn TdsConn.ColReader.col_bool(self: &Self, idx: usize): bool` | Reads the Boolean at `idx` after a `COL_BOOL` check. |
+| `TdsConn.ColReader.col_date` | fn | `pub fn TdsConn.ColReader.col_date(self: &Self, idx: usize): Date` | Reads the date at `idx` after a `COL_DATE` check. |
+| `TdsConn.ColReader.col_time` | fn | `pub fn TdsConn.ColReader.col_time(self: &Self, idx: usize): Time` | Reads the time at `idx` after a `COL_TIME` check. |
+| `TdsConn.ColReader.col_timestamp` | fn | `pub fn TdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` | Reads the timestamp without a time zone at `idx` after a `COL_TIMESTAMP` check. |
+| `TdsConn.ColReader.col_decimal` | fn | `pub fn TdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` | Borrows the decimal text at `idx` after a `COL_DECIMAL` check. |
+| `TdsConn.ColReader.col_uuid` | fn | `pub fn TdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` | Reads the UUID at `idx` after a `COL_UUID` check. |
 
 ## `std::sql::tds::login`
 
@@ -8609,19 +8609,19 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `TDS_VERSION_7_4:` | const | `pub const TDS_VERSION_7_4: u32 = 0x74000004` | TDS 7.4 version constant (`0x74000004`, little-endian on wire). |
 | `OPT1_USE_DB:` | const | `pub const OPT1_USE_DB: u8 = 0x20` | `OptionFlags1` bits (`[MS-TDS]` 2.2.6.3). |
-| `OPT1_INIT_DB_FATAL:` | const | `pub const OPT1_INIT_DB_FATAL: u8 = 0x40` |  |
-| `OPT1_SET_LANG_ON:` | const | `pub const OPT1_SET_LANG_ON: u8 = 0x80` |  |
+| `OPT1_INIT_DB_FATAL:` | const | `pub const OPT1_INIT_DB_FATAL: u8 = 0x40` | Treats failure to select the requested database as a login failure. |
+| `OPT1_SET_LANG_ON:` | const | `pub const OPT1_SET_LANG_ON: u8 = 0x80` | Requests notification of the initial language setting. |
 | `OPT2_INIT_LANG_FATAL:` | const | `pub const OPT2_INIT_LANG_FATAL: u8 = 0x01` | `OptionFlags2` bits (`[MS-TDS]` 2.2.6.3). |
 | `OPT2_ODBC:` | const | `pub const OPT2_ODBC: u8 = 0x02` | Enable ODBC-compatible ANSI session settings (`ANSI_NULLS`, `QUOTED_IDENTIFIER`, etc.). |
 | `OPT2_INTEGRATED_SECURITY:` | const | `pub const OPT2_INTEGRATED_SECURITY: u8 = 0x80` | Enable SSPI / integrated security (`fIntSecurity`, `[MS-TDS]` 2.2.6.3). |
 | `TYPE_READONLY_INTENT:` | const | `pub const TYPE_READONLY_INTENT: u8 = 0x20` | `TypeFlags` bits (`[MS-TDS]` 2.2.6.3). |
 | `OPT3_UNKNOWN_COLLATION_HANDLING:` | const | `pub const OPT3_UNKNOWN_COLLATION_HANDLING: u8 = 0x08` | `OptionFlags3` bits (`[MS-TDS]` 2.2.6.3). |
-| `OPT3_EXTENSION:` | const | `pub const OPT3_EXTENSION: u8 = 0x10` |  |
+| `OPT3_EXTENSION:` | const | `pub const OPT3_EXTENSION: u8 = 0x10` | Indicates a feature extension list in the LOGIN7 message. |
 | `FEATURE_FEDAUTH:` | const | `pub const FEATURE_FEDAUTH: u8 = 0x02` | `FEATUREEXT` feature identifiers (`[MS-TDS]` 2.2.6.3 / 2.2.7.27). |
-| `FEATURE_UTF8_SUPPORT:` | const | `pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A` |  |
-| `FEATURE_TERMINATOR:` | const | `pub const FEATURE_TERMINATOR: u8 = 0xFF` |  |
+| `FEATURE_UTF8_SUPPORT:` | const | `pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A` | Feature identifier for UTF-8 support. |
+| `FEATURE_TERMINATOR:` | const | `pub const FEATURE_TERMINATOR: u8 = 0xFF` | Marks the end of the LOGIN7 feature extension list. |
 | `FEDAUTH_OPT_SECURITYTOKEN:` | const | `pub const FEDAUTH_OPT_SECURITYTOKEN: u8 = 0x02` | `FEDAUTH` `FEATUREEXT` option bytes (`[MS-TDS]` 2.2.6.3): - `FEDAUTH_OPT_SECURITYTOKEN` (`0x02` = `LIBRARY_SECURITYTOKEN << 1`) - `FEDAUTH_ECHO_BIT` (`0x01` = `bFedAuthEcho` mirroring `PRELOGIN` `F... |
-| `FEDAUTH_ECHO_BIT:` | const | `pub const FEDAUTH_ECHO_BIT: u8 = 0x01` |  |
+| `FEDAUTH_ECHO_BIT:` | const | `pub const FEDAUTH_ECHO_BIT: u8 = 0x01` | Carries the federated authentication requirement from PRELOGIN. |
 | `DEFAULT_TDS_PORT:` | const | `pub const DEFAULT_TDS_PORT: u16 = 1433` | Default TDS connection port. |
 | `DEFAULT_MAX_REASSEMBLY:` | const | `pub const DEFAULT_MAX_REASSEMBLY: usize = 67108864` | Default maximum reassembled message size (64 MiB). |
 | `DEFAULT_MAX_FIELD_BYTES:` | const | `pub const DEFAULT_MAX_FIELD_BYTES: usize = 268435456` | Default maximum single field/PLP value size (256 MiB). |
@@ -8646,39 +8646,39 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `MSG_NEGOTIATE:` | const | `pub const MSG_NEGOTIATE: u32 = 1` |  |
-| `MSG_CHALLENGE:` | const | `pub const MSG_CHALLENGE: u32 = 2` |  |
-| `MSG_AUTHENTICATE:` | const | `pub const MSG_AUTHENTICATE: u32 = 3` |  |
+| `MSG_NEGOTIATE:` | const | `pub const MSG_NEGOTIATE: u32 = 1` | Message type for the initial client negotiation. |
+| `MSG_CHALLENGE:` | const | `pub const MSG_CHALLENGE: u32 = 2` | Message type for the server challenge. |
+| `MSG_AUTHENTICATE:` | const | `pub const MSG_AUTHENTICATE: u32 = 3` | Message type for the client authentication response. |
 | `NTLMSSP_NEGOTIATE_UNICODE:` | const | `pub const NTLMSSP_NEGOTIATE_UNICODE: u32 = 0x00000001` | `[MS-NLMP]` 2.2.2.5 Negotiate Flags. |
-| `NTLM_NEGOTIATE_OEM:` | const | `pub const NTLM_NEGOTIATE_OEM: u32 = 0x00000002` |  |
-| `NTLMSSP_REQUEST_TARGET:` | const | `pub const NTLMSSP_REQUEST_TARGET: u32 = 0x00000004` |  |
-| `NTLMSSP_NEGOTIATE_SIGN:` | const | `pub const NTLMSSP_NEGOTIATE_SIGN: u32 = 0x00000010` |  |
-| `NTLMSSP_NEGOTIATE_SEAL:` | const | `pub const NTLMSSP_NEGOTIATE_SEAL: u32 = 0x00000020` |  |
-| `NTLMSSP_NEGOTIATE_LM_KEY:` | const | `pub const NTLMSSP_NEGOTIATE_LM_KEY: u32 = 0x00000080` |  |
-| `NTLMSSP_NEGOTIATE_NTLM:` | const | `pub const NTLMSSP_NEGOTIATE_NTLM: u32 = 0x00000200` |  |
-| `NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED:` | const | `pub const NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED: u32 = 0x00001000` |  |
-| `NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED:` | const | `pub const NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED: u32 = 0x00002000` |  |
-| `NTLMSSP_NEGOTIATE_ALWAYS_SIGN:` | const | `pub const NTLMSSP_NEGOTIATE_ALWAYS_SIGN: u32 = 0x00008000` |  |
-| `NTLMSSP_TARGET_TYPE_DOMAIN:` | const | `pub const NTLMSSP_TARGET_TYPE_DOMAIN: u32 = 0x00010000` |  |
-| `NTLMSSP_TARGET_TYPE_SERVER:` | const | `pub const NTLMSSP_TARGET_TYPE_SERVER: u32 = 0x00020000` |  |
-| `NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY:` | const | `pub const NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY: u32 = 0x00080000` |  |
-| `NTLMSSP_NEGOTIATE_TARGET_INFO:` | const | `pub const NTLMSSP_NEGOTIATE_TARGET_INFO: u32 = 0x00800000` |  |
-| `NTLMSSP_NEGOTIATE_VERSION:` | const | `pub const NTLMSSP_NEGOTIATE_VERSION: u32 = 0x02000000` |  |
-| `NTLMSSP_NEGOTIATE_128:` | const | `pub const NTLMSSP_NEGOTIATE_128: u32 = 0x20000000` |  |
-| `NTLMSSP_NEGOTIATE_KEY_EXCH:` | const | `pub const NTLMSSP_NEGOTIATE_KEY_EXCH: u32 = 0x40000000` |  |
-| `NTLMSSP_NEGOTIATE_56:` | const | `pub const NTLMSSP_NEGOTIATE_56: u32 = 0x80000000` |  |
+| `NTLM_NEGOTIATE_OEM:` | const | `pub const NTLM_NEGOTIATE_OEM: u32 = 0x00000002` | Indicates support for OEM character encoding. |
+| `NTLMSSP_REQUEST_TARGET:` | const | `pub const NTLMSSP_REQUEST_TARGET: u32 = 0x00000004` | Requests the target name from the server. |
+| `NTLMSSP_NEGOTIATE_SIGN:` | const | `pub const NTLMSSP_NEGOTIATE_SIGN: u32 = 0x00000010` | Negotiation flag for message signing. |
+| `NTLMSSP_NEGOTIATE_SEAL:` | const | `pub const NTLMSSP_NEGOTIATE_SEAL: u32 = 0x00000020` | Negotiation flag for message confidentiality. |
+| `NTLMSSP_NEGOTIATE_LM_KEY:` | const | `pub const NTLMSSP_NEGOTIATE_LM_KEY: u32 = 0x00000080` | Negotiation flag for the legacy LAN Manager session key. |
+| `NTLMSSP_NEGOTIATE_NTLM:` | const | `pub const NTLMSSP_NEGOTIATE_NTLM: u32 = 0x00000200` | Indicates support for NTLM authentication. |
+| `NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED:` | const | `pub const NTLMSSP_NEGOTIATE_OEM_DOMAIN_SUPPLIED: u32 = 0x00001000` | Indicates an OEM domain name in the negotiation message. |
+| `NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED:` | const | `pub const NTLMSSP_NEGOTIATE_OEM_WORKSTATION_SUPPLIED: u32 = 0x00002000` | Indicates an OEM workstation name in the negotiation message. |
+| `NTLMSSP_NEGOTIATE_ALWAYS_SIGN:` | const | `pub const NTLMSSP_NEGOTIATE_ALWAYS_SIGN: u32 = 0x00008000` | Negotiation flag for always including a signature. |
+| `NTLMSSP_TARGET_TYPE_DOMAIN:` | const | `pub const NTLMSSP_TARGET_TYPE_DOMAIN: u32 = 0x00010000` | Indicates that the target name identifies a domain. |
+| `NTLMSSP_TARGET_TYPE_SERVER:` | const | `pub const NTLMSSP_TARGET_TYPE_SERVER: u32 = 0x00020000` | Indicates that the target name identifies a server. |
+| `NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY:` | const | `pub const NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY: u32 = 0x00080000` | Negotiation flag for extended session security. |
+| `NTLMSSP_NEGOTIATE_TARGET_INFO:` | const | `pub const NTLMSSP_NEGOTIATE_TARGET_INFO: u32 = 0x00800000` | Indicates target information in the challenge. |
+| `NTLMSSP_NEGOTIATE_VERSION:` | const | `pub const NTLMSSP_NEGOTIATE_VERSION: u32 = 0x02000000` | Indicates version information in the message. |
+| `NTLMSSP_NEGOTIATE_128:` | const | `pub const NTLMSSP_NEGOTIATE_128: u32 = 0x20000000` | Negotiation flag for 128-bit session security. |
+| `NTLMSSP_NEGOTIATE_KEY_EXCH:` | const | `pub const NTLMSSP_NEGOTIATE_KEY_EXCH: u32 = 0x40000000` | Negotiation flag for explicit session key exchange. |
+| `NTLMSSP_NEGOTIATE_56:` | const | `pub const NTLMSSP_NEGOTIATE_56: u32 = 0x80000000` | Negotiation flag for 56-bit session security. |
 | `DEFAULT_NEGOTIATE_FLAGS:` | const | `pub const DEFAULT_NEGOTIATE_FLAGS: u32 = NTLMSSP_NEGOTIATE_UNICODE \| NTLM_NEGOTIATE_OEM \| NTLMSSP_REQUEST_TARGET \| NTLMSSP_NEGOTIATE_NTLM \| NTLMSSP_NEGOTIATE_ALWAYS_SIGN \| NTLMSSP_NEGOTIATE_EXTENDED_SESSIONSECURITY \| NTLMSSP_NEGOTIATE_TARGET_INFO \| NTLMSSP_NEGOTIATE_VERSION \| NTLMSSP_NEGOTIATE_128 \| NTLMSSP_NEGOTIATE_KEY_EXCH \| NTLMSSP_NEGOTIATE_56` | Default flags advertised in Type 1 `NEGOTIATE_MESSAGE`. |
 | `AV_EOL:` | const | `pub const AV_EOL: u16 = 0x0000` | `[MS-NLMP]` 2.2.2.1 `AV_PAIR` IDs. |
-| `AV_NB_COMPUTER_NAME:` | const | `pub const AV_NB_COMPUTER_NAME: u16 = 0x0001` |  |
-| `AV_NB_DOMAIN_NAME:` | const | `pub const AV_NB_DOMAIN_NAME: u16 = 0x0002` |  |
-| `AV_DNS_COMPUTER_NAME:` | const | `pub const AV_DNS_COMPUTER_NAME: u16 = 0x0003` |  |
-| `AV_DNS_DOMAIN_NAME:` | const | `pub const AV_DNS_DOMAIN_NAME: u16 = 0x0004` |  |
-| `AV_DNS_TREE_NAME:` | const | `pub const AV_DNS_TREE_NAME: u16 = 0x0005` |  |
-| `AV_FLAGS:` | const | `pub const AV_FLAGS: u16 = 0x0006` |  |
-| `AV_TIMESTAMP:` | const | `pub const AV_TIMESTAMP: u16 = 0x0007` |  |
-| `AV_SINGLE_HOST:` | const | `pub const AV_SINGLE_HOST: u16 = 0x0008` |  |
-| `AV_TARGET_NAME:` | const | `pub const AV_TARGET_NAME: u16 = 0x0009` |  |
-| `AV_CHANNEL_BINDINGS:` | const | `pub const AV_CHANNEL_BINDINGS: u16 = 0x000A` |  |
+| `AV_NB_COMPUTER_NAME:` | const | `pub const AV_NB_COMPUTER_NAME: u16 = 0x0001` | Attribute ID for the server's NetBIOS computer name. |
+| `AV_NB_DOMAIN_NAME:` | const | `pub const AV_NB_DOMAIN_NAME: u16 = 0x0002` | Attribute ID for the server's NetBIOS domain name. |
+| `AV_DNS_COMPUTER_NAME:` | const | `pub const AV_DNS_COMPUTER_NAME: u16 = 0x0003` | Attribute ID for the server's DNS name. |
+| `AV_DNS_DOMAIN_NAME:` | const | `pub const AV_DNS_DOMAIN_NAME: u16 = 0x0004` | Attribute ID for the server's DNS domain. |
+| `AV_DNS_TREE_NAME:` | const | `pub const AV_DNS_TREE_NAME: u16 = 0x0005` | Attribute ID for the DNS forest name. |
+| `AV_FLAGS:` | const | `pub const AV_FLAGS: u16 = 0x0006` | Attribute ID for target information flags. |
+| `AV_TIMESTAMP:` | const | `pub const AV_TIMESTAMP: u16 = 0x0007` | Attribute ID for the server timestamp. |
+| `AV_SINGLE_HOST:` | const | `pub const AV_SINGLE_HOST: u16 = 0x0008` | Attribute ID for single-host information. |
+| `AV_TARGET_NAME:` | const | `pub const AV_TARGET_NAME: u16 = 0x0009` | Attribute ID for the target service name. |
+| `AV_CHANNEL_BINDINGS:` | const | `pub const AV_CHANNEL_BINDINGS: u16 = 0x000A` | Attribute ID for the channel binding hash. |
 | `AV_FLAG_MIC_PRESENT:` | const | `pub const AV_FLAG_MIC_PRESENT: u32 = 0x00000002` | `MsvAvFlags` bit indicating MIC presence (`[MS-NLMP]` 2.2.2.1). |
 | `NtlmError` | enum | `pub enum NtlmError impl fmt::Describe, Eq` | Error returned by the `[MS-NLMP]` state machine. |
 | `NtlmError.code` | fn | `pub fn NtlmError.code(self: &Self): u32` | Numeric code for `NtlmError`. |
@@ -8708,20 +8708,20 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MAX_PACKET_SIZE:` | const | `pub const MAX_PACKET_SIZE: usize = 32767` | Maximum negotiated TDS packet size (`[MS-TDS]` 2.2.6.3 / 2.2.7.8). |
 | `DEFAULT_MAX_REASSEMBLY:` | const | `pub const DEFAULT_MAX_REASSEMBLY: usize = 67108864` | Default maximum reassembled TDS message size (64 MiB). |
 | `PKT_SQL_BATCH:` | const | `pub const PKT_SQL_BATCH: u8 = 0x01` | TDS Packet Types (`[MS-TDS]` 2.2.3.1.1). |
-| `PKT_RPC:` | const | `pub const PKT_RPC: u8 = 0x03` |  |
-| `PKT_TABULAR_RESULT:` | const | `pub const PKT_TABULAR_RESULT: u8 = 0x04` |  |
-| `PKT_ATTENTION:` | const | `pub const PKT_ATTENTION: u8 = 0x06` |  |
-| `PKT_BULK_LOAD:` | const | `pub const PKT_BULK_LOAD: u8 = 0x07` |  |
-| `PKT_FEDAUTH_TOKEN:` | const | `pub const PKT_FEDAUTH_TOKEN: u8 = 0x08` |  |
-| `PKT_TX_MANAGER:` | const | `pub const PKT_TX_MANAGER: u8 = 0x0E` |  |
-| `PKT_LOGIN7:` | const | `pub const PKT_LOGIN7: u8 = 0x10` |  |
-| `PKT_SSPI:` | const | `pub const PKT_SSPI: u8 = 0x11` |  |
-| `PKT_PRELOGIN:` | const | `pub const PKT_PRELOGIN: u8 = 0x12` |  |
+| `PKT_RPC:` | const | `pub const PKT_RPC: u8 = 0x03` | Packet type for remote procedure calls. |
+| `PKT_TABULAR_RESULT:` | const | `pub const PKT_TABULAR_RESULT: u8 = 0x04` | Packet type for server results and response tokens. |
+| `PKT_ATTENTION:` | const | `pub const PKT_ATTENTION: u8 = 0x06` | Packet type for interrupting the current request. |
+| `PKT_BULK_LOAD:` | const | `pub const PKT_BULK_LOAD: u8 = 0x07` | Packet type for bulk data transfer. |
+| `PKT_FEDAUTH_TOKEN:` | const | `pub const PKT_FEDAUTH_TOKEN: u8 = 0x08` | Packet type for federated authentication tokens. |
+| `PKT_TX_MANAGER:` | const | `pub const PKT_TX_MANAGER: u8 = 0x0E` | Packet type for transaction manager requests. |
+| `PKT_LOGIN7:` | const | `pub const PKT_LOGIN7: u8 = 0x10` | Packet type for the LOGIN7 message. |
+| `PKT_SSPI:` | const | `pub const PKT_SSPI: u8 = 0x11` | Packet type for integrated authentication data. |
+| `PKT_PRELOGIN:` | const | `pub const PKT_PRELOGIN: u8 = 0x12` | Packet type for negotiation before login. |
 | `STATUS_NORMAL:` | const | `pub const STATUS_NORMAL: u8 = 0x00` | TDS Packet Status bits (`[MS-TDS]` 2.2.3.1.2). |
-| `STATUS_EOM:` | const | `pub const STATUS_EOM: u8 = 0x01` |  |
-| `STATUS_IGNORE:` | const | `pub const STATUS_IGNORE: u8 = 0x02` |  |
-| `STATUS_RESETCONNECTION:` | const | `pub const STATUS_RESETCONNECTION: u8 = 0x08` |  |
-| `STATUS_RESETCONNECTIONSKIPTRAN:` | const | `pub const STATUS_RESETCONNECTIONSKIPTRAN: u8 = 0x10` |  |
+| `STATUS_EOM:` | const | `pub const STATUS_EOM: u8 = 0x01` | Marks the final packet of a message. |
+| `STATUS_IGNORE:` | const | `pub const STATUS_IGNORE: u8 = 0x02` | Asks the receiver to ignore the current message. |
+| `STATUS_RESETCONNECTION:` | const | `pub const STATUS_RESETCONNECTION: u8 = 0x08` | Requests a session reset before processing the message. |
+| `STATUS_RESETCONNECTIONSKIPTRAN:` | const | `pub const STATUS_RESETCONNECTIONSKIPTRAN: u8 = 0x10` | Requests a session reset that preserves the transaction. |
 | `PacketHeader` | struct | `pub struct PacketHeader impl Eq` | Parsed 8-byte TDS packet header. |
 | `PacketHeader.eq` | fn | `pub fn PacketHeader.eq(self: &Self, other: &Self): bool` | Equality check for `PacketHeader`. |
 | `PacketError` | enum | `pub enum PacketError impl fmt::Describe, Eq` | Why incoming TDS packet framing or reassembly failed. |
@@ -8753,18 +8753,18 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `OPT_VERSION:` | const | `pub const OPT_VERSION: u8 = 0x00` | PRELOGIN option token numbers (`[MS-TDS]` 2.2.6.4). |
-| `OPT_ENCRYPTION:` | const | `pub const OPT_ENCRYPTION: u8 = 0x01` |  |
-| `OPT_INSTOPT:` | const | `pub const OPT_INSTOPT: u8 = 0x02` |  |
-| `OPT_THREADID:` | const | `pub const OPT_THREADID: u8 = 0x03` |  |
-| `OPT_MARS:` | const | `pub const OPT_MARS: u8 = 0x04` |  |
-| `OPT_TRACEID:` | const | `pub const OPT_TRACEID: u8 = 0x05` |  |
-| `OPT_FEDAUTHREQUIRED:` | const | `pub const OPT_FEDAUTHREQUIRED: u8 = 0x06` |  |
-| `OPT_NONCEOPT:` | const | `pub const OPT_NONCEOPT: u8 = 0x07` |  |
-| `OPT_TERMINATOR:` | const | `pub const OPT_TERMINATOR: u8 = 0xFF` |  |
+| `OPT_ENCRYPTION:` | const | `pub const OPT_ENCRYPTION: u8 = 0x01` | Option identifier for encryption negotiation. |
+| `OPT_INSTOPT:` | const | `pub const OPT_INSTOPT: u8 = 0x02` | Option identifier for the server instance. |
+| `OPT_THREADID:` | const | `pub const OPT_THREADID: u8 = 0x03` | Option identifier for the client thread ID. |
+| `OPT_MARS:` | const | `pub const OPT_MARS: u8 = 0x04` | Option identifier for multiple active result sets. |
+| `OPT_TRACEID:` | const | `pub const OPT_TRACEID: u8 = 0x05` | Option identifier for connection tracing. |
+| `OPT_FEDAUTHREQUIRED:` | const | `pub const OPT_FEDAUTHREQUIRED: u8 = 0x06` | Option identifier for the federated authentication requirement. |
+| `OPT_NONCEOPT:` | const | `pub const OPT_NONCEOPT: u8 = 0x07` | Option identifier for the authentication nonce. |
+| `OPT_TERMINATOR:` | const | `pub const OPT_TERMINATOR: u8 = 0xFF` | Marks the end of the PRELOGIN option table. |
 | `ENCRYPT_OFF:` | const | `pub const ENCRYPT_OFF: u8 = 0x00` | PRELOGIN `ENCRYPTION` values (`[MS-TDS]` 2.2.6.4). |
-| `ENCRYPT_ON:` | const | `pub const ENCRYPT_ON: u8 = 0x01` |  |
-| `ENCRYPT_NOT_SUP:` | const | `pub const ENCRYPT_NOT_SUP: u8 = 0x02` |  |
-| `ENCRYPT_REQ:` | const | `pub const ENCRYPT_REQ: u8 = 0x03` |  |
+| `ENCRYPT_ON:` | const | `pub const ENCRYPT_ON: u8 = 0x01` | Negotiation value for enabled encryption. |
+| `ENCRYPT_NOT_SUP:` | const | `pub const ENCRYPT_NOT_SUP: u8 = 0x02` | Negotiation value indicating no encryption support. |
+| `ENCRYPT_REQ:` | const | `pub const ENCRYPT_REQ: u8 = 0x03` | Negotiation value requiring encryption. |
 | `PreloginError` | enum | `pub enum PreloginError impl fmt::Describe, Eq` | Why parsing a `PRELOGIN` payload failed. |
 | `PreloginError.code` | fn | `pub fn PreloginError.code(self: &Self): u32` | Stable numeric id of `self`. |
 | `PreloginError.eq` | fn | `pub fn PreloginError.eq(self: &Self, other: &Self): bool` | Equality check for `PreloginError`. |
@@ -8780,27 +8780,27 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `PROC_SP_EXECUTESQL:` | const | `pub const PROC_SP_EXECUTESQL: u16 = 10` | `[MS-TDS]` 2.2.6.6 well-known Special ProcIDs. |
-| `PROC_SP_PREPARE:` | const | `pub const PROC_SP_PREPARE: u16 = 11` |  |
-| `PROC_SP_EXECUTE:` | const | `pub const PROC_SP_EXECUTE: u16 = 12` |  |
-| `PROC_SP_PREPEXEC:` | const | `pub const PROC_SP_PREPEXEC: u16 = 13` |  |
-| `PROC_SP_PREPEXECRPC:` | const | `pub const PROC_SP_PREPEXECRPC: u16 = 14` |  |
-| `PROC_SP_UNPREPARE:` | const | `pub const PROC_SP_UNPREPARE: u16 = 15` |  |
+| `PROC_SP_PREPARE:` | const | `pub const PROC_SP_PREPARE: u16 = 11` | Built-in procedure ID for `sp_prepare` in an RPC request. |
+| `PROC_SP_EXECUTE:` | const | `pub const PROC_SP_EXECUTE: u16 = 12` | Built-in procedure ID for `sp_execute` in an RPC request. |
+| `PROC_SP_PREPEXEC:` | const | `pub const PROC_SP_PREPEXEC: u16 = 13` | Built-in procedure ID for `sp_prepexec` in an RPC request. |
+| `PROC_SP_PREPEXECRPC:` | const | `pub const PROC_SP_PREPEXECRPC: u16 = 14` | Built-in procedure ID for `sp_prepexecrpc` in an RPC request. |
+| `PROC_SP_UNPREPARE:` | const | `pub const PROC_SP_UNPREPARE: u16 = 15` | Built-in procedure ID for `sp_unprepare` in an RPC request. |
 | `RPC_OPT_NONE:` | const | `pub const RPC_OPT_NONE: u16 = 0x0000` | `[MS-TDS]` 2.2.6.6 `OptionFlags` / `StatusFlags` / batch separator. |
-| `RPC_OPT_WITH_RECOMP:` | const | `pub const RPC_OPT_WITH_RECOMP: u16 = 0x0001` |  |
-| `RPC_OPT_NO_METADATA:` | const | `pub const RPC_OPT_NO_METADATA: u16 = 0x0002` |  |
-| `RPC_PARAM_BYREF:` | const | `pub const RPC_PARAM_BYREF: u8 = 0x01` |  |
-| `RPC_BATCH_SEPARATOR:` | const | `pub const RPC_BATCH_SEPARATOR: u8 = 0xFF` |  |
+| `RPC_OPT_WITH_RECOMP:` | const | `pub const RPC_OPT_WITH_RECOMP: u16 = 0x0001` | Requests recompilation of the procedure. |
+| `RPC_OPT_NO_METADATA:` | const | `pub const RPC_OPT_NO_METADATA: u16 = 0x0002` | Requests omission of result metadata. |
+| `RPC_PARAM_BYREF:` | const | `pub const RPC_PARAM_BYREF: u8 = 0x01` | Marks a parameter for output by reference. |
+| `RPC_BATCH_SEPARATOR:` | const | `pub const RPC_BATCH_SEPARATOR: u8 = 0xFF` | Separates consecutive calls in an RPC batch. |
 | `TM_BEGIN_XACT:` | const | `pub const TM_BEGIN_XACT: u16 = 5` | `[MS-TDS]` 2.2.6.8 `TMRequest` types. |
-| `TM_PROMOTE_XACT:` | const | `pub const TM_PROMOTE_XACT: u16 = 6` |  |
-| `TM_COMMIT_XACT:` | const | `pub const TM_COMMIT_XACT: u16 = 7` |  |
-| `TM_ROLLBACK_XACT:` | const | `pub const TM_ROLLBACK_XACT: u16 = 8` |  |
-| `TM_SAVE_XACT:` | const | `pub const TM_SAVE_XACT: u16 = 9` |  |
+| `TM_PROMOTE_XACT:` | const | `pub const TM_PROMOTE_XACT: u16 = 6` | Request code for promoting a transaction. |
+| `TM_COMMIT_XACT:` | const | `pub const TM_COMMIT_XACT: u16 = 7` | Request code for committing a transaction. |
+| `TM_ROLLBACK_XACT:` | const | `pub const TM_ROLLBACK_XACT: u16 = 8` | Request code for rolling back a transaction. |
+| `TM_SAVE_XACT:` | const | `pub const TM_SAVE_XACT: u16 = 9` | Request code for creating a savepoint. |
 | `TM_ISO_NO_CHANGE:` | const | `pub const TM_ISO_NO_CHANGE: u8 = 0x00` | `[MS-TDS]` 2.2.6.8.1 isolation level constants. |
-| `TM_ISO_READ_UNCOMMITTED:` | const | `pub const TM_ISO_READ_UNCOMMITTED: u8 = 0x01` |  |
-| `TM_ISO_READ_COMMITTED:` | const | `pub const TM_ISO_READ_COMMITTED: u8 = 0x02` |  |
-| `TM_ISO_REPEATABLE_READ:` | const | `pub const TM_ISO_REPEATABLE_READ: u8 = 0x03` |  |
-| `TM_ISO_SERIALIZABLE:` | const | `pub const TM_ISO_SERIALIZABLE: u8 = 0x04` |  |
-| `TM_ISO_SNAPSHOT:` | const | `pub const TM_ISO_SNAPSHOT: u8 = 0x05` |  |
+| `TM_ISO_READ_UNCOMMITTED:` | const | `pub const TM_ISO_READ_UNCOMMITTED: u8 = 0x01` | Transaction manager isolation code for `READ UNCOMMITTED`. |
+| `TM_ISO_READ_COMMITTED:` | const | `pub const TM_ISO_READ_COMMITTED: u8 = 0x02` | Transaction manager isolation code for `READ COMMITTED`. |
+| `TM_ISO_REPEATABLE_READ:` | const | `pub const TM_ISO_REPEATABLE_READ: u8 = 0x03` | Transaction manager isolation code for `REPEATABLE READ`. |
+| `TM_ISO_SERIALIZABLE:` | const | `pub const TM_ISO_SERIALIZABLE: u8 = 0x04` | Transaction manager isolation code for `SERIALIZABLE`. |
+| `TM_ISO_SNAPSHOT:` | const | `pub const TM_ISO_SNAPSHOT: u8 = 0x05` | Transaction manager isolation code for `SNAPSHOT`. |
 | `TdsParamType` | enum | `pub enum TdsParamType` | Concrete SQL / TDS parameter type descriptor used for `@P1 ...` declarations and RPC encoding. |
 | `TdsParamType.clone` | fn | `pub fn TdsParamType.clone(self: &Self): TdsParamType` | Clones a `TdsParamType`. |
 | `append_utf16le_units` | fn | `pub fn append_utf16le_units(out: &mut ArrayList<u8>, s: StringView): usize fails SqlError` | Appends UTF-8 string `s` encoded as UTF-16LE (no length prefix) and returns the UTF-16 unit count. |
@@ -8834,77 +8834,77 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `MAX_COLUMNS:` | const | `pub const MAX_COLUMNS: usize = 4096` | Maximum columns allowed in a `COLMETADATA` token. |
 | `MAX_ROUTING_HOPS:` | const | `pub const MAX_ROUTING_HOPS: usize = 1` | Maximum routing hops allowed during a single login. |
 | `TOK_RETURNSTATUS:` | const | `pub const TOK_RETURNSTATUS: u8 = 0x79` | TDS Token IDs (`[MS-TDS]` 2.2.7). |
-| `TOK_COLMETADATA:` | const | `pub const TOK_COLMETADATA: u8 = 0x81` |  |
-| `TOK_TABNAME:` | const | `pub const TOK_TABNAME: u8 = 0xA4` |  |
-| `TOK_COLINFO:` | const | `pub const TOK_COLINFO: u8 = 0xA5` |  |
-| `TOK_ORDER:` | const | `pub const TOK_ORDER: u8 = 0xA9` |  |
-| `TOK_ERROR:` | const | `pub const TOK_ERROR: u8 = 0xAA` |  |
-| `TOK_INFO:` | const | `pub const TOK_INFO: u8 = 0xAB` |  |
-| `TOK_RETURNVALUE:` | const | `pub const TOK_RETURNVALUE: u8 = 0xAC` |  |
-| `TOK_LOGINACK:` | const | `pub const TOK_LOGINACK: u8 = 0xAD` |  |
-| `TOK_FEATUREEXTACK:` | const | `pub const TOK_FEATUREEXTACK: u8 = 0xAE` |  |
-| `TOK_ROW:` | const | `pub const TOK_ROW: u8 = 0xD1` |  |
-| `TOK_NBCROW:` | const | `pub const TOK_NBCROW: u8 = 0xD2` |  |
-| `TOK_ENVCHANGE:` | const | `pub const TOK_ENVCHANGE: u8 = 0xE3` |  |
-| `TOK_SSPI:` | const | `pub const TOK_SSPI: u8 = 0xED` |  |
-| `TOK_FEDAUTHINFO:` | const | `pub const TOK_FEDAUTHINFO: u8 = 0xEE` |  |
-| `TOK_DONE:` | const | `pub const TOK_DONE: u8 = 0xFD` |  |
-| `TOK_DONEPROC:` | const | `pub const TOK_DONEPROC: u8 = 0xFE` |  |
-| `TOK_DONEINPROC:` | const | `pub const TOK_DONEINPROC: u8 = 0xFF` |  |
+| `TOK_COLMETADATA:` | const | `pub const TOK_COLMETADATA: u8 = 0x81` | Token introducing result column metadata. |
+| `TOK_TABNAME:` | const | `pub const TOK_TABNAME: u8 = 0xA4` | Token naming the base tables of the result. |
+| `TOK_COLINFO:` | const | `pub const TOK_COLINFO: u8 = 0xA5` | Token describing the origin and properties of result columns. |
+| `TOK_ORDER:` | const | `pub const TOK_ORDER: u8 = 0xA9` | Token identifying the sort columns of a result. |
+| `TOK_ERROR:` | const | `pub const TOK_ERROR: u8 = 0xAA` | Token carrying a server error. |
+| `TOK_INFO:` | const | `pub const TOK_INFO: u8 = 0xAB` | Token carrying an informational message. |
+| `TOK_RETURNVALUE:` | const | `pub const TOK_RETURNVALUE: u8 = 0xAC` | Token carrying an RPC output parameter. |
+| `TOK_LOGINACK:` | const | `pub const TOK_LOGINACK: u8 = 0xAD` | Token acknowledging login. |
+| `TOK_FEATUREEXTACK:` | const | `pub const TOK_FEATUREEXTACK: u8 = 0xAE` | Token acknowledging negotiated feature extensions. |
+| `TOK_ROW:` | const | `pub const TOK_ROW: u8 = 0xD1` | Token introducing row values in column order. |
+| `TOK_NBCROW:` | const | `pub const TOK_NBCROW: u8 = 0xD2` | Token introducing a row with a NULL bitmap. |
+| `TOK_ENVCHANGE:` | const | `pub const TOK_ENVCHANGE: u8 = 0xE3` | Token describing a change to the session environment. |
+| `TOK_SSPI:` | const | `pub const TOK_SSPI: u8 = 0xED` | Token carrying integrated authentication data. |
+| `TOK_FEDAUTHINFO:` | const | `pub const TOK_FEDAUTHINFO: u8 = 0xEE` | Token carrying federated authentication information. |
+| `TOK_DONE:` | const | `pub const TOK_DONE: u8 = 0xFD` | Completion token for a statement or batch. |
+| `TOK_DONEPROC:` | const | `pub const TOK_DONEPROC: u8 = 0xFE` | Completion token for a stored procedure. |
+| `TOK_DONEINPROC:` | const | `pub const TOK_DONEINPROC: u8 = 0xFF` | Completion token for a statement within a stored procedure. |
 | `DONE_FINAL:` | const | `pub const DONE_FINAL: u16 = 0x0000` | `DONE` / `DONEPROC` / `DONEINPROC` status flags (`[MS-TDS]` 2.2.7.5). |
-| `DONE_MORE:` | const | `pub const DONE_MORE: u16 = 0x0001` |  |
-| `DONE_ERROR:` | const | `pub const DONE_ERROR: u16 = 0x0002` |  |
-| `DONE_INXACT:` | const | `pub const DONE_INXACT: u16 = 0x0004` |  |
-| `DONE_COUNT:` | const | `pub const DONE_COUNT: u16 = 0x0010` |  |
-| `DONE_ATTN:` | const | `pub const DONE_ATTN: u16 = 0x0020` |  |
-| `DONE_SRVERROR:` | const | `pub const DONE_SRVERROR: u16 = 0x0100` |  |
+| `DONE_MORE:` | const | `pub const DONE_MORE: u16 = 0x0001` | Completion flag indicating more results follow. |
+| `DONE_ERROR:` | const | `pub const DONE_ERROR: u16 = 0x0002` | Completion flag indicating an error. |
+| `DONE_INXACT:` | const | `pub const DONE_INXACT: u16 = 0x0004` | Completion flag indicating an open transaction. |
+| `DONE_COUNT:` | const | `pub const DONE_COUNT: u16 = 0x0010` | Completion flag indicating a valid row count. |
+| `DONE_ATTN:` | const | `pub const DONE_ATTN: u16 = 0x0020` | Completion flag acknowledging an attention request. |
+| `DONE_SRVERROR:` | const | `pub const DONE_SRVERROR: u16 = 0x0100` | Completion flag indicating a severe server error. |
 | `ENV_DATABASE:` | const | `pub const ENV_DATABASE: u8 = 1` | `ENVCHANGE` type identifiers (`[MS-TDS]` 2.2.7.8). |
-| `ENV_LANGUAGE:` | const | `pub const ENV_LANGUAGE: u8 = 2` |  |
-| `ENV_CHARSET:` | const | `pub const ENV_CHARSET: u8 = 3` |  |
-| `ENV_PACKET_SIZE:` | const | `pub const ENV_PACKET_SIZE: u8 = 4` |  |
-| `ENV_SQL_COLLATION:` | const | `pub const ENV_SQL_COLLATION: u8 = 7` |  |
-| `ENV_BEGIN_TRANS:` | const | `pub const ENV_BEGIN_TRANS: u8 = 8` |  |
-| `ENV_COMMIT_TRANS:` | const | `pub const ENV_COMMIT_TRANS: u8 = 9` |  |
-| `ENV_ROLLBACK_TRANS:` | const | `pub const ENV_ROLLBACK_TRANS: u8 = 10` |  |
-| `ENV_TRANS_ENDED:` | const | `pub const ENV_TRANS_ENDED: u8 = 17` |  |
-| `ENV_RESET_CONN_COMPLETION:` | const | `pub const ENV_RESET_CONN_COMPLETION: u8 = 18` |  |
-| `ENV_ROUTING:` | const | `pub const ENV_ROUTING: u8 = 20` |  |
+| `ENV_LANGUAGE:` | const | `pub const ENV_LANGUAGE: u8 = 2` | Environment change code for the session language. |
+| `ENV_CHARSET:` | const | `pub const ENV_CHARSET: u8 = 3` | Environment change code for the character set. |
+| `ENV_PACKET_SIZE:` | const | `pub const ENV_PACKET_SIZE: u8 = 4` | Environment change code for the negotiated packet size. |
+| `ENV_SQL_COLLATION:` | const | `pub const ENV_SQL_COLLATION: u8 = 7` | Environment change code for the SQL collation. |
+| `ENV_BEGIN_TRANS:` | const | `pub const ENV_BEGIN_TRANS: u8 = 8` | Environment change code for a new transaction. |
+| `ENV_COMMIT_TRANS:` | const | `pub const ENV_COMMIT_TRANS: u8 = 9` | Environment change code for a committed transaction. |
+| `ENV_ROLLBACK_TRANS:` | const | `pub const ENV_ROLLBACK_TRANS: u8 = 10` | Environment change code for a rolled-back transaction. |
+| `ENV_TRANS_ENDED:` | const | `pub const ENV_TRANS_ENDED: u8 = 17` | Environment change code for the end of a transaction. |
+| `ENV_RESET_CONN_COMPLETION:` | const | `pub const ENV_RESET_CONN_COMPLETION: u8 = 18` | Environment change code acknowledging a session reset. |
+| `ENV_ROUTING:` | const | `pub const ENV_ROUTING: u8 = 20` | Environment change code for redirecting the connection. |
 | `TY_NULL:` | const | `pub const TY_NULL: u8 = 0x1F` | TDS Data Type IDs (`[MS-TDS]` 2.2.5.4). |
-| `TY_IMAGE:` | const | `pub const TY_IMAGE: u8 = 0x22` |  |
-| `TY_TEXT:` | const | `pub const TY_TEXT: u8 = 0x23` |  |
-| `TY_GUID:` | const | `pub const TY_GUID: u8 = 0x24` |  |
-| `TY_INTN:` | const | `pub const TY_INTN: u8 = 0x26` |  |
-| `TY_DATEN:` | const | `pub const TY_DATEN: u8 = 0x28` |  |
-| `TY_TIMEN:` | const | `pub const TY_TIMEN: u8 = 0x29` |  |
-| `TY_DATETIME2N:` | const | `pub const TY_DATETIME2N: u8 = 0x2A` |  |
-| `TY_DATETIMEOFFSETN:` | const | `pub const TY_DATETIMEOFFSETN: u8 = 0x2B` |  |
-| `TY_INT1:` | const | `pub const TY_INT1: u8 = 0x30` |  |
-| `TY_BIT:` | const | `pub const TY_BIT: u8 = 0x32` |  |
-| `TY_INT2:` | const | `pub const TY_INT2: u8 = 0x34` |  |
-| `TY_INT4:` | const | `pub const TY_INT4: u8 = 0x38` |  |
-| `TY_DATETIM4:` | const | `pub const TY_DATETIM4: u8 = 0x3A` |  |
-| `TY_FLT4:` | const | `pub const TY_FLT4: u8 = 0x3B` |  |
-| `TY_MONEY:` | const | `pub const TY_MONEY: u8 = 0x3C` |  |
-| `TY_DATETIME:` | const | `pub const TY_DATETIME: u8 = 0x3D` |  |
-| `TY_FLT8:` | const | `pub const TY_FLT8: u8 = 0x3E` |  |
-| `TY_SSVARIANT:` | const | `pub const TY_SSVARIANT: u8 = 0x62` |  |
-| `TY_NTEXT:` | const | `pub const TY_NTEXT: u8 = 0x63` |  |
-| `TY_BITN:` | const | `pub const TY_BITN: u8 = 0x68` |  |
-| `TY_DECIMALN:` | const | `pub const TY_DECIMALN: u8 = 0x6A` |  |
-| `TY_NUMERICN:` | const | `pub const TY_NUMERICN: u8 = 0x6C` |  |
-| `TY_FLTN:` | const | `pub const TY_FLTN: u8 = 0x6D` |  |
-| `TY_MONEYN:` | const | `pub const TY_MONEYN: u8 = 0x6E` |  |
-| `TY_DATETIMN:` | const | `pub const TY_DATETIMN: u8 = 0x6F` |  |
-| `TY_MONEY4:` | const | `pub const TY_MONEY4: u8 = 0x7A` |  |
-| `TY_INT8:` | const | `pub const TY_INT8: u8 = 0x7F` |  |
-| `TY_BIGVARBINARY:` | const | `pub const TY_BIGVARBINARY: u8 = 0xA5` |  |
-| `TY_BIGVARCHAR:` | const | `pub const TY_BIGVARCHAR: u8 = 0xA7` |  |
-| `TY_BIGBINARY:` | const | `pub const TY_BIGBINARY: u8 = 0xAD` |  |
-| `TY_BIGCHAR:` | const | `pub const TY_BIGCHAR: u8 = 0xAF` |  |
-| `TY_NVARCHAR:` | const | `pub const TY_NVARCHAR: u8 = 0xE7` |  |
-| `TY_NCHAR:` | const | `pub const TY_NCHAR: u8 = 0xEF` |  |
-| `TY_UDT:` | const | `pub const TY_UDT: u8 = 0xF0` |  |
-| `TY_XML:` | const | `pub const TY_XML: u8 = 0xF1` |  |
+| `TY_IMAGE:` | const | `pub const TY_IMAGE: u8 = 0x22` | TDS type code for image. |
+| `TY_TEXT:` | const | `pub const TY_TEXT: u8 = 0x23` | TDS type code for text. |
+| `TY_GUID:` | const | `pub const TY_GUID: u8 = 0x24` | TDS type code for uniqueidentifier. |
+| `TY_INTN:` | const | `pub const TY_INTN: u8 = 0x26` | TDS type code for variable-width integers. |
+| `TY_DATEN:` | const | `pub const TY_DATEN: u8 = 0x28` | TDS type code for date. |
+| `TY_TIMEN:` | const | `pub const TY_TIMEN: u8 = 0x29` | TDS type code for time. |
+| `TY_DATETIME2N:` | const | `pub const TY_DATETIME2N: u8 = 0x2A` | TDS type code for datetime2. |
+| `TY_DATETIMEOFFSETN:` | const | `pub const TY_DATETIMEOFFSETN: u8 = 0x2B` | TDS type code for datetimeoffset. |
+| `TY_INT1:` | const | `pub const TY_INT1: u8 = 0x30` | TDS type code for tinyint. |
+| `TY_BIT:` | const | `pub const TY_BIT: u8 = 0x32` | TDS type code for bit. |
+| `TY_INT2:` | const | `pub const TY_INT2: u8 = 0x34` | TDS type code for smallint. |
+| `TY_INT4:` | const | `pub const TY_INT4: u8 = 0x38` | TDS type code for int. |
+| `TY_DATETIM4:` | const | `pub const TY_DATETIM4: u8 = 0x3A` | TDS type code for smalldatetime. |
+| `TY_FLT4:` | const | `pub const TY_FLT4: u8 = 0x3B` | TDS type code for real. |
+| `TY_MONEY:` | const | `pub const TY_MONEY: u8 = 0x3C` | TDS type code for money. |
+| `TY_DATETIME:` | const | `pub const TY_DATETIME: u8 = 0x3D` | TDS type code for datetime. |
+| `TY_FLT8:` | const | `pub const TY_FLT8: u8 = 0x3E` | TDS type code for float. |
+| `TY_SSVARIANT:` | const | `pub const TY_SSVARIANT: u8 = 0x62` | TDS type code for sql_variant. |
+| `TY_NTEXT:` | const | `pub const TY_NTEXT: u8 = 0x63` | TDS type code for ntext. |
+| `TY_BITN:` | const | `pub const TY_BITN: u8 = 0x68` | TDS type code for nullable bit. |
+| `TY_DECIMALN:` | const | `pub const TY_DECIMALN: u8 = 0x6A` | TDS type code for decimal. |
+| `TY_NUMERICN:` | const | `pub const TY_NUMERICN: u8 = 0x6C` | TDS type code for numeric. |
+| `TY_FLTN:` | const | `pub const TY_FLTN: u8 = 0x6D` | TDS type code for variable-width floats. |
+| `TY_MONEYN:` | const | `pub const TY_MONEYN: u8 = 0x6E` | TDS type code for variable-width money. |
+| `TY_DATETIMN:` | const | `pub const TY_DATETIMN: u8 = 0x6F` | TDS type code for variable-width datetime. |
+| `TY_MONEY4:` | const | `pub const TY_MONEY4: u8 = 0x7A` | TDS type code for smallmoney. |
+| `TY_INT8:` | const | `pub const TY_INT8: u8 = 0x7F` | TDS type code for bigint. |
+| `TY_BIGVARBINARY:` | const | `pub const TY_BIGVARBINARY: u8 = 0xA5` | TDS type code for varbinary. |
+| `TY_BIGVARCHAR:` | const | `pub const TY_BIGVARCHAR: u8 = 0xA7` | TDS type code for varchar. |
+| `TY_BIGBINARY:` | const | `pub const TY_BIGBINARY: u8 = 0xAD` | TDS type code for binary. |
+| `TY_BIGCHAR:` | const | `pub const TY_BIGCHAR: u8 = 0xAF` | TDS type code for char. |
+| `TY_NVARCHAR:` | const | `pub const TY_NVARCHAR: u8 = 0xE7` | TDS type code for nvarchar. |
+| `TY_NCHAR:` | const | `pub const TY_NCHAR: u8 = 0xEF` | TDS type code for nchar. |
+| `TY_UDT:` | const | `pub const TY_UDT: u8 = 0xF0` | TDS type code for a user-defined type. |
+| `TY_XML:` | const | `pub const TY_XML: u8 = 0xF1` | TDS type code for xml. |
 | `TokenError` | enum | `pub enum TokenError impl fmt::Describe, Eq` | Fatal token-stream parsing error. |
 | `TokenError.eq` | fn | `pub fn TokenError.eq(self: &Self, other: &Self): bool` | Equality check for `TokenError`. |
 | `TokenError.description` | fn | `pub fn TokenError.description(self: &Self): StringView` | Human-readable description of a `TokenError`. |

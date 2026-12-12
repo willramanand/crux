@@ -38,7 +38,9 @@ pub const TDS_VERSION_7_4: u32 = 0x74000004;
 
 /// `OptionFlags1` bits (`[MS-TDS]` 2.2.6.3).
 pub const OPT1_USE_DB: u8 = 0x20;
+/// Treats failure to select the requested database as a login failure.
 pub const OPT1_INIT_DB_FATAL: u8 = 0x40;
+/// Requests notification of the initial language setting.
 pub const OPT1_SET_LANG_ON: u8 = 0x80;
 
 /// `OptionFlags2` bits (`[MS-TDS]` 2.2.6.3).
@@ -53,17 +55,21 @@ pub const TYPE_READONLY_INTENT: u8 = 0x20;
 
 /// `OptionFlags3` bits (`[MS-TDS]` 2.2.6.3).
 pub const OPT3_UNKNOWN_COLLATION_HANDLING: u8 = 0x08;
+/// Indicates a feature extension list in the LOGIN7 message.
 pub const OPT3_EXTENSION: u8 = 0x10;
 
 /// `FEATUREEXT` feature identifiers (`[MS-TDS]` 2.2.6.3 / 2.2.7.27).
 pub const FEATURE_FEDAUTH: u8 = 0x02;
+/// Feature identifier for UTF-8 support.
 pub const FEATURE_UTF8_SUPPORT: u8 = 0x0A;
+/// Marks the end of the LOGIN7 feature extension list.
 pub const FEATURE_TERMINATOR: u8 = 0xFF;
 
 /// `FEDAUTH` `FEATUREEXT` option bytes (`[MS-TDS]` 2.2.6.3):
 /// - `FEDAUTH_OPT_SECURITYTOKEN` (`0x02` = `LIBRARY_SECURITYTOKEN << 1`)
 /// - `FEDAUTH_ECHO_BIT` (`0x01` = `bFedAuthEcho` mirroring `PRELOGIN` `FEDAUTHREQUIRED`)
 pub const FEDAUTH_OPT_SECURITYTOKEN: u8 = 0x02;
+/// Carries the federated authentication requirement from PRELOGIN.
 pub const FEDAUTH_ECHO_BIT: u8 = 0x01;
 
 /// Default TDS connection port.

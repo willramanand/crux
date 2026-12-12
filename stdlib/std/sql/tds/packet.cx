@@ -38,30 +38,49 @@ const MULTI_BUF_SHRINK_THRESHOLD: usize = 65536;
 
 /// TDS Packet Types (`[MS-TDS]` 2.2.3.1.1).
 pub const PKT_SQL_BATCH: u8 = 0x01;
+/// Packet type for remote procedure calls.
 pub const PKT_RPC: u8 = 0x03;
+/// Packet type for server results and response tokens.
 pub const PKT_TABULAR_RESULT: u8 = 0x04;
+/// Packet type for interrupting the current request.
 pub const PKT_ATTENTION: u8 = 0x06;
+/// Packet type for bulk data transfer.
 pub const PKT_BULK_LOAD: u8 = 0x07;
+/// Packet type for federated authentication tokens.
 pub const PKT_FEDAUTH_TOKEN: u8 = 0x08;
+/// Packet type for transaction manager requests.
 pub const PKT_TX_MANAGER: u8 = 0x0E;
+/// Packet type for the LOGIN7 message.
 pub const PKT_LOGIN7: u8 = 0x10;
+/// Packet type for integrated authentication data.
 pub const PKT_SSPI: u8 = 0x11;
+/// Packet type for negotiation before login.
 pub const PKT_PRELOGIN: u8 = 0x12;
 
 /// TDS Packet Status bits (`[MS-TDS]` 2.2.3.1.2).
 pub const STATUS_NORMAL: u8 = 0x00;
+/// Marks the final packet of a message.
 pub const STATUS_EOM: u8 = 0x01;
+/// Asks the receiver to ignore the current message.
 pub const STATUS_IGNORE: u8 = 0x02;
+/// Requests a session reset before processing the message.
 pub const STATUS_RESETCONNECTION: u8 = 0x08;
+/// Requests a session reset that preserves the transaction.
 pub const STATUS_RESETCONNECTIONSKIPTRAN: u8 = 0x10;
 
 /// Parsed 8-byte TDS packet header.
 pub struct PacketHeader impl Eq {
+    /// Message type carried by this packet.
     pub pkt_type: u8;
+    /// Status flags including the end-of-message bit.
     pub status: u8;
+    /// Total length in bytes including the eight-byte header.
     pub length: u16;
+    /// Server process ID from the packet header.
     pub spid: u16;
+    /// Packet sequence number within the message.
     pub packet_id: u8;
+    /// Window byte from the packet header.
     pub window: u8;
 }
 
@@ -111,7 +130,7 @@ pub fn clamp_packet_size(packet_size: usize): usize {
 }
 
 /// Parses an 8-byte TDS packet header from `bytes`.
-/// @fails PacketError.malformed if fewer than 8 bytes or `length < 8`.
+/// @fails malformed if fewer than eight bytes are available or the declared length is below eight.
 pub fn parse_header(bytes: Slice<u8>): PacketHeader fails PacketError {
     if (bytes.len() < HEADER_LEN) {
         return err(PacketError.malformed);
@@ -360,7 +379,8 @@ pub fn PacketReader.reset(self: &mut Self, recv: &mut RecvBuf) {
 
 /// Advances the reader over `recv`. Returns `true` when a complete TDS message (up to `EOM`) is
 /// ready via `payload(recv)`, or `false` when more wire bytes are needed.
-/// @fails PacketError on `< 8` length, empty non-EOM packet, mixed types, or exceeding `limit`.
+/// @fails malformed on an invalid header, an empty non-final packet or mixed packet types.
+/// @fails too_large if the message exceeds the reassembly limit or cannot be buffered.
 pub fn PacketReader.next_message(self: &mut Self, recv: &mut RecvBuf): bool fails PacketError {
     self.release_current(recv);
     while (true) {
@@ -444,17 +464,23 @@ pub fn PacketReader.payload(self: &Self, recv: &RecvBuf): Slice<u8> from self, r
 
 /// One validated TDS packet frame extracted for incremental token streaming.
 pub struct PacketFrameInfo {
+    /// Message type of the consumed packet.
     pub pkt_type: u8;
+    /// Status flags of the consumed packet.
     pub status: u8;
+    /// Server process ID from the consumed header.
     pub spid: u16;
+    /// Number of bytes after the packet header.
     pub payload_len: usize;
+    /// Whether this packet ends the message.
     pub eom: bool;
 }
 
 /// Reads the next complete TDS packet from `recv` without reassembling the full multi-packet
 /// message, appending its payload into `token_buf`. Returns `PacketFrameInfo` when one packet
 /// was consumed, or `null` when more wire bytes are needed.
-/// @fails PacketError on malformed header, empty non-EOM packet, or exceeding `token_buf` cap.
+/// @fails malformed on an invalid header, unexpected packet type or empty non-final packet.
+/// @fails too_large if the token buffer cannot hold the payload.
 pub fn stream_next_packet(recv: &mut RecvBuf, token_buf: &mut RecvBuf, expected_type: u8): PacketFrameInfo? fails PacketError {
     if (recv.len() < HEADER_LEN) {
         return ok(null);

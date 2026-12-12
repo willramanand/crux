@@ -2154,15 +2154,25 @@ pub fn encode_tds_decimal(d: &Decimal): (u8, u8, u8, u8[16]) fails SqlError {
 
 /// One decoded cell of the current result row.
 pub struct DecodedCell {
+    /// Storage tag selecting the active representation of this cell.
     pub col_type: i32;
+    /// Signed integer payload for `COL_INTEGER`.
     pub i64_val: i64;
+    /// Floating-point payload for `COL_FLOAT`.
     pub f64_val: f64;
+    /// Boolean payload for `COL_BOOL`.
     pub bool_val: bool;
+    /// Calendar component of a date or timestamp.
     pub date_val: Date;
+    /// Clock component of a time or timestamp.
     pub time_val: Time;
+    /// UUID payload for `COL_UUID`.
     pub uuid_val: Uuid;
+    /// First byte of the cell in the selected buffer.
     pub start: usize;
+    /// Exclusive byte offset following the cell.
     pub end: usize;
+    /// Whether the byte offsets refer to decoded scratch space instead of the input buffer.
     pub from_scratch: bool;
 }
 
@@ -2473,6 +2483,7 @@ pub enum TdsParam {
 
 /// `ParamSink` collecting TDS parameters from `WireArgs.bind_all`.
 pub struct TdsParamSink impl ParamSink {
+    /// Owned parameter values in binding order.
     pub params: ArrayList<TdsParam>;
 }
 
@@ -2481,28 +2492,34 @@ pub fn TdsParamSink.new(cap: usize): TdsParamSink {
     return TdsParamSink { params: ArrayList<TdsParam>.with_capacity(cap) };
 }
 
+/// Binds SQL NULL as the next parameter.
 pub fn TdsParamSink.ParamSink.null_value(self: &mut Self) {
     self.params.push(TdsParam.null_val);
 }
 
+/// Binds a signed 64-bit integer.
 pub fn TdsParamSink.ParamSink.int64(self: &mut Self, v: i64) {
     self.params.push(TdsParam.i64_val { v: v });
 }
 
+/// Binds a double-precision floating-point value.
 pub fn TdsParamSink.ParamSink.double(self: &mut Self, v: f64) {
     self.params.push(TdsParam.f64_val { v: v });
 }
 
+/// Copies a text parameter into the binding data.
 pub fn TdsParamSink.ParamSink.text(self: &mut Self, v: StringView) {
     self.params.push(TdsParam.text_val { v: String.from(v) });
 }
 
+/// Copies a binary parameter into the binding data.
 pub fn TdsParamSink.ParamSink.blob(self: &mut Self, v: Slice<u8>) {
     var out = ArrayList<u8>.with_capacity(v.len());
     out.extend_from_slice(v);
     self.params.push(TdsParam.bytes_val { v: move out });
 }
 
+/// Binds a parameter without borrowing its storage.
 pub fn TdsParamSink.ParamSink.param_copied(self: &mut Self, p: &SqlParam) {
     match p {
         .null_val => {
@@ -2572,6 +2589,7 @@ pub fn TdsParamSink.ParamSink.param_copied(self: &mut Self, p: &SqlParam) {
     }
 }
 
+/// Binds a calendar date and signals that the sink handled it.
 pub fn TdsParamSink.ParamSink.date(self: &mut Self, v: &Date): bool {
     self.params.push(
         TdsParam.date_val { v: Date { year: v.year, month: v.month, day: v.day } }
@@ -2579,6 +2597,7 @@ pub fn TdsParamSink.ParamSink.date(self: &mut Self, v: &Date): bool {
     return true;
 }
 
+/// Binds a time of day and signals that the sink handled it.
 pub fn TdsParamSink.ParamSink.time(self: &mut Self, v: &Time): bool {
     self.params.push(
         TdsParam.time_val {
@@ -2593,6 +2612,7 @@ pub fn TdsParamSink.ParamSink.time(self: &mut Self, v: &Time): bool {
     return true;
 }
 
+/// Binds a timestamp without a time zone and signals that the sink handled it.
 pub fn TdsParamSink.ParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
     self.params.push(
         TdsParam.timestamp_val {
@@ -2614,11 +2634,13 @@ pub fn TdsParamSink.ParamSink.timestamp(self: &mut Self, v: &Timestamp): bool {
     return true;
 }
 
+/// Binds a decimal and signals that the sink handled it.
 pub fn TdsParamSink.ParamSink.decimal(self: &mut Self, v: &Decimal): bool {
     self.params.push(TdsParam.decimal_val { v: v.clone() });
     return true;
 }
 
+/// Binds a UUID and signals that the sink handled it.
 pub fn TdsParamSink.ParamSink.uuid(self: &mut Self, v: &Uuid): bool {
     self.params.push(TdsParam.uuid_val { v: Uuid { bytes: v.bytes } });
     return true;

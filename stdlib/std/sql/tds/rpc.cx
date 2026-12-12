@@ -29,32 +29,50 @@ import std::string::utf8;
 
 /// `[MS-TDS]` 2.2.6.6 well-known Special ProcIDs.
 pub const PROC_SP_EXECUTESQL: u16 = 10;
+/// Built-in procedure ID for `sp_prepare` in an RPC request.
 pub const PROC_SP_PREPARE: u16 = 11;
+/// Built-in procedure ID for `sp_execute` in an RPC request.
 pub const PROC_SP_EXECUTE: u16 = 12;
+/// Built-in procedure ID for `sp_prepexec` in an RPC request.
 pub const PROC_SP_PREPEXEC: u16 = 13;
+/// Built-in procedure ID for `sp_prepexecrpc` in an RPC request.
 pub const PROC_SP_PREPEXECRPC: u16 = 14;
+/// Built-in procedure ID for `sp_unprepare` in an RPC request.
 pub const PROC_SP_UNPREPARE: u16 = 15;
 
 /// `[MS-TDS]` 2.2.6.6 `OptionFlags` / `StatusFlags` / batch separator.
 pub const RPC_OPT_NONE: u16 = 0x0000;
+/// Requests recompilation of the procedure.
 pub const RPC_OPT_WITH_RECOMP: u16 = 0x0001;
+/// Requests omission of result metadata.
 pub const RPC_OPT_NO_METADATA: u16 = 0x0002;
+/// Marks a parameter for output by reference.
 pub const RPC_PARAM_BYREF: u8 = 0x01;
+/// Separates consecutive calls in an RPC batch.
 pub const RPC_BATCH_SEPARATOR: u8 = 0xFF;
 
 /// `[MS-TDS]` 2.2.6.8 `TMRequest` types.
 pub const TM_BEGIN_XACT: u16 = 5;
+/// Request code for promoting a transaction.
 pub const TM_PROMOTE_XACT: u16 = 6;
+/// Request code for committing a transaction.
 pub const TM_COMMIT_XACT: u16 = 7;
+/// Request code for rolling back a transaction.
 pub const TM_ROLLBACK_XACT: u16 = 8;
+/// Request code for creating a savepoint.
 pub const TM_SAVE_XACT: u16 = 9;
 
 /// `[MS-TDS]` 2.2.6.8.1 isolation level constants.
 pub const TM_ISO_NO_CHANGE: u8 = 0x00;
+/// Transaction manager isolation code for `READ UNCOMMITTED`.
 pub const TM_ISO_READ_UNCOMMITTED: u8 = 0x01;
+/// Transaction manager isolation code for `READ COMMITTED`.
 pub const TM_ISO_READ_COMMITTED: u8 = 0x02;
+/// Transaction manager isolation code for `REPEATABLE READ`.
 pub const TM_ISO_REPEATABLE_READ: u8 = 0x03;
+/// Transaction manager isolation code for `SERIALIZABLE`.
 pub const TM_ISO_SERIALIZABLE: u8 = 0x04;
+/// Transaction manager isolation code for `SNAPSHOT`.
 pub const TM_ISO_SNAPSHOT: u8 = 0x05;
 
 const HEADER_TYPE_TX_DESC: u16 = 0x0002;
