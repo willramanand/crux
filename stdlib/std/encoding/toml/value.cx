@@ -15,13 +15,20 @@ import std::string::String;
 import std::string::StringView;
 import std::string::view::Text;
 
+/// A table introduced by a table header.
 pub(std) const TBL_EXPLICIT: u8 = 0;
+/// The document root, which needs no header.
 pub(std) const TBL_ROOT: u8 = 1;
+/// A parent created while opening a nested table.
 pub(std) const TBL_IMPLICIT: u8 = 2;
+/// A table created along a dotted key.
 pub(std) const TBL_DOTTED: u8 = 3;
+/// A table defined inside braces.
 pub(std) const TBL_INLINE: u8 = 4;
 
+/// A regular key and value.
 pub(std) const ENTRY_NORMAL: u8 = 0;
+/// A key introduced by an array of tables header.
 pub(std) const ENTRY_AOT: u8 = 1;
 
 // ---- Calendar / Temporal Helpers (pure coll layer, no OS time linkage) ----
@@ -331,6 +338,7 @@ pub fn DateTime.eq(self: &Self, other: &Self): bool {
     return other.offset_minutes == null;
 }
 
+/// Appends the date as `YYYY-MM-DD`.
 pub(std) fn append_date_bytes(out: &mut ArrayList<u8>, d: &Date) {
     push_padded_u64(out, d.year as u64, 4);
     out.push(b'-');
@@ -339,6 +347,7 @@ pub(std) fn append_date_bytes(out: &mut ArrayList<u8>, d: &Date) {
     push_padded_u64(out, d.day as u64, 2);
 }
 
+/// Appends the time with seconds and trims trailing zeros from fractional seconds.
 pub(std) fn append_time_bytes(out: &mut ArrayList<u8>, t: &Time) {
     push_padded_u64(out, t.hour as u64, 2);
     out.push(b':');
@@ -357,6 +366,7 @@ pub(std) fn append_time_bytes(out: &mut ArrayList<u8>, t: &Time) {
     }
 }
 
+/// Appends a date and time separated by `T`, using `Z` for an explicit zero offset.
 pub(std) fn append_datetime_bytes(out: &mut ArrayList<u8>, dt: &DateTime) {
     append_date_bytes(out, &dt.date);
     out.push(b'T');
@@ -380,6 +390,8 @@ pub(std) fn append_datetime_bytes(out: &mut ArrayList<u8>, dt: &DateTime) {
     }
 }
 
+/// Parses a calendar date at `pos`, advancing the byte cursor.
+/// @fails The error kind is `invalid_datetime` for malformed or out-of-range components.
 pub(std) fn parse_date_at(bytes: Slice<u8>, pos: &mut usize): Date fails TomlError {
     let y = parse_fixed_digits(bytes, pos, 4);
     if (y == null || *pos >= bytes.len() || bytes[*pos] != b'-') {
@@ -398,6 +410,8 @@ pub(std) fn parse_date_at(bytes: Slice<u8>, pos: &mut usize): Date fails TomlErr
     return Date.new((y ?? 0) as i32, (m ?? 0) as u8, (d ?? 0) as u8);
 }
 
+/// Parses a clock time, truncating fractions to nanoseconds, at `pos`, advancing the byte cursor.
+/// @fails The error kind is `invalid_datetime` for malformed or out-of-range components.
 pub(std) fn parse_time_at(bytes: Slice<u8>, pos: &mut usize): Time fails TomlError {
     let h = parse_fixed_digits(bytes, pos, 2);
     if (h == null || *pos >= bytes.len() || bytes[*pos] != b':') {
@@ -436,6 +450,8 @@ pub(std) fn parse_time_at(bytes: Slice<u8>, pos: &mut usize): Time fails TomlErr
     return Time.new((h ?? 0) as u8, (m ?? 0) as u8, (s ?? 0) as u8, nanos);
 }
 
+/// Parses a UTC offset in minutes at `pos`, advancing the byte cursor.
+/// @fails The error kind is `invalid_datetime` for malformed or out-of-range components.
 pub(std) fn parse_offset_at(bytes: Slice<u8>, pos: &mut usize): i16 fails TomlError {
     if (*pos >= bytes.len()) {
         return err(TomlError.from_kind(.invalid_datetime));
@@ -557,6 +573,7 @@ pub fn Table.new(): Self {
     };
 }
 
+/// Creates an empty table with the supplied hash seeds and declaration origin.
 pub(std) fn Table.with_meta(seed0: u64, seed1: u64, origin: u8): Self {
     return Table {
         entries: ArrayList<TableEntry>.new(),
@@ -567,22 +584,27 @@ pub(std) fn Table.with_meta(seed0: u64, seed1: u64, origin: u8): Self {
     };
 }
 
+/// Returns the declaration origin used to check redefinitions.
 pub(std) fn Table.get_origin(self: &Self): u8 {
     return self.origin;
 }
 
+/// Updates the origin when the parser defines a previously implicit table.
 pub(std) fn Table.set_origin(self: &mut Self, origin: u8) {
     self.origin = origin;
 }
 
+/// Borrows an entry by its zero-based insertion index.
 pub(std) fn Table.entry_at(self: &Self, idx: usize): &TableEntry from self {
     return &self.entries[idx];
 }
 
+/// Borrows an entry exclusively by its zero-based insertion index.
 pub(std) fn Table.entry_at_mut(self: &mut Self, idx: usize): &mut TableEntry from self {
     return &mut self.entries[idx];
 }
 
+/// Returns the entry kind at an insertion index, including the array of tables flag.
 pub(std) fn Table.entry_flags(self: &Self, idx: usize): u8 {
     return self.entries[idx].flags;
 }
@@ -614,6 +636,7 @@ fn Table.rebuild_buckets(self: &mut Self, min_cap: usize) fails TomlError {
     return ok();
 }
 
+/// Looks up the insertion index of a key, returning `null` for a missing key.
 pub(std) fn Table.find_index(self: &Self, key: StringView): usize? {
     let n = self.entries.len();
     if (n == 0) {
@@ -729,6 +752,8 @@ pub fn Table.get_array<ref T: Text>(self: &Self, key: T): &ArrayList<Value>? fro
     return null;
 }
 
+/// Appends a new key and value and returns their insertion index. The caller checks uniqueness.
+/// @fails The entries or hash buckets could not grow.
 pub(std) fn Table.try_push_new_entry(self: &mut Self, key: String, value: Value, flags: u8): usize fails TomlError {
     let idx = self.entries.len();
     match self.entries.try_push(TableEntry { key: move key, value: move value, flags: flags }) {
@@ -1142,6 +1167,7 @@ pub fn Document.new(): Self {
     };
 }
 
+/// Takes ownership of the document's root table.
 pub(std) fn Document.from_root(root: Table): Self {
     return Document { root_table: move root };
 }

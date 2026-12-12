@@ -837,14 +837,24 @@ fn join_view(base: &Url, relative: StringView): Url fails UrlError {
 
 /// Parses and normalizes an absolute RFC 3986 URL or URI.
 ///
-/// @fails Returns `UrlError` if `input` is empty, relative, or has an invalid scheme, host, port, or IPv6 literal.
+/// @fails empty if the input is empty.
+/// @fails relative_url_without_base if the input lacks a scheme.
+/// @fails invalid_scheme if the scheme is malformed.
+/// @fails invalid_host if the host is missing where required or contains invalid characters.
+/// @fails invalid_port if the port is nonnumeric or exceeds 65535.
+/// @fails invalid_ipv6 if a bracketed address is malformed.
+/// @fails invalid_utf8 if the resulting URL is not valid UTF-8.
 pub fn Url.parse<ref T: Text>(input: T): Self fails UrlError {
     return parse_view(input.view());
 }
 
 /// Resolves `relative` (an RFC 3986 relative reference or absolute URL) against `self` per RFC 3986 section 5.2.
 ///
-/// @fails Returns `UrlError` if `relative` or the resolved target URL is invalid.
+/// @fails invalid_scheme if the scheme is malformed.
+/// @fails invalid_host if the host is missing where required or contains invalid characters.
+/// @fails invalid_port if the port is nonnumeric or exceeds 65535.
+/// @fails invalid_ipv6 if a bracketed address is malformed.
+/// @fails invalid_utf8 if the resulting URL is not valid UTF-8.
 pub fn Url.join<ref T: Text>(self: &Self, relative: T): Self fails UrlError {
     return join_view(self, relative.view());
 }
@@ -1087,14 +1097,15 @@ pub fn percent_encode<ref T: Text>(input: T): String {
 
 /// Percent-decodes `%XX` escapes in `input` into raw bytes.
 ///
-/// @fails Returns `UrlError.invalid_percent_encoding` on truncated or non-hex `%` escapes.
+/// @fails invalid_percent_encoding for truncated or non-hexadecimal `%` escapes.
 pub fn percent_decode<ref T: Text>(input: T): ArrayList<u8> fails UrlError {
     return percent_decode_view(input.view());
 }
 
 /// Percent-decodes `%XX` escapes in `input` and validates the result as UTF-8.
 ///
-/// @fails Returns `UrlError.invalid_percent_encoding` on bad escapes or `UrlError.invalid_utf8` if decoded bytes are not valid UTF-8.
+/// @fails invalid_percent_encoding for truncated or non-hexadecimal `%` escapes.
+/// @fails invalid_utf8 if the decoded bytes are not UTF-8.
 pub fn percent_decode_str<ref T: Text>(input: T): String fails UrlError {
     let decoded = try percent_decode_view(input.view());
     match String.from_utf8(move decoded) {

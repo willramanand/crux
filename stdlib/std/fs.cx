@@ -348,9 +348,9 @@ pub fn File.metadata(self: &Self): Metadata fails io::Error {
 /// The answer is checked to still name this file (POSIX: same device + inode), so it never
 /// names a file that replaced the opened one. Like `canonical` it describes the moment of the
 /// call.
-/// @fails not_found when the file was deleted (unlinked) since it was opened, when the handle
-/// names nothing in the file tree, or on a Linux without `/proc` mounted.
-/// @fails out_of_memory when the path buffer cannot grow.
+/// @fails The error kind is `not_found` when the file was unlinked after opening,
+/// the handle names nothing in the file tree, or Linux lacks a mounted `/proc`.
+/// The kind is `out_of_memory` when the path buffer cannot grow.
 pub fn File.final_path(self: &Self): Path fails io::Error {
     var out = ArrayList<u8>.new();
     match sys::handle_path(self.handle, &mut out) {

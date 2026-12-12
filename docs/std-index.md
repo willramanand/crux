@@ -3579,46 +3579,46 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 |---|---|---|---|
 | `RawUpgradeAdapter` | struct | `pub struct RawUpgradeAdapter impl unsafe Transfer` | Borrowed fat-pointer wrapper for server `&mut UpgradeStream` inside `WebSocket`. |
 | `RawUpgradeAdapter.from_ref` | fn | `pub fn RawUpgradeAdapter.from_ref(stream: &mut UpgradeStream): Self` | Wraps a borrowed `&mut UpgradeStream` into a `RawUpgradeAdapter`. |
-| `RawUpgradeAdapter.read_upgraded` | fn | `pub fn RawUpgradeAdapter.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
-| `RawUpgradeAdapter.write_upgraded` | fn | `pub fn RawUpgradeAdapter.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
-| `RawUpgradeAdapter.flush_upgraded` | fn | `pub fn RawUpgradeAdapter.flush_upgraded(self: &mut Self) fails IoError` |  |
-| `RawUpgradeAdapter.set_upgrade_context` | fn | `pub fn RawUpgradeAdapter.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
-| `RawUpgradeAdapter.clear_upgrade_context` | fn | `pub fn RawUpgradeAdapter.clear_upgrade_context(self: &mut Self)` |  |
-| `RawUpgradeAdapter.has_buffered_input` | fn | `pub fn RawUpgradeAdapter.has_buffered_input(self: &Self): bool` |  |
-| `RawUpgradeAdapter.close_write` | fn | `pub fn RawUpgradeAdapter.close_write(self: &mut Self) fails IoError` |  |
+| `RawUpgradeAdapter.read_upgraded` | fn | `pub fn RawUpgradeAdapter.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Reads upgraded bytes into `buf` and returns the count. |
+| `RawUpgradeAdapter.write_upgraded` | fn | `pub fn RawUpgradeAdapter.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Writes upgraded bytes and returns the number accepted. |
+| `RawUpgradeAdapter.flush_upgraded` | fn | `pub fn RawUpgradeAdapter.flush_upgraded(self: &mut Self) fails IoError` | Flushes pending output on the underlying stream. |
+| `RawUpgradeAdapter.set_upgrade_context` | fn | `pub fn RawUpgradeAdapter.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` | Applies the deadline and cancellation context to subsequent operations. |
+| `RawUpgradeAdapter.clear_upgrade_context` | fn | `pub fn RawUpgradeAdapter.clear_upgrade_context(self: &mut Self)` | Removes the deadline and cancellation context from subsequent operations. |
+| `RawUpgradeAdapter.has_buffered_input` | fn | `pub fn RawUpgradeAdapter.has_buffered_input(self: &Self): bool` | Reports whether the transport already holds unread input. |
+| `RawUpgradeAdapter.close_write` | fn | `pub fn RawUpgradeAdapter.close_write(self: &mut Self) fails IoError` | Ends the write side of the upgraded stream. |
 | `WsClientH1TcpStream` | struct | `pub struct WsClientH1TcpStream` | Owned client HTTP/1.1 TCP WebSocket transport. |
-| `WsClientH1TcpStream.read_upgraded` | fn | `pub fn WsClientH1TcpStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
-| `WsClientH1TcpStream.write_upgraded` | fn | `pub fn WsClientH1TcpStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
-| `WsClientH1TcpStream.flush_upgraded` | fn | `pub fn WsClientH1TcpStream.flush_upgraded(self: &mut Self) fails IoError` |  |
-| `WsClientH1TcpStream.set_upgrade_context` | fn | `pub fn WsClientH1TcpStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
-| `WsClientH1TcpStream.clear_upgrade_context` | fn | `pub fn WsClientH1TcpStream.clear_upgrade_context(self: &mut Self)` |  |
-| `WsClientH1TcpStream.has_buffered_input` | fn | `pub fn WsClientH1TcpStream.has_buffered_input(self: &Self): bool` |  |
-| `WsClientH1TcpStream.close_write` | fn | `pub fn WsClientH1TcpStream.close_write(self: &mut Self) fails IoError` |  |
+| `WsClientH1TcpStream.read_upgraded` | fn | `pub fn WsClientH1TcpStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Drains bytes buffered during the handshake before reading the stream. |
+| `WsClientH1TcpStream.write_upgraded` | fn | `pub fn WsClientH1TcpStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Writes upgraded bytes and returns the number accepted. |
+| `WsClientH1TcpStream.flush_upgraded` | fn | `pub fn WsClientH1TcpStream.flush_upgraded(self: &mut Self) fails IoError` | Completes immediately because writes go straight to the underlying stream. |
+| `WsClientH1TcpStream.set_upgrade_context` | fn | `pub fn WsClientH1TcpStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` | Applies the deadline and cancellation context to subsequent operations. |
+| `WsClientH1TcpStream.clear_upgrade_context` | fn | `pub fn WsClientH1TcpStream.clear_upgrade_context(self: &mut Self)` | Removes the deadline and cancellation context from subsequent operations. |
+| `WsClientH1TcpStream.has_buffered_input` | fn | `pub fn WsClientH1TcpStream.has_buffered_input(self: &Self): bool` | Reports whether the transport already holds unread input. |
+| `WsClientH1TcpStream.close_write` | fn | `pub fn WsClientH1TcpStream.close_write(self: &mut Self) fails IoError` | Ends the write side of the upgraded stream. |
 | `WsClientH1TlsStream` | struct | `pub struct WsClientH1TlsStream` | Owned client HTTP/1.1 TLS WebSocket transport. |
-| `WsClientH1TlsStream.read_upgraded` | fn | `pub fn WsClientH1TlsStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
-| `WsClientH1TlsStream.write_upgraded` | fn | `pub fn WsClientH1TlsStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
-| `WsClientH1TlsStream.flush_upgraded` | fn | `pub fn WsClientH1TlsStream.flush_upgraded(self: &mut Self) fails IoError` |  |
-| `WsClientH1TlsStream.set_upgrade_context` | fn | `pub fn WsClientH1TlsStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
-| `WsClientH1TlsStream.clear_upgrade_context` | fn | `pub fn WsClientH1TlsStream.clear_upgrade_context(self: &mut Self)` |  |
-| `WsClientH1TlsStream.has_buffered_input` | fn | `pub fn WsClientH1TlsStream.has_buffered_input(self: &Self): bool` |  |
-| `WsClientH1TlsStream.close_write` | fn | `pub fn WsClientH1TlsStream.close_write(self: &mut Self) fails IoError` |  |
+| `WsClientH1TlsStream.read_upgraded` | fn | `pub fn WsClientH1TlsStream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Drains bytes buffered during the handshake before reading the stream. |
+| `WsClientH1TlsStream.write_upgraded` | fn | `pub fn WsClientH1TlsStream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Writes upgraded bytes and returns the number accepted. |
+| `WsClientH1TlsStream.flush_upgraded` | fn | `pub fn WsClientH1TlsStream.flush_upgraded(self: &mut Self) fails IoError` | Completes immediately because writes go straight to the underlying stream. |
+| `WsClientH1TlsStream.set_upgrade_context` | fn | `pub fn WsClientH1TlsStream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` | Applies the deadline and cancellation context to subsequent operations. |
+| `WsClientH1TlsStream.clear_upgrade_context` | fn | `pub fn WsClientH1TlsStream.clear_upgrade_context(self: &mut Self)` | Removes the deadline and cancellation context from subsequent operations. |
+| `WsClientH1TlsStream.has_buffered_input` | fn | `pub fn WsClientH1TlsStream.has_buffered_input(self: &Self): bool` | Reports whether the transport already holds unread input. |
+| `WsClientH1TlsStream.close_write` | fn | `pub fn WsClientH1TlsStream.close_write(self: &mut Self) fails IoError` | Requests TLS shutdown on a best-effort basis. |
 | `WsClientH2Stream` | struct | `pub struct WsClientH2Stream impl unsafe Transfer` | Owned client HTTP/2 RFC 8441 Extended `CONNECT` WebSocket transport. |
-| `WsClientH2Stream.read_upgraded` | fn | `pub fn WsClientH2Stream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
-| `WsClientH2Stream.write_upgraded` | fn | `pub fn WsClientH2Stream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
-| `WsClientH2Stream.flush_upgraded` | fn | `pub fn WsClientH2Stream.flush_upgraded(self: &mut Self) fails IoError` |  |
-| `WsClientH2Stream.set_upgrade_context` | fn | `pub fn WsClientH2Stream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
-| `WsClientH2Stream.clear_upgrade_context` | fn | `pub fn WsClientH2Stream.clear_upgrade_context(self: &mut Self)` |  |
-| `WsClientH2Stream.has_buffered_input` | fn | `pub fn WsClientH2Stream.has_buffered_input(self: &Self): bool` |  |
-| `WsClientH2Stream.close_write` | fn | `pub fn WsClientH2Stream.close_write(self: &mut Self) fails IoError` |  |
+| `WsClientH2Stream.read_upgraded` | fn | `pub fn WsClientH2Stream.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Reads upgraded bytes into `buf` and returns the count. |
+| `WsClientH2Stream.write_upgraded` | fn | `pub fn WsClientH2Stream.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Writes upgraded bytes and returns the number accepted. |
+| `WsClientH2Stream.flush_upgraded` | fn | `pub fn WsClientH2Stream.flush_upgraded(self: &mut Self) fails IoError` | Flushes pending output on the underlying stream. |
+| `WsClientH2Stream.set_upgrade_context` | fn | `pub fn WsClientH2Stream.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` | Clones the context for future HTTP/2 operations. |
+| `WsClientH2Stream.clear_upgrade_context` | fn | `pub fn WsClientH2Stream.clear_upgrade_context(self: &mut Self)` | Removes the deadline and cancellation context from subsequent operations. |
+| `WsClientH2Stream.has_buffered_input` | fn | `pub fn WsClientH2Stream.has_buffered_input(self: &Self): bool` | Reports whether the transport already holds unread input. |
+| `WsClientH2Stream.close_write` | fn | `pub fn WsClientH2Stream.close_write(self: &mut Self) fails IoError` | Marks the HTTP/2 stream for end of input and flushes pending frames. |
 | `WsTransport` | enum | `pub enum WsTransport` | Tagged WebSocket underlying stream supporting client owned transports and server borrowed streams. |
-| `WsTransport.read_upgraded` | fn | `pub fn WsTransport.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` |  |
-| `WsTransport.write_upgraded` | fn | `pub fn WsTransport.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` |  |
-| `WsTransport.flush_upgraded` | fn | `pub fn WsTransport.flush_upgraded(self: &mut Self) fails IoError` |  |
-| `WsTransport.set_upgrade_context` | fn | `pub fn WsTransport.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` |  |
-| `WsTransport.clear_upgrade_context` | fn | `pub fn WsTransport.clear_upgrade_context(self: &mut Self)` |  |
-| `WsTransport.has_buffered_input` | fn | `pub fn WsTransport.has_buffered_input(self: &Self): bool` |  |
-| `WsTransport.close_write` | fn | `pub fn WsTransport.close_write(self: &mut Self) fails IoError` |  |
-| `H2WsAttempt` | enum | `pub enum H2WsAttempt` |  |
+| `WsTransport.read_upgraded` | fn | `pub fn WsTransport.read_upgraded(self: &mut Self, buf: SliceMut<u8>): usize fails IoError` | Reads upgraded bytes into `buf` and returns the count. |
+| `WsTransport.write_upgraded` | fn | `pub fn WsTransport.write_upgraded(self: &mut Self, bytes: Slice<u8>): usize fails IoError` | Writes upgraded bytes and returns the number accepted. |
+| `WsTransport.flush_upgraded` | fn | `pub fn WsTransport.flush_upgraded(self: &mut Self) fails IoError` | Flushes pending output on the underlying stream. |
+| `WsTransport.set_upgrade_context` | fn | `pub fn WsTransport.set_upgrade_context(self: &mut Self, ctx: &Context) fails IoError` | Applies the deadline and cancellation context to subsequent operations. |
+| `WsTransport.clear_upgrade_context` | fn | `pub fn WsTransport.clear_upgrade_context(self: &mut Self)` | Removes the deadline and cancellation context from subsequent operations. |
+| `WsTransport.has_buffered_input` | fn | `pub fn WsTransport.has_buffered_input(self: &Self): bool` | Reports whether the transport already holds unread input. |
+| `WsTransport.close_write` | fn | `pub fn WsTransport.close_write(self: &mut Self) fails IoError` | Ends the write side of the upgraded stream. |
+| `H2WsAttempt` | enum | `pub enum H2WsAttempt` | Outcome of extended CONNECT negotiation, either an upgraded HTTP/2 stream or a request to retry on HTTP/1.1. |
 | `dial_client_transport` | fn | `pub fn dial_client_transport(ctx: &Context, parsed: &WsUrl, alpn_mode: WsAlpnMode, tls_cfg: tls::ClientConfig, connect_timeout: Duration, handshake_timeout: Duration, subprotocols: Slice<String>, origin: (&String)?, extra_headers: &Headers, max_header_bytes: usize, max_header_count: usize` | Dials `parsed`, completes either HTTP/1.1 Upgrade or HTTP/2 RFC 8441 Extended CONNECT, and returns `(WsTransport, negotiated_subprotocol)` ready for WebSocket frame I/O. |
 
 ## `std::io`

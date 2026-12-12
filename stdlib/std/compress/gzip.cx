@@ -243,7 +243,10 @@ pub fn gzip_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error {
 
 /// Decompresses a single gzip stream (RFC 1952) from `src`, capping output at `max_out` bytes.
 ///
-/// @fails Returns `Error.limit_exceeded` if decoded output exceeds `max_out`, or `Error.corrupt` on malformed, truncated, or trailing-byte input.
+/// @fails corrupt if compressed input is malformed, truncated or has trailing bytes.
+/// @fails limit_exceeded if decoded output exceeds `max_out`.
+/// @fails unsupported if the decompressor cannot initialize with these parameters.
+/// @fails io if the decoder runs out of memory.
 pub fn gzip_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error {
     return decompress_with_wbits(src, max_out, GZIP_WBITS);
 }
@@ -255,7 +258,10 @@ pub fn deflate_compress(src: Slice<u8>, level: i32): ArrayList<u8> fails Error {
 
 /// Decompresses a single zlib-wrapped deflate stream (RFC 1950) from `src`, capping output at `max_out` bytes.
 ///
-/// @fails Returns `Error.limit_exceeded` if decoded output exceeds `max_out`, or `Error.corrupt` on malformed, truncated, or trailing-byte input.
+/// @fails corrupt if compressed input is malformed, truncated or has trailing bytes.
+/// @fails limit_exceeded if decoded output exceeds `max_out`.
+/// @fails unsupported if the decompressor cannot initialize with these parameters.
+/// @fails io if the decoder runs out of memory.
 pub fn deflate_decompress(src: Slice<u8>, max_out: usize): ArrayList<u8> fails Error {
     return decompress_with_wbits(src, max_out, DEFLATE_WBITS);
 }

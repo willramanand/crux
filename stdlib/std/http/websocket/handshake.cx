@@ -22,11 +22,17 @@ pub const WS_MAGIC_GUID: StringView = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
 /// Parsed `ws://` or `wss://` endpoint components.
 pub struct WsUrl {
+    /// Whether the URL uses the secure `wss` scheme.
     pub is_tls: bool;
+    /// Host name or address without the port or IPv6 brackets.
     pub host: String;
+    /// Connection port, defaulting to 80 for `ws` and 443 for `wss`.
     pub port: u16;
+    /// Whether the host was a bracketed IPv6 literal.
     pub is_ipv6: bool;
+    /// HTTP authority with IPv6 brackets and any non-default port.
     pub authority: String;
+    /// Request target including any query, with an empty path replaced by `/`.
     pub path_and_query: String;
 }
 
@@ -441,8 +447,11 @@ fn verify_sec_ws_key_16_bytes(key_val: StringView): bool {
 
 /// Result of validating an incoming WebSocket upgrade request on the server.
 pub struct ServerUpgradeCheck {
+    /// Whether this upgrade uses HTTP/2 extended CONNECT.
     pub is_h2: bool;
+    /// Client handshake key for computing the HTTP/1.1 response, empty for HTTP/2.
     pub client_key: String;
+    /// Negotiated subprotocol, or `null` when none was selected.
     pub selected_subprotocol: String?;
 }
 

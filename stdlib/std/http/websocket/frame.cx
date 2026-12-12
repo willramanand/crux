@@ -64,12 +64,19 @@ pub fn Opcode.is_control(self: &Self): bool {
 
 /// Decoded RFC 6455 frame header.
 pub struct FrameHeader {
+    /// Whether this frame ends the message.
     pub fin: bool;
+    /// Reserved extension bits from the first header byte.
     pub rsv: u8;
+    /// Frame kind, including continuation and control frames.
     pub opcode: Opcode;
+    /// Whether the payload carries a masking key.
     pub masked: bool;
+    /// Payload length in bytes, excluding the header and masking key.
     pub payload_len: u64;
+    /// Four bytes used to unmask the payload when `masked` is true.
     pub mask_key: u8[4];
+    /// Number of bytes before the payload, including any masking key.
     pub header_len: usize;
 }
 

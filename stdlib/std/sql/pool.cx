@@ -539,7 +539,7 @@ async fn connect_pg_owned_async(pg_cfg: PgConfig, cfg: PoolConfig): Pool fails S
 
 /// Opens a pool of PostgreSQL connections asynchronously from typed `pg_cfg` for `acquire_async()`
 /// without blocking the executor thread or linking other SQL drivers (preserving A6).
-/// @fails SqlError as `AsyncConnection.connect_pg`.
+/// Awaiting the operation reports `SqlError` as in `AsyncConnection.connect_pg`.
 pub fn Pool.connect_pg_async(pg_cfg: &PgConfig, cfg: PoolConfig): AsyncResultOp<Pool> {
     return async_sql::into_result_op(
         async_sql::erase_op(connect_pg_owned_async(pg_cfg.clone(), cfg))
@@ -560,7 +560,7 @@ async fn connect_mysql_owned_async(mysql_cfg: MySqlConfig, cfg: PoolConfig): Poo
 
 /// Opens a pool of MySQL connections asynchronously from typed `mysql_cfg` for `acquire_async()`
 /// without blocking the executor thread or linking other SQL drivers (preserving A6).
-/// @fails SqlError as `AsyncConnection.connect_mysql`.
+/// Awaiting the operation reports `SqlError` as in `AsyncConnection.connect_mysql`.
 pub fn Pool.connect_mysql_async(mysql_cfg: &MySqlConfig, cfg: PoolConfig): AsyncResultOp<Pool> {
     return async_sql::into_result_op(
         async_sql::erase_op(connect_mysql_owned_async(mysql_cfg.clone(), cfg))
@@ -581,7 +581,7 @@ async fn connect_tds_owned_async(tds_cfg: TdsConfig, cfg: PoolConfig): Pool fail
 
 /// Opens a pool of SQL Server connections asynchronously from typed `tds_cfg` for `acquire_async()`
 /// without blocking the executor thread or linking other SQL drivers (preserving A6).
-/// @fails SqlError as `AsyncConnection.connect_tds`.
+/// Awaiting the operation reports `SqlError` as in `AsyncConnection.connect_tds`.
 pub fn Pool.connect_tds_async(tds_cfg: &TdsConfig, cfg: PoolConfig): AsyncResultOp<Pool> {
     return async_sql::into_result_op(
         async_sql::erase_op(connect_tds_owned_async(tds_cfg.clone(), cfg))
@@ -603,7 +603,7 @@ async fn connect_url_owned_async(url: String, cfg: PoolConfig): Pool fails SqlEr
 
 /// Opens a pool of native-driver connections asynchronously from `url` without blocking the
 /// executor thread, supporting both `Pool.acquire_async()` and synchronous `Pool.acquire()`.
-/// @fails SqlError as `AsyncConnection.connect`.
+/// Awaiting the operation reports `SqlError` as in `AsyncConnection.connect`.
 pub fn Pool.connect_async(url: StringView, cfg: PoolConfig): AsyncResultOp<Pool> {
     return async_sql::into_result_op(
         async_sql::erase_op(connect_url_owned_async(String.from(url), cfg))

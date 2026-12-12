@@ -223,6 +223,7 @@ pub fn TomlError.description(self: &Self): StringView {
     return self.kind.description();
 }
 
+/// Returns the one-based line and byte column, clamping the offset to the end of the input.
 pub(std) fn compute_line_col(bytes: Slice<u8>, offset: usize): (u64, u64) {
     var end = offset;
     if (end > bytes.len()) {
@@ -242,11 +243,14 @@ pub(std) fn compute_line_col(bytes: Slice<u8>, offset: usize): (u64, u64) {
     return (line, col);
 }
 
+/// Builds a parse error with the original offset and its line and byte column.
 pub(std) fn err_at(bytes: Slice<u8>, kind: TomlErrorKind, offset: usize): TomlError {
     let (line, col) = compute_line_col(bytes, offset);
     return TomlError { kind: kind, line: line, column: col, offset: offset, io: null, };
 }
 
+/// Checks the resource limits before parsing.
+/// @fails The error kind is `invalid_config` if any limit is zero.
 pub(std) fn validate_options(opt: &TomlOptions) fails TomlError {
     if (opt.max_depth == 0 || opt.max_keys == 0 || opt.max_input_bytes == 0 || opt.max_string_bytes == 0 || opt.max_number_bytes == 0) {
         return err(TomlError.from_kind(.invalid_config));

@@ -820,7 +820,7 @@ pub fn AsyncConnectHostOp.poll(self: &mut Self, cx: &mut task::Context): task::P
 /// Clones `ctx` on construction so callers can `await` with temporary contexts or spawn the
 /// operation on `LocalExecutor` without frame borrows.
 ///
-/// @fails Returns `io::Error` if the connection fails, or `cancelled` / `timed_out` when `ctx`
+/// Awaiting the operation reports `io::Error` if the connection fails, or `cancelled` / `timed_out` when `ctx`
 /// ends it first.
 pub fn AsyncTcpStream.connect(ctx: &Context, addr: SocketAddr): AsyncConnectOp {
     return AsyncConnectOp { op: TcpConnectOp.new(ctx, addr) };
@@ -849,7 +849,7 @@ fn next_attempt_ctx(ctx: &Context, remaining_addrs: usize): Context {
 /// failed or timed-out attempt falls through to the next address. A cancel ends the whole call
 /// at once.
 ///
-/// @fails Returns the last attempt's `io::Error`, `cancelled` / `timed_out` once `ctx` is done,
+/// Awaiting the operation reports the last attempt's `io::Error`, `cancelled` / `timed_out` once `ctx` is done,
 /// or `invalid_input` if `addrs` is empty.
 pub fn AsyncTcpStream.connect_addrs(ctx: &Context, addrs: Slice<SocketAddr>): AsyncConnectAddrsOp {
     var list = ArrayList<SocketAddr>.with_capacity(addrs.len());
@@ -867,7 +867,7 @@ pub fn AsyncTcpStream.connect_addrs(ctx: &Context, addrs: Slice<SocketAddr>): As
 /// `ctx` is checked before and after DNS resolution (`getaddrinfo` itself cannot be interrupted,
 /// so a cancel or deadline during it takes effect once it returns).
 ///
-/// @fails Returns `io::Error` if DNS resolution fails or every address fails, or
+/// Awaiting the operation reports `io::Error` if DNS resolution fails or every address fails, or
 /// `cancelled` / `timed_out` once `ctx` is done.
 pub fn AsyncTcpStream.connect_host(ctx: &Context, host: StringView, port: u16): AsyncConnectHostOp {
     return AsyncConnectHostOp {

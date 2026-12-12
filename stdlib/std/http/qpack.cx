@@ -5672,8 +5672,8 @@ pub fn huffman_encode(src: Slice<u8>): ArrayList<u8> {
 
 /// Decodes RFC 7541 Appendix B Huffman-encoded octets into raw bytes (`<= max_out`).
 ///
-/// @fails Returns `QpackErrorKind.huffman` on invalid EOS padding or malformed bit sequence,
-/// or `.limit_exceeded` if the decoded length exceeds `max_out`.
+/// @fails huffman on invalid EOS padding or a malformed bit sequence.
+/// @fails limit_exceeded if the decoded length exceeds `max_out`.
 pub fn huffman_decode(src: Slice<u8>, max_out: usize): ArrayList<u8> fails QpackErrorKind {
     var out = ArrayList<u8>.new();
     var est = src.len() + (src.len() >> 1);
@@ -5882,7 +5882,12 @@ pub fn encode_field_section_huffman(dst: &mut ArrayList<u8>, headers: Slice<Qpac
 /// Decodes an RFC 9204 QPACK encoded field section in static-table mode (`Required Insert Count == 0`),
 /// enforcing `max_headers` and `max_header_bytes` (RFC 9114 §4.2.2 field-section size accounting).
 ///
-/// @fails Returns `QpackErrorKind` on malformed encoding, dynamic-table dependency, invalid Huffman/UTF-8, or limit overflow.
+/// @fails truncated if a prefix integer or string is incomplete.
+/// @fails decompression_failed for invalid encodings, static indices or integer overflow.
+/// @fails dynamic_table_unsupported if the field section requires a dynamic table.
+/// @fails huffman for malformed Huffman input.
+/// @fails invalid_utf8 if a decoded name or value is not UTF-8.
+/// @fails limit_exceeded if the header count or byte budget is exceeded.
 pub fn decode_field_section(data: Slice<u8>, max_headers: usize, max_header_bytes: usize): ArrayList<QpackHeader> fails QpackErrorKind {
     var pos: usize = 0;
     let ric = try decode_prefix_int(data, &mut pos, 8);
