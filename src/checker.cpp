@@ -17780,6 +17780,12 @@ class Checker {
         program.closure_environments.push_back(std::move(made));
         auto& async_fn = const_cast<Function&>(f); // the checker owns every unit's functions
         async_fn.async_op = &op;
+        // A generic field such as T* validates its pointee before the async
+        // transform. Give a non-generic operation the same provisional layout
+        // as an operation instance. The transform remeasures the actual frame.
+        if (f.generics.empty()) {
+            measure_async_frame(program, op, s);
+        }
         async_poll_method(async_fn, op);
         return op.type;
     }

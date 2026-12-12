@@ -22505,6 +22505,32 @@ fn main() { let op = id(Ticket { id: 1 });
                 self.reject(start + "memory::forget(move op); }", "E0102")
                 self.reject(start + "var u = slot(&op); u.write(move op); }", "E0830")
 
+    def test_generated_frame_as_generic_pointee(self):
+        # Validating the T* field should not ask for a missing frame layout.
+        source = """module main;
+import std::task;
+import std::iter;
+import std::collection::ArrayList;
+import std::io;
+struct Resource { id: u32; }
+drop fn Resource(self: &mut Resource) {
+    if (self.id == 1) { discard io::println("op"); }
+    else { discard io::println("gen"); }
+}
+async fn work(r: Resource): u32 { return r.id; }
+gen fn stream(r: Resource): u32 { yield r.id; }
+fn pack<T>(x: T): ArrayList<T> {
+    var xs = ArrayList<T>.new();
+    xs.push(move x);
+    return move xs;
+}
+fn main() {
+    { let xs = pack(work(Resource { id: 1 })); }
+    { let xs = pack(stream(Resource { id: 2 })); }
+}"""
+        self.accept(source)
+        self.assertEqual(self.native(source, 0).stdout.splitlines(), ["op", "gen"])
+
     def test_async_cancellation_scoped_handoff(self):
         for worker in ("thread", "jobs"):
             with self.subTest(worker=worker):
