@@ -21,9 +21,11 @@ Set `CRUX_BUILD_JOBS` to limit concurrent compiler processes per vendor build.
 The command builds the ten libraries with generated std bindings plus c-ares. AWS-LC precedes
 ngtcp2 because ngtcp2 needs its headers. Curl is outside this set. The archive list, dependency
 list and license notice accompany each library. The current stage stays in place until the
-new tree is complete. The command refuses a stage with extra files or libraries. If interrupted
-during replacement, inspect `vendor-stage.previous` before retrying. Run staging with no
-concurrent readers of the same directory.
+new tree is complete. Each existing library must have exactly the archive names and metadata
+from its pinned recipe. The command replaces those named archives and refuses extra files,
+links and Windows reparse points. If a version changes or you keep custom libraries, save the
+existing stage elsewhere before building. If interrupted during replacement, inspect
+`vendor-stage.previous` before retrying. Run staging with no concurrent access to the directory.
 
 ## Platform checks
 

@@ -1052,32 +1052,43 @@ def check(name, cache_arg=None):
     print(f"vendor_c: {manifest['name']} {manifest['version']} ok ({manifest['license']})")
 
 
+def stage_layout(directory):
+    """Derive the link order and file contents from the pinned recipe and license."""
+    manifest = read_manifest(directory)
+    recipe = read_recipe(directory)
+    name, version = manifest["name"], manifest["version"]
+    archives = [f"{name}-{entry['name']}-{version}.a" for entry in recipe.get("archive", [])]
+    archives.append(f"{name}-{version}.a")
+    if any(not safe_relative(archive) or "/" in archive for archive in archives):
+        raise Refused(f"invalid archive filename in {directory}")
+    license_text = (directory / Path(manifest["license_file"]).name).read_text(encoding="utf-8", errors="replace")
+    metadata = {
+        "ARCHIVES": "".join(f"{archive}\n" for archive in archives),
+        "DEPS": "".join(f"{dep}\n" for dep in recipe.get("deps", [])),
+        "NOTICE.txt": f"{name} {version} ({manifest['license']}), {manifest['url']}\n\n{license_text}",
+    }
+    return manifest, archives, metadata
+
+
 def stage(name, built, into):
     """Toolchain layout (vendored-c.md step 6, D-C32): <into>/<lib>/ gets the built archives, ARCHIVES
     (their link order, one file name per line: extra archives such as aws-lc-ssl before the main one),
     DEPS (recipe `deps`, one vendored library per line) and NOTICE.txt (the pinned license text).
     `built` is the `build --out` dir of that library. cruxc reads exactly these files (link.cpp)."""
     directory = lib_dir(name)
-    manifest = read_manifest(directory)
-    recipe = read_recipe(directory)
+    manifest, archives, metadata = stage_layout(directory)
     built, dest = Path(built), Path(into) / manifest["name"]
     if (built / ".sanitized").exists():
         raise Refused(f"stage {name}: refusing to stage --sanitize archives from {built}")
-    main_archive = built / f"{manifest['name']}-{manifest['version']}.a"
-    archives = [built / f"{manifest['name']}-{e['name']}-{manifest['version']}.a" for e in recipe.get("archive", [])]
-    archives.append(main_archive)
-    missing = [str(p) for p in archives if not p.is_file()]
+    missing = [str(built / archive) for archive in archives if not (built / archive).is_file()]
     if missing:
         raise Refused(f"stage {name}: not built: {', '.join(missing)}")
     shutil.rmtree(dest, ignore_errors=True)
     dest.mkdir(parents=True)
-    for path in archives:
-        shutil.copyfile(path, dest / path.name)
-    (dest / "ARCHIVES").write_text("".join(f"{p.name}\n" for p in archives), encoding="utf-8", newline="\n")
-    (dest / "DEPS").write_text("".join(f"{d}\n" for d in recipe.get("deps", [])), encoding="utf-8", newline="\n")
-    license_text = (directory / Path(manifest["license_file"]).name).read_text(encoding="utf-8", errors="replace")
-    (dest / "NOTICE.txt").write_text(f"{manifest['name']} {manifest['version']} ({manifest['license']}), "
-                                     f"{manifest['url']}\n\n{license_text}", encoding="utf-8", newline="\n")
+    for archive in archives:
+        shutil.copyfile(built / archive, dest / archive)
+    for filename, content in metadata.items():
+        (dest / filename).write_bytes(content.encode("utf-8"))
     print(f"vendor_c: staged {manifest['name']} {manifest['version']} -> {dest}")
     return dest
 

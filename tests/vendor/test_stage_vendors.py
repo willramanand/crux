@@ -1,9 +1,11 @@
 """Fast offline checks for the compiler's std vendor stage."""
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -40,6 +42,68 @@ class VendorStage(unittest.TestCase):
         self.assertIn("--offline", result.stderr)
         self.assertFalse(self.stage.exists())
 
+    def install_fixture(self, name):
+        directory = vendor_c.VENDOR / name
+        built = self.root / "built" / name
+        fixture_build(directory, built, self.cache)
+        return vendor_c.stage(str(directory), built, self.stage)
+
+    def test_index_cannot_claim_a_local_archive(self):
+        lib = self.install_fixture("argon2")
+        local = lib / "argon2-local.a"
+        local.write_bytes(b"private archive")
+        index = lib / "ARCHIVES"
+        edited = index.read_bytes() + b"argon2-local.a\n"
+        index.write_bytes(edited)
+        candidate = self.root / "candidate"
+        candidate.mkdir()
+        with self.assertRaises(vendor_c.Refused):
+            stage_vendors.publish(candidate, self.stage)
+        self.assertEqual(local.read_bytes(), b"private archive")
+        self.assertEqual(index.read_bytes(), edited)
+        self.assertTrue(candidate.is_dir())
+
+    def test_edited_metadata_and_previous_stage_are_preserved(self):
+        lib = self.install_fixture("aws-lc")
+        for name in ("ARCHIVES", "DEPS", "NOTICE.txt"):
+            path = lib / name
+            original = path.read_bytes()
+            path.write_bytes(original + b"local\n")
+            with self.assertRaises(vendor_c.Refused):
+                stage_vendors.check_destination(self.stage)
+            self.assertEqual(path.read_bytes(), original + b"local\n")
+            path.write_bytes(original)
+        previous = self.stage.with_suffix(".previous")
+        previous.mkdir()
+        with self.assertRaises(vendor_c.Refused):
+            stage_vendors.check_destination(self.stage)
+        self.assertTrue(previous.is_dir())
+
+    def test_reject_links_at_every_level(self):
+        lib = self.install_fixture("argon2")
+        for path in (lib / "ARCHIVES", next(lib.glob("*.a")), lib, self.stage):
+            saved = self.root / "saved"
+            path.rename(saved)
+            try:
+                path.symlink_to(saved, target_is_directory=saved.is_dir())
+            except OSError as error:
+                if os.name == "nt" and error.winerror == 1314:
+                    self.skipTest("symbolic links need Windows Developer Mode")
+                raise
+            with self.assertRaises(vendor_c.Refused):
+                stage_vendors.check_destination(self.stage)
+            self.assertTrue(saved.exists())
+            path.unlink()
+            saved.rename(path)
+
+    def test_reject_windows_reparse_point(self):
+        self.stage.mkdir()
+        junction = SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        original = Path.lstat
+        with patch.object(Path, "lstat", lambda path: junction if path == self.stage else original(path)):
+            with self.assertRaises(vendor_c.Refused):
+                stage_vendors.check_destination(self.stage)
+
     def test_layout_refresh_and_failed_build(self):
         with patch.object(vendor_c, "fetch") as fetch, patch.object(vendor_c, "build", fixture_build):
             stage_vendors.stage_std(self.root, self.cache, True)
@@ -51,8 +115,8 @@ class VendorStage(unittest.TestCase):
             archives = (self.stage / "aws-lc/ARCHIVES").read_text().splitlines()
             self.assertTrue(archives[0].startswith("aws-lc-ssl-"))
             self.assertTrue((self.stage / "aws-lc" / archives[0]).is_file())
-            notice = self.stage / "argon2/NOTICE.txt"
-            notice.write_text("old")
+            archive = next((self.stage / "argon2").glob("*.a"))
+            archive.write_bytes(b"old")
 
             # A later library fails after argon2 has already been staged in scratch.
             def fail_second(directory, out, cache):
@@ -63,9 +127,9 @@ class VendorStage(unittest.TestCase):
             with patch.object(vendor_c, "build", fail_second):
                 with self.assertRaises(vendor_c.Refused):
                     stage_vendors.stage_std(self.root, self.cache, False)
-            self.assertEqual(notice.read_text(), "old")
+            self.assertEqual(archive.read_bytes(), b"old")
             stage_vendors.stage_std(self.root, self.cache, False)
-            self.assertIn("argon2", notice.read_text())
+            self.assertEqual(archive.read_bytes(), b"fixture")
             self.assertFalse(self.stage.with_suffix(".previous").exists())
             local = self.stage / "argon2/argon2-local.a"
             local.write_bytes(b"private archive")

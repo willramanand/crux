@@ -1,7 +1,9 @@
 """Build the pinned std libraries beside cruxc. Offline unless --fetch is given."""
 import argparse
+import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 
@@ -13,26 +15,41 @@ LIBRARIES = ("argon2", "aws-lc", "blake3", "c-ares", "llhttp", "lz4", "nghttp2",
              "sqlite", "zlib-ng", "zstd")
 
 
+def checked_stat(path):
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        raise vendor_c.Refused(f"refusing to replace link or reparse point {path}")
+    return info
+
+
+def check_stage(stage):
+    """Only a pinned recipe can identify managed files. Never trust the old ARCHIVES list."""
+    if not stat.S_ISDIR(checked_stat(stage).st_mode):
+        raise vendor_c.Refused(f"expected directory {stage}")
+    for lib in stage.iterdir():
+        if lib.name not in LIBRARIES or not stat.S_ISDIR(checked_stat(lib).st_mode):
+            raise vendor_c.Refused(f"unexpected entry {lib}")
+        _, archives, metadata = vendor_c.stage_layout(vendor_c.VENDOR / lib.name)
+        expected = set(archives) | metadata.keys()
+        for item in lib.iterdir():
+            info = checked_stat(item)
+            if item.name not in expected or not stat.S_ISREG(info.st_mode):
+                raise vendor_c.Refused(f"unexpected entry {item}")
+            if item.name in metadata:
+                content = metadata[item.name].encode("utf-8")
+                if info.st_size != len(content) or item.read_bytes() != content:
+                    raise vendor_c.Refused(f"modified stage metadata {item}")
+            expected.remove(item.name)
+        if expected:
+            raise vendor_c.Refused(f"incomplete stage {lib}")
+
+
 def check_destination(stage):
-    """A hand-staged extra library or local file must survive a normal test build."""
     previous = stage.with_suffix(".previous")
-    if previous.exists() or previous.is_symlink():
+    if os.path.lexists(previous):
         raise vendor_c.Refused(f"previous stage still present at {previous}")
-    if stage.is_symlink():
-        raise vendor_c.Refused(f"refusing to replace symlink {stage}")
-    if stage.exists():
-        for lib in stage.iterdir():
-            if lib.name not in LIBRARIES or lib.is_symlink() or not lib.is_dir():
-                raise vendor_c.Refused(f"unexpected entry {lib}")
-            index = lib / "ARCHIVES"
-            if not index.is_file() or index.is_symlink():
-                raise vendor_c.Refused(f"expected regular file {index}")
-            archives = index.read_text(encoding="utf-8").splitlines()
-            for item in lib.iterdir():
-                metadata = item.name in ("ARCHIVES", "DEPS", "NOTICE.txt")
-                archive = item.name in archives and item.match(f"{lib.name}-*.a")
-                if item.is_symlink() or not item.is_file() or not (metadata or archive):
-                    raise vendor_c.Refused(f"unexpected entry {item}")
+    if os.path.lexists(stage):
+        check_stage(stage)
     return previous
 
 
@@ -43,8 +60,9 @@ def publish(candidate, stage):
         return
     stage.rename(previous)
     try:
+        check_stage(previous)
         candidate.rename(stage)
-    except OSError:
+    except (OSError, vendor_c.Refused, UnicodeError):
         previous.rename(stage)
         raise
     shutil.rmtree(previous)
