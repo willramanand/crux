@@ -483,11 +483,43 @@ fn check_deadline_drain_no_spin(): i32 {
             return report_deadline_io_failure("local_addr", e);
         },
     };
-    let shared = new_noop_server();
-    let ss = shared.clone();
-    let sctx = Context.timeout(Duration.from_millis(40));
+    var conn = match tcp::TcpStream.connect(
+        &Context.none(),
+        addr::SocketAddr.v4(127, 0, 0, 1, port)
+    ) {
+        ok(c) => move c,
+        err(e) => {
+            return report_deadline_io_failure("connect", e);
+        },
+    };
+    // Queue a complete request and the incomplete head together before the deadline starts.
+    // The first handler proves the connection was live while the server context was open.
+    match io::write_all(
+        &mut conn,
+        "GET /ready HTTP/1.1\r\nHost: x\r\n\r\nGET /slow HTTP/1.1\r\nHost: x\r\n".bytes()
+    ) {
+        ok() => {},
+        err(e) => {
+            return report_deadline_io_failure("write", e);
+        },
+    }
+    // One shard suffices for one connection. Avoid starting one per CPU inside the 40 ms budget.
+    var limits = http::ServerLimits.default();
+    limits.workers = 1;
+    limits.read_timeout = Duration.from_secs(2);
+    limits.idle_timeout = Duration.from_secs(2);
+    let entered = sync::AtomicShared.new(Atomic<bool>.new(false));
+    let ent = entered.clone();
+    let srv = http::Server.new(
+        fn [move ent](ex: &mut http::Exchange): http::Response {
+            ent.get().store(!ex.context().is_done());
+            return http::Response.text(200, "ok");
+        }
+    ).with_limits(limits);
+    let ss = sync::AtomicShared.new(move srv);
     let h_srv = thread::start(
-        fn [move ss, move listener, move sctx](): bool {
+        fn [move ss, move listener](): bool {
+            let sctx = Context.timeout(Duration.from_millis(40));
             return http::Server.serve_with_drain(
                 &ss,
                 &listener,
@@ -496,23 +528,15 @@ fn check_deadline_drain_no_spin(): i32 {
             );
         }
     );
-    var conn = match tcp::TcpStream.connect(
-        &Context.none(),
-        addr::SocketAddr.v4(127, 0, 0, 1, port)
-    ) {
-        ok(c) => move c,
-        err(e) => {
-            discard (move h_srv).join();
-            return report_deadline_io_failure("connect", e);
-        },
-    };
-    // Partial request head keeps the connection non-idle in the shard throughout drain_timeout.
-    discard io::write_all(&mut conn, "GET /slow HTTP/1.1\r\nHost: x\r\n".bytes());
     thread::sleep(Duration.from_millis(60));
     let cpu_before = process::cpu_time().as_micros();
     let drained = (move h_srv).join();
     let cpu_after = process::cpu_time().as_micros();
     discard move conn;
+    if (!entered.get().load()) {
+        discard io::println("deadline drain setup missed the 40 ms server deadline");
+        return 16;
+    }
     if (drained) {
         discard io::println(
             $"deadline drain returned true with a partial request (timeout {DEADLINE_DRAIN_MS} ms)"
