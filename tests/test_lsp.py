@@ -1565,6 +1565,40 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
+    def test_local_atomic_fences_bind_only_marked_declarations(self):
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'atomic.cx'
+        text = path.read_text(encoding='utf-8')
+        client = self.client(folders=[stdlib])
+        body = '\nfn local_fences() { fence(.acquire); compiler_fence(.release); }\n'
+        client.open(path, text + body)
+        self.assertEqual(errors(client.diagnostics(path, 1)), [])
+        self.change(client, path, 2, text + body.replace('.acquire', '.relaxed'))
+        self.assertEqual([d['code'] for d in errors(client.diagnostics(path, 2))], ['E0861'])
+        # Even in the same module, real bodies follow ordinary call rules.
+        for name in ('fence', 'compiler_fence'):
+            signature = f'pub fn {name}(order: MemoryOrder)'
+            text = text.replace('@runtime::builtin\n' + signature + ';', signature + ' {}')
+        relaxed = body.replace('.acquire', '.relaxed').replace('.release', '.relaxed')
+        self.change(client, path, 3, text + relaxed)
+        self.assertEqual(errors(client.diagnostics(path, 3)), [])
+        self.assertEqual(client.stop(), 0)
+
+    def test_unmarked_reflect_names_require_ordinary_borrow_source(self):
+        # Overlay the real module without any builtin markers. A name cannot
+        # exempt an ordinary function from choosing between borrowed inputs.
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'reflect.cx'
+        names = ('reflect_field_annotation', 'reflect_type_annotation',
+                 'reflect_variant_annotation', 'fn_annotation')
+        text = 'module std::reflect;\n' + ''.join(
+            f'fn {name}(a: &i32, b: &i32): &i32 {{ return a; }}\n' for name in names)
+        client = self.client(folders=[stdlib])
+        client.open(path, text)
+        diagnostics = errors(client.diagnostics(path))
+        self.assertEqual([d['code'] for d in diagnostics], ['E0212'] * len(names), diagnostics)
+        self.assertEqual(client.stop(), 0)
+
     def test_reflect_annotation_intrinsics_carry_static_loan(self):
         # `reflect_field_annotation<T, A>(index)` / `reflect_variant_annotation<E, A>(tag)` (std
         # only) return compiler-emitted static annotation data (`json::typed::Member { name }`).
@@ -6716,6 +6750,42 @@ class LspTests(unittest.TestCase):
         self.assertIn('SliceMut<u8>',value('bytes_of_mut('))
         self.assertIn('P0006',value('read_from<'))
         self.assertEqual(client.stop(),0)
+
+    def test_byte_operation_hover_follows_renamed_reexports(self):
+        self.write('facade.cx', 'module facade;\n'
+                   'pub import std::memory::transmute as bitcast;\n'
+                   'pub import std::memory::transmute as cast;\n'
+                   'pub import std::memory::bitcast as transmute;\n'
+                   'pub import ordinary::custom as zeroed;\n')
+        self.write('ordinary.cx', 'module ordinary;\n'
+                   '/// Ordinary implementation.\npub fn custom(v: i32): i32 { return v; }')
+        text = ('module main;\nimport facade;\nfn main(): i32 {\n'
+                '    unsafe {\n'
+                '        let a = facade::bitcast<u32>(1.0 as f32);\n'
+                '        let b = facade::cast<u32>(1.0 as f32);\n'
+                '    }\n'
+                '    let c = facade::transmute<u32>(1.0 as f32);\n'
+                '    return facade::zeroed(1);\n}\n')
+        main = self.write('main.cx', text)
+        client = self.client()
+        client.open(main, text)
+        self.assertEqual(errors(client.diagnostics(main)), [])
+        def hover(needle):
+            value = self.hover_at(client, main, text, needle, inside=len('facade::') + 1)
+            return (value or {}).get('contents', {}).get('value', '')
+        for needle in ('facade::bitcast<', 'facade::cast<'):
+            detail = hover(needle)
+            self.assertIn('memory::transmute<U>', detail)
+            self.assertIn('E0830', detail)
+            self.assertNotIn('E0832', detail)
+        detail = hover('facade::transmute<')
+        self.assertIn('memory::bitcast<U>', detail)
+        self.assertIn('E0832', detail)
+        self.assertNotIn('E0830', detail)
+        detail = hover('facade::zeroed(')
+        self.assertIn('Ordinary implementation.', detail)
+        self.assertNotIn('all-zero', detail)
+        self.assertEqual(client.stop(), 0)
 
     def test_user_memory_module_keeps_own_hover(self):
         # c-raw-mem-ed (ed4 nit): `memory::bitcast` of a user module bound as `memory` hovers

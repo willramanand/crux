@@ -275,7 +275,7 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                                            colons != &tokens.front() && analysis.program &&
                                            !analysis.program->units.empty()) {
         const auto* module = colons - 1;
-        if (const auto* op = byte_operation_doc(at->text); op && module->kind == Token::Word) {
+        if (module->kind == Token::Word) {
             while (module - &tokens.front() >= 2 && (module - 1)->text == "::" &&
                    (module - 2)->kind == Token::Word) {
                 module -= 2;
@@ -296,7 +296,8 @@ std::optional<std::pair<Span, std::string>> Server::builtin_site(Analysis& analy
                     name = found->second.name;
                     owner = program.units.at(found->second.unit).get();
                 }
-                if (program.builtin_family(owner->module, name) == BuiltinFamily::Memory) {
+                if (const auto* op = byte_operation_doc(name);
+                    op && program.builtin_family(owner->module, name) == BuiltinFamily::Memory) {
                     return answer(std::string(op->code), op->doc, op->chapter);
                 }
             }

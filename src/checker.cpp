@@ -14781,32 +14781,28 @@ class Checker {
         if (local_root(e->text)) {
             return false;
         }
-        std::optional<std::pair<Module*, std::string>> selected;
-        if (e->text.find('.') == std::string::npos) {
-            if (functions.contains(e->text)) {
-                return false; // this module's own `fn fence`
-            }
-            const auto* symbol = imported_symbol(unit, e->text);
-            if (!symbol || symbol->kind != Unit::ImportedSymbol::Function) {
+        std::string name;
+        if (const auto local = functions.find(e->text);
+            local != functions.end() && e->text.find('.') == std::string::npos) {
+            if (program.builtin_family(*local->second) != BuiltinFamily::Atomic) {
                 return false;
             }
-            selected.emplace(&program.units[symbol->unit]->module, symbol->name);
+            name = local->second->name;
         } else {
-            selected = module_member(program, unit, e->text);
-        }
-        if (!selected ||
-            program.builtin_family(*selected->first, selected->second) != BuiltinFamily::Atomic) {
-            return false;
+            const auto selected = module_member(program, unit, e->text);
+            if (!selected || program.builtin_family(*selected->first, selected->second) !=
+                                 BuiltinFamily::Atomic) {
+                return false;
+            }
+            name = selected->second;
         }
         if (e->type_args || e->args.size() != 1) {
-            s.fail("E0127",
-                   std::string(selected->second).append(" takes one argument: the MemoryOrder"),
-                   e->span);
+            s.fail("E0127", name + " takes one argument: the MemoryOrder", e->span);
         }
         e->link_name = atomic_order(e->args[0], "fence");
         e->args.clear();
         e->kind = Expr::PointerMethod;
-        e->text = std::string("atomic.").append(selected->second);
+        e->text = "atomic." + name;
         e->type = Type{"void"};
         e->is_place = false;
         return true;
@@ -27276,11 +27272,12 @@ class Phases {
                           (f.name == "Field.annotation" || f.name == "Variant.annotation" ||
                            f.name == "Method.annotation" || f.name == "Method.as_fn" ||
                            f.name == "Type.annotation" || f.name == "annotation")) ||
-                         (unit->shipped_std && unit->module.name == "std.reflect" &&
+                         (program.builtin_family(f) == BuiltinFamily::Reflect &&
                           (f.name == "reflect_field_annotation" ||
                            f.name == "reflect_type_annotation" ||
-                           f.name == "reflect_variant_annotation" || f.name == "type_annotation" ||
-                           f.name == "variant_annotation" || f.name == "fn_annotation" ||
+                           f.name == "reflect_variant_annotation" || f.name == "fn_annotation")) ||
+                         (unit->shipped_std && unit->module.name == "std.reflect" &&
+                          (f.name == "type_annotation" || f.name == "variant_annotation" ||
                            f.name == "StructInfo.annotation" ||
                            f.name == "FieldInfo.annotation")))) {
                         // UA.6: static meta / reflect annotations carry no borrow from `&self`.
