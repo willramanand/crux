@@ -17,3 +17,5 @@ Exercise valid and invalid requirement tags in the compiler tests. Build the gen
 ## Implementation notes
 
 `tests/test_doc_examples_std.py` gates only the POSIX and Windows ABI modules. The command line parser in `std::sys::windows::cmdline` remains portable. In `src/doc/check.cpp`, interface requirements use the same signature checks as other functions. `tests/test_compiler.py` covers valid tags, a missing parameter, an unknown or repeated enum case and a failure tag on an infallible method.
+
+The host test compares the module paths in the JSON against the files in `stdlib/std`, excluding only the other ABI. For a cross-target check, pass the generated `main.cx` directly to `cruxc doc` with `--target linux-x64` and the same standard library root. Regenerate `docs/std-index.md` with `scripts/gen_std_index.py` when a public summary changes.

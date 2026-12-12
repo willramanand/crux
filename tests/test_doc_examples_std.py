@@ -54,8 +54,13 @@ def main(argv: list[str]) -> int:
         return 1
     document = json.loads(full.read_text(encoding="utf-8"))
     std = [m for m in document["modules"] if m["path"] == "std" or m["path"].startswith("std::")]
-    if not std:
-        print("no std module in the doc JSON")
+    # This run compiles and executes examples on the host. Require the complete
+    # portable tree and its native ABI, even when a module has no examples.
+    foreign_abi = "std::sys::posix" if sys.platform == "win32" else "std::sys::windows"
+    expected = set(modules) - {foreign_abi}
+    actual = {module["path"] for module in std}
+    if actual != expected:
+        print(f"std doc modules missing: {sorted(expected - actual)}, unexpected: {sorted(actual - expected)}")
         return 1
     filtered = work / "std.json"
     filtered.write_text(json.dumps({**document, "modules": std}), encoding="utf-8")
