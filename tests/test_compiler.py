@@ -16046,6 +16046,31 @@ fn main(): i32 {
                                          env=fault))
         self.assertEqual([d["code"] for d in data["diagnostics"]], ["E9000"], data)
 
+    @mock.patch.dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+    def test_instance_recheck_iterator_item_loans(self):
+        # The same ref associated type can be plain or carry a loan after substitution.
+        head = """module main;
+import std::iter;
+import std::slice;
+"""
+        self.native(head + """
+fn main(): i32 {
+    let xs: i32[2] = [1, 2];
+    let plain = iter::count(iter::once(1)) + iter::count(iter::empty<i32>());
+    let borrowed = iter::count(xs[..].iter());
+    return (plain + borrowed) as i32;
+}
+""", exit_code=3)
+        self.reject(head + """
+fn main(): i32 {
+    var xs: i32[2] = [1, 2];
+    let last = iter::last(xs[..].iter());
+    xs[0] = 9;
+    if let value = last { return *value; }
+    return 0;
+}
+""", "E0202")
+
     def test_generic_methods(self):
         # c3 slice 3 (D468): inherent methods with type params check once and lower through
         # c4: inferred from args, explicit `S.m<T>()` / `v.m<T>()`, bound calls with params,

@@ -7041,8 +7041,9 @@ class BorrowChecker {
             if (e.store_into) {
                 result_stored = store_call(e, store_sources, store_dests, state);
             }
-            // A plain T keeps the old result: no loans, no origin (`from dest` is for ref T).
-            if (e.borrow_source && !capture && (!e.store_result || store_borrows)) {
+            // A generic `from` contract (including a carried Self.Item) may instantiate to a
+            // plain value. Only a result with borrow paths needs loans from the argument.
+            if (e.borrow_source && !capture && e.type.contains_borrow()) {
                 if (!returned_origins.contains(&e) &&
                     returned_origins.size() >= split_origin_span - 1) { // carried_use_origin
                     source.fail("E0002", "a function exceeds 2^61 returned-borrow origins", e.span);

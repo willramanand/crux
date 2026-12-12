@@ -107,11 +107,12 @@ fn lose<I: Get>(x: &I) { let y = x.get(); }
 fn main() { let s = S {}; lose(&s); }
 ```
 
-Separately, forced checking of `iter::count(iter::once(1))` already
-reports E9000 enclosing E0902 for the receiver loan. There is no
-result-bearing value in that example.
-
 ## Verification
+
+An associated type can also carry a loan. A forced check of
+`iter::count(iter::once(1))` sees `i32?` as the return type of `next`,
+so it needs no loans from the receiver. When the item borrows a slice
+element, the check still follows the loans carried by the iterator.
 
 Compare check, build, forced instance checks and editor diagnostics. Cover
 ordinary and linear-admitting owners, optional, nested and distinct slots,
