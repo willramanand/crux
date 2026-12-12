@@ -19809,6 +19809,33 @@ fn main() {
                         self.assertIn("closure at main.cx:7:13", message)
                     self.assertNotIn("$closure0", message)
 
+    def test_borrowed_closure_generic_arguments_hide_generated_names(self):
+        source = """module main;
+import std::cell::Cell;
+struct Holder<T> { value: T; }
+fn require<T>(x: T) {}
+fn main() {
+    let c = Cell<i32>.new(1);
+    let h = fn [move c] (): i32 { return c.get(); };
+    STATEMENT
+}
+"""
+        cases = (("require(&h);", "require", "&closure"),
+                 ("let bad = Holder { value: &h };", "Holder", "&closure"),
+                 ("let item = Holder { value: move h }; require(&item);", "require", "&main::Holder<closure"))
+        for statement, owner, prefix in cases:
+            with self.subTest(statement=statement):
+                path = self.fixture(source.replace("STATEMENT", statement), "user$closure7$env")
+                data = self.envelope(self.invoke("check", path, "--format", "json"))
+                item = data["diagnostics"][0]
+                self.assertEqual(item["code"], "E0204")
+                text = self.invoke("check", path).stderr
+                self.assertIn("user$closure7$env", text)
+                for message in (text, item["message"]):
+                    self.assertIn(prefix + " at main.cx:7:13", message)
+                    self.assertIn(f"in '{owner}' does not admit borrowed types", message)
+                    self.assertNotIn("$closure0", message)
+
     def test_generated_operation_bounds_name_source_function(self):
         source = """module main;
 import std::task;

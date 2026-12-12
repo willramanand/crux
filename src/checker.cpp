@@ -254,10 +254,10 @@ bool imported_type(const Unit& unit, const std::string& name) {
 // StringView as a plain value; the storage ban is what keeps a borrowed view from escaping.
 // `stores_borrow` lives in crux.hpp (D665 instance check shares it).
 // DF.3a (D122): E0204 text for a borrowed argument bound to a plain `T` (hint: `<ref T>`).
-std::string borrowed_argument_message(const GenericParam& p, const Type& argument,
-                                      std::string_view owner) {
+std::string borrowed_argument_message(const Program& program, const GenericParam& p,
+                                      const Type& argument, std::string_view owner) {
     std::string message = "generic type arguments cannot be borrowed references: type ";
-    message += display_type(argument);
+    message += display_diagnostic_type(program, argument);
     message += " borrows, but '";
     message += p.name;
     message += "' in '";
@@ -1984,7 +1984,7 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
             at.form == Type::Named ? program.structures->find(at.name) : program.structures->end();
         if (found == program.structures->end()) {
             source.fail("E0834",
-                        "offset_of path steps into `" + display_type(at) +
+                        "offset_of path steps into `" + display_diagnostic_type(program, at) +
                             "`, which is not a struct; the path never goes through references, "
                             "pointers, views, enums or arrays",
                         span);
@@ -1995,7 +1995,8 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
                                         [&](const Field& f) { return f.name == name; });
         if (field == fields.end()) {
             source.fail("E0834",
-                        "offset_of path: unknown field '" + name + "' on " + display_type(at),
+                        "offset_of path: unknown field '" + name + "' on " +
+                            display_diagnostic_type(program, at),
                         span);
         }
         if (structure.module_name != unit.module.name &&
@@ -2019,7 +2020,8 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
     const auto laid = laid_out(types, program, root, open);
     if (!laid) {
         source.fail("E0834",
-                    "offset_of needs a laid-out struct; `" + display_type(root) +
+                    "offset_of needs a laid-out struct; `" +
+                        display_diagnostic_type(program, root) +
                         "` is not one here (a generic parameter answers per instance only for "
                         "size_of / align_of)",
                     call.span);
@@ -2517,7 +2519,7 @@ LengthFold fold_length_node(Program& program, Unit& unit, const Expr& e, const L
             const auto laid = laid_out(types, program, t, open);
             if (!laid) {
                 source.fail("E0102",
-                            "memory::" + *query + "<" + display_type(t) +
+                            "memory::" + *query + "<" + display_diagnostic_type(program, t) +
                                 ">() is not a constant here (a sized, concrete type is needed)",
                             e.span);
             }
@@ -3096,21 +3098,21 @@ bool crux::symbol_table_shape(const Program& program, const Type& t, std::string
         t.form == Type::Named ? program.structures->find(t.name) : program.structures->end();
     if (found == program.structures->end() || !found->second->c_layout || found->second->c_union ||
         !found->second->reflect) {
-        why = "type " + display_type(t) +
+        why = "type " + display_diagnostic_type(program, t) +
               " cannot be a symbol table: it must be a `reflect c struct` of `pub` "
               "`extern C fn(..)` pointers and raw pointers";
         return false;
     }
     const auto& structure = *found->second;
     if (structure.fields.empty()) {
-        why = "symbol table " + display_type(t) + " has no fields to resolve";
+        why = "symbol table " + display_diagnostic_type(program, t) + " has no fields to resolve";
         return false;
     }
     // Word i must sit at i * pointer size: a `@layout::packed` cap below one word or a field's
     // `@layout::align` / `@layout::bits` would move it.
     const std::uint64_t word = program.target ? program.target->pointer_bits / 8 : sizeof(void*);
     if (const auto cap = layout::packed_cap(structure.annotations); cap != 0 && cap < word) {
-        why = "symbol table " + display_type(t) +
+        why = "symbol table " + display_diagnostic_type(program, t) +
               " is packed below one pointer word: its fields would not sit at one pointer each";
         return false;
     }
@@ -3118,8 +3120,8 @@ bool crux::symbol_table_shape(const Program& program, const Type& t, std::string
         const Type& type = field.type;
         for (const auto& a : field.annotations) {
             if (a.space == "layout" && (a.name == "align" || a.name == "bits")) {
-                why = "field '" + field.name + "' of symbol table " + display_type(t) +
-                      " carries `@layout::" + a.name +
+                why = "field '" + field.name + "' of symbol table " +
+                      display_diagnostic_type(program, t) + " carries `@layout::" + a.name +
                       "`: a table field is exactly one pointer word at its natural place";
                 return false;
             }
@@ -3127,14 +3129,16 @@ bool crux::symbol_table_shape(const Program& program, const Type& t, std::string
         const bool optional = type.form == Type::Optional && type.element &&
                               (type.element->c_fn_pointer() || type.element->pointer());
         if (!optional && !type.c_fn_pointer() && !type.pointer()) {
-            why = "field '" + field.name + "' of symbol table " + display_type(t) + " has type " +
-                  display_type(type) +
+            why = "field '" + field.name + "' of symbol table " +
+                  display_diagnostic_type(program, t) + " has type " +
+                  display_diagnostic_type(program, type) +
                   ": a table holds only `extern C fn(..)` pointers, raw pointers (`T*` / "
                   "`const T*`) and their optionals";
             return false;
         }
         if (!field.public_symbol) {
-            why = "field '" + field.name + "' of symbol table " + display_type(t) +
+            why = "field '" + field.name + "' of symbol table " +
+                  display_diagnostic_type(program, t) +
                   " is not `pub`: the table is filled from its reflect descriptor, which lists "
                   "only pub fields";
             return false;
@@ -3186,12 +3190,13 @@ std::optional<std::string> crux::reflect_descriptor(const Program& program, cons
     const auto found =
         t.form == Type::Named ? program.structures->find(t.name) : program.structures->end();
     if (found == program.structures->end() || !found->second->reflect) {
-        why = display_type(t) + " is not a reflect struct; declare `reflect struct`";
+        why = display_diagnostic_type(program, t) +
+              " is not a reflect struct; declare `reflect struct`";
         return std::nullopt;
     }
     const Structure& structure = *found->second;
     if (structure.c_union || layout::has_bitfields(structure)) {
-        why = "reflect struct " + display_type(t) +
+        why = "reflect struct " + display_diagnostic_type(program, t) +
               " has no byte offset per field (a `c union` or bitfields); v1 reflects plain fields";
         return std::nullopt;
     }
@@ -3199,7 +3204,7 @@ std::optional<std::string> crux::reflect_descriptor(const Program& program, cons
     std::set<std::string> open;
     const auto laid = laid_out(types, program, t, open);
     if (!laid) {
-        why = "reflect struct " + display_type(t) + " has no layout here";
+        why = "reflect struct " + display_diagnostic_type(program, t) + " has no layout here";
         return std::nullopt;
     }
     std::string text = structure.name;
@@ -3233,7 +3238,8 @@ std::optional<std::string> crux::reflect_descriptor(const Program& program, cons
                                             return u < 0x80 && (std::isalnum(u) || c == '_');
                                         });
                 if (!identifier) {
-                    why = "field `" + field.name + "` of reflect struct " + display_type(t) +
+                    why = "field `" + field.name + "` of reflect struct " +
+                          display_diagnostic_type(program, t) +
                           " has `@link::name` text that is not a plain ASCII C identifier";
                     return std::nullopt;
                 }
@@ -3997,7 +4003,8 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
             unit.source->fail("E0102", "a type argument must be a value type", written[i].span);
         }
         if (!param.ref && !param.fn_signature && stores_borrow(arg)) {
-            unit.source->fail("E0204", borrowed_argument_message(param, arg, type.name.str()),
+            unit.source->fail("E0204",
+                              borrowed_argument_message(program, param, arg, type.name.str()),
                               written[i].span);
         } else if (!param.ref && param.fn_signature && param.transfer_bound && stores_borrow(arg)) {
             unit.source->fail("E0204",
@@ -4011,7 +4018,7 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
         if (!param.linear && (arg.contains_linear() || holds_linear_parameter(program, arg))) {
             // DF.4a (D824 for types): a plain `T` may drop or leak a linear argument.
             std::string message = "type ";
-            message += display_type(arg);
+            message += display_diagnostic_type(program, arg);
             message += " is linear, but '";
             message += param.name;
             message += "' in '";
@@ -4289,10 +4296,11 @@ std::string bound_arguments_text(const Interface& interface, const std::vector<T
 }
 namespace {
 // A bound's display name with its written args (`Mul<f32>`).
-std::string bound_display(const Interface* interface, const std::vector<Type>& written) {
+std::string bound_display(const Program& program, const Interface* interface,
+                          const std::vector<Type>& written) {
     std::string out = interface->name;
     for (size_t i = 0; i < written.size(); ++i) {
-        out += (i ? ", " : "<") + display_type(written[i]);
+        out += (i ? ", " : "<") + display_diagnostic_type(program, written[i]);
     }
     return written.empty() ? out : out + '>';
 }
@@ -4318,11 +4326,12 @@ void check_output_is_self(const Program& program, const GenericParam& p, size_t 
         return;
     }
     source.fail("E0420",
-                "type " + display_type(argument) + " cannot stand for '" + p.name + "' in " +
-                    where + ": its " + bound_display(interface, written) + ".Output is " +
-                    display_type(output) + ", but the bound `" + p.name +
-                    ": ops::" + bound_display(interface, written) + "` means Output = " + p.name +
-                    " in the generic body; use a type whose Output is itself",
+                "type " + display_diagnostic_type(program, argument) + " cannot stand for '" +
+                    p.name + "' in " + where + ": its " +
+                    bound_display(program, interface, written) + ".Output is " +
+                    display_diagnostic_type(program, output) + ", but the bound `" + p.name +
+                    ": ops::" + bound_display(program, interface, written) + "` means Output = " +
+                    p.name + " in the generic body; use a type whose Output is itself",
                 span);
 }
 struct FnConformance {
@@ -4409,7 +4418,7 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
             std::string message = "type " + display_diagnostic_type(program, argument) +
                                   " does not implement " + bound_name +
                                   ", required by the bound of '" + p.name + "' in " +
-                                  display_type(Type{name});
+                                  display_diagnostic_type(program, Type{name});
             message += bound_failure_tail(program, bound_name, argument);
             message += hint;
             use.source->fail(code, message, span);
@@ -4424,7 +4433,7 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
                 unmet(std::string(p.fn_bound_once      ? "FnOnce"
                                   : p.fn_bound_mutable ? "FnMut"
                                                        : "Fn") +
-                          display_type(expected).substr(2),
+                          display_diagnostic_type(program, expected).substr(2),
                       "E0414");
             }
         }
@@ -4453,11 +4462,11 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
             const auto& written =
                 j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{};
             if (!satisfies_bound(program, argument, interface, written)) {
-                unmet(bound_display(interface, written), "E0414",
+                unmet(bound_display(program, interface, written), "E0414",
                       missing_bound_hint(program, argument, interface));
             }
-            check_output_is_self(program, p, j, argument, display_type(Type{name}), *use.source,
-                                 span);
+            check_output_is_self(program, p, j, argument,
+                                 display_diagnostic_type(program, Type{name}), *use.source, span);
         }
     }
 }
@@ -4511,7 +4520,7 @@ std::string atomic_lock_free(const Program& program, const Type& value) {
     } else if (!value.pointer() && !value.null_niche() && !flag && !value.integer()) {
         // H4.2c (D889): `T*?` is one pointer word (null niche), so `Atomic<T*?>` is lock-free.
         return std::string("no lock-free atomic for `")
-            .append(display_type(value))
+            .append(display_diagnostic_type(program, value))
             .append("` on ")
             .append(target)
             .append(": Atomic<T> holds bool, u8-u64, i8-i64, usize, isize or a raw pointer");
@@ -5094,7 +5103,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 }
                 if (t.is_tuple_type()) {
                     unit.source->fail("E0609",
-                                      "tuple type '" + display_type(t) +
+                                      "tuple type '" + display_diagnostic_type(program, t) +
                                           "' cannot be exposed in a C function pointer type; "
                                           "use a `c struct`",
                                       span);
@@ -5802,7 +5811,7 @@ std::string byte_cast_instance_error(const Program& program, const std::string& 
         for (const Type* t : {&from, &to}) {
             if (!plain_type(program, *t)) {
                 return spelled + " needs a Plain type; this generic instance makes it `" +
-                       display_type(*t) + "`";
+                       display_diagnostic_type(program, *t) + "`";
             }
         }
     }
@@ -5815,8 +5824,9 @@ std::string byte_cast_instance_error(const Program& program, const std::string& 
         return t ? std::to_string(types.alloc_size(*t)) + " bytes" : std::string("not sized");
     };
     if (!a || !b || types.alloc_size(*a) != types.alloc_size(*b)) {
-        return spelled + " needs equal sizes; this generic instance makes `" + display_type(from) +
-               "` " + size(a) + " and `" + display_type(to) + "` " + size(b);
+        return spelled + " needs equal sizes; this generic instance makes `" +
+               display_diagnostic_type(program, from) + "` " + size(a) + " and `" +
+               display_diagnostic_type(program, to) + "` " + size(b);
     }
     return {};
 }
@@ -6099,8 +6109,9 @@ std::string associated_bound_miss(const Program& program, const GenericParam& pa
             const auto& bound = a.bound.front();
             if (const char* marker = associated_marker_miss(program, bound, projected)) {
                 return "associated type '" + name + "' of " + owner->name + " for " +
-                       display_type(argument) + " is `" + display_type(projected) +
-                       "`, which is not " + marker + " (its bound in the interface)" +
+                       display_diagnostic_type(program, argument) + " is `" +
+                       display_diagnostic_type(program, projected) + "`, which is not " + marker +
+                       " (its bound in the interface)" +
                        bound_failure_tail(program, marker, projected);
             }
             for (size_t j = 0; j < bound.interfaces.size(); ++j) {
@@ -6110,8 +6121,10 @@ std::string associated_bound_miss(const Program& program, const GenericParam& pa
                     j < bound.interface_args.size() ? bound.interface_args[j] : none;
                 if (interface && !satisfies_bound(program, projected, interface, written)) {
                     return "associated type '" + name + "' of " + owner->name + " for " +
-                           display_type(argument) + " is `" + display_type(projected) +
-                           "`, which does not implement " + bound_display(interface, written) +
+                           display_diagnostic_type(program, argument) + " is `" +
+                           display_diagnostic_type(program, projected) +
+                           "`, which does not implement " +
+                           bound_display(program, interface, written) +
                            " (its bound in the interface)";
                 }
             }
@@ -6985,7 +6998,7 @@ uint64_t meta_field_offset(const Program& program, const Type& type, size_t fiel
 }
 std::string const_for_bound_miss(const Program& program, const GenericParam& param,
                                  const Type& field_type) {
-    const std::string shown = display_type(field_type);
+    const std::string shown = display_diagnostic_type(program, field_type);
     if (param.copy_bound && !field_type.copyable()) {
         return "type " + shown + " does not implement Copy";
     }
@@ -7020,7 +7033,8 @@ std::string const_for_bound_miss(const Program& program, const GenericParam& par
         const auto& written =
             j < param.interface_args.size() ? param.interface_args[j] : std::vector<Type>{};
         if (!satisfies_bound(program, field_type, interface, written)) {
-            return "type " + shown + " does not implement " + bound_display(interface, written);
+            return "type " + shown + " does not implement " +
+                   bound_display(program, interface, written);
         }
         if (output_is_self(interface)) {
             GenericParam one = param;
@@ -7033,8 +7047,8 @@ std::string const_for_bound_miss(const Program& program, const GenericParam& par
                 project_associated(program, one, field_type, projection_type(param.type, "Output"));
             if (output.form != Type::Parameter && output != field_type) {
                 std::string why = "type " + shown;
-                why.append(" has ").append(bound_display(interface, written));
-                why.append(".Output = ").append(display_type(output));
+                why.append(" has ").append(bound_display(program, interface, written));
+                why.append(".Output = ").append(display_diagnostic_type(program, output));
                 why.append(" (expected ").append(shown).append(")");
                 return why;
             }
@@ -9731,9 +9745,10 @@ class Checker {
             }
             if (!shape.generics[i].ref && !shape.generics[i].fn_signature &&
                 stores_borrow(*bound[i])) {
-                s.fail("E0204",
-                       borrowed_argument_message(shape.generics[i], *bound[i], template_name),
-                       e->span);
+                s.fail(
+                    "E0204",
+                    borrowed_argument_message(program, shape.generics[i], *bound[i], template_name),
+                    e->span);
             } else if (!shape.generics[i].ref && shape.generics[i].fn_signature &&
                        shape.generics[i].transfer_bound && stores_borrow(*bound[i])) {
                 s.fail("E0204",
@@ -11782,7 +11797,7 @@ class Checker {
                 const auto& written =
                     j < p.interface_args.size() ? p.interface_args[j] : std::vector<Type>{};
                 if (!satisfies_bound(program, argument, interface, written)) {
-                    unmet(bound_display(interface, written), "E0414",
+                    unmet(bound_display(program, interface, written), "E0414",
                           missing_bound_hint(program, argument, interface));
                 }
                 check_output_is_self(program, p, j, argument, "'" + e->text + "'", s, e->span);
@@ -11791,7 +11806,7 @@ class Checker {
             // store it anywhere). A closure bound implies `ref` (D122, d3). After the bound
             // checks (D762): an argument that meets no bound reports that first (E0414).
             if (!p.ref && !p.fn_signature && stores_borrow(argument)) {
-                s.fail("E0204", borrowed_argument_message(p, argument, e->text), e->span);
+                s.fail("E0204", borrowed_argument_message(program, p, argument, e->text), e->span);
             } else if (!p.ref && p.fn_signature && p.transfer_bound && stores_borrow(argument)) {
                 // D861: a Transfer closure bound takes owned closures only.
                 std::string message = "closure for '";
@@ -29144,9 +29159,9 @@ class Phases {
                             b.unit->source->fail("E0414",
                                                  "associated type '" + b.name + "' of " +
                                                      b.interface->name + " is `" +
-                                                     display_type(b.type) +
+                                                     display_diagnostic_type(program, b.type) +
                                                      "`, which does not implement " +
-                                                     bound_display(interface, written) +
+                                                     bound_display(program, interface, written) +
                                                      " (its bound in the interface)",
                                                  b.span);
                         }
@@ -29163,13 +29178,13 @@ class Phases {
         for (const auto& [b, bound] : pending_associated_markers) {
             recover(*b.unit->source, [&] {
                 if (const char* marker = associated_marker_miss(program, *bound, b.type)) {
-                    b.unit->source->fail("E0414",
-                                         "associated type '" + b.name + "' of " +
-                                             b.interface->name + " is `" + display_type(b.type) +
-                                             "`, which is not " + marker +
-                                             " (its bound in the interface)" +
-                                             bound_failure_tail(program, marker, b.type),
-                                         b.span);
+                    b.unit->source->fail(
+                        "E0414",
+                        "associated type '" + b.name + "' of " + b.interface->name + " is `" +
+                            display_diagnostic_type(program, b.type) + "`, which is not " + marker +
+                            " (its bound in the interface)" +
+                            bound_failure_tail(program, marker, b.type),
+                        b.span);
                 }
             });
         }

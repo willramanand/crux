@@ -8,6 +8,7 @@
 
 #include "const_eval.hpp"
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 #include "stack.hpp"
 #include "summary.hpp"
 
@@ -940,8 +941,8 @@ class Instantiator {
                                                                     : nullptr;
         if (!given) {
             fail(current_unit, "E0412",
-                 "no associated constant '" + name + "' of " + display_type(self) +
-                     " found for this generic instance",
+                 "no associated constant '" + name + "' of " +
+                     display_diagnostic_type(program, self) + " found for this generic instance",
                  c.span);
         }
         c.link_name = given->link_name;
@@ -1004,7 +1005,7 @@ class Instantiator {
         }
         if (!result.functions.contains(link)) {
             fail(current_unit, "E0901",
-                 "no method '" + e.text + "' of " + display_type(type) +
+                 "no method '" + e.text + "' of " + display_diagnostic_type(program, type) +
                      " found for a bound call in a generic instance",
                  e.span);
         }
@@ -1060,7 +1061,7 @@ class Instantiator {
         // pointers fail at once instead of scanning every unit.
         if (type.form != Type::Named) {
             fail(current_unit, "E0901",
-                 "no method '" + e.text + "' of " + display_type(type) +
+                 "no method '" + e.text + "' of " + display_diagnostic_type(program, type) +
                      " found for a bound call in a generic instance",
                  e.span);
         }
@@ -1095,7 +1096,7 @@ class Instantiator {
         }
         if (found.empty()) {
             fail(current_unit, "E0901",
-                 "no method '" + e.text + "' of " + display_type(type) +
+                 "no method '" + e.text + "' of " + display_diagnostic_type(program, type) +
                      " found for a bound call in a generic instance",
                  e.span);
         }
@@ -1546,7 +1547,7 @@ class Instantiator {
             if (arguments && !arguments->empty()) {
                 where += '<';
                 for (size_t i = 0; i < arguments->size(); ++i) {
-                    where += (i ? ", " : "") + display_type((*arguments)[i]);
+                    where += (i ? ", " : "") + display_diagnostic_type(program, (*arguments)[i]);
                 }
                 where += '>';
             }
@@ -1597,7 +1598,9 @@ class Instantiator {
             if (!program.structures || found_st == program.structures->end() ||
                 found_st->second->meta_annotation_targets == 0) {
                 fail(current_unit, "E0801",
-                     "type " + display_type(ann) + " is not a `@meta::annotation` struct", e.span);
+                     "type " + display_diagnostic_type(program, ann) +
+                         " is not a `@meta::annotation` struct",
+                     e.span);
             }
             const UserAnnotation* hit = nullptr;
             for (const auto& u : program.units) {
@@ -1652,7 +1655,9 @@ class Instantiator {
             if (!program.structures || found_st == program.structures->end() ||
                 found_st->second->meta_annotation_targets == 0) {
                 fail(current_unit, "E0801",
-                     "type " + display_type(ann) + " is not a `@meta::annotation` struct", e.span);
+                     "type " + display_diagnostic_type(program, ann) +
+                         " is not a `@meta::annotation` struct",
+                     e.span);
             }
             if (e.text == "reflect_field_annotation") {
                 std::string why;
@@ -1661,7 +1666,8 @@ class Instantiator {
                 }
             } else if (e.text == "reflect_variant_annotation" && !is_meta_enum(program, target)) {
                 fail(current_unit, "E0102",
-                     "type " + display_type(target) + " is not an enum (expected an `enum`)",
+                     "type " + display_diagnostic_type(program, target) +
+                         " is not an enum (expected an `enum`)",
                      e.span);
             }
         }
@@ -1741,7 +1747,8 @@ class Instantiator {
                     if (!program.structures || found_st == program.structures->end() ||
                         found_st->second->meta_annotation_targets == 0) {
                         fail(current_unit, "E0801",
-                             "type " + display_type(ann) + " is not a `@meta::annotation` struct",
+                             "type " + display_diagnostic_type(program, ann) +
+                                 " is not a `@meta::annotation` struct",
                              e.span);
                     }
                     const std::vector<UserAnnotation>* list = nullptr;
@@ -1893,7 +1900,8 @@ class Instantiator {
                         }
                     }
                     fail(current_unit, "E0901",
-                         "'" + e.text + "' on builtin " + display_type(c->args[0]->type) +
+                         "'" + e.text + "' on builtin " +
+                             display_diagnostic_type(program, c->args[0]->type) +
                              " in a generic instance is not implemented; use the operator",
                          e.span);
                 }
@@ -1934,7 +1942,8 @@ class Instantiator {
         if (target.form != Type::Named || found == program.structures->end() ||
             !found->second->closure) {
             fail(current_unit, "E0102",
-                 "internal: a closure-bound call in a generic instance got " + display_type(target),
+                 "internal: a closure-bound call in a generic instance got " +
+                     display_diagnostic_type(program, target),
                  span);
         }
         const Function& closure = *found->second->closure;
@@ -1994,8 +2003,10 @@ class Instantiator {
         if (concrete.interface_reference()) {
             if (concrete != c->type) {
                 fail(current_unit, "E0901",
-                     "a `" + display_type(concrete) + "` through a bounded `&F` as `" +
-                         display_type(c->type) + "` is not implemented yet; pass it as `f: F`",
+                     "a `" + display_diagnostic_type(program, concrete) +
+                         "` through a bounded `&F` as `" +
+                         display_diagnostic_type(program, c->type) +
+                         "` is not implemented yet; pass it as `f: F`",
                      c->span);
             }
             auto deref = make_expr();
@@ -2011,7 +2022,7 @@ class Instantiator {
             !found->second->closure) {
             fail(current_unit, "E0102",
                  "internal: a bounded `&F` as `&Fn` in a generic instance got " +
-                     display_type(concrete),
+                     display_diagnostic_type(program, concrete),
                  c->span);
         }
         c->link_name = "crux_vt$" + concrete.name.str() + '$' +
@@ -2060,7 +2071,8 @@ class Instantiator {
         if (e.kind == Expr::PointerMethod && pointer_read_method(e.text) &&
             c->args[0]->type.pointer() && stores_borrow(*c->args[0]->type.element)) {
             fail(current_unit, "E0102",
-                 "'" + e.text + "' copies `" + display_type(*c->args[0]->type.element) +
+                 "'" + e.text + "' copies `" +
+                     display_diagnostic_type(program, *c->args[0]->type.element) +
                      "` out of raw memory with no lifetime; this generic instance reads a "
                      "pointee holding a borrow",
                  e.span);
@@ -2082,7 +2094,7 @@ class Instantiator {
         // out of raw memory, like `p.read()` above.
         if (e.raw_value_read && stores_borrow(c->type)) {
             fail(current_unit, "E0102",
-                 "`*p` copies `" + display_type(c->type) +
+                 "`*p` copies `" + display_diagnostic_type(program, c->type) +
                      "` out of raw memory with no lifetime; this generic instance reads a "
                      "pointee holding a borrow by value",
                  e.span);
@@ -2327,14 +2339,16 @@ class Instantiator {
                 const Type target = substitute(s.const_for->target_type);
                 if (!is_meta_enum(program, target)) {
                     fail(request_unit, "E0102",
-                         "type " + display_type(target) +
+                         "type " + display_diagnostic_type(program, target) +
                              " does not implement meta::Enum (expected an `enum`)",
                          s.span);
                 }
                 const auto found = program.enumerations->find(target.name);
                 if (found == program.enumerations->end()) {
                     fail(request_unit, "E0102",
-                         "type " + display_type(target) + " is not a concrete enum", s.span);
+                         "type " + display_diagnostic_type(program, target) +
+                             " is not a concrete enum",
+                         s.span);
                 }
                 const Enumeration* en = found->second;
                 for (size_t i = 0; i < en->variants.size(); ++i) {
@@ -2382,7 +2396,7 @@ class Instantiator {
                             }
                             std::string message = "variant '" + var.name;
                             message.append("' field '").append(field.name).append("' of ");
-                            message.append(display_type(parent_target));
+                            message.append(display_diagnostic_type(program, parent_target));
                             message.append(" does not satisfy `const for` bound '");
                             message.append(s.const_for->bounds[0].name).append("': ");
                             message.append(why).append(chain);
@@ -2456,12 +2470,12 @@ class Instantiator {
                     if (const auto why = const_for_bound_miss(program, s.const_for->bounds[j],
                                                               m_params[prefix_n + j]);
                         !why.empty()) {
-                        std::string message = "method '" + parent_copy.method_short_name +
-                                              "' parameter " + std::to_string(prefix_n + j) +
-                                              " of " + display_type(parent_copy.target_type) +
-                                              " does not satisfy `const for` bound '" +
-                                              s.const_for->bounds[j].name + "': " + why +
-                                              build_chain();
+                        std::string message =
+                            "method '" + parent_copy.method_short_name + "' parameter " +
+                            std::to_string(prefix_n + j) + " of " +
+                            display_diagnostic_type(program, parent_copy.target_type) +
+                            " does not satisfy `const for` bound '" + s.const_for->bounds[j].name +
+                            "': " + why + build_chain();
                         fail(request_unit, "E0806", message, request_span);
                     }
                 }
@@ -2470,7 +2484,7 @@ class Instantiator {
                     !why.empty()) {
                     std::string message =
                         "method '" + parent_copy.method_short_name + "' return type of " +
-                        display_type(parent_copy.target_type) +
+                        display_diagnostic_type(program, parent_copy.target_type) +
                         " does not satisfy `const for` bound '" + s.const_for->bounds.back().name +
                         "': " + why + build_chain();
                     fail(request_unit, "E0806", message, request_span);
@@ -2517,14 +2531,16 @@ class Instantiator {
             const Type target = substitute(s.const_for->target_type);
             if (!is_meta_record(program, target)) {
                 fail(request_unit, "E0102",
-                     "type " + display_type(target) +
+                     "type " + display_diagnostic_type(program, target) +
                          " does not implement meta::Record (expected a `struct` or `c struct`)",
                      s.span);
             }
             const auto found = program.structures->find(target.name);
             if (found == program.structures->end()) {
                 fail(request_unit, "E0102",
-                     "type " + display_type(target) + " is not a concrete struct", s.span);
+                     "type " + display_diagnostic_type(program, target) +
+                         " is not a concrete struct",
+                     s.span);
             }
             const Structure* st = found->second;
             if (s.const_for->kind == Stmt::ConstForInfo::Kind::Methods) {
@@ -2565,7 +2581,7 @@ class Instantiator {
                             chain += ')';
                         }
                         std::string message = "field '" + field.name;
-                        message.append("' of ").append(display_type(target));
+                        message.append("' of ").append(display_diagnostic_type(program, target));
                         message.append(" does not satisfy `const for` bound '");
                         message.append(s.const_for->bounds[0].name).append("': ");
                         message.append(why).append(chain);
@@ -3332,7 +3348,8 @@ void run_recheck_mode(const Program& program, const Partition& result) {
             if (type_mentions_any_parameter(t)) {
                 source.fail("E9000",
                             "internal compiler error: instance '" + f.link_name +
-                                "' keeps a type parameter in " + display_type(t) +
+                                "' keeps a type parameter in " +
+                                display_diagnostic_type(program, t) +
                                 " after substitution; please report",
                             span);
             }
@@ -3376,7 +3393,8 @@ void run_recheck_mode(const Program& program, const Partition& result) {
             if (type_mentions_any_parameter(t)) {
                 source.fail("E9000",
                             "internal compiler error: expanded fn '" + f.link_name +
-                                "' keeps a type parameter in " + display_type(t) +
+                                "' keeps a type parameter in " +
+                                display_diagnostic_type(program, t) +
                                 " after substitution; please report",
                             span);
             }

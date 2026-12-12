@@ -5,6 +5,7 @@
 // W0923-W0929: bad-practice and receiver-view lints suppressed by intentionality comments/docs.
 
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -937,7 +938,9 @@ struct Linter {
         if (has_intentional_comment(source, index, e.span, "W0925", "lossy_cast", kCastWords)) {
             return;
         }
-        emit("W0925", reason + " cast `" + display_type(src) + " as " + display_type(dst) + "`",
+        emit("W0925",
+             reason + " cast `" + display_diagnostic_type(program, src) + " as " +
+                 display_diagnostic_type(program, dst) + "`",
              e.span);
     }
 
@@ -982,7 +985,8 @@ struct Linter {
                 continue;
             }
             emit("W0928",
-                 "discarded error payload of type `" + display_type(*scrut.error) +
+                 "discarded error payload of type `" +
+                     display_diagnostic_type(program, *scrut.error) +
                      "` without comment explaining why failure is safe to ignore",
                  arm->span);
         }
@@ -1068,8 +1072,9 @@ struct Linter {
             return;
         }
         emit("W0921",
-             "redundant `as " + display_type(e.type) + "`: the value already converts here", e.span,
-             std::string(operand));
+             "redundant `as " + display_diagnostic_type(program, e.type) +
+                 "`: the value already converts here",
+             e.span, std::string(operand));
     }
     // Match arms hold statement bodies and pattern bindings.
     void lambda(const Expr* e) {
