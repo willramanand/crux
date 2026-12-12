@@ -532,26 +532,26 @@ void Backend::lower_statement(const Stmt& st) {
         break;
     }
     case Stmt::Return: {
+        if (st.expr && st.expr->kind == Expr::Match && st.expr->terminates) {
+            // Every arm leaves. Lower the branches directly, since there is
+            // no joined scalar to read or aggregate to copy into a result slot.
+            const ValueScope value_scope(raw_place);
+            const DebugRestore at_match(*this, st.expr->span.start);
+            matching(*st.expr);
+            if (!fn.ended()) {
+                throw std::logic_error("internal error: terminating return match fell through");
+            }
+            // matching restores its pre-arm temporary list for a possible join.
+            // Each returning arm already emitted its own cleanup. No join exists.
+            pending_temporaries.clear();
+            break;
+        }
         if (async_frame) {
             async_return_statement(st); // R9 step 4: completes the operation
             fn.set_ended(true);
             break;
         }
         if (st.expr && memory(st.expr->type)) {
-            if (st.expr->kind == Expr::Match && st.expr->terminates) {
-                // Every arm leaves the function. Lower the arms without making
-                // a temporary live or copying a result after their terminators.
-                const ValueScope value_scope(raw_place);
-                const DebugRestore at_match(*this, st.expr->span.start);
-                construct(*st.expr, result_slot);
-                if (!fn.ended()) {
-                    throw std::logic_error("internal error: terminating return match fell through");
-                }
-                // matching restores its pre-arm temporary list for a possible join.
-                // Each returning arm already emitted its own cleanup. No join exists.
-                pending_temporaries.clear();
-                break;
-            }
             into(*st.expr, result_slot);
             consume(*st.expr);
             finish_return();

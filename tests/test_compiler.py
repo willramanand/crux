@@ -958,6 +958,35 @@ class CompilerTests(unittest.TestCase):
             for body in programs:
                 with self.subTest(body=body,mode=mode):self.native("module enum_values; "+body,42,mode=mode)
 
+    def test_scalar_return_match_without_join(self):
+        # All arms return their own scalar. Each exit still drops its local or
+        # moved payload once. A mixed match needs its ordinary value join.
+        cases = (
+            ("struct P { x: i32; } "
+             "fn pick(p: P): i32 { return match p { { x } => { return x; }, }; } "
+             "fn f(n: i32): i32 { return match n { 0 => { return 1; }, _ => { return n; }, }; } "
+             "fn main(): i32 { return pick(P{x:f(41)}) + f(0); }", []),
+            # Win64 returns C i128 through a coerced result slot.
+            ("export C fn wide(n: i32): i128 { return match n {"
+             " 0 => { return 1; }, _ => { return 41; }, }; } "
+             "fn main(): i32 { if (wide(0) + wide(1) == 42) { return 42; } return 1; }", []),
+            ("struct Item { n: i32; } enum E { no, yes { v: own Item }, } "
+             "fn take(e: E): i32 { let local = new Item{n:1}; return match move e {"
+             " .yes{v} => { return v.n; }, .no => { return local.n; }, }; } "
+             "fn main(): i32 { let a = take(.no); return a + take(.yes{v: new Item{n:41}}); }",
+             [1, 2, 3]),
+            ("struct Item { n: i32; } "
+             "fn pick(n: i32): i32 { let item = new Item{n:n}; return match n {"
+             " 0 => { return 2; }, _ => item.n, }; } "
+             "fn main(): i32 { return pick(0) + pick(40); }", [1, 2]),
+        )
+        for mode in ("debug", "release"):
+            for body, frees in cases:
+                with self.subTest(mode=mode, body=body):
+                    self.resources(body, frees=frees, mode=mode)
+        self.reject("module main; fn main(): i32 { return match 0 {"
+                    " 0 => { return 42; }, _ => { let n = 1; }, }; }", "E0102")
+
     def test_enum_owned_matching_cleanup(self):
         programs=[
             # A return inside every arm leaves no outer aggregate to materialize.
@@ -23403,6 +23432,9 @@ fn main(): i32 { return task::block_on(frame(1)) as i32; }""")
             "async fn arms(n: u32): u32 {\n"
             "    let a = match n { 0 => await one(40), 1 => await one(2) * 3, _ => 9, };\n"
             "    return a + match make(n) { .small { n } => await one(n), .big => 1000, };\n}\n"
+            "async fn exits(n: u32): u32 {\n"
+            "    let v = await one(n);\n"
+            "    return match v { 0 => { return 40; }, _ => { return v; }, };\n}\n"
             "fn note(v: u32) { discard io::println(\"note\"); }\n"
             "async fn stmt(n: u32): u32 {\n    var t: u32 = 0;\n"
             "    match n { 0 => { t = await one(5); } _ => { t = await one(n); } }\n"
@@ -23415,6 +23447,7 @@ fn main(): i32 { return task::block_on(frame(1)) as i32; }""")
             "    if (task::block_on(arms(0)) != 40 || task::block_on(arms(1)) != 7) { return 4; }\n"
             "    if (task::block_on(arms(20)) != 1009) { return 5; }\n"
             "    if (task::block_on(stmt(0)) != 5 || task::block_on(stmt(6)) != 6) { return 6; }\n"
+            "    if (task::block_on(exits(0)) != 40 || task::block_on(exits(2)) != 2) { return 8; }\n"
             "    return 7;\n}\n")
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
