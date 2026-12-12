@@ -3529,7 +3529,7 @@ pub fn MySqlConn.WireDriver.is_broken(self: &Self): bool {
 }
 
 /// Sets a time limit for subsequent queries. Pass `null` to remove it.
-/// @fails The driver rejected the timeout.
+/// @fails The driver interface permits a timeout error. This implementation always succeeds.
 pub fn MySqlConn.WireDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     if let d = timeout {
         self.ctl.get().set_timeout_ns(control::duration_ns(d));

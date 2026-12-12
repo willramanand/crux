@@ -3830,7 +3830,7 @@ pub fn PgConn.is_broken(self: &Self): bool {
 }
 
 /// Sets a time limit for subsequent queries. Pass `null` to remove it.
-/// @fails The driver rejected the timeout.
+/// @fails The driver interface permits a timeout error. This implementation always succeeds.
 pub fn PgConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     var ns: u64 = 0;
     if let t = timeout {

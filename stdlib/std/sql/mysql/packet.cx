@@ -260,8 +260,8 @@ pub fn PacketReader.reset_command(self: &mut Self, recv: &mut RecvBuf) {
 /// Advances the reader over `recv`. Returns `true` when a complete MySQL message is ready to read
 /// via `payload(recv)`, or `false` when more wire bytes must be fed into `recv`.
 /// @fails bad_seq if the sequence ID differs from the expected ID.
-/// @fails too_large if a packet or the reassembled payload exceeds `max_packet`.
-/// @fails malformed if the packet header or buffer is invalid.
+/// @fails too_large if a packet or the reassembled payload exceeds `max_packet`, or allocation fails.
+/// @fails malformed is reserved for other packet parsers. An incomplete header returns `false`.
 pub fn PacketReader.next_packet(self: &mut Self, recv: &mut RecvBuf): bool fails PacketError {
     self.release_current(recv);
     while (true) {

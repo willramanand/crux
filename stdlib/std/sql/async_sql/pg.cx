@@ -103,6 +103,7 @@ import std::task::timer;
 import std::time::Duration;
 import std::time::Instant;
 
+/// Identifies a boxed asynchronous PostgreSQL driver.
 pub(std) const ASYNC_PG_DRIVER_TAG: u32 = 1;
 
 const DEFAULT_RECV_CAP: usize = 1073741824 + 64;
@@ -2924,24 +2925,29 @@ fn AsyncPgConn.encode_bind_execute_sync_from_saved(
 // AsyncDriver implementation
 // ---------------------------------------------------------------------------------------------
 
+/// Returns the asynchronous driver tag for PostgreSQL.
 pub fn AsyncPgConn.AsyncDriver.driver_tag(self: &Self): u32 {
     discard self;
     return ASYNC_PG_DRIVER_TAG;
 }
 
+/// Returns the SQL dialect used by the server.
 pub fn AsyncPgConn.AsyncDriver.dialect(self: &Self): Dialect {
     discard self;
     return Dialect.postgres;
 }
 
+/// Reports whether the connection uses TLS.
 pub fn AsyncPgConn.AsyncDriver.is_tls(self: &Self): bool {
     return self.tls_active;
 }
 
+/// Returns the number of cached prepared statements.
 pub fn AsyncPgConn.AsyncDriver.stmt_cache_len(self: &Self): usize {
     return self.stmt_cache.len();
 }
 
+/// Returns `null` because the driver does not track an insert ID.
 pub fn AsyncPgConn.AsyncDriver.last_insert_id(self: &Self): u64? {
     discard self;
     return null;
@@ -2981,6 +2987,8 @@ fn AsyncPgConn.alloc_handle(
     return (slot + 1) as u32;
 }
 
+/// Starts preparing the statement for `poll_prepare`.
+/// @fails The connection state or statement prevents starting preparation.
 pub fn AsyncPgConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError {
     if (self.broken) {
         var e = io_err("PostgreSQL connection is broken", 0);
@@ -3044,6 +3052,7 @@ pub fn AsyncPgConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) f
     return ok();
 }
 
+/// Advances preparation until the statement ID or a SQL error is ready.
 pub fn AsyncPgConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>> {
     if (self.io_phase == IO_READY_IMMEDIATE) {
         self.op_kind = OP_NONE;
@@ -3161,6 +3170,7 @@ pub fn AsyncPgConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Cont
     }
 }
 
+/// Releases the prepared statement identified by `id`.
 pub fn AsyncPgConn.AsyncDriver.close_stmt(self: &mut Self, id: u32) {
     if (id == 0) {
         return;
@@ -3297,10 +3307,14 @@ fn AsyncPgConn.start_exec_or_cursor(
     return ok();
 }
 
+/// Starts executing a prepared statement with bound arguments.
+/// @fails The driver could not bind the arguments or start execution.
 pub fn AsyncPgConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
     return self.start_exec_or_cursor(id, args, false);
 }
 
+/// Starts a prepared query and requests a result cursor.
+/// @fails The driver could not bind the arguments or start the query.
 pub fn AsyncPgConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
     return self.start_exec_or_cursor(id, args, true);
 }
@@ -3386,6 +3400,7 @@ fn AsyncPgConn.handle_prepare_step_msg(self: &mut Self, msg: BackendMsg): bool f
     return ok(false);
 }
 
+/// Advances execution until the affected row count or a SQL error is ready.
 pub fn AsyncPgConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>> {
     while (true) {
         if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
@@ -3521,6 +3536,7 @@ pub fn AsyncPgConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Cont
     }
 }
 
+/// Advances cursor setup. A ready value of `null` indicates success.
 pub fn AsyncPgConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
     while (true) {
         if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
@@ -3723,10 +3739,13 @@ pub fn AsyncPgConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::
     }
 }
 
+/// Borrows the column names of the open cursor.
 pub fn AsyncPgConn.AsyncDriver.header(self: &Self): &RowHeader from self {
     return &self.cur_header;
 }
 
+/// Starts fetching the next row of the open cursor.
+/// @fails The cursor or connection cannot start a fetch.
 pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
     if (self.controls_armed) {
         self.end_call_controls();
@@ -3765,6 +3784,7 @@ pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
     return ok();
 }
 
+/// Advances the cursor. A successful result of false marks the end of the rows.
 pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>> {
     if (self.io_phase == IO_READY_IMMEDIATE) {
         self.op_kind = OP_NONE;
@@ -3872,14 +3892,17 @@ pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Contex
     }
 }
 
+/// Borrows the current row until the cursor advances or closes.
 pub fn AsyncPgConn.AsyncDriver.row(self: &Self): &ColReader from self {
     return &self.row_reader;
 }
 
+/// Reports whether a result cursor is open.
 pub fn AsyncPgConn.AsyncDriver.has_open_cursor(self: &Self): bool {
     return self.cursor_open;
 }
 
+/// Attempts to close the cursor without waiting for further I/O.
 pub fn AsyncPgConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool {
     if (!self.cursor_open) {
         return true;
@@ -3908,6 +3931,7 @@ pub fn AsyncPgConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool {
     }
 }
 
+/// Initiates cursor cleanup for subsequent calls to `poll_close_cursor`.
 pub fn AsyncPgConn.AsyncDriver.start_close_cursor(self: &mut Self) {
     if (!self.cursor_open) {
         self.op_kind = OP_CLOSE_CURSOR;
@@ -3930,6 +3954,7 @@ pub fn AsyncPgConn.AsyncDriver.start_close_cursor(self: &mut Self) {
     self.begin_call_controls();
 }
 
+/// Drains cursor results until cleanup completes. Check `is_broken` before reusing the connection.
 pub fn AsyncPgConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool> {
     if (self.io_phase == IO_READY_IMMEDIATE) {
         self.op_kind = OP_NONE;
@@ -4021,6 +4046,8 @@ fn AsyncPgConn.start_simple_unit(self: &mut Self, sql: StringView) fails SqlErro
     return ok();
 }
 
+/// Starts a transaction with the supplied options.
+/// @fails The driver could not start the transaction command.
 pub fn AsyncPgConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError {
     if (self.in_transaction()) {
         return err(
@@ -4045,14 +4072,19 @@ pub fn AsyncPgConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fa
     return self.start_simple_unit(sql.view());
 }
 
+/// Initiates a commit of the open transaction.
+/// @fails The driver could not start the transaction command.
 pub fn AsyncPgConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
     return self.start_simple_unit("COMMIT");
 }
 
+/// Initiates a rollback of the open transaction.
+/// @fails The driver could not start the transaction command.
 pub fn AsyncPgConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError {
     return self.start_simple_unit("ROLLBACK");
 }
 
+/// Advances a transaction command. A ready value of `null` indicates success.
 pub fn AsyncPgConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
     while (true) {
         if (self.io_phase >= IO_CANCEL_CONNECT && self.io_phase <= IO_CANCEL_FLUSH) {
@@ -4131,6 +4163,7 @@ pub fn AsyncPgConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context
     }
 }
 
+/// Reports whether a transaction is open on this connection.
 pub fn AsyncPgConn.AsyncDriver.in_transaction(self: &Self): bool {
     return match self.proto_state.tx_status {
         .idle => false,
@@ -4138,14 +4171,18 @@ pub fn AsyncPgConn.AsyncDriver.in_transaction(self: &Self): bool {
     };
 }
 
+/// Reports whether the driver can no longer safely reuse this connection.
 pub fn AsyncPgConn.AsyncDriver.is_broken(self: &Self): bool {
     return self.broken;
 }
 
+/// Marks the connection unusable so it cannot return to service.
 pub fn AsyncPgConn.AsyncDriver.mark_broken(self: &mut Self) {
     self.mark_broken_internal();
 }
 
+/// Sets a time limit for subsequent queries. Pass `null` to remove it.
+/// @fails The driver interface permits a timeout error. This implementation always succeeds.
 pub fn AsyncPgConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     var ns: u64 = 0;
     if let t = timeout {
@@ -4155,15 +4192,18 @@ pub fn AsyncPgConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Durat
     return ok();
 }
 
+/// Returns a handle for cancelling the active operation from another thread.
 pub fn AsyncPgConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel {
     return SqlCancel.of(&self.ctl);
 }
 
+/// Clears the query timeout and detaches previously issued cancellation handles.
 pub fn AsyncPgConn.AsyncDriver.reset_controls(self: &mut Self) {
     self.ctl.get().end_wire_call();
     self.ctl = QueryControl.new();
 }
 
+/// Clears pending I/O watches and marks the connection broken if the protocol is mid-operation.
 pub fn AsyncPgConn.AsyncDriver.abort_inflight(self: &mut Self) {
     self.transport.clear_watches();
     if (self.op_kind != OP_NONE && self.io_phase != IO_READY_IMMEDIATE) {

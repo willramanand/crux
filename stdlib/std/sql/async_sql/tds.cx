@@ -105,6 +105,7 @@ import std::task::timer;
 import std::time::Duration;
 import std::time::Instant;
 
+/// Identifies a boxed asynchronous SQL Server driver.
 pub(std) const ASYNC_TDS_DRIVER_TAG: u32 = 3;
 
 const STREAM_READ_CHUNK: usize = 65536;
@@ -1514,18 +1515,22 @@ drop fn AsyncTdsConn(self: &mut AsyncTdsConn) {
     self.config.password.wipe();
 }
 
+/// Reports whether the connection uses TLS.
 pub fn AsyncTdsConn.is_tls(self: &Self): bool {
     return self.tls_active;
 }
 
+/// Reports whether the driver can no longer safely reuse this connection.
 pub fn AsyncTdsConn.is_broken(self: &Self): bool {
     return self.broken;
 }
 
+/// Returns the number of cached prepared statements.
 pub fn AsyncTdsConn.stmt_cache_len(self: &Self): usize {
     return self.stmt_cache.len();
 }
 
+/// Returns the active SQL Server database name.
 pub fn AsyncTdsConn.current_database(self: &Self): StringView from self {
     return self.current_db.view();
 }
@@ -3592,6 +3597,7 @@ fn AsyncTdsConn.step_io(self: &mut Self, cx: &mut task::Context): i32 {
 // ColReader implementation (zero-copy over token_buf / cursor_scratch)
 // ---------------------------------------------------------------------------------------------
 
+/// Returns the current row's `COL_*` storage tag for column `idx`.
 pub fn AsyncTdsConn.ColReader.col_type(self: &Self, idx: usize): i32 {
     if (idx >= self.cursor_cells.len()) {
         return COL_NULL;
@@ -3599,14 +3605,18 @@ pub fn AsyncTdsConn.ColReader.col_type(self: &Self, idx: usize): i32 {
     return self.cursor_cells[idx].col_type;
 }
 
+/// Reads the integer at `idx` after a `COL_INTEGER` check.
 pub fn AsyncTdsConn.ColReader.col_int64(self: &Self, idx: usize): i64 {
     return self.cursor_cells[idx].i64_val;
 }
 
+/// Reads the floating-point value at `idx` after a `COL_FLOAT` check.
 pub fn AsyncTdsConn.ColReader.col_double(self: &Self, idx: usize): f64 {
     return self.cursor_cells[idx].f64_val;
 }
 
+/// Borrows the text at `idx` after a `COL_TEXT` check.
+/// @fails The column contains invalid UTF-8.
 pub fn AsyncTdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self {
     let c = &self.cursor_cells[idx];
     let bytes = if (c.from_scratch) {
@@ -3622,6 +3632,7 @@ pub fn AsyncTdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fail
     };
 }
 
+/// Borrows the bytes at `idx` after a `COL_BLOB` check.
 pub fn AsyncTdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self {
     let c = &self.cursor_cells[idx];
     if (c.from_scratch) {
@@ -3630,27 +3641,33 @@ pub fn AsyncTdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from 
     return self.token_buf.unread()[c.start..c.end];
 }
 
+/// Converts a typed column at `idx` to an owned SQL value.
 pub fn AsyncTdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue {
     return value::typed_cell_value(self, idx);
 }
 
+/// Reads the Boolean at `idx` after a `COL_BOOL` check.
 pub fn AsyncTdsConn.ColReader.col_bool(self: &Self, idx: usize): bool {
     return self.cursor_cells[idx].bool_val;
 }
 
+/// Reads the date at `idx` after a `COL_DATE` check.
 pub fn AsyncTdsConn.ColReader.col_date(self: &Self, idx: usize): Date {
     return self.cursor_cells[idx].date_val;
 }
 
+/// Reads the time at `idx` after a `COL_TIME` check.
 pub fn AsyncTdsConn.ColReader.col_time(self: &Self, idx: usize): Time {
     return self.cursor_cells[idx].time_val;
 }
 
+/// Reads the timestamp without a time zone at `idx` after a `COL_TIMESTAMP` check.
 pub fn AsyncTdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp {
     let c = &self.cursor_cells[idx];
     return Timestamp { date: c.date_val, time: c.time_val };
 }
 
+/// Borrows the decimal text at `idx` after a `COL_DECIMAL` check.
 pub fn AsyncTdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self {
     let c = &self.cursor_cells[idx];
     let bytes = if (c.from_scratch) {
@@ -3664,6 +3681,7 @@ pub fn AsyncTdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView f
     };
 }
 
+/// Reads the UUID at `idx` after a `COL_UUID` check.
 pub fn AsyncTdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid {
     return self.cursor_cells[idx].uuid_val;
 }
@@ -3672,24 +3690,29 @@ pub fn AsyncTdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid {
 // AsyncDriver implementation
 // ---------------------------------------------------------------------------------------------
 
+/// Returns the asynchronous driver tag for SQL Server.
 pub fn AsyncTdsConn.AsyncDriver.driver_tag(self: &Self): u32 {
     discard self;
     return ASYNC_TDS_DRIVER_TAG;
 }
 
+/// Returns the SQL dialect used by the server.
 pub fn AsyncTdsConn.AsyncDriver.dialect(self: &Self): Dialect {
     discard self;
     return Dialect.mssql;
 }
 
+/// Reports whether the connection uses TLS.
 pub fn AsyncTdsConn.AsyncDriver.is_tls(self: &Self): bool {
     return self.tls_active;
 }
 
+/// Returns the number of cached prepared statements.
 pub fn AsyncTdsConn.AsyncDriver.stmt_cache_len(self: &Self): usize {
     return self.stmt_cache.len();
 }
 
+/// Returns `null` because the driver does not track an insert ID.
 pub fn AsyncTdsConn.AsyncDriver.last_insert_id(self: &Self): u64? {
     discard self;
     return null;
@@ -3721,6 +3744,8 @@ fn AsyncTdsConn.take_op_error(self: &mut Self, is_cursor: bool): SqlError {
     return SqlError.with_detail(.protocol_error, 0, "SQL Server async driver error");
 }
 
+/// Starts preparing the statement for `poll_prepare`.
+/// @fails The connection state or statement prevents starting preparation.
 pub fn AsyncTdsConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError {
     try self.check_ready_for_cmd();
     let rew = match sqltext::rewrite(sql, ParamStyle.tds, sqltext::MAX_PARAMS_TDS, false) {
@@ -3739,11 +3764,13 @@ pub fn AsyncTdsConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) 
     return ok();
 }
 
+/// Advances preparation until the statement ID or a SQL error is ready.
 pub fn AsyncTdsConn.AsyncDriver.poll_prepare(self: &mut Self, _cx: &mut task::Context): task::Poll<Result<u32, SqlError>> {
     self.op_kind = OP_NONE;
     return task::Poll<Result<u32, SqlError>>.ready { value: ok(self.op_ready_handle) };
 }
 
+/// Releases the prepared statement identified by `id`.
 pub fn AsyncTdsConn.AsyncDriver.close_stmt(self: &mut Self, id: u32) {
     if (id == 0) {
         return;
@@ -3813,10 +3840,13 @@ fn AsyncTdsConn.start_exec_or_cursor(
     return ok();
 }
 
+/// Starts executing a prepared statement with bound arguments.
+/// @fails The driver could not bind the arguments or start execution.
 pub fn AsyncTdsConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
     return self.start_exec_or_cursor(id, args, false);
 }
 
+/// Advances execution until the affected row count or a SQL error is ready.
 pub fn AsyncTdsConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>> {
     while (true) {
         if (self.poll_cancel_step(cx, false)) {
@@ -3846,10 +3876,13 @@ pub fn AsyncTdsConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Con
     }
 }
 
+/// Starts a prepared query and requests a result cursor.
+/// @fails The driver could not bind the arguments or start the query.
 pub fn AsyncTdsConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
     return self.start_exec_or_cursor(id, args, true);
 }
 
+/// Advances cursor setup. A ready value of `null` indicates success.
 pub fn AsyncTdsConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
     while (true) {
         if (self.poll_cancel_step(cx, false)) {
@@ -3893,10 +3926,13 @@ pub fn AsyncTdsConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task:
     }
 }
 
+/// Borrows the column names of the open cursor.
 pub fn AsyncTdsConn.AsyncDriver.header(self: &Self): &RowHeader from self {
     return &self.cursor_header;
 }
 
+/// Starts fetching the next row of the open cursor.
+/// @fails The cursor or connection cannot start a fetch.
 pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError {
     if (self.controls_armed) {
         self.end_call_controls();
@@ -3929,6 +3965,7 @@ fn AsyncTdsConn.check_ready_for_cmd_fetch(self: &Self) fails SqlError {
     return ok();
 }
 
+/// Advances the cursor. A successful result of false marks the end of the rows.
 pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>> {
     if (self.phase == PH_READY_IMMEDIATE) {
         self.op_kind = OP_NONE;
@@ -3985,10 +4022,12 @@ pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Conte
     }
 }
 
+/// Borrows the current row until the cursor advances or closes.
 pub fn AsyncTdsConn.AsyncDriver.row(self: &Self): &ColReader from self {
     return self;
 }
 
+/// Attempts to close the cursor without waiting for further I/O.
 pub fn AsyncTdsConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool {
     self.release_pending_row();
     if (!self.cursor_open) {
@@ -4122,6 +4161,7 @@ pub fn AsyncTdsConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool {
     }
 }
 
+/// Initiates cursor cleanup for subsequent calls to `poll_close_cursor`.
 pub fn AsyncTdsConn.AsyncDriver.start_close_cursor(self: &mut Self) {
     self.release_pending_row();
     if (!self.cursor_open || self.cursor_exhausted || self.broken || !self.in_msg) {
@@ -4143,6 +4183,7 @@ pub fn AsyncTdsConn.AsyncDriver.start_close_cursor(self: &mut Self) {
     self.queue_attention_packet();
 }
 
+/// Advances cursor cleanup and reports whether the connection remains usable.
 pub fn AsyncTdsConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool> {
     if (self.phase == PH_READY_IMMEDIATE) {
         self.op_kind = OP_NONE;
@@ -4173,10 +4214,13 @@ pub fn AsyncTdsConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task
     }
 }
 
+/// Reports whether a result cursor is open.
 pub fn AsyncTdsConn.AsyncDriver.has_open_cursor(self: &Self): bool {
     return self.cursor_open;
 }
 
+/// Starts a transaction with the supplied options.
+/// @fails The driver could not start the transaction command.
 pub fn AsyncTdsConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError {
     try self.check_ready_for_cmd();
     if (self.in_transaction()) {
@@ -4203,6 +4247,8 @@ pub fn AsyncTdsConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) f
     return ok();
 }
 
+/// Initiates a commit of the open transaction.
+/// @fails The driver could not start the transaction command.
 pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
     try self.check_ready_for_cmd();
     let req = rpc::build_tm_commit(self.tx_desc);
@@ -4225,6 +4271,8 @@ pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError {
     return ok();
 }
 
+/// Initiates a rollback of the open transaction.
+/// @fails The driver could not start the transaction command.
 pub fn AsyncTdsConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError {
     try self.check_ready_for_cmd();
     self.op_err = null;
@@ -4265,6 +4313,7 @@ pub fn AsyncTdsConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError {
     return ok();
 }
 
+/// Advances a transaction command. A ready value of `null` indicates success.
 pub fn AsyncTdsConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?> {
     if (self.phase == PH_READY_IMMEDIATE) {
         self.op_kind = OP_NONE;
@@ -4297,18 +4346,23 @@ pub fn AsyncTdsConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Contex
     }
 }
 
+/// Reports whether a transaction is open on this connection.
 pub fn AsyncTdsConn.AsyncDriver.in_transaction(self: &Self): bool {
     return self.in_tx;
 }
 
+/// Reports whether the driver can no longer safely reuse this connection.
 pub fn AsyncTdsConn.AsyncDriver.is_broken(self: &Self): bool {
     return self.broken;
 }
 
+/// Marks the connection unusable so it cannot return to service.
 pub fn AsyncTdsConn.AsyncDriver.mark_broken(self: &mut Self) {
     self.broken = true;
 }
 
+/// Sets a time limit for subsequent queries. Pass `null` to remove it.
+/// @fails The driver interface permits a timeout error. This implementation always succeeds.
 pub fn AsyncTdsConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     var ns: u64 = 0;
     if let t = timeout {
@@ -4318,15 +4372,18 @@ pub fn AsyncTdsConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Dura
     return ok();
 }
 
+/// Returns a handle for cancelling the active operation from another thread.
 pub fn AsyncTdsConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel {
     return SqlCancel.of(&self.ctl);
 }
 
+/// Clears the query timeout and detaches previously issued cancellation handles.
 pub fn AsyncTdsConn.AsyncDriver.reset_controls(self: &mut Self) {
     self.ctl.get().end_wire_call();
     self.ctl = QueryControl.new();
 }
 
+/// Requests a session reset on the next eligible packet before reuse.
 pub fn AsyncTdsConn.AsyncDriver.mark_session_reset(self: &mut Self) {
     self.needs_reset = true;
     // RESETCONNECTION frees every prepared handle on the server: forget them (re-prepared on
@@ -4337,6 +4394,7 @@ pub fn AsyncTdsConn.AsyncDriver.mark_session_reset(self: &mut Self) {
     discard self.null_type_cache.drain();
 }
 
+/// Clears pending I/O watches and marks the connection broken if the protocol is mid-operation.
 pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self) {
     self.transport.clear_watches();
     if (self.op_kind != OP_NONE && self.phase != PH_READY_IMMEDIATE) {

@@ -7185,9 +7185,9 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `AsyncOp` | struct | `pub struct AsyncOp<T: Transfer> impl task::Operation, unsafe Transfer` | Type-erased `Transfer` async operation handle returning value type `T` without borrowing `self` across `await`. |
-| `AsyncOp.poll` | fn | `pub fn AsyncOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<T>` |  |
+| `AsyncOp.poll` | fn | `pub fn AsyncOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<T>` | Advances the erased operation until its output is ready or it needs a wakeup. |
 | `AsyncResultOp` | struct | `pub struct AsyncResultOp<T: Transfer> impl task::Operation, unsafe Transfer` | Type-erased `Transfer` async operation handle returning `Result<T, SqlError>`. |
-| `AsyncResultOp.poll` | fn | `pub fn AsyncResultOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<T, SqlError>>` |  |
+| `AsyncResultOp.poll` | fn | `pub fn AsyncResultOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<Result<T, SqlError>>` | Polls for completion with either the result value or a SQL error. |
 | `AsyncConnection` | struct | `pub struct AsyncConnection impl unsafe Transfer` | Asynchronous SQL database connection (`PostgreSQL` and `MySQL`). |
 | `AsyncConnection.connect` | fn | `pub fn AsyncConnection.connect(url: StringView): AsyncResultOp<AsyncConnection>` | Connects asynchronously using `url` (`postgres://` / `postgresql://` / `mysql://` / `sqlserver://`, or ADO SQL Server `Server=...;...`). |
 | `AsyncConnection.connect_pg` | fn | `pub fn AsyncConnection.connect_pg(cfg: &PgConfig): AsyncResultOp<AsyncConnection>` | Connects asynchronously to PostgreSQL using `cfg`. |
@@ -7261,111 +7261,111 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AsyncTx.commit` | fn | `pub fn AsyncTx.commit(self: &mut Self): AsyncResultOp<bool>` | Commits the transaction asynchronously. |
 | `AsyncTx.rollback` | fn | `pub fn AsyncTx.rollback(self: &mut Self): AsyncResultOp<bool>` | Rolls back the transaction asynchronously. |
 | `AsyncTx.close` | fn | `pub fn AsyncTx.close(self: &mut Self): AsyncOp<bool>` | Async close: rolls back cleanly if still active. |
-| `AsyncTx.exec` | fn | `pub fn AsyncTx.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<u64>` |  |
-| `AsyncTx.exec_sv` | fn | `pub fn AsyncTx.exec_sv(self: &mut Self, sql: StringView): AsyncResultOp<u64>` |  |
-| `AsyncTx.exec_args` | fn | `pub fn AsyncTx.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<u64>` |  |
-| `AsyncTx.query_rows` | fn | `pub fn AsyncTx.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<ArrayList<Row>>` |  |
-| `AsyncTx.query_rows_sv` | fn | `pub fn AsyncTx.query_rows_sv(self: &mut Self, sql: StringView): AsyncResultOp<ArrayList<Row>>` |  |
-| `AsyncTx.query` | fn | `pub fn AsyncTx.query<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` |  |
-| `AsyncTx.query_args` | fn | `pub fn AsyncTx.query_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` |  |
-| `AsyncTx.query_one` | fn | `pub fn AsyncTx.query_one<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
-| `AsyncTx.query_one_args` | fn | `pub fn AsyncTx.query_one_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
-| `AsyncTx.scalar` | fn | `pub fn AsyncTx.scalar<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
-| `AsyncTx.scalar_args` | fn | `pub fn AsyncTx.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
-| `AsyncTx.scalar_opt` | fn | `pub fn AsyncTx.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T?>` |  |
-| `AsyncTx.scalar_opt_args` | fn | `pub fn AsyncTx.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` |  |
-| `AsyncTx.cursor` | fn | `pub fn AsyncTx.cursor(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` |  |
-| `AsyncTx.cursor_args` | fn | `pub fn AsyncTx.cursor_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<AsyncRows>` |  |
-| `AsyncTx.prepare` | fn | `pub fn AsyncTx.prepare(self: &mut Self, sql: StringView): AsyncResultOp<AsyncStatement>` |  |
+| `AsyncTx.exec` | fn | `pub fn AsyncTx.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<u64>` | Executes SQL with bound parameters and yields the affected row count. |
+| `AsyncTx.exec_sv` | fn | `pub fn AsyncTx.exec_sv(self: &mut Self, sql: StringView): AsyncResultOp<u64>` | Executes SQL without parameters and yields the affected row count. |
+| `AsyncTx.exec_args` | fn | `pub fn AsyncTx.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<u64>` | Executes SQL with variadic `SqlEncode` arguments and yields the affected row count. |
+| `AsyncTx.query_rows` | fn | `pub fn AsyncTx.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<ArrayList<Row>>` | Collects owned rows from a parameterized query. |
+| `AsyncTx.query_rows_sv` | fn | `pub fn AsyncTx.query_rows_sv(self: &mut Self, sql: StringView): AsyncResultOp<ArrayList<Row>>` | Collects owned rows from a query without parameters. |
+| `AsyncTx.query` | fn | `pub fn AsyncTx.query<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` | Decodes each result row of a parameterized query as a record of type `T`. |
+| `AsyncTx.query_args` | fn | `pub fn AsyncTx.query_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` | Binds variadic arguments and decodes each result row as a record of type `T`. |
+| `AsyncTx.query_one` | fn | `pub fn AsyncTx.query_one<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` | Runs a parameterized query that must return exactly one record of type `T`. |
+| `AsyncTx.query_one_args` | fn | `pub fn AsyncTx.query_one_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Binds variadic arguments and requires exactly one result record of type `T`. |
+| `AsyncTx.scalar` | fn | `pub fn AsyncTx.scalar<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` | Decodes a single scalar result from a parameterized query. |
+| `AsyncTx.scalar_args` | fn | `pub fn AsyncTx.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Decodes a single scalar result after binding variadic arguments. |
+| `AsyncTx.scalar_opt` | fn | `pub fn AsyncTx.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T?>` | Decodes one scalar with bound parameters, yielding `null` for no rows. |
+| `AsyncTx.scalar_opt_args` | fn | `pub fn AsyncTx.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` | Decodes one scalar with variadic arguments, yielding `null` for no rows. |
+| `AsyncTx.cursor` | fn | `pub fn AsyncTx.cursor(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` | Opens a streaming result cursor with the supplied parameters. |
+| `AsyncTx.cursor_args` | fn | `pub fn AsyncTx.cursor_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<AsyncRows>` | Opens a streaming result cursor with variadic arguments. |
+| `AsyncTx.prepare` | fn | `pub fn AsyncTx.prepare(self: &mut Self, sql: StringView): AsyncResultOp<AsyncStatement>` | Prepares SQL for repeated asynchronous execution. |
 | `AsyncTx.savepoint` | fn | `pub fn AsyncTx.savepoint(self: &mut Self, name: StringView): AsyncResultOp<AsyncSavepoint>` | Creates an asynchronous savepoint inside this transaction. |
 | `AsyncSavepoint` | struct | `pub struct AsyncSavepoint impl unsafe Transfer` | Asynchronous transaction savepoint. |
-| `AsyncSavepoint.is_active` | fn | `pub fn AsyncSavepoint.is_active(self: &Self): bool` |  |
+| `AsyncSavepoint.is_active` | fn | `pub fn AsyncSavepoint.is_active(self: &Self): bool` | Reports whether the savepoint is still active. |
 | `AsyncSavepoint.release` | fn | `pub fn AsyncSavepoint.release(self: &mut Self): AsyncResultOp<bool>` | Releases the savepoint (`RELEASE SAVEPOINT name`). |
 | `AsyncSavepoint.rollback` | fn | `pub fn AsyncSavepoint.rollback(self: &mut Self): AsyncResultOp<bool>` | Rolls back to the savepoint (`ROLLBACK TO SAVEPOINT name`) and releases it. |
 | `AsyncPooledConn` | struct | `pub struct AsyncPooledConn impl unsafe Transfer` | Checked-out asynchronous connection leased from a `Pool`. |
 | `AsyncPooledConn.discard_conn` | fn | `pub fn AsyncPooledConn.discard_conn(self: &mut Self)` | Marks this lease to be closed/discarded rather than returned to the idle pool. |
-| `AsyncPooledConn.release` | fn | `pub fn AsyncPooledConn.release(self: &mut Self): AsyncOp<bool>` |  |
+| `AsyncPooledConn.release` | fn | `pub fn AsyncPooledConn.release(self: &mut Self): AsyncOp<bool>` | Relinquishes this checkout and returns an operation that completes pool cleanup. |
 | `AsyncPooledConn.conn` | fn | `pub fn AsyncPooledConn.conn(self: &mut Self): &mut AsyncConnection from self` | Mutable borrow of the underlying `AsyncConnection`. |
-| `AsyncPooledConn.dialect` | fn | `pub fn AsyncPooledConn.dialect(self: &mut Self): Dialect` |  |
-| `AsyncPooledConn.last_insert_id` | fn | `pub fn AsyncPooledConn.last_insert_id(self: &mut Self): u64?` |  |
-| `AsyncPooledConn.is_broken` | fn | `pub fn AsyncPooledConn.is_broken(self: &mut Self): bool` |  |
-| `AsyncPooledConn.is_tls` | fn | `pub fn AsyncPooledConn.is_tls(self: &mut Self): bool` |  |
-| `AsyncPooledConn.stmt_cache_len` | fn | `pub fn AsyncPooledConn.stmt_cache_len(self: &mut Self): usize` |  |
-| `AsyncPooledConn.mark_broken` | fn | `pub fn AsyncPooledConn.mark_broken(self: &mut Self)` |  |
-| `AsyncPooledConn.set_query_timeout` | fn | `pub fn AsyncPooledConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
-| `AsyncPooledConn.cancel_handle` | fn | `pub fn AsyncPooledConn.cancel_handle(self: &mut Self): SqlCancel` |  |
-| `AsyncPooledConn.exec` | fn | `pub fn AsyncPooledConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<u64>` |  |
-| `AsyncPooledConn.exec_sv` | fn | `pub fn AsyncPooledConn.exec_sv(self: &mut Self, sql: StringView): AsyncResultOp<u64>` |  |
-| `AsyncPooledConn.exec_args` | fn | `pub fn AsyncPooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<u64>` |  |
-| `AsyncPooledConn.query_rows` | fn | `pub fn AsyncPooledConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<Row>>` |  |
-| `AsyncPooledConn.query_rows_sv` | fn | `pub fn AsyncPooledConn.query_rows_sv(self: &mut Self, sql: StringView): AsyncResultOp<ArrayList<Row>>` |  |
-| `AsyncPooledConn.scalar_sv` | fn | `pub fn AsyncPooledConn.scalar_sv<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView): AsyncResultOp<T>` |  |
-| `AsyncPooledConn.query` | fn | `pub fn AsyncPooledConn.query<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` |  |
-| `AsyncPooledConn.query_args` | fn | `pub fn AsyncPooledConn.query_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` |  |
-| `AsyncPooledConn.query_one` | fn | `pub fn AsyncPooledConn.query_one<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
-| `AsyncPooledConn.query_one_args` | fn | `pub fn AsyncPooledConn.query_one_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
-| `AsyncPooledConn.scalar` | fn | `pub fn AsyncPooledConn.scalar<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` |  |
-| `AsyncPooledConn.scalar_args` | fn | `pub fn AsyncPooledConn.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` |  |
-| `AsyncPooledConn.scalar_opt` | fn | `pub fn AsyncPooledConn.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T?>` |  |
-| `AsyncPooledConn.scalar_opt_args` | fn | `pub fn AsyncPooledConn.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` |  |
-| `AsyncPooledConn.prepare` | fn | `pub fn AsyncPooledConn.prepare(self: &mut Self, sql: StringView): AsyncResultOp<AsyncStatement>` |  |
-| `AsyncPooledConn.cursor` | fn | `pub fn AsyncPooledConn.cursor(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` |  |
-| `AsyncPooledConn.cursor_sv` | fn | `pub fn AsyncPooledConn.cursor_sv(self: &mut Self, sql: StringView): AsyncResultOp<AsyncRows>` |  |
-| `AsyncPooledConn.cursor_args` | fn | `pub fn AsyncPooledConn.cursor_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<AsyncRows>` |  |
-| `AsyncPooledConn.begin` | fn | `pub fn AsyncPooledConn.begin(self: &mut Self): AsyncResultOp<AsyncTx>` |  |
-| `AsyncPooledConn.begin_with` | fn | `pub fn AsyncPooledConn.begin_with(self: &mut Self, opts: &TxOptions): AsyncResultOp<AsyncTx>` |  |
+| `AsyncPooledConn.dialect` | fn | `pub fn AsyncPooledConn.dialect(self: &mut Self): Dialect` | Returns the SQL dialect used by the server. |
+| `AsyncPooledConn.last_insert_id` | fn | `pub fn AsyncPooledConn.last_insert_id(self: &mut Self): u64?` | Returns the generated ID from the last insert status, if available. |
+| `AsyncPooledConn.is_broken` | fn | `pub fn AsyncPooledConn.is_broken(self: &mut Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `AsyncPooledConn.is_tls` | fn | `pub fn AsyncPooledConn.is_tls(self: &mut Self): bool` | Reports whether the connection uses TLS. |
+| `AsyncPooledConn.stmt_cache_len` | fn | `pub fn AsyncPooledConn.stmt_cache_len(self: &mut Self): usize` | Returns the number of cached prepared statements. |
+| `AsyncPooledConn.mark_broken` | fn | `pub fn AsyncPooledConn.mark_broken(self: &mut Self)` | Marks the connection unusable so it cannot return to service. |
+| `AsyncPooledConn.set_query_timeout` | fn | `pub fn AsyncPooledConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets a time limit for subsequent queries. |
+| `AsyncPooledConn.cancel_handle` | fn | `pub fn AsyncPooledConn.cancel_handle(self: &mut Self): SqlCancel` | Returns a handle for cancelling the active operation from another thread. |
+| `AsyncPooledConn.exec` | fn | `pub fn AsyncPooledConn.exec(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<u64>` | Executes SQL with bound parameters and yields the affected row count. |
+| `AsyncPooledConn.exec_sv` | fn | `pub fn AsyncPooledConn.exec_sv(self: &mut Self, sql: StringView): AsyncResultOp<u64>` | Executes SQL without parameters and yields the affected row count. |
+| `AsyncPooledConn.exec_args` | fn | `pub fn AsyncPooledConn.exec_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<u64>` | Executes SQL with variadic `SqlEncode` arguments and yields the affected row count. |
+| `AsyncPooledConn.query_rows` | fn | `pub fn AsyncPooledConn.query_rows(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<Row>>` | Collects owned rows from a parameterized query. |
+| `AsyncPooledConn.query_rows_sv` | fn | `pub fn AsyncPooledConn.query_rows_sv(self: &mut Self, sql: StringView): AsyncResultOp<ArrayList<Row>>` | Collects owned rows from a query without parameters. |
+| `AsyncPooledConn.scalar_sv` | fn | `pub fn AsyncPooledConn.scalar_sv<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView): AsyncResultOp<T>` | Decodes a single scalar result from a query without parameters. |
+| `AsyncPooledConn.query` | fn | `pub fn AsyncPooledConn.query<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<ArrayList<T>>` | Decodes each result row of a parameterized query as a record of type `T`. |
+| `AsyncPooledConn.query_args` | fn | `pub fn AsyncPooledConn.query_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<ArrayList<T>>` | Binds variadic arguments and decodes each result row as a record of type `T`. |
+| `AsyncPooledConn.query_one` | fn | `pub fn AsyncPooledConn.query_one<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` | Runs a parameterized query that must return exactly one record of type `T`. |
+| `AsyncPooledConn.query_one_args` | fn | `pub fn AsyncPooledConn.query_one_args<T: meta::Record + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Binds variadic arguments and requires exactly one result record of type `T`. |
+| `AsyncPooledConn.scalar` | fn | `pub fn AsyncPooledConn.scalar<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T>` | Decodes a single scalar result from a parameterized query. |
+| `AsyncPooledConn.scalar_args` | fn | `pub fn AsyncPooledConn.scalar_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T>` | Decodes a single scalar result after binding variadic arguments. |
+| `AsyncPooledConn.scalar_opt` | fn | `pub fn AsyncPooledConn.scalar_opt<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params: Slice<SqlParam> ): AsyncResultOp<T?>` | Decodes one scalar with bound parameters, yielding `null` for no rows. |
+| `AsyncPooledConn.scalar_opt_args` | fn | `pub fn AsyncPooledConn.scalar_opt_args<T: SqlDecode + Transfer>(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<T?>` | Decodes one scalar with variadic arguments, yielding `null` for no rows. |
+| `AsyncPooledConn.prepare` | fn | `pub fn AsyncPooledConn.prepare(self: &mut Self, sql: StringView): AsyncResultOp<AsyncStatement>` | Prepares SQL for repeated asynchronous execution. |
+| `AsyncPooledConn.cursor` | fn | `pub fn AsyncPooledConn.cursor(self: &mut Self, sql: StringView, params: Slice<SqlParam>): AsyncResultOp<AsyncRows>` | Opens a streaming result cursor with the supplied parameters. |
+| `AsyncPooledConn.cursor_sv` | fn | `pub fn AsyncPooledConn.cursor_sv(self: &mut Self, sql: StringView): AsyncResultOp<AsyncRows>` | Opens a streaming result cursor without parameters. |
+| `AsyncPooledConn.cursor_args` | fn | `pub fn AsyncPooledConn.cursor_args(self: &mut Self, sql: StringView, params args: Slice<&SqlEncode> ): AsyncResultOp<AsyncRows>` | Opens a streaming result cursor with variadic arguments. |
+| `AsyncPooledConn.begin` | fn | `pub fn AsyncPooledConn.begin(self: &mut Self): AsyncResultOp<AsyncTx>` | Begins a transaction with the default options. |
+| `AsyncPooledConn.begin_with` | fn | `pub fn AsyncPooledConn.begin_with(self: &mut Self, opts: &TxOptions): AsyncResultOp<AsyncTx>` | Begins a transaction with the supplied options. |
 
 ## `std::sql::async_sql::mysql`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `AsyncMySqlConn` | struct | `pub struct AsyncMySqlConn impl AsyncDriver, ColReader, unsafe Transfer` | Live asynchronous MySQL connection. |
-| `AsyncMySqlConn.connection_id` | fn | `pub fn AsyncMySqlConn.connection_id(self: &Self): u32` |  |
-| `AsyncMySqlConn.is_tls` | fn | `pub fn AsyncMySqlConn.is_tls(self: &Self): bool` |  |
+| `AsyncMySqlConn.connection_id` | fn | `pub fn AsyncMySqlConn.connection_id(self: &Self): u32` | Returns the server-assigned MySQL connection ID. |
+| `AsyncMySqlConn.is_tls` | fn | `pub fn AsyncMySqlConn.is_tls(self: &Self): bool` | Reports whether the connection uses TLS. |
 | `AsyncMySqlConn.stmt_cache_len` | fn | `pub fn AsyncMySqlConn.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements currently retained by LRU. |
-| `AsyncMySqlConn.ColReader.col_type` | fn | `pub fn AsyncMySqlConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
-| `AsyncMySqlConn.ColReader.col_int64` | fn | `pub fn AsyncMySqlConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
-| `AsyncMySqlConn.ColReader.col_double` | fn | `pub fn AsyncMySqlConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
-| `AsyncMySqlConn.ColReader.col_text` | fn | `pub fn AsyncMySqlConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
-| `AsyncMySqlConn.ColReader.col_blob` | fn | `pub fn AsyncMySqlConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
-| `AsyncMySqlConn.ColReader.col_typed_value` | fn | `pub fn AsyncMySqlConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
-| `AsyncMySqlConn.ColReader.col_bool` | fn | `pub fn AsyncMySqlConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
-| `AsyncMySqlConn.ColReader.col_date` | fn | `pub fn AsyncMySqlConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
-| `AsyncMySqlConn.ColReader.col_time` | fn | `pub fn AsyncMySqlConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
-| `AsyncMySqlConn.ColReader.col_timestamp` | fn | `pub fn AsyncMySqlConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
-| `AsyncMySqlConn.ColReader.col_decimal` | fn | `pub fn AsyncMySqlConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
-| `AsyncMySqlConn.ColReader.col_uuid` | fn | `pub fn AsyncMySqlConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
-| `AsyncMySqlConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncMySqlConn.AsyncDriver.driver_tag(self: &Self): u32` |  |
-| `AsyncMySqlConn.AsyncDriver.dialect` | fn | `pub fn AsyncMySqlConn.AsyncDriver.dialect(self: &Self): Dialect` |  |
-| `AsyncMySqlConn.AsyncDriver.is_tls` | fn | `pub fn AsyncMySqlConn.AsyncDriver.is_tls(self: &Self): bool` |  |
-| `AsyncMySqlConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncMySqlConn.AsyncDriver.stmt_cache_len(self: &Self): usize` |  |
-| `AsyncMySqlConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncMySqlConn.AsyncDriver.last_insert_id(self: &Self): u64?` |  |
-| `AsyncMySqlConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` |  |
-| `AsyncMySqlConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncMySqlConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` |  |
-| `AsyncMySqlConn.AsyncDriver.start_execute` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` |  |
-| `AsyncMySqlConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs ) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
-| `AsyncMySqlConn.AsyncDriver.header` | fn | `pub fn AsyncMySqlConn.AsyncDriver.header(self: &Self): &RowHeader from self` |  |
-| `AsyncMySqlConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` |  |
-| `AsyncMySqlConn.AsyncDriver.row` | fn | `pub fn AsyncMySqlConn.AsyncDriver.row(self: &Self): &ColReader from self` |  |
-| `AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` |  |
-| `AsyncMySqlConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_close_cursor(self: &mut Self)` |  |
-| `AsyncMySqlConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` |  |
-| `AsyncMySqlConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.has_open_cursor(self: &Self): bool` |  |
-| `AsyncMySqlConn.AsyncDriver.start_begin` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.start_commit` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
-| `AsyncMySqlConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncMySqlConn.AsyncDriver.in_transaction(self: &Self): bool` |  |
-| `AsyncMySqlConn.AsyncDriver.is_broken` | fn | `pub fn AsyncMySqlConn.AsyncDriver.is_broken(self: &Self): bool` |  |
-| `AsyncMySqlConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncMySqlConn.AsyncDriver.mark_broken(self: &mut Self)` |  |
-| `AsyncMySqlConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncMySqlConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
-| `AsyncMySqlConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncMySqlConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
-| `AsyncMySqlConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncMySqlConn.AsyncDriver.reset_controls(self: &mut Self)` |  |
-| `AsyncMySqlConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncMySqlConn.AsyncDriver.abort_inflight(self: &mut Self)` |  |
+| `AsyncMySqlConn.ColReader.col_type` | fn | `pub fn AsyncMySqlConn.ColReader.col_type(self: &Self, idx: usize): i32` | Returns the current row's `COL_*` storage tag for column `idx`. |
+| `AsyncMySqlConn.ColReader.col_int64` | fn | `pub fn AsyncMySqlConn.ColReader.col_int64(self: &Self, idx: usize): i64` | Reads the integer at `idx` after a `COL_INTEGER` check. |
+| `AsyncMySqlConn.ColReader.col_double` | fn | `pub fn AsyncMySqlConn.ColReader.col_double(self: &Self, idx: usize): f64` | Reads the floating-point value at `idx` after a `COL_FLOAT` check. |
+| `AsyncMySqlConn.ColReader.col_text` | fn | `pub fn AsyncMySqlConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` | Borrows the text at `idx` after a `COL_TEXT` check. |
+| `AsyncMySqlConn.ColReader.col_blob` | fn | `pub fn AsyncMySqlConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` | Borrows the bytes at `idx` after a `COL_BLOB` check. |
+| `AsyncMySqlConn.ColReader.col_typed_value` | fn | `pub fn AsyncMySqlConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` | Converts a typed column at `idx` to an owned SQL value. |
+| `AsyncMySqlConn.ColReader.col_bool` | fn | `pub fn AsyncMySqlConn.ColReader.col_bool(self: &Self, idx: usize): bool` | Reads the Boolean at `idx` after a `COL_BOOL` check. |
+| `AsyncMySqlConn.ColReader.col_date` | fn | `pub fn AsyncMySqlConn.ColReader.col_date(self: &Self, idx: usize): Date` | Reads the date at `idx` after a `COL_DATE` check. |
+| `AsyncMySqlConn.ColReader.col_time` | fn | `pub fn AsyncMySqlConn.ColReader.col_time(self: &Self, idx: usize): Time` | Reads the time at `idx` after a `COL_TIME` check. |
+| `AsyncMySqlConn.ColReader.col_timestamp` | fn | `pub fn AsyncMySqlConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` | Reads the timestamp without a time zone at `idx` after a `COL_TIMESTAMP` check. |
+| `AsyncMySqlConn.ColReader.col_decimal` | fn | `pub fn AsyncMySqlConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` | Borrows the decimal text at `idx` after a `COL_DECIMAL` check. |
+| `AsyncMySqlConn.ColReader.col_uuid` | fn | `pub fn AsyncMySqlConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` | Reads the UUID at `idx` after a `COL_UUID` check. |
+| `AsyncMySqlConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncMySqlConn.AsyncDriver.driver_tag(self: &Self): u32` | Returns the asynchronous driver tag for MySQL. |
+| `AsyncMySqlConn.AsyncDriver.dialect` | fn | `pub fn AsyncMySqlConn.AsyncDriver.dialect(self: &Self): Dialect` | Returns the SQL dialect used by the server. |
+| `AsyncMySqlConn.AsyncDriver.is_tls` | fn | `pub fn AsyncMySqlConn.AsyncDriver.is_tls(self: &Self): bool` | Reports whether the connection uses TLS. |
+| `AsyncMySqlConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncMySqlConn.AsyncDriver.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements. |
+| `AsyncMySqlConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncMySqlConn.AsyncDriver.last_insert_id(self: &Self): u64?` | Returns the generated ID from the last insert status, if available. |
+| `AsyncMySqlConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` | Starts preparing the statement for `poll_prepare`. |
+| `AsyncMySqlConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` | Advances preparation until the statement ID or a SQL error is ready. |
+| `AsyncMySqlConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncMySqlConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` | Releases the prepared statement identified by `id`. |
+| `AsyncMySqlConn.AsyncDriver.start_execute` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Starts executing a prepared statement with bound arguments. |
+| `AsyncMySqlConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` | Advances execution until the affected row count or a SQL error is ready. |
+| `AsyncMySqlConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs ) fails SqlError` | Starts a prepared query and requests a result cursor. |
+| `AsyncMySqlConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` | Advances cursor setup. |
+| `AsyncMySqlConn.AsyncDriver.header` | fn | `pub fn AsyncMySqlConn.AsyncDriver.header(self: &Self): &RowHeader from self` | Borrows the column names of the open cursor. |
+| `AsyncMySqlConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` | Starts fetching the next row of the open cursor. |
+| `AsyncMySqlConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` | Advances the cursor. |
+| `AsyncMySqlConn.AsyncDriver.row` | fn | `pub fn AsyncMySqlConn.AsyncDriver.row(self: &Self): &ColReader from self` | Borrows the current row until the cursor advances or closes. |
+| `AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncMySqlConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` | Attempts to close the cursor without waiting for further I/O. |
+| `AsyncMySqlConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_close_cursor(self: &mut Self)` | Initiates cursor cleanup for subsequent calls to `poll_close_cursor`. |
+| `AsyncMySqlConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` | Advances cursor cleanup and reports whether the connection remains usable. |
+| `AsyncMySqlConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncMySqlConn.AsyncDriver.has_open_cursor(self: &Self): bool` | Reports whether a result cursor is open. |
+| `AsyncMySqlConn.AsyncDriver.start_begin` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` | Starts a transaction with the supplied options. |
+| `AsyncMySqlConn.AsyncDriver.start_commit` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` | Initiates a commit of the open transaction. |
+| `AsyncMySqlConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncMySqlConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` | Initiates a rollback of the open transaction. |
+| `AsyncMySqlConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncMySqlConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` | Advances a transaction command. |
+| `AsyncMySqlConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncMySqlConn.AsyncDriver.in_transaction(self: &Self): bool` | Reports whether a transaction is open on this connection. |
+| `AsyncMySqlConn.AsyncDriver.is_broken` | fn | `pub fn AsyncMySqlConn.AsyncDriver.is_broken(self: &Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `AsyncMySqlConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncMySqlConn.AsyncDriver.mark_broken(self: &mut Self)` | Marks the connection unusable so it cannot return to service. |
+| `AsyncMySqlConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncMySqlConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets a time limit for subsequent queries. |
+| `AsyncMySqlConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncMySqlConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` | Returns a handle for cancelling the active operation from another thread. |
+| `AsyncMySqlConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncMySqlConn.AsyncDriver.reset_controls(self: &mut Self)` | Clears the query timeout and detaches previously issued cancellation handles. |
+| `AsyncMySqlConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncMySqlConn.AsyncDriver.abort_inflight(self: &mut Self)` | Clears pending I/O watches and marks the connection broken if the protocol is mid-operation. |
 
 ## `std::sql::async_sql::pg`
 
@@ -7377,91 +7377,91 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `AsyncPgConn.is_tls` | fn | `pub fn AsyncPgConn.is_tls(self: &Self): bool` | Returns true when TLS is active on this connection. |
 | `AsyncPgConn.stmt_cache_len` | fn | `pub fn AsyncPgConn.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements currently retained by LRU. |
 | `AsyncPgConn.server_param` | fn | `pub fn AsyncPgConn.server_param(self: &Self, name: StringView): StringView? from self` | Looks up a server `ParameterStatus` value (e.g. |
-| `AsyncPgConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncPgConn.AsyncDriver.driver_tag(self: &Self): u32` |  |
-| `AsyncPgConn.AsyncDriver.dialect` | fn | `pub fn AsyncPgConn.AsyncDriver.dialect(self: &Self): Dialect` |  |
-| `AsyncPgConn.AsyncDriver.is_tls` | fn | `pub fn AsyncPgConn.AsyncDriver.is_tls(self: &Self): bool` |  |
-| `AsyncPgConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncPgConn.AsyncDriver.stmt_cache_len(self: &Self): usize` |  |
-| `AsyncPgConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncPgConn.AsyncDriver.last_insert_id(self: &Self): u64?` |  |
-| `AsyncPgConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncPgConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` |  |
-| `AsyncPgConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncPgConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` |  |
-| `AsyncPgConn.AsyncDriver.start_execute` | fn | `pub fn AsyncPgConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` |  |
-| `AsyncPgConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
-| `AsyncPgConn.AsyncDriver.header` | fn | `pub fn AsyncPgConn.AsyncDriver.header(self: &Self): &RowHeader from self` |  |
-| `AsyncPgConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` |  |
-| `AsyncPgConn.AsyncDriver.row` | fn | `pub fn AsyncPgConn.AsyncDriver.row(self: &Self): &ColReader from self` |  |
-| `AsyncPgConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.has_open_cursor(self: &Self): bool` |  |
-| `AsyncPgConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncPgConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` |  |
-| `AsyncPgConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.start_close_cursor(self: &mut Self)` |  |
-| `AsyncPgConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` |  |
-| `AsyncPgConn.AsyncDriver.start_begin` | fn | `pub fn AsyncPgConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.start_commit` | fn | `pub fn AsyncPgConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncPgConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
-| `AsyncPgConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncPgConn.AsyncDriver.in_transaction(self: &Self): bool` |  |
-| `AsyncPgConn.AsyncDriver.is_broken` | fn | `pub fn AsyncPgConn.AsyncDriver.is_broken(self: &Self): bool` |  |
-| `AsyncPgConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncPgConn.AsyncDriver.mark_broken(self: &mut Self)` |  |
-| `AsyncPgConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncPgConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
-| `AsyncPgConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncPgConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
-| `AsyncPgConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncPgConn.AsyncDriver.reset_controls(self: &mut Self)` |  |
-| `AsyncPgConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncPgConn.AsyncDriver.abort_inflight(self: &mut Self)` |  |
+| `AsyncPgConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncPgConn.AsyncDriver.driver_tag(self: &Self): u32` | Returns the asynchronous driver tag for PostgreSQL. |
+| `AsyncPgConn.AsyncDriver.dialect` | fn | `pub fn AsyncPgConn.AsyncDriver.dialect(self: &Self): Dialect` | Returns the SQL dialect used by the server. |
+| `AsyncPgConn.AsyncDriver.is_tls` | fn | `pub fn AsyncPgConn.AsyncDriver.is_tls(self: &Self): bool` | Reports whether the connection uses TLS. |
+| `AsyncPgConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncPgConn.AsyncDriver.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements. |
+| `AsyncPgConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncPgConn.AsyncDriver.last_insert_id(self: &Self): u64?` | Returns `null` because the driver does not track an insert ID. |
+| `AsyncPgConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncPgConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` | Starts preparing the statement for `poll_prepare`. |
+| `AsyncPgConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_prepare(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` | Advances preparation until the statement ID or a SQL error is ready. |
+| `AsyncPgConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncPgConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` | Releases the prepared statement identified by `id`. |
+| `AsyncPgConn.AsyncDriver.start_execute` | fn | `pub fn AsyncPgConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Starts executing a prepared statement with bound arguments. |
+| `AsyncPgConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Starts a prepared query and requests a result cursor. |
+| `AsyncPgConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` | Advances execution until the affected row count or a SQL error is ready. |
+| `AsyncPgConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` | Advances cursor setup. |
+| `AsyncPgConn.AsyncDriver.header` | fn | `pub fn AsyncPgConn.AsyncDriver.header(self: &Self): &RowHeader from self` | Borrows the column names of the open cursor. |
+| `AsyncPgConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncPgConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` | Starts fetching the next row of the open cursor. |
+| `AsyncPgConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` | Advances the cursor. |
+| `AsyncPgConn.AsyncDriver.row` | fn | `pub fn AsyncPgConn.AsyncDriver.row(self: &Self): &ColReader from self` | Borrows the current row until the cursor advances or closes. |
+| `AsyncPgConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.has_open_cursor(self: &Self): bool` | Reports whether a result cursor is open. |
+| `AsyncPgConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncPgConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` | Attempts to close the cursor without waiting for further I/O. |
+| `AsyncPgConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.start_close_cursor(self: &mut Self)` | Initiates cursor cleanup for subsequent calls to `poll_close_cursor`. |
+| `AsyncPgConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` | Drains cursor results until cleanup completes. |
+| `AsyncPgConn.AsyncDriver.start_begin` | fn | `pub fn AsyncPgConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` | Starts a transaction with the supplied options. |
+| `AsyncPgConn.AsyncDriver.start_commit` | fn | `pub fn AsyncPgConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` | Initiates a commit of the open transaction. |
+| `AsyncPgConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncPgConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` | Initiates a rollback of the open transaction. |
+| `AsyncPgConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncPgConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` | Advances a transaction command. |
+| `AsyncPgConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncPgConn.AsyncDriver.in_transaction(self: &Self): bool` | Reports whether a transaction is open on this connection. |
+| `AsyncPgConn.AsyncDriver.is_broken` | fn | `pub fn AsyncPgConn.AsyncDriver.is_broken(self: &Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `AsyncPgConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncPgConn.AsyncDriver.mark_broken(self: &mut Self)` | Marks the connection unusable so it cannot return to service. |
+| `AsyncPgConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncPgConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets a time limit for subsequent queries. |
+| `AsyncPgConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncPgConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` | Returns a handle for cancelling the active operation from another thread. |
+| `AsyncPgConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncPgConn.AsyncDriver.reset_controls(self: &mut Self)` | Clears the query timeout and detaches previously issued cancellation handles. |
+| `AsyncPgConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncPgConn.AsyncDriver.abort_inflight(self: &mut Self)` | Clears pending I/O watches and marks the connection broken if the protocol is mid-operation. |
 
 ## `std::sql::async_sql::tds`
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
 | `AsyncTdsConn` | struct | `pub struct AsyncTdsConn impl AsyncDriver, ColReader, unsafe Transfer` | Asynchronous native SQL Server (`TDS 7.4 / 8.0`) connection (`AsyncDriver`, `ColReader`). |
-| `AsyncTdsConn.is_tls` | fn | `pub fn AsyncTdsConn.is_tls(self: &Self): bool` |  |
-| `AsyncTdsConn.is_broken` | fn | `pub fn AsyncTdsConn.is_broken(self: &Self): bool` |  |
-| `AsyncTdsConn.stmt_cache_len` | fn | `pub fn AsyncTdsConn.stmt_cache_len(self: &Self): usize` |  |
-| `AsyncTdsConn.current_database` | fn | `pub fn AsyncTdsConn.current_database(self: &Self): StringView from self` |  |
-| `AsyncTdsConn.ColReader.col_type` | fn | `pub fn AsyncTdsConn.ColReader.col_type(self: &Self, idx: usize): i32` |  |
-| `AsyncTdsConn.ColReader.col_int64` | fn | `pub fn AsyncTdsConn.ColReader.col_int64(self: &Self, idx: usize): i64` |  |
-| `AsyncTdsConn.ColReader.col_double` | fn | `pub fn AsyncTdsConn.ColReader.col_double(self: &Self, idx: usize): f64` |  |
-| `AsyncTdsConn.ColReader.col_text` | fn | `pub fn AsyncTdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` |  |
-| `AsyncTdsConn.ColReader.col_blob` | fn | `pub fn AsyncTdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` |  |
-| `AsyncTdsConn.ColReader.col_typed_value` | fn | `pub fn AsyncTdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` |  |
-| `AsyncTdsConn.ColReader.col_bool` | fn | `pub fn AsyncTdsConn.ColReader.col_bool(self: &Self, idx: usize): bool` |  |
-| `AsyncTdsConn.ColReader.col_date` | fn | `pub fn AsyncTdsConn.ColReader.col_date(self: &Self, idx: usize): Date` |  |
-| `AsyncTdsConn.ColReader.col_time` | fn | `pub fn AsyncTdsConn.ColReader.col_time(self: &Self, idx: usize): Time` |  |
-| `AsyncTdsConn.ColReader.col_timestamp` | fn | `pub fn AsyncTdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` |  |
-| `AsyncTdsConn.ColReader.col_decimal` | fn | `pub fn AsyncTdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` |  |
-| `AsyncTdsConn.ColReader.col_uuid` | fn | `pub fn AsyncTdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` |  |
-| `AsyncTdsConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncTdsConn.AsyncDriver.driver_tag(self: &Self): u32` |  |
-| `AsyncTdsConn.AsyncDriver.dialect` | fn | `pub fn AsyncTdsConn.AsyncDriver.dialect(self: &Self): Dialect` |  |
-| `AsyncTdsConn.AsyncDriver.is_tls` | fn | `pub fn AsyncTdsConn.AsyncDriver.is_tls(self: &Self): bool` |  |
-| `AsyncTdsConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncTdsConn.AsyncDriver.stmt_cache_len(self: &Self): usize` |  |
-| `AsyncTdsConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncTdsConn.AsyncDriver.last_insert_id(self: &Self): u64?` |  |
-| `AsyncTdsConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_prepare(self: &mut Self, _cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` |  |
-| `AsyncTdsConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncTdsConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` |  |
-| `AsyncTdsConn.AsyncDriver.start_execute` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` |  |
-| `AsyncTdsConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
-| `AsyncTdsConn.AsyncDriver.header` | fn | `pub fn AsyncTdsConn.AsyncDriver.header(self: &Self): &RowHeader from self` |  |
-| `AsyncTdsConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` |  |
-| `AsyncTdsConn.AsyncDriver.row` | fn | `pub fn AsyncTdsConn.AsyncDriver.row(self: &Self): &ColReader from self` |  |
-| `AsyncTdsConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncTdsConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` |  |
-| `AsyncTdsConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_close_cursor(self: &mut Self)` |  |
-| `AsyncTdsConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` |  |
-| `AsyncTdsConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.has_open_cursor(self: &Self): bool` |  |
-| `AsyncTdsConn.AsyncDriver.start_begin` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.start_commit` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` |  |
-| `AsyncTdsConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncTdsConn.AsyncDriver.in_transaction(self: &Self): bool` |  |
-| `AsyncTdsConn.AsyncDriver.is_broken` | fn | `pub fn AsyncTdsConn.AsyncDriver.is_broken(self: &Self): bool` |  |
-| `AsyncTdsConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncTdsConn.AsyncDriver.mark_broken(self: &mut Self)` |  |
-| `AsyncTdsConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncTdsConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
-| `AsyncTdsConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncTdsConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` |  |
-| `AsyncTdsConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncTdsConn.AsyncDriver.reset_controls(self: &mut Self)` |  |
-| `AsyncTdsConn.AsyncDriver.mark_session_reset` | fn | `pub fn AsyncTdsConn.AsyncDriver.mark_session_reset(self: &mut Self)` |  |
-| `AsyncTdsConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self)` |  |
+| `AsyncTdsConn.is_tls` | fn | `pub fn AsyncTdsConn.is_tls(self: &Self): bool` | Reports whether the connection uses TLS. |
+| `AsyncTdsConn.is_broken` | fn | `pub fn AsyncTdsConn.is_broken(self: &Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `AsyncTdsConn.stmt_cache_len` | fn | `pub fn AsyncTdsConn.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements. |
+| `AsyncTdsConn.current_database` | fn | `pub fn AsyncTdsConn.current_database(self: &Self): StringView from self` | Returns the active SQL Server database name. |
+| `AsyncTdsConn.ColReader.col_type` | fn | `pub fn AsyncTdsConn.ColReader.col_type(self: &Self, idx: usize): i32` | Returns the current row's `COL_*` storage tag for column `idx`. |
+| `AsyncTdsConn.ColReader.col_int64` | fn | `pub fn AsyncTdsConn.ColReader.col_int64(self: &Self, idx: usize): i64` | Reads the integer at `idx` after a `COL_INTEGER` check. |
+| `AsyncTdsConn.ColReader.col_double` | fn | `pub fn AsyncTdsConn.ColReader.col_double(self: &Self, idx: usize): f64` | Reads the floating-point value at `idx` after a `COL_FLOAT` check. |
+| `AsyncTdsConn.ColReader.col_text` | fn | `pub fn AsyncTdsConn.ColReader.col_text(self: &Self, idx: usize): StringView fails SqlError from self` | Borrows the text at `idx` after a `COL_TEXT` check. |
+| `AsyncTdsConn.ColReader.col_blob` | fn | `pub fn AsyncTdsConn.ColReader.col_blob(self: &Self, idx: usize): Slice<u8> from self` | Borrows the bytes at `idx` after a `COL_BLOB` check. |
+| `AsyncTdsConn.ColReader.col_typed_value` | fn | `pub fn AsyncTdsConn.ColReader.col_typed_value(self: &Self, idx: usize): SqlValue` | Converts a typed column at `idx` to an owned SQL value. |
+| `AsyncTdsConn.ColReader.col_bool` | fn | `pub fn AsyncTdsConn.ColReader.col_bool(self: &Self, idx: usize): bool` | Reads the Boolean at `idx` after a `COL_BOOL` check. |
+| `AsyncTdsConn.ColReader.col_date` | fn | `pub fn AsyncTdsConn.ColReader.col_date(self: &Self, idx: usize): Date` | Reads the date at `idx` after a `COL_DATE` check. |
+| `AsyncTdsConn.ColReader.col_time` | fn | `pub fn AsyncTdsConn.ColReader.col_time(self: &Self, idx: usize): Time` | Reads the time at `idx` after a `COL_TIME` check. |
+| `AsyncTdsConn.ColReader.col_timestamp` | fn | `pub fn AsyncTdsConn.ColReader.col_timestamp(self: &Self, idx: usize): Timestamp` | Reads the timestamp without a time zone at `idx` after a `COL_TIMESTAMP` check. |
+| `AsyncTdsConn.ColReader.col_decimal` | fn | `pub fn AsyncTdsConn.ColReader.col_decimal(self: &Self, idx: usize): StringView from self` | Borrows the decimal text at `idx` after a `COL_DECIMAL` check. |
+| `AsyncTdsConn.ColReader.col_uuid` | fn | `pub fn AsyncTdsConn.ColReader.col_uuid(self: &Self, idx: usize): Uuid` | Reads the UUID at `idx` after a `COL_UUID` check. |
+| `AsyncTdsConn.AsyncDriver.driver_tag` | fn | `pub fn AsyncTdsConn.AsyncDriver.driver_tag(self: &Self): u32` | Returns the asynchronous driver tag for SQL Server. |
+| `AsyncTdsConn.AsyncDriver.dialect` | fn | `pub fn AsyncTdsConn.AsyncDriver.dialect(self: &Self): Dialect` | Returns the SQL dialect used by the server. |
+| `AsyncTdsConn.AsyncDriver.is_tls` | fn | `pub fn AsyncTdsConn.AsyncDriver.is_tls(self: &Self): bool` | Reports whether the connection uses TLS. |
+| `AsyncTdsConn.AsyncDriver.stmt_cache_len` | fn | `pub fn AsyncTdsConn.AsyncDriver.stmt_cache_len(self: &Self): usize` | Returns the number of cached prepared statements. |
+| `AsyncTdsConn.AsyncDriver.last_insert_id` | fn | `pub fn AsyncTdsConn.AsyncDriver.last_insert_id(self: &Self): u64?` | Returns `null` because the driver does not track an insert ID. |
+| `AsyncTdsConn.AsyncDriver.start_prepare` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_prepare(self: &mut Self, sql: StringView) fails SqlError` | Starts preparing the statement for `poll_prepare`. |
+| `AsyncTdsConn.AsyncDriver.poll_prepare` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_prepare(self: &mut Self, _cx: &mut task::Context): task::Poll<Result<u32, SqlError>>` | Advances preparation until the statement ID or a SQL error is ready. |
+| `AsyncTdsConn.AsyncDriver.close_stmt` | fn | `pub fn AsyncTdsConn.AsyncDriver.close_stmt(self: &mut Self, id: u32)` | Releases the prepared statement identified by `id`. |
+| `AsyncTdsConn.AsyncDriver.start_execute` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_execute(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Starts executing a prepared statement with bound arguments. |
+| `AsyncTdsConn.AsyncDriver.poll_execute` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_execute(self: &mut Self, cx: &mut task::Context): task::Poll<Result<u64, SqlError>>` | Advances execution until the affected row count or a SQL error is ready. |
+| `AsyncTdsConn.AsyncDriver.start_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Starts a prepared query and requests a result cursor. |
+| `AsyncTdsConn.AsyncDriver.poll_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_open_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` | Advances cursor setup. |
+| `AsyncTdsConn.AsyncDriver.header` | fn | `pub fn AsyncTdsConn.AsyncDriver.header(self: &Self): &RowHeader from self` | Borrows the column names of the open cursor. |
+| `AsyncTdsConn.AsyncDriver.start_fetch` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_fetch(self: &mut Self) fails SqlError` | Starts fetching the next row of the open cursor. |
+| `AsyncTdsConn.AsyncDriver.poll_fetch` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_fetch(self: &mut Self, cx: &mut task::Context): task::Poll<Result<bool, SqlError>>` | Advances the cursor. |
+| `AsyncTdsConn.AsyncDriver.row` | fn | `pub fn AsyncTdsConn.AsyncDriver.row(self: &Self): &ColReader from self` | Borrows the current row until the cursor advances or closes. |
+| `AsyncTdsConn.AsyncDriver.try_close_cursor_nowait` | fn | `pub fn AsyncTdsConn.AsyncDriver.try_close_cursor_nowait(self: &mut Self): bool` | Attempts to close the cursor without waiting for further I/O. |
+| `AsyncTdsConn.AsyncDriver.start_close_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_close_cursor(self: &mut Self)` | Initiates cursor cleanup for subsequent calls to `poll_close_cursor`. |
+| `AsyncTdsConn.AsyncDriver.poll_close_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_close_cursor(self: &mut Self, cx: &mut task::Context): task::Poll<bool>` | Advances cursor cleanup and reports whether the connection remains usable. |
+| `AsyncTdsConn.AsyncDriver.has_open_cursor` | fn | `pub fn AsyncTdsConn.AsyncDriver.has_open_cursor(self: &Self): bool` | Reports whether a result cursor is open. |
+| `AsyncTdsConn.AsyncDriver.start_begin` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_begin(self: &mut Self, opts: &TxOptions) fails SqlError` | Starts a transaction with the supplied options. |
+| `AsyncTdsConn.AsyncDriver.start_commit` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_commit(self: &mut Self) fails SqlError` | Initiates a commit of the open transaction. |
+| `AsyncTdsConn.AsyncDriver.start_rollback` | fn | `pub fn AsyncTdsConn.AsyncDriver.start_rollback(self: &mut Self) fails SqlError` | Initiates a rollback of the open transaction. |
+| `AsyncTdsConn.AsyncDriver.poll_unit` | fn | `pub fn AsyncTdsConn.AsyncDriver.poll_unit(self: &mut Self, cx: &mut task::Context): task::Poll<SqlError?>` | Advances a transaction command. |
+| `AsyncTdsConn.AsyncDriver.in_transaction` | fn | `pub fn AsyncTdsConn.AsyncDriver.in_transaction(self: &Self): bool` | Reports whether a transaction is open on this connection. |
+| `AsyncTdsConn.AsyncDriver.is_broken` | fn | `pub fn AsyncTdsConn.AsyncDriver.is_broken(self: &Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `AsyncTdsConn.AsyncDriver.mark_broken` | fn | `pub fn AsyncTdsConn.AsyncDriver.mark_broken(self: &mut Self)` | Marks the connection unusable so it cannot return to service. |
+| `AsyncTdsConn.AsyncDriver.set_query_timeout` | fn | `pub fn AsyncTdsConn.AsyncDriver.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets a time limit for subsequent queries. |
+| `AsyncTdsConn.AsyncDriver.cancel_handle` | fn | `pub fn AsyncTdsConn.AsyncDriver.cancel_handle(self: &mut Self): SqlCancel` | Returns a handle for cancelling the active operation from another thread. |
+| `AsyncTdsConn.AsyncDriver.reset_controls` | fn | `pub fn AsyncTdsConn.AsyncDriver.reset_controls(self: &mut Self)` | Clears the query timeout and detaches previously issued cancellation handles. |
+| `AsyncTdsConn.AsyncDriver.mark_session_reset` | fn | `pub fn AsyncTdsConn.AsyncDriver.mark_session_reset(self: &mut Self)` | Requests a session reset on the next eligible packet before reuse. |
+| `AsyncTdsConn.AsyncDriver.abort_inflight` | fn | `pub fn AsyncTdsConn.AsyncDriver.abort_inflight(self: &mut Self)` | Clears pending I/O watches and marks the connection broken if the protocol is mid-operation. |
 
 ## `std::sql::conn`
 
