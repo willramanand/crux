@@ -12178,7 +12178,7 @@ class Checker {
                 message += p.name;
                 message += "' in '";
                 message += e->text;
-                message += "'";
+                message += '\'';
                 message += bound_failure_tail(program, bound_name, argument);
                 message += hint;
                 message += declared_bound_help(program, f);
