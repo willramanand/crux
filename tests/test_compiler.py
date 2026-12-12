@@ -22388,6 +22388,28 @@ fn main() { let op = next(); send(&op); share(&op); }""")
         self.reject(head + "@task::local fn plain() {} " + main, "E0801")
         self.reject(head + "@task::local @task::local " + live + main, "E0803")
 
+    def test_async_operation_task_annotation_names(self):
+        # The two directives leave other names in a user module called task available.
+        self.import_program({
+            "app/task.cx": """module app::task;
+@meta::annotation("fn") pub struct Trace {}
+@meta::annotation("fn") pub struct local {}
+@meta::annotation("fn") pub struct no_share {}
+""",
+            "main.cx": """module main;
+import app::task;
+import app::task as tags;
+@task::Trace
+@tags::local
+@tags::no_share
+fn main() {}
+""",
+        }, exit_code=0)
+        self.import_program({
+            "task/local.cx": 'module task::local; @meta::annotation("fn") pub struct Trace {}',
+            "main.cx": 'module main; import task::local; @task::local::Trace fn main() {}',
+        }, exit_code=0)
+
     def test_async_operation_independent_markers(self):
         head = self.ASYNC_HANDOFF + """/// Invariant: exclusive owner of its cell.
 struct OnlyMove impl unsafe Transfer { value: Cell<i32>; }

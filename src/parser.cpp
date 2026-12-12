@@ -1642,6 +1642,7 @@ class Parser {
                 // annotations with other names.
                 if (annotations::reserved_namespace(space.text) ||
                     (space.text == "task" && at("::") && pos + 1 < ts.size() &&
+                     (pos + 2 >= ts.size() || ts[pos + 2].text != "::") &&
                      annotations::find("task", ts[pos + 1].text))) {
                     builtin_annotation(start, space);
                 } else {

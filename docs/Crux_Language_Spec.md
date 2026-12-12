@@ -993,13 +993,16 @@ Closures are specified in section 11. Expression bodies (`=> expression`, sectio
 The approved `@target::` mechanism (sections 13 and 16) carries compiler directives. Keyword exceptions (user
 2026-11-22, D-C217 part 2): the modifier keywords `inline` / `noinline` (function optimization hints, this
 section), `reflect` (struct descriptors, this section; contextual before `struct`, so `std::reflect` is a plain path, D1065) and `thread_local` (statics, section 12, R8.5)
-stay keywords. No other directive becomes a keyword; new directives use a built-in namespace.
-Fixed built-in namespaces: `target`, `build`, `link`, `codegen`, `layout`, `runtime`, `meta`. Each name declares its
+stay keywords. No other directive becomes a keyword.
+The compiler reserves the entire `target`, `build`, `link`, `codegen`, `layout`, `runtime`, `meta` and `test`
+namespaces for built-in annotations. It also reserves two exact paths, `@task::local` and `@task::no_share`,
+for async functions. All other paths outside the reserved namespaces follow user annotation resolution
+(see User annotations below), including `@task::Trace` and `@task::local::Trace`. Each built-in declares its
 attachment targets and typed compile-time arguments. `@runtime::lang_item("StringView")` marks the std struct the
 compiler uses for a compiler-known type (section 10); outside shipped std, or on another struct, it is E0801. Order within a stack never matters. Unknown name or wrong
-attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Every other namespace is
-resolved as a user annotation (`### User annotations`, below). Directives that affect ABI or layout enter the module
-interface hash; `capabilities` lists all built-ins. [T7: one mechanism instead of a dozen keywords; T2; T4; T9]
+attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Directives that affect
+ABI or layout enter the module interface hash. `capabilities` lists all built-ins.
+[T7: one mechanism instead of a dozen keywords; T2; T4; T9]
 `@build::embed("path")` (`Slice<u8>`) and `@build::embed_text("path")` (UTF-8 `StringView`) are the one
 expression-position built-ins: a compile-time file embed, path relative to the module file, bound to the package root
 (core-ergonomics.md section 4, D-C231; E0890-E0894, manual chapter 11).

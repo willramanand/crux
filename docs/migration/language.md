@@ -59,5 +59,11 @@ The asynchronous SQL drivers use this policy while holding a cursor, transport
 or pooled connection. It never grants permission to move a thread-local value.
 See [the working example](../manual/26-async.md#moving-an-operation-between-threads).
 
+If a user annotation was spelled `@task::local` or `@task::no_share`, alias its
+module before rebuilding. For example, use `import app::task as tags;` and
+write `@tags::local` or `@tags::no_share`. The original spellings now select
+compiler directives, even if the module is imported. Other annotations such
+as `@task::Trace` keep their meaning.
+
 Run `cruxc check` on the entry point and rebuild the application to check concrete
 generic frames. Exercise local execution and every remaining worker handoff.
