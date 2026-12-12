@@ -95,7 +95,7 @@ fn safe_sv(b: Slice<u8>): StringView {
 /// Parses libpq-style `require_auth` spec (empty -> `any`; comma-separated `trust`, `password`,
 /// `md5`, `scram-sha-256`, `scram-sha-256-plus`, or `!method` negations; no mixing `+` and `!`).
 pub fn AuthPolicy.parse(spec: StringView): AuthPolicy fails SqlError {
-    let trimmed = trim_ascii(spec);
+    let trimmed = trim_ows(spec);
     if (trimmed.is_empty() || trimmed.eq_ignore_ascii_case("any")) {
         return ok(AuthPolicy.any());
     }
@@ -117,14 +117,14 @@ pub fn AuthPolicy.parse(spec: StringView): AuthPolicy fails SqlError {
         while (end < b.len() && b[end] != b',') {
             end += 1;
         }
-        let tok = trim_ascii(safe_sv(b[pos..end]));
+        let tok = trim_ows(safe_sv(b[pos..end]));
         if (tok.is_empty()) {
             return err(SqlError.with_detail(.invalid_argument, 0, "empty item in require_auth"));
         }
         let tb = tok.bytes();
         if (tb[0] == b'!') {
             has_neg = true;
-            let name = trim_ascii(safe_sv(tb[1..tb.len()]));
+            let name = trim_ows(safe_sv(tb[1..tb.len()]));
             try apply_method_flag(&mut neg_pol, name, false);
         } else {
             has_pos = true;
@@ -169,7 +169,8 @@ fn apply_method_flag(pol: &mut AuthPolicy, name: StringView, val: bool) fails Sq
     return err(SqlError.with_detail(.invalid_argument, 0, "unsupported auth method in require_auth"));
 }
 
-fn trim_ascii(s: StringView): StringView {
+/// `s` without leading and trailing space and tab only.
+fn trim_ows(s: StringView): StringView {
     let b = s.bytes();
     var lo: usize = 0;
     var hi = b.len();
