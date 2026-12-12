@@ -2803,6 +2803,7 @@ void set_package_spellings(std::shared_ptr<const PackageSpellings> spellings);
 std::string user_text(std::string_view text);
 // Internal dotted name -> user spelling with `::` (hover, completion, signatures, symbols).
 std::string display_name(std::string_view internal);
+void append_parameter_key(std::string& name, const Type& type, std::string_view owner = {});
 struct StorageLayout {
     uint64_t size = 0, align = 1;
 };

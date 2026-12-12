@@ -1283,10 +1283,53 @@ Type Type::compose(Form form, Type element) {
     return interned({form, make_part_key(element), {}, 0},
                     [&] { return make_composite(form, std::move(element)); });
 }
+// The normal spelling retains the shape. Append the opaque leaves in traversal order, with
+// their capabilities at this point in checking. Named instances and Results carry their keys.
+void append_parameter_key(std::string& name, const Type& t, std::string_view owner) {
+    if (t.form == Type::Named || t.form == Type::Result) {
+        return;
+    }
+    if (t.form == Type::Parameter) {
+        const auto* traits = t.traits.get();
+        const unsigned bits =
+            traits ? 1u | (traits->copyable ? 2u : 0u) | (traits->borrows ? 4u : 0u) |
+                         (traits->mutable_borrows ? 8u : 0u) | (traits->linear ? 16u : 0u) |
+                         (traits->linear_root ? 32u : 0u)
+                   : 0u;
+        // Same-module instances already start with the fully qualified owner. Keep just
+        // the site in that case. Cross-module parameters retain the full module name.
+        std::string_view scope = t.parameter_scope;
+        if (!owner.empty() && scope.size() > owner.size() && scope[owner.size()] == ':' &&
+            scope.starts_with(owner)) {
+            scope.remove_prefix(owner.size() + 1);
+        }
+        name.append("@{").append(scope).append(":").append(std::to_string(bits)).append("}");
+        return;
+    }
+    if (t.element) {
+        append_parameter_key(name, *t.element, owner);
+    }
+    if (t.error) {
+        append_parameter_key(name, *t.error, owner);
+    }
+    if (t.params) {
+        for (const auto& p : *t.params) {
+            append_parameter_key(name, p, owner);
+        }
+    }
+}
 Type Type::make_result(Type value, Type error) {
     Type result;
     result.form = Result;
-    result.name = "Result<" + value.name + ',' + error.name + '>';
+    // result_shape registers the payloads by this name before any enclosing instance
+    // is formed. Both the explicit Result<T, E> and the T fails E spelling come here.
+    std::string name = "Result<" + value.name;
+    append_parameter_key(name, value);
+    name += ',';
+    name += error.name.str();
+    append_parameter_key(name, error);
+    name += '>';
+    result.name = name;
     result.element = std::make_shared<const Type>(std::move(value));
     result.error = std::make_shared<const Type>(std::move(error));
     result.traits = std::make_shared<TypeTraits>();

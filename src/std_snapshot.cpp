@@ -4587,6 +4587,20 @@ bool collect_type_std_modules(
     const std::unordered_map<std::string, std::set<std::string>>& instance_deps,
     std::set<std::string>& out_mods) {
     if (t.form == Type::Parameter) {
+        // A checked parameter may have come from a non-root user module. Its scope is
+        // persisted both on the leaf and in instance names, so only ship std binders.
+        if (!t.parameter_scope.empty()) {
+            const auto& scope = t.parameter_scope.str();
+            const auto split = scope.rfind(':');
+            if (split == std::string::npos) {
+                return false;
+            }
+            auto origin = scope.substr(0, split);
+            if (!ptrs.std_modules.contains(origin)) {
+                return false;
+            }
+            out_mods.insert(std::move(origin));
+        }
         return true;
     }
     if (t.form == Type::Named) {

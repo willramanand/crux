@@ -4539,41 +4539,6 @@ Type scoped_parameter(const Unit& unit, Span site, const std::string& name) {
     t.parameter_scope = unit.module.name + ':' + std::to_string(site.start);
     return t;
 }
-// The normal spelling retains the shape. Append the opaque leaves in traversal order, with
-// their capabilities at this point in checking. Named instances already carry their keys.
-void append_parameter_key(std::string& name, const Type& t, std::string_view owner = {}) {
-    if (t.form == Type::Named) {
-        return;
-    }
-    if (t.form == Type::Parameter) {
-        const auto* traits = t.traits.get();
-        const unsigned bits =
-            traits ? 1u | (traits->copyable ? 2u : 0u) | (traits->borrows ? 4u : 0u) |
-                         (traits->mutable_borrows ? 8u : 0u) | (traits->linear ? 16u : 0u) |
-                         (traits->linear_root ? 32u : 0u)
-                   : 0u;
-        // Same-module instances already start with the fully qualified owner. Keep just
-        // the site in that case. Cross-module parameters retain the full module name.
-        std::string_view scope = t.parameter_scope;
-        if (!owner.empty() && scope.size() > owner.size() && scope[owner.size()] == ':' &&
-            scope.starts_with(owner)) {
-            scope.remove_prefix(owner.size() + 1);
-        }
-        name.append("@{").append(scope).append(":").append(std::to_string(bits)).append("}");
-        return;
-    }
-    if (t.element) {
-        append_parameter_key(name, *t.element, owner);
-    }
-    if (t.error) {
-        append_parameter_key(name, *t.error, owner);
-    }
-    if (t.params) {
-        for (const auto& p : *t.params) {
-            append_parameter_key(name, p, owner);
-        }
-    }
-}
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
                    std::vector<Type> args, Unit* use, Span use_span) {
     ++program.body_effects; // P2 b4

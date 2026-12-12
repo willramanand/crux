@@ -16586,7 +16586,7 @@ fn main(): i32 {
 
     def test_nested_parameter_identity(self):
         # Every shape below used to carry the first function's Copy bound into dup.
-        for arg in ("U?", "(U, u8)", "Inner<U>", "Tag<U>"):
+        for arg in ("U?", "(U, u8)", "Inner<U>", "Tag<U>", "Result<U, i32>", "Result<i32, U>"):
             with self.subTest(arg=arg):
                 source = self.fixture(
                     "module main; struct Box2<V> { v: V; } struct Inner<T> { val: T; }"
@@ -16599,6 +16599,17 @@ fn main(): i32 {
                 self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0205"], data)
                 self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 3, data)
 
+    def test_result_parameter_identity_in_signatures(self):
+        head = "module main; struct Box2<V> { v: V; }\n"
+        get = "fn get<U: Copy>(s: &Box2<Result<U, i32>>): U fails i32 { return s.v; }\n"
+        dup = "fn dup<U>(s: &Box2<Result<U, i32>>): U fails i32 { return s.v; }\n"
+        for first, second, line in ((get, dup, 3), (dup, get, 2)):
+            with self.subTest(line=line):
+                source = self.fixture(head + first + second + "fn main() {}\n")
+                data = self.envelope(self.invoke("check", source, "--format", "json"))
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0205"], data)
+                self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], line, data)
+
     def test_parameter_identity_retains_marker_scope(self):
         # Transfer does not change Copy or loan flags. Even with identical flags, the
         # second function's field must refer to its own parameter for marker lookup.
@@ -16607,6 +16618,8 @@ fn main(): i32 {
             "fn no_bound<T>(x: &Box2<T>) {}\n"
             "fn must_transfer<T: Transfer>(x: &T) {}\n"
             "fn transfer<T: Transfer>(x: &Box2<T>) { must_transfer(&x.v); }\n"
+            "fn first<T>(x: &Box2<Result<T, i32>>) {}\n"
+            "fn second<T: Transfer>(x: &Box2<Result<T, i32>>) { must_transfer(&x.v); }\n"
             "fn main() {}\n")
         result = self.invoke("check", source, "--format", "json")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -75263,6 +75276,24 @@ fn main(): i32 {
                     saw_user_iface_in_local = True
         self.assertTrue(saw_user_iface_in_local,
                         "expected UserIface generic instances in local <instances> CGU")
+
+    def test_std_snapshot_excludes_user_parameter_scopes(self):
+        # Non-root user modules can instantiate tuples and std templates. Their declaration
+        # identities must never be exported to another project's std cache.
+        cache = Path(tempfile.mkdtemp(dir=RUN, prefix="scope_cache_"))
+        env = {"CLYNX_STD_CACHE": str(cache), "CLYNX_STD_SNAPSHOT": "on",
+               "CLYNX_DAEMON": "0", "CRUX_DAEMON": "0", "CRUX_INTERNAL_STD_SNAPSHOT_STRICT": "1"}
+        for name in ("first_private_l34_binder", "second_private_l34_binder"):
+            source = self.module_fixture({
+                "main.cx": f"module main; import {name}; fn main() {{}}\n",
+                f"{name}.cx": f"module {name}; import std::collection::array_list::ArrayList;\n"
+                              "fn example<T>(x: &(T, u8), y: &ArrayList<T>, z: &Result<T, i32>) {}\n"})
+            result = self.invoke("check", source, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            snapshots = list((cache / "snapshot").glob("*.cxmod"))
+            self.assertTrue(snapshots)
+            for path in snapshots:
+                self.assertFalse(b"private_l34_binder" in path.read_bytes(), path)
 
     def test_std_snapshot_thread_generic_closure_envs(self):
         """A std generic fn whose body boxes a closure (`thread::launch`, `Scope.start`,
