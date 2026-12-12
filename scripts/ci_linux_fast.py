@@ -20,7 +20,7 @@ def inventory(command):
 
 def selections(command):
     names = inventory(command)
-    missing = (COMMON | SMOKE) - names
+    missing = (COMMON | SMOKE | {"gates-timeout-scale", "heavy-gate-lock"}) - names
     if missing:
         raise SystemExit(f"Missing Fast tests: {sorted(missing)}")
     rest = sorted(names - COMMON)

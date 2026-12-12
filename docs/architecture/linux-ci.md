@@ -23,8 +23,8 @@ does not hide an incompatible update.
 ## Local reproduction
 
 On Ubuntu 24.04 x64, use Bash, curl, zstd, GNU tar, CMake 3.26 or newer,
-Ninja, the native GCC and libc development files, Python 3.11 or newer and the
-system zlib, zstd and libxml2 shared libraries. Run each command in a separate
+Ninja, the native GCC and libc development files, Python 3.11 or newer,
+PowerShell 7, and the system zlib, zstd and libxml2 shared libraries. Run each command in a separate
 job or one at a time.
 
 ```bash
@@ -70,10 +70,10 @@ public libFuzzer driver because upstream makes its internal presence marker
 local. The existing project test checks that a panic still leaves an artifact.
 
 On Ubuntu 24.04 under WSL, both Release builds and cold vendor stages succeeded.
-The Fast list had 156 names. Each patch ran half of the other tests and four
-shared checks for LLVM, s09 lowering, ASan and vendor staging. Clang 23.1.6
-passed 79 tests in 169 seconds. The optional editor grammar test skipped because
-the editor npm packages were absent. Clang 23.1.7 passed 80 tests in 99 seconds.
-The job directories occupied 6.5 and 5.4 GiB, including toolchain downloads.
-These timings cover CTest alone. Hosted timings and runner compatibility still
-need confirmation on the first push.
+The first run used 6.5 and 5.4 GiB including toolchain downloads. The hosted
+image also includes PowerShell. Require both PowerShell tests to prevent a local
+run without them from hiding a platform difference. The Fast list then has 158
+names. Both jobs run the LLVM, s09 lowering, ASan and vendor staging checks and
+split the remaining tests. The optional editor grammar test reports a skip when
+its npm packages are absent. Hosted timings and runner compatibility still need
+confirmation on the first push.

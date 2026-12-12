@@ -8,6 +8,7 @@ case "$version" in
   *) echo 'Usage: ci-linux.sh 23.1.6|23.1.7' >&2; exit 2 ;;
 esac
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+pwsh=$(command -v pwsh) || { echo 'PowerShell 7 is required for the gate tests' >&2; exit 1; }
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/crux-ci.XXXXXXXX")
 echo "Linux x64 Release, Clang $version, Fast shard $shard in $work"
 cd "$work"
@@ -65,7 +66,7 @@ chmod +x "$work/lldb"
 export CRUX_CLANG="$bin/clang" CRUX_CXX="$bin/clang++" CRUX_LLVM_VERSION="$version"
 export CRUX_LLVM_AR="$bin/llvm-ar" CRUX_LLVM_NM="$bin/llvm-nm"
 export CRUX_BUILD_JOBS=2 CRUX_VENDOR_CACHE="$work/build/vendor-cache"
-cmake -S "$repo" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+cmake -S "$repo" -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCRUX_PWSH="$pwsh" \
   -DCMAKE_CXX_COMPILER="$CRUX_CXX" -DCRUX_CLANG="$CRUX_CLANG" -DCRUX_LLVM_VERSION="$version" \
   -DCRUX_LLVM_AR="$CRUX_LLVM_AR" -DCRUX_LLVM_NM="$CRUX_LLVM_NM" \
   -DCRUX_LLD="$bin/ld.lld" -DCRUX_LLDB="$work/lldb" -DCRUX_LLVM_SYMBOLIZER="$bin/llvm-symbolizer" \
