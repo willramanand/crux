@@ -9,11 +9,14 @@ Usage: python -I tests/interop_twins/test_c_variadics.py <cruxc> <work_dir>
   duplication, the 5th on the stack), N8 (9 doubles: more than 8 XMM, sysv `al` = 8), a call through
   an `extern C fn(.., ...)` pointer (D-C78), and a C callee reading its `va_list` (`c_sum`, `c_mix`)
   so every value is checked exactly, not only as printf text. stdout is byte-compared with the C twin.
+- Linux x86-64 O0: require the fast backend for the twin and measure AL at callee entry.
 - IR oracle (`--ir-only`, ctest c-variadic-ir, all six targets): each call's callee type and
   argument types from the probe vs `clang --target=<triple> -S -emit-llvm` of the same C calls (N9:
   the fixed-param count must be exact for Apple arm64).
 """
+import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -26,6 +29,36 @@ sys.path.insert(0, str(REPO / "scripts"))
 import vendor_c  # noqa: E402
 
 EXE = ".exe" if os.name == "nt" else ""
+SYSV_X64 = sys.platform == "linux" and platform.machine().lower() in ("x86_64", "amd64")
+
+# A normal va_start may treat any nonzero AL alike. Read it at function entry to
+# distinguish the exact register counts, including fixed arguments and spills.
+COUNT_LIBRARY = r"""
+__attribute__((naked)) int c_count(int first, ...) {
+    __asm__("movzbl %al, %eax\n\tret");
+}
+__attribute__((naked)) int c_count_fixed(double first, ...) {
+    __asm__("movzbl %al, %eax\n\tret");
+}
+"""
+
+COUNT_SOURCE = """module app;
+extern C fn c_count(first: c_int, ...): c_int;
+extern C fn c_count_fixed(first: f64, ...): c_int;
+fn main(): i32 {
+    let through: extern C fn(c_int, ...): c_int = c_count;
+    unsafe {
+        if (c_count(1) != 0) { return 1; }
+        if (c_count(1, 1.5, 2, 3.5, 4.5) != 3) { return 2; }
+        if (through(1, 1.5, 2.5) != 2) { return 3; }
+        if (through(1, 2, 3, 4, 5, 6, 7) != 0) { return 4; }
+        if (c_count_fixed(1.0, 2, 3.0) != 2) { return 5; }
+        if (c_count_fixed(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) != 8) { return 6; }
+        if (c_count_fixed(1.0) != 1) { return 7; }
+    }
+    return 0;
+}
+"""
 
 # The C callees that read their own va_list (linked into both programs).
 C_LIBRARY = r"""
@@ -221,7 +254,7 @@ def run_twins(cruxc, work):
     work.mkdir(parents=True)
     clang = vendor_c.find_tool(None, ["clang"])
     ar = vendor_c.find_tool(None, ["llvm-ar"])
-    (work / "lib.c").write_text(C_LIBRARY, encoding="utf-8")
+    (work / "lib.c").write_text(C_LIBRARY + (COUNT_LIBRARY if SYSV_X64 else ""), encoding="utf-8")
     (work / "twin.c").write_text(C_TWIN, encoding="utf-8")
     (work / "main.cx").write_text(CRUX_SOURCE, encoding="utf-8")
     (work / "driver.cx").write_text(CRUX_DRIVER, encoding="utf-8")
@@ -240,11 +273,20 @@ def run_twins(cruxc, work):
     env["CRUX_INTERNAL_VENDOR_ROOT"] = str(work / "vendor")
     env["CRUX_INTERNAL_VENDOR_LINKS"] = "app=cva"
 
-    def build(source, exe, flags, cache):
+    def build(source, exe, flags, cache, *, fast=False):
+        timings = work / f"{exe.name}.json"
+        if fast:
+            flags = [*flags, "--backend=fast", "--timings", str(timings)]
         built = subprocess.run([str(cruxc), "build", str(work / source), "-o", str(exe),
                                 "--cache-root", str(work / cache)] + flags,
                                capture_output=True, text=True, timeout=300, cwd=work, env=env)
-        return expect(f"{exe.name} builds", built.returncode == 0, built.stdout + built.stderr)
+        if not expect(f"{exe.name} builds", built.returncode == 0, built.stdout + built.stderr):
+            return False
+        if fast:
+            counters = json.loads(timings.read_text(encoding="utf-8"))["counters"]
+            expect(f"{exe.name} uses fast_x64 without fallback",
+                   counters["fast_cgus"] > 0 and counters["llvm_cgus"] == 0, str(counters))
+        return True
 
     twin = work / f"twin-c{EXE}"
     if not build("driver.cx", twin, [], "cache-c"):
@@ -254,12 +296,20 @@ def run_twins(cruxc, work):
            reference.stdout.decode(errors="replace"))
     for level, flags in (("O0", []), ("O2", ["--release"])):
         exe = work / f"twin-{level}{EXE}"
-        if not build("main.cx", exe, flags, f"cache-{level}"):
+        if not build("main.cx", exe, flags, f"cache-{level}", fast=SYSV_X64 and level == "O0"):
             continue
         ran = subprocess.run([str(exe)], capture_output=True, timeout=60)
         expect(f"{level} variadic calls: stdout == C twin ({len(reference.stdout)} bytes)",
                ran.returncode == 0 and ran.stdout == reference.stdout,
                f"exit {ran.returncode}\ncrux:\n{ran.stdout!r}\nC:\n{reference.stdout!r}")
+
+    if SYSV_X64:
+        (work / "counts.cx").write_text(COUNT_SOURCE, encoding="utf-8")
+        exe = work / "counts"
+        if build("counts.cx", exe, [], "cache-counts", fast=True):
+            ran = subprocess.run([str(exe)], capture_output=True, timeout=60)
+            expect("SysV vector register counts", ran.returncode == 0,
+                   f"exit {ran.returncode}\n{ran.stderr!r}")
 
 
 def main():

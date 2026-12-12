@@ -2111,9 +2111,6 @@ AbiReturnPlan plan_return_abi(const IrTypes& types, const Callee& callee) {
     if (callee.call_conv != 0) {
         unsupported("non-default calling convention not supported in fast_x64");
     }
-    if (callee.variadic) {
-        unsupported("variadic call not supported in fast_x64");
-    }
     check_param_attrs(callee.result_attributes);
     for (const auto& pa : callee.param_attributes) {
         check_param_attrs(pa);
@@ -2204,10 +2201,15 @@ struct AbiParamLeaf {
 struct AbiCallPlan {
     std::vector<AbiParamLeaf> leaves;
     uint32_t outgoing_bytes = 0; // bytes needed at [rsp + 0 .. outgoing_bytes)
+    uint8_t xmm_args = 0;        // SysV register arguments, including fixed parameters
 };
 
 // Plan register/stack assignments for all incoming/outgoing parameters of `callee`.
 AbiCallPlan plan_call_abi(const IrTypes& types, const Callee& callee, bool is_windows) {
+    if (callee.variadic && is_windows) {
+        // Win64 also needs floating-point arguments in the corresponding integer registers.
+        unsupported("Win64 variadic call not supported in fast_x64");
+    }
     AbiCallPlan plan;
     uint32_t p_idx = 0;
     auto expand_param = [&](IrType pt, const Attributes* attrs) {
@@ -2333,6 +2335,7 @@ AbiCallPlan plan_call_abi(const IrTypes& types, const Callee& callee, bool is_wi
                 }
             }
         }
+        plan.xmm_args = static_cast<uint8_t>(fc);
         plan.outgoing_bytes = stack_slots * 8U;
     }
     return plan;
@@ -2552,6 +2555,9 @@ class FastX64Sink final : public Sink {
 
     void define(const std::string& linkage_str, const Callee& callee,
                 const std::vector<Parameter>& parameter_list, const Attributes&) override {
+        if (callee.variadic) {
+            unsupported("variadic definition not supported in fast_x64");
+        }
         (void)plan_return_abi(types_, callee);
         (void)plan_call_abi(types_, callee, is_windows_);
 
@@ -5171,7 +5177,11 @@ class FastX64Sink final : public Sink {
                 }
             }
 
-            // 4. Emit call
+            // 4. SysV variadic calls pass the XMM count in AL. Set it after all argument
+            // loads that can use RAX as scratch. An indirect target is already safe in R11.
+            if (inst.callee.variadic) {
+                a.mov_imm64(RAX, call_plan.xmm_args);
+            }
             if (is_indirect) {
                 a.call_r(R11);
             } else {
