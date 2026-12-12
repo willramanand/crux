@@ -4158,16 +4158,32 @@ static int run_compiler(int argc, char** argv) {
                     link_extra.push_back("--version-script=" + exports.string());
                 }
             }
+            size_t linker_cpu_budget = 0;
             if (library_kind != "static") {
+                auto final_link_threads = link_threads;
+#ifdef _WIN32
+                // lld-link records all expanded options in the PDB. A variable /threads or
+                // /opt:lldltojobs changes its GUID and the executable even with /Brepro.
+                // LLVM honors the linker's affinity on single-group hosts. Otherwise only
+                // a constant 1 fits every -j budget, including -j 1.
+                if (windows_os && debug_level != LoweringOptions::Debug::None) {
+                    if (GetActiveProcessorGroupCount() == 1) {
+                        linker_cpu_budget = link_threads;
+                        final_link_threads = 0;
+                    } else {
+                        final_link_threads = 1;
+                    }
+                }
+#endif
                 const auto tuned = release_link_arguments(opt_level);
                 link_extra.insert(link_extra.end(), tuned.begin(), tuned.end());
-                const auto thread_args = linker_thread_arguments(selected->os, link_threads);
+                const auto thread_args = linker_thread_arguments(selected->os, final_link_threads);
                 link_extra.insert(link_extra.end(), thread_args.begin(), thread_args.end());
                 if (thin_lto) {
                     const auto thinlto_cache = cache / "thinlto-cache";
                     fs::create_directories(thinlto_cache);
                     const auto lto_args = thin_lto_link_arguments(selected->os, thinlto_cache,
-                                                                  opt_level, link_threads);
+                                                                  opt_level, final_link_threads);
                     link_extra.insert(link_extra.end(), lto_args.begin(), lto_args.end());
                 }
             }
@@ -4205,9 +4221,8 @@ static int run_compiler(int argc, char** argv) {
                     quiet.emplace();
                 }
                 status = timings.measure("link", [&] {
-                    if (daemon_is_server_process()) {
-                        auto res = capture_process(link_args, SIZE_MAX, false, 0, nullptr, nullptr,
-                                                   nullptr, nullptr, true);
+                    if (daemon_is_server_process() || linker_cpu_budget != 0) {
+                        auto res = capture_linker(link_args, linker_cpu_budget);
                         if (!res.out.empty()) {
                             std::cout << res.out;
                         }

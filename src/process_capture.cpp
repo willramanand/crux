@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -484,12 +485,27 @@ std::mutex& spawn_mutex() {
     static std::mutex mu;
     return mu;
 }
-} // namespace
-ProcessOutput capture_process(
-    const std::vector<std::string>& arguments, size_t limit, bool tail, unsigned timeout_ms,
-    const std::string* input, const std::vector<std::string>* unset_environment,
-    const std::vector<std::pair<std::string, std::string>>* set_environment,
-    const std::function<void(std::string_view)>* watch, bool tune_priority, bool user_program) {
+#ifdef _WIN32
+bool restrict_linker_cpus(HANDLE child, size_t budget) {
+    DWORD_PTR parent_mask = 0, child_mask = 0, system_mask = 0;
+    if (GetActiveProcessorGroupCount() != 1 ||
+        !GetProcessAffinityMask(GetCurrentProcess(), &parent_mask, &system_mask) ||
+        !GetProcessAffinityMask(child, &child_mask, &system_mask)) {
+        return false;
+    }
+    auto allowed = child_mask & parent_mask;
+    while (static_cast<size_t>(std::popcount(allowed)) > budget) {
+        allowed ^= std::bit_floor(allowed);
+    }
+    return allowed != 0 && (allowed == child_mask || SetProcessAffinityMask(child, allowed));
+}
+#endif
+ProcessOutput capture_impl(const std::vector<std::string>& arguments, size_t limit, bool tail,
+                           unsigned timeout_ms, const std::string* input,
+                           const std::vector<std::string>* unset_environment,
+                           const std::vector<std::pair<std::string, std::string>>* set_environment,
+                           const std::function<void(std::string_view)>* watch, bool tune_priority,
+                           bool user_program, [[maybe_unused]] size_t cpu_budget) {
 #if defined(_WIN32)
     (void)user_program; // a child's priority class follows the process, not the thread
 #endif
@@ -575,6 +591,11 @@ ProcessOutput capture_process(
         child_process = HandleGuard(pi.hProcess);
         if (tune_priority) {
             tune_child(child_process.get());
+            if (cpu_budget && !restrict_linker_cpus(child_process.get(), cpu_budget)) {
+                TerminateProcess(child_process.get(), 1);
+                WaitForSingleObject(child_process.get(), INFINITE);
+                return {1, {}, "cannot apply the Windows linker CPU budget\n"};
+            }
             if (ResumeThread(child_thread.get()) == static_cast<DWORD>(-1)) {
                 TerminateProcess(child_process.get(), 1);
                 WaitForSingleObject(child_process.get(), INFINITE);
@@ -688,5 +709,20 @@ ProcessOutput capture_process(
     result.out = contents(output.get(), limit, result.truncated, tail);
     result.err = contents(error.get(), limit, result.truncated, tail);
     return result;
+}
+} // namespace
+
+ProcessOutput capture_process(
+    const std::vector<std::string>& arguments, size_t limit, bool tail, unsigned timeout_ms,
+    const std::string* input, const std::vector<std::string>* unset_environment,
+    const std::vector<std::pair<std::string, std::string>>* set_environment,
+    const std::function<void(std::string_view)>* watch, bool tune_priority, bool user_program) {
+    return capture_impl(arguments, limit, tail, timeout_ms, input, unset_environment,
+                        set_environment, watch, tune_priority, user_program, 0);
+}
+
+ProcessOutput capture_linker(const std::vector<std::string>& arguments, size_t cpu_budget) {
+    return capture_impl(arguments, SIZE_MAX, false, 0, nullptr, nullptr, nullptr, nullptr, true,
+                        false, cpu_budget);
 }
 } // namespace crux

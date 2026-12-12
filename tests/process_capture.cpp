@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cerrno>
 #include <cstdio>
 #include <stdexcept>
@@ -15,6 +16,13 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #else
 #include <sys/resource.h>
 #endif
@@ -25,6 +33,14 @@ void require(bool value, const std::string& message) {
         throw std::runtime_error(message);
     }
 }
+#ifdef _WIN32
+DWORD_PTR affinity() {
+    DWORD_PTR mask = 0, system = 0;
+    require(GetProcessAffinityMask(GetCurrentProcess(), &mask, &system) && mask,
+            "cannot read the process affinity");
+    return mask;
+}
+#endif
 int emit(size_t out, size_t err) {
     const std::string chunk(4096, 'o'), error_chunk(4096, 'e');
     for (size_t written = 0; written < out; written += chunk.size()) {
@@ -77,6 +93,34 @@ int main(int argc, char** argv) {
         }
 #endif
         const std::string self = crux::executable_path().string();
+#ifdef _WIN32
+        if (argc == 2 && std::string(argv[1]) == "--print-affinity") {
+            std::fputs(std::to_string(affinity()).c_str(), stdout);
+            std::fputs("linker stderr", stderr);
+            return 7;
+        }
+        if (GetActiveProcessorGroupCount() == 1) {
+            const auto parent = affinity();
+            for (const auto jobs : {1, 4, 128}) {
+                const auto linked =
+                    crux::capture_linker({self, "--print-affinity"}, static_cast<size_t>(jobs));
+                require(linked.exit_code == 7 && linked.err == "linker stderr",
+                        "linker exit status and stderr must survive capture");
+                const auto mask = std::stoull(linked.out);
+                require((mask & parent) == mask &&
+                            std::popcount(mask) == std::min(jobs, std::popcount(parent)),
+                        "linker must stay within both its job budget and inherited affinity");
+                require(affinity() == parent, "linker changed the parent affinity");
+            }
+            bool refused = false;
+            try {
+                crux::capture_linker({self + ".missing.exe"}, 1);
+            } catch (const std::runtime_error&) {
+                refused = true;
+            }
+            require(refused && affinity() == parent, "failed linker launch affected the parent");
+        }
+#endif
         auto run = [&](size_t out, size_t err, size_t limit) {
             return crux::capture_process({self, "--emit", std::to_string(out), std::to_string(err)},
                                          limit);

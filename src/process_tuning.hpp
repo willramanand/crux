@@ -1,9 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace crux {
 
@@ -36,6 +39,11 @@ uint64_t process_priority_generation();
 // On Windows `process` is the child's process HANDLE; on POSIX called in the forked child before
 // execv (with `process == nullptr`). Best effort.
 void tune_child(void* process);
+
+// Capture a priority-tuned linker. A nonzero Windows CPU budget limits only the suspended
+// child before it starts, keeping worker counts out of recorded PDB command lines.
+struct ProcessOutput;
+ProcessOutput capture_linker(const std::vector<std::string>& arguments, std::size_t cpu_budget);
 
 // Runs `spawn` (a fork + exec) so the child keeps this process's own priority. Linux nice is per
 // thread and a forked child inherits the forking thread's, so on a pool worker lowered by

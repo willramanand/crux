@@ -30,13 +30,18 @@ std::vector<std::string> thin_lto_link_arguments(std::string_view os, const fs::
         return {};
     }
     const int clamped = std::clamp(opt_level, 0, 3);
-    const std::size_t effective_jobs =
-        jobs > 0 ? jobs : default_codegen_workers(std::numeric_limits<std::size_t>::max(), clamped);
     if (os == "windows") {
-        return {"/lldltocache:" + cache_dir.string(), "/opt:lldlto=" + std::to_string(clamped),
-                "/opt:lldltojobs=" + std::to_string(effective_jobs)};
+        std::vector<std::string> args{"/lldltocache:" + cache_dir.string(),
+                                      "/opt:lldlto=" + std::to_string(clamped)};
+        if (jobs != 0) {
+            args.push_back("/opt:lldltojobs=" + std::to_string(jobs));
+        }
+        return args;
     }
     if (os == "linux") {
+        const std::size_t effective_jobs =
+            jobs > 0 ? jobs
+                     : default_codegen_workers(std::numeric_limits<std::size_t>::max(), clamped);
         // Note: LLVM-C's LLVMWriteBitcodeToMemoryBuffer writes bitcode without a
         // ModuleSummaryIndex; ld.lld links bitcode without --lto=thin (which requires UnifiedLTO
         // flags) while accepting
