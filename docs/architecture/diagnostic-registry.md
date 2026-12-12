@@ -56,9 +56,10 @@ Tools that match a code should update these cases. The language rules stay the s
 | Previous | Current | When |
 | --- | --- | --- |
 | E0102 | E0126 | A linear argument needs a generic parameter that admits linear types |
+| E0102 | E0127 | A builtin call has the wrong number of value or type arguments |
 | E0204 | E0212 | Several inputs could supply a returned borrow and the signature needs an explicit source |
 | E0204 | E0213 | A borrowed argument needs a generic parameter that admits borrowed types |
 
-Type mismatches and unsatisfied Copy bounds keep E0102. An invalid explicit source,
+Type mismatches, ordinary function call counts and unsatisfied Copy bounds keep E0102. An invalid explicit source,
 an escaping borrow and a borrowed closure that could outlive its frame through
 Transfer keep E0204. The editor offers a choice of sources for E0212.

@@ -595,7 +595,9 @@ field, nested paths included (`.inner.length`); the path only steps through fiel
 value, so a pointer, view, enum or array on the way is E0834, like an unknown field.
 `static_assert(condition, "message");` checks a constant `bool` at compile time, as a module
 item or a statement (never inside an expression); a false or non-constant condition is E0835
-with the message. The queries work in `const` items and in array lengths inside bodies (a
+with the message. Passing the wrong number of arguments to a builtin raises `E0127`.
+For example, `static_assert(true)` lacks the message. Passing a number in place of the
+message raises `E0102`. The queries work in `const` items and in array lengths inside bodies (a
 struct field's array length cannot use them yet). Inside a generic function `size_of<T>()` is
 a run-time value (one per instance), so it cannot feed a `static_assert` there.
 

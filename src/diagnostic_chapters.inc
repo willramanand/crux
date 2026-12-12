@@ -96,6 +96,9 @@ static constexpr DiagnosticChapter links_E0126[] = {
     {"07-cleanup.md", "Cleanup: `defer` and destructors", "Linear types: cleanup that must not be skipped", "linear-types-cleanup-that-must-not-be-skipped"},
     {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Shared ownership", "shared-ownership"},
     {nullptr, nullptr, nullptr, nullptr}};
+static constexpr DiagnosticChapter links_E0127[] = {
+    {"14-unsafe-raw-memory.md", "Unsafe and raw memory", "Layout queries and `static_assert`", "layout-queries-and-static_assert"},
+    {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0201[] = {
     {"05-ownership.md", "Ownership and moves", "Use after move", "use-after-move"},
     {"18-closures.md", "Functions as values: `fn(A): R` and closures", "Closure bounds", "closure-bounds"},

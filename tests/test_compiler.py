@@ -15104,9 +15104,9 @@ fn main(): i32 {
             "unsatisfied bound": ("fn g(b: &Holder) { let x = b.add(&b); }", "does not implement Shape", "E0414"),
             "not generic": ("fn g(b: &Holder) { let x = b.plain<i32>(); }", "is not generic", "E0102"),
             "wrong arity": ("fn g() { let x = Holder.pick<i32, i32>(1, 2, true); }", "takes 1 type argument", "E0102"),
-            # Builtin array / StringView methods are not generic either (was accepted silently).
-            "builtin len": ("fn g() { let a: i32[3] = [1, 2, 3]; let n = a.len<i32>(); }", "is not generic", "E0102"),
-            "builtin byte_len": ("fn g(s: std::string::StringView) { let n = s.byte_len<u8>(); }", "is not generic", "E0102"),
+            # Array len is builtin, StringView.byte_len is a std method. Neither is generic.
+            "builtin len": ("fn g() { let a: i32[3] = [1, 2, 3]; let n = a.len<i32>(); }", "is not generic", "E0127"),
+            "std byte_len": ("fn g(s: std::string::StringView) { let n = s.byte_len<u8>(); }", "is not generic", "E0102"),
         }
         for label, (body, message, code) in cases.items():
             with self.subTest(rule=label):
@@ -17246,13 +17246,13 @@ fn main(): i32 {
             # Shapes: cast direction, cast arguments, void pointee, operand types, arity.
             ("fn f(p:i32*):i32*{return p.cast_mut();}", "E0102"),
             ("fn f(p:const i32*):const i32*{return p.cast_const();}", "E0102"),
-            ("fn f(p:i32*):i32*{return p.cast();}", "E0102"),
-            ("fn f(p:i32*):usize{return p.addr<u8>();}", "E0102"),
+            ("fn f(p:i32*):i32*{return p.cast();}", "E0127"),
+            ("fn f(p:i32*):usize{return p.addr<u8>();}", "E0127"),
             ("fn f(p:void*):void*?{return p.wrapping_add(1);}", "E0102"),
             ("fn f(p:i32*,n:i32):i32*?{return p.wrapping_add(n);}", "E0102"),
             ("fn f(p:i32*,q:u8*):isize{unsafe{return p.diff(q);}}", "E0102"),
-            ("fn f(p:i32*):usize{return p.addr(1);}", "E0102"),
-            ("fn f(p:i32*):i32*?{return p.with_addr();}", "E0102"),
+            ("fn f(p:i32*):usize{return p.addr(1);}", "E0127"),
+            ("fn f(p:i32*):i32*?{return p.with_addr();}", "E0127"),
         ]:
             with self.subTest(body=body):
                 self.reject("module main; " + body + " fn main(){}", code)
@@ -17388,7 +17388,7 @@ fn main(): i32 {
             ("fn f(d:u32*){memory::set_bytes(d,0,1);}", "E0830"),
             ("fn f(p:const u32*){unsafe{p.write(1);}}", "E0102"),
             ("fn f(p:void*){unsafe{let x=p.read();}}", "E0102"),
-            ("fn f(a:usize){unsafe{let p=memory::with_exposed_provenance(a);}}", "E0102"),
+            ("fn f(a:usize){unsafe{let p=memory::with_exposed_provenance(a);}}", "E0127"),
             # A21 / D584: safe forget of a Linear value.
             ("fn f<linear T>(v:T){memory::forget(v);}", "E0102"),
         ]:
@@ -20746,7 +20746,7 @@ fn main(): i32 {
              "load / store / swap / compare_exchange only"),
             ("fn f(a: &Atomic<bool>): bool { return a.fetch_add_wrapping(true); }", "E0102",
              "no arithmetic"),
-            ("fn f(a: &Atomic<u32>): u32 { return a.load(1); }", "E0102", "takes 0 arguments"),
+            ("fn f(a: &Atomic<u32>): u32 { return a.load(1); }", "E0127", "takes 0 arguments"),
         ]
         for body, code, part in cases:
             with self.subTest(reject=body):
@@ -24419,6 +24419,26 @@ fn main(): i32 {
                 self.reject(prelude + "fn main(){" + body + "}", "E0834")
         self.reject(prelude + "fn f<T>(){let n=memory::offset_of<T>(.a);} fn main(){}", "E0834")
 
+    def test_builtin_argument_counts(self):
+        prelude = "module main; import std::memory; "
+        for body in [
+            'static_assert(true); fn main(){}',
+            'fn main(){assert();}',
+            'fn main(){let n=memory::size_of<u32>(1);}',
+            'fn main(){let n=memory::size_of<u32,u32>();}',
+            'fn main(){let n=memory::size_of();}',
+            'fn main(){let n=char.from_u32();}',
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + body, "E0127")
+        for body in [
+            'fn main(){assert(true, 1);}',
+            'fn main(){let n=memory::size_of<1>();}',
+            'fn f(i: i32){} fn main(){f();}',
+        ]:
+            with self.subTest(body=body):
+                self.reject(prelude + body, "E0102")
+
     def test_static_assert(self):
         # H2.3a: static_assert(cond, "msg") as a module item and block statement; false or not
         # constant = E0835 with the message. Old compilers: E0003 (item) / E0100 (call).
@@ -24437,9 +24457,8 @@ fn main(): i32 {
                 data = self.reject(prelude + body, "E0835")
                 self.assertIn(needle, data["diagnostics"][0]["message"])
         for body in [
-            'static_assert(true); fn main(){}',
             'fn main(){let n=memory::size_of<void>();}',
-            'fn main(){let n=memory::size_of<S>(1);}',
+            'fn main(){static_assert(true, 1);}',
             # D670: a module item or block statement only, never a value.
             'fn main(){let b=static_assert(true, "m");}',
             'fn f():bool{return static_assert(true, "m");} fn main(){}',
@@ -28536,7 +28555,7 @@ test "unannotated_always_checked" {{
                    ('let p=memory::alloc(8,0);', 'E0844', 'power of two'),
                    ('var x:u8=0; memory::free(&raw mut x,1,1);', 'E0830', 'unsafe'),
                    ('var x:u8=0; let q=memory::realloc(&raw mut x,1,1,2);', 'E0830', 'unsafe'),
-                   ('let p=memory::alloc(8);', 'E0102', 'takes 2 arguments')]
+                   ('let p=memory::alloc(8);', 'E0127', 'takes 2 arguments')]
         for body, code, text in rejects:
             with self.subTest(reject=body):
                 data = self.reject('module main; import std::memory; fn main(){ ' + body + ' }',
@@ -37725,7 +37744,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
 
     def test_vendor_intrinsics_contexts(self):
         # H7.5: feature tags follow the E0851 rule; pointer-taking rows need `unsafe` (E0830);
-        # arity E0102; a row's result names its vendor type (`.repr()` on a call).
+        # arity E0127; a row's result names its vendor type (`.repr()` on a call).
         head = ('module main; import std::arch; import std::arch::x86_64;'
                 ' import std::arch::x86_64::M256; import std::arch::x86_64::M128; ')
         v = ' let v = M256.from_repr(f32x8.splat(1.0));'
@@ -37742,7 +37761,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             ('fn main(): i32 { let xs: f32[4] = [1.0, 2.0, 3.0, 4.0];'
              ' let r = x86_64::_mm_loadu_ps(&raw xs[0]); return 0; }', 'E0830'),
             ('fn main(): i32 { let a = M128.from_repr(f32x4.splat(1.0));'
-             ' let r = x86_64::_mm_add_ps(a); return 0; }', 'E0102'),
+             ' let r = x86_64::_mm_add_ps(a); return 0; }', 'E0127'),
             ('fn main(): i32 { let r = x86_64::_mm_add_ps(f32x4.splat(1.0), f32x4.splat(1.0));'
              ' return 0; }', 'E0102'),
         ]
@@ -37939,7 +37958,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
     def test_vendor_intrinsics_aarch64_contexts(self):
         # H7.5 slice 3 (D-C394): `std::arch::aarch64` NEON rows take and return plain Simd
         # values; `neon` is the hosted baseline (no guard), `dotprod` needs one (E0851); an
-        # x86-64 target refuses the module's rows (E0802); arity E0102.
+        # x86-64 target refuses the module's rows (E0802); arity E0127.
         head = 'module main; import std::arch; import std::arch::aarch64; '
         ok = ('fn main(): i32 { let a = f32x4.splat(1.5);'
               ' let b: f32x4 = aarch64::vaddq_f32(a, a);'
@@ -37956,7 +37975,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             ('fn main(): i32 { let d = aarch64::vdotq_s32(i32x4.splat(0), i8x16.splat(2),'
              ' i8x16.splat(3)); return 0; }', 'E0851', 'linux-arm64'),
             ('fn main(): i32 { let a = aarch64::vaddq_f32(f32x4.splat(1.0)); return 0; }',
-             'E0102', 'linux-arm64'),
+             'E0127', 'linux-arm64'),
             ('fn main(): i32 { let a = aarch64::vaddq_f32(i32x4.splat(1), i32x4.splat(1));'
              ' return 0; }', 'E0102', 'linux-arm64'),
             ('fn main(): i32 { let a = aarch64::vaddq_f32(f32x4.splat(1.0), f32x4.splat(1.0));'
@@ -38461,7 +38480,7 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
                  (d+'fn main(){ let a=Id.from_repr(1); let b=a.repr; }','E0102','has no fields'),
                  (d+'fn main(){ let a=Id.from_repr(1); let b=a as u64; }','E0102',"'as' requires numeric"),
                  (d+'fn main(){ let a=Id.from_repr(true); }','E0102','expected u64, found bool'),
-                 (d+'fn main(){ let a=Id.from_repr(1,2); }','E0102','takes one u64'),
+                 (d+'fn main(){ let a=Id.from_repr(1,2); }','E0127','takes one u64'),
                  ('struct P{x:u8;} distinct H: P; fn main(){ let a=H.from_repr(P{x:1}); let b=a==a; }',
                   'E0102',"'==' on distinct type 'H' needs it on"),
                  ('struct B{v:u8;} drop fn B(self:&mut B){} distinct H: B; fn main(){}','E0901',

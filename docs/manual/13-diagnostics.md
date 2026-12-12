@@ -430,6 +430,7 @@ A reserved code identifies a planned check. The compiler does not yet issue that
 | `E0124` | invalid `params` parameter: not the last parameter (or a second one), type not `Slice<T>` (`SliceMut<T>` included), or on a closure | [11](11-arrays-views.md) |
 | `E0125` | invalid interpolation hole format: unknown specifier (integers take `D X x B`), minimum digits not 0 to 999999999, alignment not an integer literal, or a specifier on a `bool` / `char` / text hole | [3](03-types.md) |
 | `E0126` | generic parameter does not admit linear arguments (declare `<linear T>`) | [7](07-cleanup.md), [14](14-unsafe-raw-memory.md) |
+| `E0127` | wrong number of value or type arguments to a builtin | [14](14-unsafe-raw-memory.md) |
 | `E0201` | use of a moved value (also: a name moved into a closure by `[move x]`, an `FnOnce` closure or `FnOnce`-bounded `f` called twice) | [5](05-ownership.md), [18](18-closures.md) |
 | `E0202` | access conflicts with a live loan (also through `a[i]` on a user type; a `push` while a view of the list lives; an arena reset / move under a live `create` result) | [6](06-borrowing.md), [7](07-cleanup.md), [16](16-operators.md), [19](19-collections.md) |
 | `E0203` | use of a value moved on some paths | [5](05-ownership.md) |

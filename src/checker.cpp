@@ -1988,6 +1988,25 @@ std::string missing_bound_hint(const Program& program, const Type& argument,
     hint += "(..)`";
     return hint;
 }
+// Builtin type arguments must be types. A constant in a type slot is a type
+// mismatch even when the count is right. Check value arity here only for calls
+// that validate both lists at the same point.
+const char* builtin_argument_error(const Expr& call, size_t types,
+                                   std::optional<size_t> values = {}) {
+    const auto count = call.type_args ? call.type_args->size() : 0;
+    if (count != types || (values && call.args.size() != *values)) {
+        return "E0127";
+    }
+    if (call.type_args) {
+        for (const auto& argument : *call.type_args) {
+            if (argument.value) {
+                return "E0102";
+            }
+        }
+    }
+    return nullptr;
+}
+
 // D671: `memory::size_of` / `align_of` / `offset_of` named by a call, else empty.
 std::optional<std::string> layout_query_name(Program& program, Unit& unit, const Expr& e) {
     if (e.kind != Expr::Call) {
@@ -2552,8 +2571,8 @@ LengthFold fold_length_node(Program& program, Unit& unit, const Expr& e, const L
                                 "body or a const item",
                             e.span);
             }
-            if (!e.type_args || e.type_args->size() != 1 || (*e.type_args)[0].value) {
-                source.fail("E0102", "memory::" + *query + " takes one type argument", e.span);
+            if (const auto* code = builtin_argument_error(e, 1)) {
+                source.fail(code, "memory::" + *query + " takes one type argument", e.span);
             }
             const Type t =
                 resolve_type(program, unit, (*e.type_args)[0].type, (*e.type_args)[0].span, locals);
@@ -2561,7 +2580,7 @@ LengthFold fold_length_node(Program& program, Unit& unit, const Expr& e, const L
                 return {Wide(offset_path(program, unit, t, e)), nullptr};
             }
             if (!e.args.empty()) {
-                source.fail("E0102", "memory::" + *query + "<T>() takes no arguments", e.span);
+                source.fail("E0127", "memory::" + *query + "<T>() takes no arguments", e.span);
             }
             lowering::IrTypes types;
             std::set<std::string> open;
@@ -7879,7 +7898,7 @@ class Checker {
 
         const auto params = split_arch_list(row->params);
         if (e->args.size() != params.size()) {
-            s.fail("E0102",
+            s.fail("E0127",
                    name + " takes " + std::to_string(params.size()) + " argument(s) (" +
                        std::string(row->params) + ")",
                    e->span);
@@ -7952,7 +7971,7 @@ class Checker {
         const std::string op = module_member(program, unit, e->text)->second;
         const Type t = fast_math_type(e);
         if (e->args.size() != arity) {
-            s.fail("E0102",
+            s.fail("E0127",
                    "fast::" + op + " takes " + (arity == 1 ? "one" : "two") +
                        " f32 / Simd<f32, N> argument" + (arity == 1 ? "" : "s of one type"),
                    e->span);
@@ -14527,11 +14546,11 @@ class Checker {
         const Type value = atomic->instance_args[0];
         const size_t want = 1 + op->values + (is_explicit ? op->orders : 0);
         if (e->type_args) {
-            s.fail("E0102", std::string(e->text).append(" is not generic; drop the type arguments"),
+            s.fail("E0127", std::string(e->text).append(" is not generic; drop the type arguments"),
                    e->span);
         }
         if (e->args.size() != want) {
-            s.fail("E0102",
+            s.fail("E0127",
                    std::string(e->text)
                        .append(" takes ")
                        .append(std::to_string(want - 1))
@@ -14595,7 +14614,7 @@ class Checker {
             return false;
         }
         if (e->type_args || e->args.size() != 1) {
-            s.fail("E0102",
+            s.fail("E0127",
                    std::string(selected->second).append(" takes one argument: the MemoryOrder"),
                    e->span);
         }
@@ -14742,11 +14761,11 @@ class Checker {
         // (read = bitwise move out, write = no drop of the old value, A15 / A16); an unsized
         // array pointee never forms (E0102 "unsized arrays exist only behind views").
         if (e->type_args && e->text != "cast") {
-            s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments", e->span);
+            s.fail("E0127", "'" + e->text + "' is not generic; drop the type arguments", e->span);
         }
         const size_t want = info.operand == PointerOperand::None ? 1 : 2;
         if (e->args.size() != want) {
-            s.fail("E0102",
+            s.fail("E0127",
                    e->text + (want == 1 ? "() takes no arguments" : "() takes one argument"),
                    e->span);
         }
@@ -14794,7 +14813,8 @@ class Checker {
         auto method_type = pointer_method_type(receiver_type, e->text, e->type_args.get());
         if (!method_type) {
             if (e->text == "cast") {
-                s.fail("E0102", "cast takes one type argument: p.cast<U>()", e->span);
+                s.fail(e->type_args && e->type_args->size() == 1 ? "E0102" : "E0127",
+                       "cast takes one type argument: p.cast<U>()", e->span);
             }
             s.fail("E0102",
                    e->text == "cast_mut"
@@ -15033,7 +15053,7 @@ class Checker {
                     s.fail("E0111", "enum '" + backed->name + "' is private", e->span);
                 }
                 if (e->args.size() != 1) {
-                    s.fail("E0102",
+                    s.fail("E0127",
                            e->text + " takes one " + display_type(*backed->repr_type) + " value",
                            e->span);
                 }
@@ -15053,7 +15073,7 @@ class Checker {
                 s.fail("E0111", "distinct type '" + target->name + "' is private", e->span);
             }
             if (e->args.size() != 1) {
-                s.fail("E0102",
+                s.fail("E0127",
                        e->text + " takes one " + display_type(target->fields[0].type) + " value",
                        e->span);
             }
@@ -15069,7 +15089,7 @@ class Checker {
             if (e->text == "raw") {
                 if (const auto* backed = backed_enumeration(program, recv_base)) {
                     if (e->args.size() != 1) {
-                        s.fail("E0102", "raw() takes no arguments", e->span);
+                        s.fail("E0127", "raw() takes no arguments", e->span);
                     }
                     expression(e->args[0]);
                     dereference(e->args[0]);
@@ -15085,7 +15105,7 @@ class Checker {
                 return false;
             }
             if (e->args.size() != 1) {
-                s.fail("E0102", e->text + "() takes no arguments", e->span);
+                s.fail("E0127", e->text + "() takes no arguments", e->span);
             }
             expression(e->args[0]); // a Copy value (the declaration requires a Copy T)
             dereference(e->args[0]);
@@ -15128,7 +15148,7 @@ class Checker {
             }
             enum_type = base;
             if (e->args.size() != 2) {
-                s.fail("E0102", "eq() takes one &" + display_type(enum_type) + " argument",
+                s.fail("E0127", "eq() takes one &" + display_type(enum_type) + " argument",
                        e->span);
             }
             expression(e->args[0]);
@@ -15153,7 +15173,7 @@ class Checker {
                 s.fail("E0111", "enum '" + backed->name + "' is private", e->span);
             }
             if (e->args.size() != 2) {
-                s.fail("E0102", e->text + " takes two &" + display_type(enum_type) + " arguments",
+                s.fail("E0127", e->text + " takes two &" + display_type(enum_type) + " arguments",
                        e->span);
             }
             for (auto& arg : e->args) {
@@ -15362,7 +15382,7 @@ class Checker {
             t = found->first;
             op = std::move(found->second);
             if (e->args.size() != 1) {
-                s.fail("E0102",
+                s.fail("E0127",
                        e->text + " takes one " +
                            display_type(op.ends_with("_bytes") ? int_bytes_type(t) : t) + " value",
                        e->span);
@@ -15379,10 +15399,10 @@ class Checker {
             op = e->text;
             const auto* info = int_method_info(op);
             if (e->type_args) {
-                s.fail("E0102", "'" + op + "' is not generic; drop the type arguments", e->span);
+                s.fail("E0127", "'" + op + "' is not generic; drop the type arguments", e->span);
             }
             if (e->args.size() != (info->count ? 2u : 1u)) {
-                s.fail("E0102",
+                s.fail("E0127",
                        op + (info->count ? " takes one u32 argument" : " takes no arguments"),
                        e->span);
             }
@@ -15477,7 +15497,7 @@ class Checker {
         const std::string op = e->text;
         const FloatArgs args = *float_method_info(op);
         if (e->type_args) {
-            s.fail("E0102", "'" + op + "' is not generic; drop the type arguments", e->span);
+            s.fail("E0127", "'" + op + "' is not generic; drop the type arguments", e->span);
         }
         expression(e->args[0]);
         dereference(e->args[0]);
@@ -15485,7 +15505,7 @@ class Checker {
         const size_t count = args == FloatArgs::None ? 0 : args == FloatArgs::SameTwo ? 2 : 1;
         const Type operand = args == FloatArgs::I32 ? Type{"i32"} : t;
         if (e->args.size() != count + 1) {
-            s.fail("E0102",
+            s.fail("E0127",
                    op + (count == 0   ? std::string(" takes no arguments")
                          : count == 1 ? " takes one " + display_type(operand) + " argument"
                                       : " takes two " + display_type(operand) + " arguments"),
@@ -15673,7 +15693,7 @@ class Checker {
     }
     void simd_arity(const E& e, size_t count, const std::string& what) {
         if (e->args.size() != count + 1) {
-            s.fail("E0102", e->text + " takes " + what, e->span);
+            s.fail("E0127", e->text + " takes " + what, e->span);
         }
     }
     void simd_lanes_need(const E& e, const Type& t, bool ok, const std::string& what) {
@@ -15695,7 +15715,7 @@ class Checker {
             if (op == "load") {
                 // Bounds-checked unaligned load of lanes xs[i .. i + N] (P0006).
                 if (e->args.size() != 2) {
-                    s.fail("E0102",
+                    s.fail("E0127",
                            e->text + " takes a " + display_type(simd_view(t, false)) +
                                " and a usize index",
                            e->span);
@@ -15704,7 +15724,7 @@ class Checker {
                 expression(e->args[1], Type{"usize"});
                 dereference(e->args[1]);
             } else if (e->args.size() != 1) {
-                s.fail("E0102",
+                s.fail("E0127",
                        e->text + " takes one " +
                            display_type(op == "splat" ? *t.element
                                                       : Type::array(*t.element, t.length)) +
@@ -15731,7 +15751,7 @@ class Checker {
         }
         op = e->text;
         if (e->type_args) {
-            s.fail("E0102", "'" + op + "' is not generic; drop the type arguments", e->span);
+            s.fail("E0127", "'" + op + "' is not generic; drop the type arguments", e->span);
         }
         expression(e->args[0]);
         dereference(e->args[0]);
@@ -15821,7 +15841,7 @@ class Checker {
     // indices land in the array literal's constants; `shuffled` becomes `Simd<T, M>`.
     void simd_shuffle(E& e, const Type& t, Type& shuffled) {
         if (e->args.size() != 2 && e->args.size() != 3) {
-            s.fail("E0102", "shuffle takes `[indices]` or `other, [indices]`", e->span);
+            s.fail("E0127", "shuffle takes `[indices]` or `other, [indices]`", e->span);
         }
         const bool pair = e->args.size() == 3;
         if (pair) {
@@ -15972,7 +15992,7 @@ class Checker {
         const bool mut = split || e->text == "SliceMut.from_raw_parts_mut";
         const std::string spelled = e->text;
         if (split && e->args.size() != 3) {
-            s.fail("E0102", "SliceMut.from_raw_parts_split takes (anchor, pointer, length)",
+            s.fail("E0127", "SliceMut.from_raw_parts_split takes (anchor, pointer, length)",
                    e->span);
         }
         if (split && e->args[0]->kind != Expr::Name) {
@@ -15990,7 +16010,7 @@ class Checker {
                    e->span);
         }
         if (e->args.size() != 2 && e->args.size() != 3) {
-            s.fail("E0102", spelled + " takes ([anchor,] pointer, length)", e->span);
+            s.fail("E0127", spelled + " takes ([anchor,] pointer, length)", e->span);
         }
         const bool anchored = e->args.size() == 3;
         if (anchored) {
@@ -16017,8 +16037,8 @@ class Checker {
                    pointer->span);
         }
         if (e->type_args) { // RF1.j (F-016): `Slice<T>.from_raw_parts`: T is the element
-            if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
-                s.fail("E0102", spelled + " takes one type argument (the element)", e->span);
+            if (const auto* code = builtin_argument_error(*e, 1)) {
+                s.fail(code, spelled + " takes one type argument (the element)", e->span);
             }
             const Type written = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
             if (written != element) {
@@ -16438,9 +16458,8 @@ class Checker {
     // instance (cast_type = T, a parameter in a generic body); a concrete T is checked here.
     void reflect_builtin(E& e, const std::string& name) {
         if (name == "fn_annotation") {
-            if (e->args.size() != 1 || !e->type_args || e->type_args->size() != 1 ||
-                (*e->type_args)[0].value) {
-                s.fail("E0102",
+            if (const auto* code = builtin_argument_error(*e, 1, 1)) {
+                s.fail(code,
                        "reflect::fn_annotation<A>(f) takes one type argument and one function path",
                        e->span);
             }
@@ -16463,9 +16482,8 @@ class Checker {
         if (name == "reflect_type_annotation" || name == "reflect_field_annotation" ||
             name == "reflect_variant_annotation") {
             const bool takes_index = name != "reflect_type_annotation";
-            if (e->args.size() != (takes_index ? 1U : 0U) || !e->type_args ||
-                e->type_args->size() != 2 || (*e->type_args)[0].value || (*e->type_args)[1].value) {
-                s.fail("E0102", name + "<T, A> takes two type arguments", e->span);
+            if (const auto* code = builtin_argument_error(*e, 2, takes_index ? 1 : 0)) {
+                s.fail(code, name + "<T, A> takes two type arguments", e->span);
             }
             const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
             const Type ann = resolve_local((*e->type_args)[1].type, (*e->type_args)[1].span);
@@ -16490,9 +16508,8 @@ class Checker {
             e->is_place = false;
             return;
         }
-        if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
-            (*e->type_args)[0].value) {
-            s.fail("E0102", name + "<T>() takes one type argument", e->span);
+        if (const auto* code = builtin_argument_error(*e, 1, 0)) {
+            s.fail(code, name + "<T>() takes one type argument", e->span);
         }
         const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
         if (name == "reflect_descriptor" && t.form != Type::Parameter) {
@@ -16566,9 +16583,8 @@ class Checker {
                 e->span);
         }
         if (*found == "of") {
-            if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
-                (*e->type_args)[0].value) {
-                s.fail("E0102", "meta::of<T>() takes one type argument and no arguments", e->span);
+            if (const auto* code = builtin_argument_error(*e, 1, 0)) {
+                s.fail(code, "meta::of<T>() takes one type argument and no arguments", e->span);
             }
             const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
             const auto* type_template = [&]() -> const Structure* {
@@ -16603,9 +16619,8 @@ class Checker {
         }
         if (*found == "annotation" || *found == "has_annotation") {
             const bool has_only = *found == "has_annotation";
-            if (e->args.size() != 1 || !e->type_args || e->type_args->size() != 1 ||
-                (*e->type_args)[0].value) {
-                s.fail("E0102",
+            if (const auto* code = builtin_argument_error(*e, 1, 1)) {
+                s.fail(code,
                        "meta::" + *found + "<A>(f) takes one type argument and one function path",
                        e->span);
             }
@@ -16624,10 +16639,8 @@ class Checker {
             fold_meta_fn_query(e, has_only, *target_fn, ann_type);
             return true;
         }
-        if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
-            (*e->type_args)[0].value) {
-            s.fail("E0102", "meta::has_hidden<T>() takes one type argument and no arguments",
-                   e->span);
+        if (const auto* code = builtin_argument_error(*e, 1, 0)) {
+            s.fail(code, "meta::has_hidden<T>() takes one type argument and no arguments", e->span);
         }
         const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
         if (!is_meta_record(program, t) && !is_self_record_ok(t)) {
@@ -16662,10 +16675,10 @@ class Checker {
     void layout_query(E& e, const std::string& name) {
         const std::string spelled = "memory::" + name;
         if (!e->args.empty()) {
-            s.fail("E0102", spelled + "<T>() takes no arguments", e->span);
+            s.fail("E0127", spelled + "<T>() takes no arguments", e->span);
         }
-        if (!e->type_args || e->type_args->size() != 1 || (*e->type_args)[0].value) {
-            s.fail("E0102", spelled + " takes one type argument: " + spelled + "<T>()", e->span);
+        if (const auto* code = builtin_argument_error(*e, 1)) {
+            s.fail(code, spelled + " takes one type argument: " + spelled + "<T>()", e->span);
         }
         const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
         if (t == Type{"void"} || (t.form == Type::Array && t.length == Type::unsized)) {
@@ -16720,8 +16733,8 @@ class Checker {
     }
     // `memory::offset_of<T>(.field.path)`: a usize constant (offset_path, D669).
     void offset_query(E& e) {
-        if (!e->type_args || e->type_args->size() != 1 || (*e->type_args)[0].value) {
-            s.fail("E0102", "memory::offset_of takes one type argument: memory::offset_of<T>(.f)",
+        if (const auto* code = builtin_argument_error(*e, 1)) {
+            s.fail(code, "memory::offset_of takes one type argument: memory::offset_of<T>(.f)",
                    e->span);
         }
         if (e->args.size() != 1) {
@@ -16750,11 +16763,11 @@ class Checker {
     // Expr::PointerMethod "assert" (args = the condition); link_name carries the whole panic
     // text, fixed at compile time (a lazy `$"..."` message waits, hardening-debt L3).
     void assertion(E& e) {
-        if (e->args.empty() || e->args.size() > 2 ||
-            (e->args.size() == 2 &&
-             (e->args[1]->literal != Expr::Literal::Text || e->args[1]->kind != Expr::Integer))) {
-            s.fail("E0102", "assert takes a condition and an optional string literal message",
-                   e->span);
+        const bool wrong_count = e->args.empty() || e->args.size() > 2;
+        if (wrong_count || (e->args.size() == 2 && (e->args[1]->literal != Expr::Literal::Text ||
+                                                    e->args[1]->kind != Expr::Integer))) {
+            s.fail(wrong_count ? "E0127" : "E0102",
+                   "assert takes a condition and an optional string literal message", e->span);
         }
         expression(e->args[0], Type{"bool"});
         const auto& span = e->args[0]->span;
@@ -16804,10 +16817,11 @@ class Checker {
                            [](const auto& a) { return a && asks_generic_query(*a); });
     }
     void static_assertion(E& e, bool keep_operands = false) {
-        if (e->args.size() != 2 || e->args[1]->literal != Expr::Literal::Text ||
+        const bool wrong_count = e->args.size() != 2;
+        if (wrong_count || e->args[1]->literal != Expr::Literal::Text ||
             e->args[1]->kind != Expr::Integer) {
-            s.fail("E0102", "static_assert takes a condition and a string literal message",
-                   e->span);
+            s.fail(wrong_count ? "E0127" : "E0102",
+                   "static_assert takes a condition and a string literal message", e->span);
         }
         expression(e->args[0], Type{"bool"});
         const std::string& message = e->args[1]->text;
@@ -16879,7 +16893,7 @@ class Checker {
                             : name == "read_from"                  ? 2
                                                                    : 1;
         if (e->args.size() != want) {
-            s.fail("E0102",
+            s.fail("E0127",
                    spelled + " takes " +
                        (want == 0   ? std::string("no arguments")
                         : want == 1 ? std::string("one argument")
@@ -16888,12 +16902,12 @@ class Checker {
         }
         std::optional<Type> target;
         if (e->type_args) {
-            if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
-                s.fail("E0102", spelled + " takes one type argument", e->span);
+            if (const auto* code = builtin_argument_error(*e, 1)) {
+                s.fail(code, spelled + " takes one type argument", e->span);
             }
             target = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
         } else if (!view) {
-            s.fail("E0102", spelled + " needs its type argument: " + spelled + "<T>(..)", e->span);
+            s.fail("E0127", spelled + " needs its type argument: " + spelled + "<T>(..)", e->span);
         }
         const auto not_plain = [&](const Type& t, Span span) {
             s.fail("E0832",
@@ -17035,11 +17049,11 @@ class Checker {
                    e->span);
         }
         if (e->type_args) {
-            s.fail("E0102", spelled + " takes no type arguments", e->span);
+            s.fail("E0127", spelled + " takes no type arguments", e->span);
         }
         const size_t want = name == "alloc" ? 2 : name == "free" ? 3 : 4;
         if (e->args.size() != want) {
-            s.fail("E0102", spelled + " takes " + std::to_string(want) + " arguments", e->span);
+            s.fail("E0127", spelled + " takes " + std::to_string(want) + " arguments", e->span);
         }
         const auto byte_pointer = Type::compose(Type::Pointer, Type{"u8"});
         size_t align_at = 1;
@@ -17092,9 +17106,8 @@ class Checker {
             return true;
         }
         if (name == "uninit_value") {
-            if (!e->args.empty() || !e->type_args || e->type_args->size() != 1 ||
-                (*e->type_args)[0].value) {
-                s.fail("E0102", "uninit_value<T>() takes one type argument", e->span);
+            if (const auto* code = builtin_argument_error(*e, 1, 0)) {
+                s.fail(code, "uninit_value<T>() takes one type argument", e->span);
             }
             e->kind = Expr::PointerMethod;
             e->type = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
@@ -17105,12 +17118,12 @@ class Checker {
         }
         if (name == "black_box") {
             if (e->args.size() != 1) {
-                s.fail("E0102", "hint::black_box takes one argument", e->span);
+                s.fail("E0127", "hint::black_box takes one argument", e->span);
             }
             std::optional<Type> explicit_type;
             if (e->type_args) {
-                if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
-                    s.fail("E0102", "hint::black_box takes at most one type argument", e->span);
+                if (const auto* code = builtin_argument_error(*e, 1)) {
+                    s.fail(code, "hint::black_box takes at most one type argument", e->span);
                 }
                 explicit_type = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
             }
@@ -17145,18 +17158,18 @@ class Checker {
         }
         const size_t want = maker || name == "forget" ? 1 : 3;
         if (e->args.size() != want) {
-            s.fail("E0102",
+            s.fail("E0127",
                    spelled + (want == 1 ? " takes one argument" : " takes three arguments"),
                    e->span);
         }
         std::optional<Type> element;
         if (e->type_args) {
-            if (e->type_args->size() != 1 || (*e->type_args)[0].value) {
-                s.fail("E0102", spelled + " takes one type argument", e->span);
+            if (const auto* code = builtin_argument_error(*e, 1)) {
+                s.fail(code, spelled + " takes one type argument", e->span);
             }
             element = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
         } else if (maker) {
-            s.fail("E0102", spelled + " needs the pointee type: " + spelled + "<T>(address)",
+            s.fail("E0127", spelled + " needs the pointee type: " + spelled + "<T>(address)",
                    e->span);
         }
         Type call_type{"void"};
@@ -20357,7 +20370,7 @@ class Checker {
                 // The one checked u32 -> char entry (D535): a Cast to char?, null when the value
                 // is a surrogate or above 0x10FFFF.
                 if (e->args.size() != 1) {
-                    s.fail("E0102", "char.from_u32 takes one u32", e->span);
+                    s.fail("E0127", "char.from_u32 takes one u32", e->span);
                 }
                 expression(e->args[0], Type{"u32"});
                 if (const auto& value = e->args[0]->constant;
@@ -20379,7 +20392,7 @@ class Checker {
                            e->span);
                 }
                 if (e->args.size() != 1) {
-                    s.fail("E0102", "StringView.from_utf8_unchecked takes one Slice<u8>", e->span);
+                    s.fail("E0127", "StringView.from_utf8_unchecked takes one Slice<u8>", e->span);
                 }
                 expression(e->args[0], Type::compose(Type::SharedReference,
                                                      Type::array(Type{"u8"}, Type::unsized)));
@@ -20478,7 +20491,7 @@ class Checker {
                         s.fail("E0102", "as_mut_ptr() needs a SliceMut<T>; use as_ptr()", e->span);
                     }
                     if (e->args.size() != 1 || e->type_args) {
-                        s.fail("E0102", e->text + "() takes no arguments", e->span);
+                        s.fail("E0127", e->text + "() takes no arguments", e->span);
                     }
                     array_base(e->args[0]);
                     e->kind = Expr::PointerMethod;
@@ -20502,7 +20515,7 @@ class Checker {
             const auto builtin =
                 instance ? array_method(hint(e->args[0]).value_or(Type{}), e->text) : std::nullopt;
             if (builtin && e->type_args) {
-                s.fail("E0102", "'" + e->text + "' is not generic; drop the type arguments",
+                s.fail("E0127", "'" + e->text + "' is not generic; drop the type arguments",
                        e->span);
             }
             if (builtin && e->text == "slice") {
@@ -20514,7 +20527,7 @@ class Checker {
                 // A StringView accessor: a Cast node (no new node kind), lowered as the view
                 // itself (`bytes`) or its length field (`byte_len`).
                 if (e->args.size() != 1) {
-                    s.fail("E0102", e->text + "() takes no arguments", e->span);
+                    s.fail("E0127", e->text + "() takes no arguments", e->span);
                 }
                 expression(e->args[0]);
                 dereference(e->args[0]);
@@ -20524,7 +20537,7 @@ class Checker {
             }
             if (builtin) {
                 if (e->args.size() != 1) {
-                    s.fail("E0102", "len() takes no arguments", e->span);
+                    s.fail("E0127", "len() takes no arguments", e->span);
                 }
                 array_base(e->args[0]);
                 e->kind = Expr::Length;
@@ -22115,18 +22128,9 @@ class Checker {
                 }
             }
             if (match_fn_arity >= 0) {
-                const size_t got_ta = st.expr->type_args ? st.expr->type_args->size() : 0;
-                bool has_val_ta = false;
-                if (st.expr->type_args) {
-                    for (const auto& ta : *st.expr->type_args) {
-                        if (ta.value) {
-                            has_val_ta = true;
-                            break;
-                        }
-                    }
-                }
-                if (got_ta != static_cast<size_t>(match_fn_arity) || has_val_ta) {
-                    s.fail("E0102",
+                if (const auto* code =
+                        builtin_argument_error(*st.expr, static_cast<size_t>(match_fn_arity))) {
+                    s.fail(code,
                            "meta::Method.match_fn" + std::to_string(match_fn_arity) + " takes " +
                                std::to_string(match_fn_arity) + " type argument" +
                                (match_fn_arity == 1 ? "" : "s"),
@@ -22139,7 +22143,7 @@ class Checker {
                            st.span);
                 }
                 std::vector<Type> resolved_prefixes;
-                resolved_prefixes.reserve(got_ta);
+                resolved_prefixes.reserve(static_cast<size_t>(match_fn_arity));
                 if (st.expr->type_args) {
                     for (const auto& ta : *st.expr->type_args) {
                         resolved_prefixes.push_back(resolve_local(ta.type, ta.span));
@@ -22265,10 +22269,8 @@ class Checker {
                                "parameter",
                                st.const_for->bounds[0].span);
                     }
-                    if (!st.expr->type_args || st.expr->type_args->size() != 1 ||
-                        (*st.expr->type_args)[0].value) {
-                        s.fail("E0102", "meta::variants<E>() takes one type argument",
-                               st.expr->span);
+                    if (const auto* code = builtin_argument_error(*st.expr, 1)) {
+                        s.fail(code, "meta::variants<E>() takes one type argument", st.expr->span);
                     }
                     target =
                         resolve_local((*st.expr->type_args)[0].type, (*st.expr->type_args)[0].span);
@@ -22285,10 +22287,8 @@ class Checker {
                                "`const for` over `meta::methods<T>()` takes no type parameter",
                                st.const_for->bounds[0].span);
                     }
-                    if (!st.expr->type_args || st.expr->type_args->size() != 1 ||
-                        (*st.expr->type_args)[0].value) {
-                        s.fail("E0102", "meta::methods<T>() takes one type argument",
-                               st.expr->span);
+                    if (const auto* code = builtin_argument_error(*st.expr, 1)) {
+                        s.fail(code, "meta::methods<T>() takes one type argument", st.expr->span);
                     }
                     target =
                         resolve_local((*st.expr->type_args)[0].type, (*st.expr->type_args)[0].span);
@@ -22306,9 +22306,8 @@ class Checker {
                                "`const for` takes at most one field-type parameter `<F: Bounds>`",
                                st.const_for->bounds[1].span);
                     }
-                    if (!st.expr->type_args || st.expr->type_args->size() != 1 ||
-                        (*st.expr->type_args)[0].value) {
-                        s.fail("E0102", "meta::fields<T>() takes one type argument", st.expr->span);
+                    if (const auto* code = builtin_argument_error(*st.expr, 1)) {
+                        s.fail(code, "meta::fields<T>() takes one type argument", st.expr->span);
                     }
                     target =
                         resolve_local((*st.expr->type_args)[0].type, (*st.expr->type_args)[0].span);
