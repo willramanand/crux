@@ -1914,6 +1914,84 @@ fn main(): i32 {
         self.accept(head + "fn k<linear U>(x: U): Lx<U> { return Lx<U> { v: move x }; }"
                     " fn main() {}")
 
+    def test_linear_parameter_obligations(self):
+        head = """module main;
+linear struct Ticket { n: i32; }
+fn Ticket.finish(self: Ticket): i32 { return self.n; }
+struct Box<linear T> { item: T; }
+struct Tag<linear T> { n: i32; }
+"""
+        cases = (
+            "fn lose<linear T>(x: T) {}",
+            "fn lose<linear ref T>(x: T) {}",
+            "fn lose<linear T>(x: T) { discard move x; }",
+            "fn lose<linear T>(var x: T, y: T): T { x = move y; return move x; }",
+            "fn lose<linear T>(x: T) { let y = move x; }",
+            "fn lose<linear T>(x: T) { let b = Box<T> { item: move x }; }",
+            "fn lose<linear T>(x: T?) {}",
+            "fn lose<linear T>(x: Result<T, i32>) { "
+            "match move x { ok(v) => {}, err(e) => {}, } }",
+            "fn lose<linear T>(x: Tag<T>) {}",
+            "fn lose<linear T>(slot: &mut T, x: T) { *slot = move x; }",
+            "fn lose<F: FnOnce(): T, linear T>(f: F) { let x = f(); }",
+            "fn lose<linear T>(x: T) { let f = fn [move x](): T => move x; }",
+            "fn lose<linear T>(x: T) { let f = fn [move x]() { let y = move x; }; f(); }",
+            "fn Box.lose(self: Self) {}",
+            "struct Outer<linear T> { b: Box<T>; } fn Outer.lose(self: Self) {}",
+            "enum Choice<linear T> { one { x: T }, none } fn lose<linear T>(x: Choice<T>) {}",
+            "fn lose<linear T>(x: T, flag: bool) fails i32 { "
+            "if (flag) { return err(1); } return ok(); }",
+        )
+        for body in cases:
+            with self.subTest(body=body):
+                self.reject(head + body + "fn main() {}", "E0208")
+        self.reject(head + "fn lose<linear T>(x: T) {} fn main() { lose(1); }", "E0208")
+        body = head + "fn lose<linear T>(x: T) {} fn main() { lose(Ticket { n: 1 }); }"
+        self.reject(body, "E0208")
+        # The generic declaration must fail before instance checking can
+        # turn an abandoned concrete argument into an internal diagnostic.
+        for mode in ("0", "1"):
+            with self.subTest(recheck=mode):
+                source = self.fixture(body)
+                data = self.envelope(self.invoke(
+                    "build", source, "-o", source.parent / "bad.exe", "--format", "json",
+                    env={"CRUX_INTERNAL_RECHECK_INSTANCES": mode}))
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0208"], data)
+                self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 6)
+        self.accept(head + "fn plain<T>(x: T) {} fn inspect<linear T>(x: &T) {} "
+                    "fn ptr<linear T>(x: T*) {} fn keep<linear ref T>(x: T): T { return move x; } "
+                    "fn main() {}")
+
+    def test_linear_parameter_transfer_and_rollback(self):
+        source = """module main;
+import std::io;
+linear struct Ticket { n: i32; }
+drop fn Ticket(self: &mut Ticket) { discard io::println("drop"); }
+fn Ticket.finish(self: Ticket): i32 { return self.n; }
+struct Box<linear T> { item: T; }
+fn Box.take(self: Self): T { return move self.item; }
+fn forward<linear T>(x: T): Box<T> { return Box<T> { item: move x }; }
+fn via_closure<linear T>(x: T, n: i32): T {
+    let read = fn [move n](): i32 => n;
+    discard read();
+    let take = fn [move x](): T => move x;
+    return take();
+}
+fn rollback<linear T>(x: T) fails i32 { return err(1); }
+fn main(): i32 {
+    discard rollback(Ticket { n: 1 });
+    let b = forward(via_closure(Ticket { n: 40 }, 1));
+    let last = (move b).take();
+    let plain = forward(2);
+    return (move last).finish() + (move plain).take();
+}
+"""
+        for mode in ("0", "1"):
+            with self.subTest(recheck=mode), mock.patch.dict(
+                    os.environ, CRUX_INTERNAL_RECHECK_INSTANCES=mode):
+                run = self.native(source, 42)
+                self.assertEqual(run.stdout.splitlines(), ["drop", "drop"])
+
     def test_type_fact_memos_answer_per_body(self):
         # HX1.5 (alias-perf review): the checker's TypeFacts memo and the borrow run's
         # memoized_type_flags answer parameter-free types once per run; a type naming a

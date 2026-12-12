@@ -3903,6 +3903,11 @@ bool instance_linear_root(const Instance& instance, bool declared_linear) {
     // `<linear T>` argument alone does not make it linear (`MutexGuard<T>` over a linear T is a
     // view of the mutex); a field holding a linear value by value still does.
     if constexpr (requires { instance.instance_of->ref_struct; }) {
+        // A generated closure inherits all parameters in scope, even those
+        // absent from its captures. Its fields carry the actual obligations.
+        if (instance.instance_of->closure) {
+            return declared_linear;
+        }
         // D589: a sealed uninitialized slot may be empty. Its element becomes
         // an owned value only when the caller takes it out with assume_init.
         if (instance.instance_of->ref_struct || instance.type.traits->never_drops) {
@@ -7383,6 +7388,23 @@ std::string const_for_bound_miss(const Program& program, const GenericParam& par
     return {};
 }
 namespace {
+// Resolve all linear parameters before reading bounds. A function signature
+// in one bound can name a parameter declared later in the same list.
+void prepare_parameter_traits(std::vector<GenericParam>& generics) {
+    for (auto& p : generics) {
+        if (!p.interfaces.empty() && p.bounds.empty()) {
+            continue;
+        }
+        p.linear_bound = p.linear;
+        p.type.traits.reset();
+        if (p.linear && p.type.form == Type::Parameter) {
+            p.type.traits = std::make_shared<TypeTraits>();
+            p.type.traits->copyable = false;
+            p.type.traits->linear = true;
+            p.type.traits->linear_root = true;
+        }
+    }
+}
 // Plain implies copyable (D677), which a Linear bound forbids (either order).
 void plain_linear_in(Source& source, const GenericParam& p) {
     if (p.plain_bound && p.linear_bound) {
@@ -7432,6 +7454,7 @@ const GenericParam* associated_type_bound_in(Program& program, Unit& owner,
 void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& generics,
                        bool function_bounds) {
     auto& source = *unit.source;
+    prepare_parameter_traits(generics);
     for (auto& p : generics) {
         if (!p.interfaces.empty() && p.bounds.empty()) {
             continue;
@@ -7443,8 +7466,6 @@ void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& 
         p.copy_bound = p.plain_bound = false;
         p.share_bound = p.transfer_bound = p.reload_safe_bound = false;
         p.record_bound = p.enum_bound = false;
-        p.linear_bound = p.linear;
-        p.type.traits = nullptr;
         if (p.default_type) {
             source.fail("E0102",
                         "type parameter '" + p.name +
@@ -27267,13 +27288,23 @@ class Phases {
                                     "E0102", "self must be the defining type or a reference to it",
                                     f.parameters[0].span);
                             }
-                            // DF.4a (D-DF2): a by-value `self` method of a `linear struct`, in
-                            // its defining module, is a consumer: it ends `self`.
+                            // A by-value method can end a declared linear root or one
+                            // inherited from a linear argument. Field duties remain.
                             const auto& self_type = f.parameters[0].type;
-                            f.linear_consumer = !enumeration && structure && structure->linear &&
-                                                structure->module_name == unit->module.name &&
-                                                !self_type.reference() &&
-                                                self_type.form != Type::Owner;
+                            // Signatures precede the trait fixpoint. Read the resolved
+                            // owner arguments, including any narrowed method bounds.
+                            bool linear_root = false;
+                            if (structure && f.owner_generics && self_type.form == Type::Named) {
+                                const auto found = program.structures->find(self_type.name);
+                                if (found != program.structures->end() &&
+                                    found->second->instance_of == structure) {
+                                    linear_root = instance_linear_root(*found->second, false);
+                                }
+                            }
+                            f.linear_consumer =
+                                !enumeration && structure && (structure->linear || linear_root) &&
+                                structure->module_name == unit->module.name &&
+                                !self_type.reference() && self_type.form != Type::Owner;
                             if (f.linear_consumer) {
                                 auto& consumers = structure->linear_consumers;
                                 if (std::ranges::find(consumers, f.name) == consumers.end()) {
@@ -27769,6 +27800,7 @@ class Phases {
     void resolve_bounds(Unit& unit, std::vector<GenericParam>& generics,
                         bool function_bounds = false, bool allow_fn_bounds = false) {
         auto& source = *unit.source;
+        prepare_parameter_traits(generics);
         for (auto& p : generics) {
             if (!p.interfaces.empty() && p.bounds.empty()) {
                 continue;
@@ -27780,8 +27812,6 @@ class Phases {
             p.copy_bound = p.plain_bound = false;
             p.share_bound = p.transfer_bound = p.reload_safe_bound = false;
             p.record_bound = p.enum_bound = false;
-            p.linear_bound = p.linear; // D-C216: `<linear T>` prefix
-            p.type.traits = nullptr;
             if (p.default_type) {
                 source.fail("E0102",
                             "type parameter '" + p.name +
