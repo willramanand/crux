@@ -39486,6 +39486,19 @@ fn main(): i32 {
                     'fn main() { let x: f32x4 = [1.0, 2.0, 3.0, 4.0]; }', 'E0102')
         self.accept('module main; fn f(x: simd::Simd<f32, 4>): f32x4 { return x; } fn main() {}')
 
+    def test_simd_builtin_import_shadowing(self):
+        # These imports bind in builtin_types rather than imported_symbols.
+        for path, method, literal in [('std::string::StringView', 'byte_len', '"ab"'),
+                                      ('std::ffi::CStr', 'len', 'c"ab"'),
+                                      ('std::ffi::WStr', 'len', 'w"ab"')]:
+            with self.subTest(path=path):
+                head = f'module main; import {path} as f32x4; '
+                self.native(head + f'fn n(v: f32x4): usize {{ return v.{method}(); }} '
+                            f'fn main(): i32 {{ return n({literal}) as i32; }}', exit_code=2)
+                self.reject(head + 'fn main() { discard f32x4.splat(1.0); }', 'E0100')
+                self.reject(f'module main; import {path} as Simd; '
+                            'fn bad(v: Simd<i32, 4>) {} fn main() {}', 'E0102')
+
     def test_simd_import_shadowing(self):
         files = {
             'types.cx': ('module types; pub struct Box<T, const N: usize> { pub lane: T; } '

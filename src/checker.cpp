@@ -5310,7 +5310,8 @@ std::optional<std::pair<std::string, uint64_t>> simd_alias(const std::string& na
 // The unqualified SIMD spellings are fallbacks. Look up an existing binding
 // without resolving it, so a private or malformed type keeps its own diagnostic.
 bool shadows_simd(const Program& program, const Unit& unit, const std::string& name) {
-    if (unit.imported_symbols.contains(name) || unit.imports.contains(name) ||
+    if (unit.builtin_types.contains(name) || unit.imported_symbols.contains(name) ||
+        unit.imports.contains(name) ||
         (unit.module.alias_index && unit.module.alias_index->contains(name))) {
         return true;
     }
