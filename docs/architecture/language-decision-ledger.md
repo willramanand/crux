@@ -99,6 +99,9 @@ what can transfer. A by-value receiver follows the same rule as a by-value param
 `return self.field;` can replace `return move self.field;` whenever the move is legal.
 Other fields keep their cleanup obligations. See [D2.5](language-simplification-design.md#d25-implicit-moves-at-return-l-dx2)
 and the [migration guide](../migration/language.md#l-dx2--optional-moves-at-return).
+The [implementation](return-moves.md) covers returned places (`72a426174`), owned closure
+captures (`e765d4640`) and interface coercions
+([`343007053`](https://github.com/willramanand/crux/commit/343007053a73595876c7e6cdb227a694064cc358)).
 
 **Original decision on 2026-12-12 (superseded).** Option A allowed whole bindings and required
 explicit field moves because partial cleanup, destructors and deferred reads need special care.

@@ -118,7 +118,8 @@ The same rule applies to the result of a function or closure written with `=>`, 
 of a returned `if` or `match`, and to built-in result payloads such as `return ok(buffer);` and
 `return err(problem);`. Parentheses and an implicit conversion to an optional preserve the rule.
 An ordinary block still needs `return` to deliver a value. If a closure returns an owner captured
-from outside its body, transfer it into the closure explicitly with `[move name]`.
+from outside its body, transfer it into the closure explicitly with `[move name]`. Returning that
+owner consumes the closure. See [Move captures](18-closures.md#move-captures).
 
 Omit `move` only where the explicit move would be legal. A borrowed receiver cannot give away its
 owned field. A pending `defer` that reads the field can also prevent the move. Rules for statics,

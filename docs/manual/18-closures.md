@@ -392,8 +392,8 @@ fn main(): i32 {
 ## Move captures
 
 `fn [move x, move y](..)` moves each listed binding into the closure (a copyable one is copied).
-The closure owns it: the body reads and writes it like any other capture, and it is dropped
-exactly once, when the closure is dropped. Using `x` after the closure took it is `E0201`. A
+The closure owns each captured value and drops any it still holds when the closure is dropped.
+Using `x` after the closure took it is `E0201`. A
 closure whose captures are all moved borrows nothing, so it is an ordinary struct rather than a
 ref struct. Unlisted names still borrow. A body that moves an owned capture out (`move x`) makes
 the closure `FnOnce`: the call takes the closure by value, so a second call is `E0201`, and it is
@@ -401,6 +401,10 @@ neither an `Fn` / `FnMut` bound argument (`E0414`, an `FnOnce` bound takes it) n
 (`E0423`); moving a copyable
 capture out copies it, so only noncopyable ones make `FnOnce`. Moving out a capture that was
 only borrowed is `E0205` (list it with `move`).
+
+For a pair with an owned `left` field, `fn [move pair]() => pair.left` returns that owner.
+The call consumes the closure (`FnOnce`) and drops the remaining fields. If `left.size` is
+an `i32`, then `fn [move pair]() => pair.left.size` copies the size and can run repeatedly.
 
 ```crux run expect-exit=42
 module closures::move_capture;

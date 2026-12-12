@@ -155,7 +155,8 @@ See [the design](../architecture/reactor-deadlines.md).
 
 ## L-DX.2 — Optional moves at return
 
-No source changes are required. Revised LD-031 (2026-12-12) makes the return itself a visible
+No source changes are required. The [return rules](../architecture/return-moves.md) through
+`343007053` implement revised LD-031 (2026-12-12). The return itself marks the
 transfer of an owned noncopyable binding or field. Explicit `move` remains valid, including when
 supporting earlier compilers that report `E0205` for an omitted return move.
 
