@@ -1784,22 +1784,25 @@ class Parser {
         out.push_back({std::move(name), std::move(alias), {start, ts[pos - 1].span.end}});
         return false;
     }
-    Type type_head() {
+    // A declaration or callable whose ungrouped result is itself a callback
+    // owns the trailing 'fails'. Parentheses and other delimiters start fresh.
+    enum class FailsOwner { Callable, Enclosing };
+    Type type_head(FailsOwner owner) {
         Guard guard(*this);
         if (eat("&")) {
             mark_previous(SyntaxLayout::Prefix);
             auto form = eat("mut") ? Type::MutableReference : Type::SharedReference;
-            return Type::compose(form, type_head());
+            return Type::compose(form, type_head(owner));
         }
         if (eat("&&")) {
             // CX-279: `&&T` / `&&mut T` in type position is two `&` (the lexer's longest match
             // makes one `&&` token): `& &T` / `& &mut T`, as Rust splits it.
             mark_previous(SyntaxLayout::Prefix);
             auto form = eat("mut") ? Type::MutableReference : Type::SharedReference;
-            return Type::compose(Type::SharedReference, Type::compose(form, type_head()));
+            return Type::compose(Type::SharedReference, Type::compose(form, type_head(owner)));
         }
         if (eat("own")) {
-            return Type::compose(Type::Owner, type_head());
+            return Type::compose(Type::Owner, type_head(owner));
         }
         // H2.1a: `const T*` qualifies the innermost pointee: the first `*` suffix is const.
         const bool constant = eat("const");
@@ -1809,7 +1812,7 @@ class Parser {
         }
         bool pending_const = constant;
         bool outer_const = false; // the outermost suffix is the spelled `const` pointer
-        auto result = type_atom();
+        auto result = type_atom(owner);
         // Postfix array / pointer suffixes apply left to right: `T[2][3]` is three `T[2]`
         // arrays, `T[4]*` a pointer to an array, `T*[4]` an array of pointers.
         // Each suffix is one nesting level for the shared limit: later passes recurse per level.
@@ -1979,10 +1982,7 @@ class Parser {
                             } while (eat(",") && !at(")"));
                         }
                         need(")");
-                        Type result{"void"};
-                        if (eat(":")) {
-                            result = type();
-                        }
+                        auto result = callable_result(FailsOwner::Callable);
                         param.fn_bound =
                             Type::function_pointer(std::move(inputs), std::move(result), false);
                         param.bound_args.push_back(nullptr);
@@ -2081,7 +2081,8 @@ class Parser {
                 // R4d d2: `fn(` opens a function pointer type's parameters.
                 // L2.1: `: (` opens a tuple return type (`fn(): (i32, i32)`).
                 if (before != "<" && before != "," && before != "(" && before != "&" &&
-                    before != "mut" && before != "own" && before != "fn" && before != ":") {
+                    before != "mut" && before != "own" && before != "fn" && before != ":" &&
+                    before != "fails") {
                     fail_all();
                 } else {
                     ++parens;
@@ -2102,23 +2103,24 @@ class Parser {
                 // token must end or continue a type, not start an operand.
                 const auto& next = ts[i + 1].text;
                 if (!(next == ">" || next == ">>" || next == "," || next == "*" || next == "?" ||
-                      next == "[" || next == ")")) {
+                      next == "[" || next == ")" || next == "fails")) {
                     fail_all();
                 }
             } else if (t.kind == Token::Word) {
                 const bool pointee =
-                    x == "const" && (before == "<" || before == "," || before == "(");
+                    x == "const" && (before == "<" || before == "," || before == "(" ||
+                                     before == ":" || before == "fails");
                 // R4d d2: `fn(A): R` in a type argument (`size_of<fn(i32): i32>()`).
                 // H9.2: `extern C fn(A): R` too (`lib.symbol<extern C fn(c_int): c_int>(..)`).
                 const bool type_start = before == "<" || before == "," || before == "(" ||
-                                        before == "&" || before == ":";
+                                        before == "&" || before == ":" || before == "fails";
                 const bool c_function =
                     i >= 2 && parse_abi(before) && ts[i - 2].text == "extern"; // H6.1: any ABI
                 const bool function_type =
                     x == "fn" && ts[i + 1].text == "(" && (type_start || c_function);
                 const bool extern_type = x == "extern" && parse_abi(ts[i + 1].text) && type_start;
-                if (reserved_word(x) && x != "mut" && x != "own" && !pointee && !function_type &&
-                    !extern_type) {
+                if (reserved_word(x) && x != "mut" && x != "own" && x != "fails" && !pointee &&
+                    !function_type && !extern_type) {
                     fail_all();
                 }
             } else if ((x == ":" && before == ")" && parens >= 0) ||
@@ -2166,7 +2168,17 @@ class Parser {
                    "'; known: C, sysv64, win64, efiapi, vectorcall",
                word.span);
     }
-    Type type_atom() {
+    Type callable_result(FailsOwner owner) {
+        if (!eat(":")) {
+            return Type{"void"};
+        }
+        auto result = type(FailsOwner::Enclosing);
+        if (owner == FailsOwner::Callable && eat("fails")) {
+            result = Type::result(std::move(result), type());
+        }
+        return result;
+    }
+    Type type_atom(FailsOwner owner) {
         if (eat("(")) {
             // D591: `x as (u8*)` parses the pointer suffix; the checker refuses the cast.
             CastTypeScope scope(*this, false);
@@ -2242,10 +2254,7 @@ class Parser {
                 } while (eat(",") && !at(")"));
             }
             need(")");
-            Type result{"void"};
-            if (eat(":")) {
-                result = type();
-            } else if (at("[") || at("?") || at("*")) {
+            if (at("[") || at("?") || at("*")) {
                 // D743: a suffix after `fn(..)` never applies to the pointer itself, with or
                 // without a result (`fn(): i32[2]` returns `i32[2]`).
                 s.fail("E0003",
@@ -2253,8 +2262,8 @@ class Parser {
                        "'(fn(..))[N]'",
                        peek().span);
             }
-            return Type::function_pointer(std::move(params), std::move(result), c_abi, variadic,
-                                          abi);
+            return Type::function_pointer(std::move(params), callable_result(owner), c_abi,
+                                          variadic, abi);
         }
         const auto path_start = peek().span.start;
         if (const auto& word = peek().text; (word == "Fn" || word == "FnMut" || word == "FnOnce") &&
@@ -2269,11 +2278,7 @@ class Parser {
                 } while (eat(",") && !at(")"));
             }
             need(")");
-            Type result{"void"};
-            if (eat(":")) {
-                result = type();
-            }
-            return Type::fn_interface_type(kind, std::move(params), std::move(result));
+            return Type::fn_interface_type(kind, std::move(params), callable_result(owner));
         }
         auto name = path();
         if (layout) {
@@ -2313,9 +2318,9 @@ class Parser {
         }
         return result;
     }
-    Type type() {
+    Type type(FailsOwner owner = FailsOwner::Callable) {
         Guard guard(*this);
-        auto result = type_head();
+        auto result = type_head(owner);
         if (spelled_const_pointer && at("?")) {
             s.fail("E0003", "parenthesize a const pointer before '?': write '(const T*)?'",
                    peek().span);
@@ -5664,7 +5669,7 @@ class Parser {
                    peek().span);
         }
         if (eat(":")) {
-            f.result = type();
+            f.result = type(FailsOwner::Enclosing);
         }
         if (at("fails")) {
             take();

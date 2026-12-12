@@ -484,6 +484,13 @@ LAYOUT_SNIPPETS = {
     "reject-fn-pointer-suffix": b"module m;\nstruct S { a: fn(&mut S)[4]; }\n",
     "fn-pointer-types": (b"module m;\nstruct S { a: (fn(&mut S))[4]; b: fn(i32, u8): i32?; }\n"
                          b"fn f(g: fn(): (fn(i32))): fn() { let n = size_of<fn(i32): i32>(); }\n"),
+    "callable-fails": (b"module m;\nfn run<F:FnMut(i32):void fails E>(var f:F,g:&Fn():i32 fails E) {}\n"
+                       b"fn factory():fn():i32 fails E { let f:own FnOnce():i32 fails E=make(); }\n"
+                       b"fn both():(fn():i32 fails E) fails Other { let n=size_of<fn():i32 fails E>(); }\n"
+                       b"fn nested(f:fn(fn():i32 fails E): (fn():i32 fails E) fails Other) {}\n"),
+    "reject-callable-fails-error": b"module m;\nfn f<F: Fn(): void fails >(g: F) {}\n",
+    "reject-callable-fails-result": b"module m;\nfn f(g: &Fn() fails E) {}\n",
+    "reject-callable-fails-twice": b"module m;\nfn f(g: fn(): i32 fails E fails Other) {}\n",
     # c-fmt-generics: `&raw` token set = C++ raw_address_follows (D595); `T.Name` only for a type
     # parameter of the current fn (C++ `type_parameter_names`, D475), cleared after its body.
     "raw-address-tokens": (b"module m;\nfn f() {\n    let a = &raw x; let b = &raw mut x; let c = &raw *p;\n"

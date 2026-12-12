@@ -114,6 +114,16 @@ its own instance and the call inside is a direct call of the closure's fn (stati
 inline). A `fn(A): R` pointer, a named fn or a non-capturing literal meets the bound too. The
 bound's signature may name the fn's other type parameters (`F: Fn(T): T`).
 
+If a callback can fail, write `F: FnMut(i32): void fails E`. This means the
+same thing as `F: FnMut(i32): Result<void, E>`. The same spelling works for
+borrowed callbacks such as `&mut FnMut(i32): void fails E`, owned callbacks
+and function pointers. Include `: void` when success carries no value.
+
+When a function returns another function, put parentheses around the returned
+function's type to give it its own error type. In `fn make(): fn(): i32 fails E`
+only `make` can fail. In `fn make(): (fn(): i32 fails E) fails Other`, `make`
+can fail with `Other` and the function it returns can fail with `E`.
+
 ```crux run expect-exit=42
 module closures::bounds;
 

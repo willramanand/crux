@@ -627,8 +627,18 @@ fn at_fn_interface(src: StringView, p: &mut Layout): bool {
     return word && is(src, lex::next(src, p.tok.end), "(");
 }
 
+// Leave an ungrouped trailing `fails` for the enclosing signature, like C++.
+fn callable_result(src: StringView, p: &mut Layout, outer_result: bool) {
+    if (eat(src, p, ":")) {
+        parse_type_scoped(src, p, true);
+        if (outer_result == false && eat(src, p, "fails")) {
+            parse_type(src, p);
+        }
+    }
+}
+
 // `(A, B): R` after `Fn` / `FnMut` / `FnOnce` (R4d d3: bounds and `&Fn(A): R` types).
-fn fn_interface_tail(src: StringView, p: &mut Layout) {
+fn fn_interface_tail(src: StringView, p: &mut Layout, outer_result: bool) {
     mark_need(src, p, "(", list);
     if (at(src, p, ")") == false) {
         while (p.failed == 0) {
@@ -639,16 +649,14 @@ fn fn_interface_tail(src: StringView, p: &mut Layout) {
         }
     }
     need(src, p, ")");
-    if (eat(src, p, ":")) {
-        parse_type(src, p);
-    }
+    callable_result(src, p, outer_result);
 }
 
 // One generic bound: an interface path (`ops::Mul<f32>` args) or `Fn(A): R` (C++ generic_params).
 fn bound(src: StringView, p: &mut Layout) {
     if (at_fn_interface(src, p)) {
         take(src, p);
-        fn_interface_tail(src, p);
+        fn_interface_tail(src, p, false);
         return;
     }
     path(src, p);
@@ -657,7 +665,7 @@ fn bound(src: StringView, p: &mut Layout) {
     }
 }
 
-fn type_atom(src: StringView, p: &mut Layout) {
+fn type_atom(src: StringView, p: &mut Layout, outer_result: bool) {
     if (eat(src, p, "(")) {
         if (at(src, p, ")")) {
             fail(p);
@@ -715,17 +723,16 @@ fn type_atom(src: StringView, p: &mut Layout) {
             }
         }
         need(src, p, ")");
-        if (eat(src, p, ":")) {
-            parse_type(src, p);
-        } else if (at(src, p, "[") || at(src, p, "?") || at(src, p, "*")) {
+        if (at(src, p, "[") || at(src, p, "?") || at(src, p, "*")) {
             fail(p); // C++ E0003 (D743): parenthesize a fn pointer type before a suffix
         }
+        callable_result(src, p, outer_result);
         return;
     }
     if (at_fn_interface(src, p)) {
         // R4d d3: `Fn(A): R` / `own FnMut(&E)` interface types.
         take(src, p);
-        fn_interface_tail(src, p);
+        fn_interface_tail(src, p, outer_result);
         return;
     }
     let self_type = at(src, p, "Self");
@@ -815,32 +822,32 @@ fn parameter_in(src: StringView, start: usize, end: usize, name: lex::Token): bo
 }
 
 // One nesting level of a type: `type_level` with the depth cap around it.
-fn type_head(src: StringView, p: &mut Layout) {
+fn type_head(src: StringView, p: &mut Layout, outer_result: bool) {
     if (p.depth == max_depth) {
         p.failed = 3;
         return;
     }
     p.depth += 1;
-    type_level(src, p);
+    type_level(src, p, outer_result);
     p.depth -= 1;
 }
 
-fn type_level(src: StringView, p: &mut Layout) {
+fn type_level(src: StringView, p: &mut Layout, outer_result: bool) {
     if (at(src, p, "&") || at(src, p, "&&")) {
         mark_here(p, prefix);
         take(src, p);
         eat(src, p, "mut");
-        type_head(src, p);
+        type_head(src, p, outer_result);
         return;
     }
     if (eat(src, p, "own")) {
-        type_head(src, p);
+        type_head(src, p, outer_result);
         return;
     }
     // H2.1a: `const T*` qualifies the innermost pointee: the first `*` suffix is const.
     var pending = eat(src, p, "const");
     var outer = false;
-    type_atom(src, p);
+    type_atom(src, p, outer_result);
     // Each `[N]` / `*` suffix is one nesting level (C++ `suffix_levels`); `*` is no suffix in a
     // cast type (D591: `x as u64 * 2` multiplies).
     let base = p.depth;
@@ -882,10 +889,14 @@ fn type_level(src: StringView, p: &mut Layout) {
 
 /// `Parser::type`: head + optional `?` (Suffix).
 fn parse_type(src: StringView, p: &mut Layout) {
+    parse_type_scoped(src, p, false);
+}
+
+fn parse_type_scoped(src: StringView, p: &mut Layout, outer_result: bool) {
     if (p.failed != 0) {
         return;
     }
-    type_head(src, p);
+    type_head(src, p, outer_result);
     if (p.const_pointer && at(src, p, "?")) {
         fail(p); // write `(const T*)?`
         return;
@@ -1832,7 +1843,7 @@ fn signature(src: StringView, p: &mut Layout) {
     }
     need(src, p, ")");
     if (eat(src, p, ":")) {
-        parse_type(src, p);
+        parse_type_scoped(src, p, true);
     }
     if (eat(src, p, "fails")) {
         parse_type(src, p);
@@ -3704,7 +3715,11 @@ fn fail_open(p: &mut Layout, head: usize, count: usize) {
 fn scan_reserved(src: StringView, p: &mut Layout, t: lex::Token): bool {
     let saved = p.tok;
     p.tok = t;
-    let result = reserved(src, p) && is(src, t, "mut") == false && is(src, t, "own") == false;
+    let result = reserved(src, p) && is(src, t, "mut") == false && is(src, t, "own") == false && is(
+        src,
+        t,
+        "fails"
+    ) == false;
     p.tok = saved;
     return result;
 }
@@ -3726,7 +3741,7 @@ fn scan_type_start(src: StringView, before: lex::Token): bool {
         src,
         before,
         "&"
-    ) || is(src, before, ":");
+    ) || is(src, before, ":") || is(src, before, "fails");
 }
 
 // R4d d2: the `): R` result colon of a function pointer type.
@@ -3812,7 +3827,7 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
                 src,
                 before,
                 "fn"
-            ))) {
+            ) || is(src, before, ":") || is(src, before, "fails"))) {
                 parens += 1;
             } else {
                 fail_open(p, head, count);
@@ -3846,7 +3861,7 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
                 src,
                 next,
                 ")"
-            ) == false) {
+            ) == false && is(src, next, "fails") == false) {
                 fail_open(p, head, count);
                 head = count;
             }
@@ -3856,7 +3871,7 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
                 src,
                 before,
                 "("
-            ));
+            ) || is(src, before, ":") || is(src, before, "fails"));
             // H9.2: `extern C fn(A): R` (`lib.symbol<extern C fn(c_int): c_int>(..)`).
             let c_function = is(src, t, "fn") && abi_word(src, before) && is(
                 src,

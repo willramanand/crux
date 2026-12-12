@@ -8300,6 +8300,76 @@ fn main():i32{
             self.assertIn("call i32 @crux_fn_main$$closure0(", ir)
             self.assertNotRegex(ir, r"call i32 %")
 
+    def test_callable_fails_bounds_and_references(self):
+        # The bound and the borrowed dynamic call both return Result<void, E>.
+        # An error from the callback propagates through the surrounding function.
+        source = """module main;
+enum E { bad }
+fn each<F: FnMut(i32): void fails E>(var f: F): void fails E {
+    try f(10);
+    return f(11);
+}
+fn apply(f: &mut FnMut(i32): void fails E): void fails E {
+    try f(21);
+    return f(-1);
+}
+fn main(): i32 {
+    var total = 0;
+    let a = each(fn(x: i32): void fails E { total += x; return ok(); });
+    match a { ok() => {}, err(e) => { return 1; }, }
+    var add = fn(x: i32): Result<void, E> {
+        if (x < 0) { return err(.bad); }
+        total += x;
+        return ok();
+    };
+    return match apply(&mut add) { ok() => 2, err(e) => total, };
+}"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.native(source, 42, mode=mode)
+
+    def test_callable_fails_result_binding(self):
+        # Preserve a factory's outer fails. Parentheses put it on the callback instead.
+        self.native("""module main;
+import std::memory;
+enum E { bad }
+enum Other { other }
+fn plain(): i32 => 20;
+fn factory(): fn(): i32 fails E => ok(plain);
+fn good(): i32 fails E => ok(22);
+fn inner(): (fn(): i32 fails E) => good;
+fn both(): (fn(): i32 fails E) fails Other => ok(good);
+fn run<F: FnOnce(): i32 fails E>(f: F): Result<i32, E> => f();
+fn read(f: &Fn(): i32 fails E): i32 fails E => f();
+fn main(): i32 {
+    let outer: fn(): fn(): i32 fails E = factory;
+    if (memory::size_of<fn(i32): i32 fails E>() != 8) { return 5; }
+    let first = match outer() { ok(v) => v, err(e) => { return 1; }, };
+    let second: fn(): i32 fails E = inner();
+    let make: fn(): (fn(): i32 fails E) fails Other = both;
+    let check = match make() { ok(v) => v, err(e) => { return 4; }, };
+    discard run(check);
+    let extra = match read(&second) { ok(v) => v, err(e) => { return 2; }, };
+    let job: own FnOnce(): i32 fails E = new fn [move extra](): i32 fails E => ok(extra);
+    return match job() { ok(v) => first() + v, err(e) => 3, };
+}""", 42)
+
+    def test_callable_fails_checks(self):
+        pre = "module m; enum E { bad } enum Other { other } "
+        for token, body in (
+                (">", "fn use_it<F: Fn(): void fails >(f: F) {}"),
+                (")", "fn use_it(f: &Fn(): void fails ) {}"),
+                ("fails", "fn use_it(f: &Fn() fails E) {}"),
+                ("fails", "fn use_it(f: fn(): i32 fails E fails Other) {}")):
+            text = pre + body + " fn main() {}"
+            diagnostic = self.reject(text, "E0003")["diagnostics"][0]
+            span = diagnostic["primary_span"]
+            self.assertEqual(span["start_byte"], len(pre) + body.rindex(token))
+            self.assertEqual(span["end_byte"], span["start_byte"] + len(token))
+        self.reject(pre + "fn exec<F: Fn(): i32 fails E>(f: F) { discard f(); } "
+                    "fn main() { exec(fn(): i32 fails Other => err(.other)); }", "E0414")
+        self.reject(pre + "fn lose(f: &Fn(): i32 fails E) { let r = f(); } fn main() {}", "E0301")
+
     def test_closure_bound_rules(self):
         # R4d d3 slice 2 (D747): a closure type argument keeps its loans for the call (E0202),
         # cannot escape through the generic fn's result or another type (E0204), must match
