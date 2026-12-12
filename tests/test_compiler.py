@@ -11829,6 +11829,33 @@ fn main(): i32 {
 }
 """ % ("slot" if held == "CmdSlot" else "Outer { slot: move slot }"), "E0102")
 
+    @mock.patch.dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+    def test_consumer_optional_linear_drop_guard(self):
+        head = """module main;
+linear struct Ticket { id: i32; }
+struct Holder<linear T> { item: T?; }
+drop fn Holder(self: &mut Self) {}
+fn Holder.finish(self: Self) {}
+"""
+        self.native(head + """fn main() {
+    let empty = Holder<Ticket> { item: null };
+    (move empty).finish();
+    let pointer = Holder<i32*> { item: null };
+    (move pointer).finish();
+}""", 0)
+        self.native(head + """fn main() {
+    let full = Holder<Ticket> { item: Ticket { id: 1 } };
+    (move full).finish();
+}""", panic="P0009: linear field 'Holder.item' still set after its drop fn")
+        # Only the destructor's own optional linear fields have a guard.
+        slot = "linear struct Slot { item: Ticket?; %s } drop fn Slot(self: &mut Slot) {} "
+        finish = "fn Slot.finish(self: Slot) {} fn main() {}"
+        self.reject(head + slot % "other: Ticket;" + finish, "E0208")
+        self.reject(head + slot % "other: Result<Ticket, i32>?;" + finish, "E0301")
+        self.reject(head + slot % "" + "fn lose(x: Slot) {} fn main() {}", "E0208")
+        self.reject(head + slot % "" + "fn Slot.clear(var self: Slot) { self.item = null; } "
+                    "fn main() {}", "E0208")
+
     def test_rhift_round_two_quirks(self):
         # RF2.d.6 quirks (D1097-D1100). Enum values run in a const fn (variants, payloads,
         # match; D1098) and a const fn result of enum / struct-with-enum type folds into a

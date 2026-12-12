@@ -8465,6 +8465,26 @@ class BorrowChecker {
     void after_addressed_miss() {
         addressed_misses = 1;
     }
+    // D1092: a consuming method runs self's destructor on exit. Only its
+    // directly guarded optional fields may remain then (linear_field_check
+    // traps if one is still set). Keep these paths live during the body,
+    // including at overwrites and cancellation points.
+    bool released_by_self_drop(int id, const Local& local) const {
+        if (!function.linear_consumer || id != function.parameters.front().symbol ||
+            local.type.form != Type::Named || !local.type.traits->destructor ||
+            local.type.traits->enumeration) {
+            return false;
+        }
+        const auto& fields = program.structures->at(local.type.name)->fields;
+        return std::ranges::all_of(local.pending_results, [&](const Projection& path) {
+            if (path.empty() || path.front() >= fields.size()) {
+                return false;
+            }
+            const auto& field = fields[path.front()].type;
+            return field.form == Type::Optional && !field.null_niche() && field.contains_linear() &&
+                   !field.contains_result();
+        });
+    }
     // `error_exit`: a failing `try` or `return err(..)`, where a live linear value is cleaned up
     // normally (spec 9 Linear); a success exit must have consumed it (E0208).
     void check_results(const State& state, Span span, bool error_exit) {
@@ -8488,7 +8508,8 @@ class BorrowChecker {
                         "a result must be handled or explicitly discarded on every exit path",
                         span);
                 }
-                if (!error_exit && (!linear || id < linear_id)) {
+                if (!error_exit && (!linear || id < linear_id) &&
+                    !released_by_self_drop(id, *local)) {
                     linear = local; // the lowest id: deterministic across engines
                     linear_id = id;
                 }
