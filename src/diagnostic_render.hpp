@@ -11,8 +11,8 @@
 namespace crux {
 
 // Like display_type, but name inferred closure and async types by their source
-// when explaining a generic bound, including inside composites.
-std::string display_bound_type(const Program& program, const Type& type);
+// in diagnostics, including inside composites.
+std::string display_diagnostic_type(const Program& program, const Type& type);
 
 bool valid_color_value(std::string_view value);
 bool valid_diagnostic_style(std::string_view value);

@@ -42,6 +42,8 @@ verifies both outputs.
 The first literal scan found 62 references in compiler and runtime sources. The
 test also checks registry explanations, where E0901 still mentioned internal
 milestones. It skips comments, accepts compiler tokens used to construct names
-and preserves the published capability keys in the driver. The compiler renders
-closure locations while building a bound failure so that a field path can identify
-the captured variable. It leaves the internal type identity and user text intact.
+and preserves the published capability keys in the driver. The expression checker
+and bound diagnostics use the checked program to render closure locations, including
+those nested inside generic types. A field path can identify the captured variable
+without exposing the generated environment name. Reflection and annotation values
+retain their ordinary spelling. Rendering acts on types and leaves user paths intact.

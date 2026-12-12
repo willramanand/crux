@@ -1250,7 +1250,7 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
         }
         return false;
     };
-    const auto shown = [&] { return "`" + display_bound_type(program, t) + "`"; };
+    const auto shown = [&] { return "`" + display_diagnostic_type(program, t) + "`"; };
     switch (t.form) {
     case Type::Parameter:
         // The param `t` resolved to: the first non-const one of its name (resolve_type_shape's
@@ -1271,7 +1271,7 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
             return true;
         }
         return fail([&] {
-            return shown() + " has no `" + display_bound_type(program, t) + ": Plain` bound";
+            return shown() + " has no `" + display_diagnostic_type(program, t) + ": Plain` bound";
         });
     case Type::Array: {
         if (t.length == Type::unsized) {
@@ -1364,7 +1364,8 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     std::vector<uint64_t> sizes;
     for (const auto& field : structure.fields) {
         const auto named = [&] {
-            return "field `" + field.name + ": " + display_bound_type(program, field.type) + "`";
+            return "field `" + field.name + ": " + display_diagnostic_type(program, field.type) +
+                   "`";
         };
         std::set<std::string> layout_open;
         const auto laid = laid_out(types, program, field.type, layout_open);
@@ -1454,7 +1455,7 @@ std::string plain_failure_tail(const Program& program, const Type& t) {
 // c unions of such members. Non-null pointers, references, owners, native enums, views and
 // destructors are not. Returns the first failing reason, empty when zero-valid.
 std::string zero_valid_failure(const Program& program, const Type& t, std::set<std::string>& open) {
-    const auto shown = [&] { return "`" + display_bound_type(program, t) + "`"; };
+    const auto shown = [&] { return "`" + display_diagnostic_type(program, t) + "`"; };
     switch (t.form) {
     case Type::Array:
         if (t.length == Type::unsized) {
@@ -1473,7 +1474,7 @@ std::string zero_valid_failure(const Program& program, const Type& t, std::set<s
     case Type::ConstPointer:
     case Type::FnPointer:
         return shown() + " is non-null (zero is not a valid value; use `" +
-               display_bound_type(program, t) + "?`)";
+               display_diagnostic_type(program, t) + "?`)";
     case Type::Named:
         break;
     default:
@@ -1506,7 +1507,7 @@ std::string zero_valid_failure(const Program& program, const Type& t, std::set<s
     for (const auto& field : structure.fields) {
         if (auto inner = zero_valid_failure(program, field.type, open); !inner.empty()) {
             open.erase(name);
-            return "field `" + field.name + ": " + display_bound_type(program, field.type) +
+            return "field `" + field.name + ": " + display_diagnostic_type(program, field.type) +
                    "`: " + inner;
         }
     }
@@ -1565,7 +1566,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
         }
         return false;
     };
-    const auto shown = [&] { return "`" + display_bound_type(program, t) + "`"; };
+    const auto shown = [&] { return "`" + display_diagnostic_type(program, t) + "`"; };
     const char* marker = kind == MarkerKind::Share      ? "Share"
                          : kind == MarkerKind::Transfer ? "Transfer"
                                                         : "ReloadSafe";
@@ -1579,7 +1580,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
             return true;
         }
         return fail([&] {
-            return shown() + " has no `" + display_bound_type(program, t) + ": " + marker +
+            return shown() + " has no `" + display_diagnostic_type(program, t) + ": " + marker +
                    "` bound";
         });
     case Type::Pointer:
@@ -1663,7 +1664,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                     text += '.';
                     text += field.name;
                     text += ": ";
-                    text += display_bound_type(program, field.type);
+                    text += display_diagnostic_type(program, field.type);
                     text += "` -> ";
                     text += inner;
                     return text;
@@ -1722,7 +1723,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                 return true;
             }
             const bool holds =
-                fields_hold(s.fields, why ? display_bound_type(program, t) : std::string());
+                fields_hold(s.fields, why ? display_diagnostic_type(program, t) : std::string());
             open.erase({name, kind_id});
             return holds;
         }
@@ -1746,7 +1747,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
             bool holds = true;
             for (const auto& variant : e.variants) {
                 if (!fields_hold(variant.fields,
-                                 display_bound_type(program, t) + "." + variant.name)) {
+                                 display_diagnostic_type(program, t) + "." + variant.name)) {
                     holds = false;
                     break;
                 }
@@ -1783,10 +1784,11 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
     if (depth > 32 || t.copyable()) {
         return {};
     }
-    const auto shown = "`" + display_bound_type(program, t) + "`";
+    const auto shown = "`" + display_diagnostic_type(program, t) + "`";
     const auto part = [&](const Type& inner) {
         auto why = copy_reason(program, inner, depth + 1);
-        return why.empty() ? "`" + display_bound_type(program, inner) + "` does not copy" : why;
+        return why.empty() ? "`" + display_diagnostic_type(program, inner) + "` does not copy"
+                           : why;
     };
     switch (t.form) {
     case Type::Owner:
@@ -1794,7 +1796,7 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
     case Type::MutableReference:
         return shown + " is an exclusive reference";
     case Type::Parameter:
-        return shown + " has no `" + display_bound_type(program, t) + ": Copy` bound";
+        return shown + " has no `" + display_diagnostic_type(program, t) + ": Copy` bound";
     case Type::Array:
     case Type::Optional:
         return t.element ? "its element " + part(*t.element) : std::string();
@@ -1821,8 +1823,8 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
     if (fields) {
         for (const auto& field : *fields) {
             if (!field.type.copyable()) {
-                return "field `" + field.name + ": " + display_bound_type(program, field.type) +
-                       "`: " + part(field.type);
+                return "field `" + field.name + ": " +
+                       display_diagnostic_type(program, field.type) + "`: " + part(field.type);
             }
         }
     }
@@ -1834,7 +1836,7 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
             for (const auto& field : variant.fields) {
                 if (!field.type.copyable()) {
                     return "variant `" + variant.name + "` payload `" +
-                           display_bound_type(program, field.type) + "`: " + part(field.type);
+                           display_diagnostic_type(program, field.type) + "`: " + part(field.type);
                 }
             }
         }
@@ -3353,11 +3355,9 @@ bool spells_native_bool(Program& program, Unit& unit, const Type& written) {
     return type.form == Type::Named && !type.args && type.name == "bool";
 }
 // Diagnostics show both spellings of an aliased type (top level only): `Bytes (= u8[4])`.
-std::string display(const Type& type) {
-    // display_type: the user's spelling (`StringView`, `Slice<u8>`), never the internal
-    // `std.string.StringView` / `&u8[]` identity.
-    return type.spelling.empty() ? display_type(type)
-                                 : type.spelling + " (= " + display_type(type) + ")";
+std::string display_with_alias(const Program& program, const Type& type) {
+    auto shown = display_diagnostic_type(program, type);
+    return type.spelling.empty() ? shown : type.spelling + " (= " + shown + ")";
 }
 size_t type_depth(const Type& type) {
     size_t depth = 0;
@@ -4406,7 +4406,7 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         }
         const auto unmet = [&](const std::string& bound_name, const char* code,
                                const std::string& hint = {}) {
-            std::string message = "type " + display_bound_type(program, argument) +
+            std::string message = "type " + display_diagnostic_type(program, argument) +
                                   " does not implement " + bound_name +
                                   ", required by the bound of '" + p.name + "' in " +
                                   display_type(Type{name});
@@ -5213,7 +5213,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     }
     if (type.fn_interface()) {
         unit.source->fail("E0901",
-                          "a closure type " + display(type) +
+                          "a closure type " + display_with_alias(program, type) +
                               " is only usable behind `&` / `&mut` / `own`; for static "
                               "dispatch write a bound `<F: Fn(..)>`",
                           span);
@@ -7351,6 +7351,15 @@ class Checker {
     Module& module;
     Unit& unit;
     Program& program;
+    // Expression diagnostics and local hover text can refer to inferred closure
+    // and operation types even when no generic bound is involved. Keep that
+    // context here; reflection and annotation values use the plain spelling.
+    std::string display_type(const Type& type) const {
+        return display_diagnostic_type(program, type);
+    }
+    std::string display(const Type& type) const {
+        return display_with_alias(program, type);
+    }
     StringUnorderedMap<Function*> functions;
     struct ScopeStack {
         std::vector<StringUnorderedMap<Binding>> pool{1};
@@ -10204,7 +10213,7 @@ class Checker {
         auto found = program.structures->find(type.name);
         if (found == program.structures->end()) {
             probe_member(type, name);
-            s.fail("E0102", "type '" + type.name + "' has no fields", span);
+            s.fail("E0102", "type '" + display_type(type) + "' has no fields", span);
         }
         const auto& structure = *found->second;
         if (structure.poisoned) {
@@ -10256,7 +10265,7 @@ class Checker {
                                 "'; access tuple elements by index (e.g. '.0')",
                    span);
         }
-        s.fail("E0100", "unknown field '" + name + "' on " + type.name, span);
+        s.fail("E0100", "unknown field '" + name + "' on " + display_type(type), span);
     }
     // `m.C.x.y` (as `m::C.x.y` folds): where `m.C` ends when `m` is a module and `C` one of its
     // constants or statics while `C.x.y` is no member of it; else npos.
@@ -11666,9 +11675,9 @@ class Checker {
             const auto unmet = [&](const std::string& bound_name, const char* code,
                                    const std::string& hint = {}) {
                 // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
-                std::string message =
-                    "type " + display_bound_type(program, argument) + " does not implement " +
-                    bound_name + ", required by the bound of '" + p.name + "' in '" + e->text + "'";
+                std::string message = "type " + display_type(argument) + " does not implement " +
+                                      bound_name + ", required by the bound of '" + p.name +
+                                      "' in '" + e->text + "'";
                 message += bound_failure_tail(program, bound_name, argument);
                 message += hint;
                 message += declared_bound_help(program, f);
@@ -12293,7 +12302,7 @@ class Checker {
                 }
                 sealed_missing_method(shown, "std.slice", {"Slice", "SliceMut"}, name, span);
             }
-            s.fail("E0102", "type '" + type.name + "' has no methods", span);
+            s.fail("E0102", "type '" + display_type(type) + "' has no methods", span);
         }
         if (structure->second->poisoned) {
             throw Poisoned{};
@@ -16251,7 +16260,7 @@ class Checker {
                 return en->second->name;
             }
         }
-        return display_type(t);
+        return crux::display_type(t);
     }
     void fold_meta_fn_query(E& e, bool has_only, const Function& target_fn, const Type& ann_type) {
         if (!type_mentions_parameter(ann_type) && user_annotations_checked) {
@@ -17395,7 +17404,8 @@ class Checker {
         dereference(e);
         // H7.3: `v[i]` reads / writes lane i of a Simd (spec SIMD rule 2).
         if (e->type.form != Type::Array && !e->type.simd()) {
-            s.fail("E0102", "type '" + e->type.name + "' is not an array or slice", e->span);
+            s.fail("E0102", "type '" + display_type(e->type) + "' is not an array or slice",
+                   e->span);
         }
         if (!e->is_place) {
             auto temporary = make_expr();
@@ -24569,7 +24579,7 @@ class Checker {
             }
             if (const auto en = program.enumerations->find(type.name);
                 en != program.enumerations->end()) {
-                out << display_type(type);
+                out << crux::display_type(type);
                 const auto& variants = en->second->variants;
                 if (v.bits >= 0 && v.bits < static_cast<Wide>(variants.size())) {
                     out << '.' << variants[static_cast<size_t>(v.bits)].name;
@@ -24579,7 +24589,7 @@ class Checker {
             if (const auto st = program.structures->find(type.name);
                 st != program.structures->end()) {
                 const Structure& structure = *st->second;
-                out << display_type(type) << " {";
+                out << crux::display_type(type) << " {";
                 for (size_t i = 0; i < structure.fields.size() && i < v.parts.size(); ++i) {
                     out << (i == 0 ? " " : ", ") << structure.fields[i].name << ": ";
                     annotation_display_text(v.parts[i], structure.fields[i].type, program, out);
@@ -25115,7 +25125,7 @@ class Phases {
                                   g.span);
             }
             unit.source->fail("E0609",
-                              "type '" + display(g.type) +
+                              "type '" + display_with_alias(program, g.type) +
                                   "' cannot be the type of C storage; use C scalars (`c_int`, "
                                   "..), `c_bool`, raw pointers, c enum / c struct / c union or "
                                   "fixed arrays of them",

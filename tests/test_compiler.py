@@ -19776,6 +19776,39 @@ fn main() {
                 self.assertIn("c: std::cell::Cell<i32>", message)
                 self.assertNotIn("$", message)
 
+    def test_closure_type_errors_hide_generated_names(self):
+        source = """module main;
+import std::cell::Cell;
+struct Holder<T> { value: T; }
+fn wrap<T>(v: T): Holder<T> { return Holder<T> { value: move v }; }
+fn main() {
+    let c = Cell<i32>.new(1);
+    let h = fn [move c] (): i32 { return c.get(); };
+    STATEMENT
+}
+"""
+        cases = (("let bad: i32 = h;", "E0102", "expected i32"),
+                 ("h.no_such_method();", "E0100", "no_such_method"),
+                 ("(h).no_such_method();", "E0100", "unknown field"),
+                 ("let bad = if h { 1 } else { 2 };", "E0102", "expected bool"),
+                 ("let bad: i32 = wrap(move h);", "E0102", "Holder<closure at"),
+                 ("let item = wrap(move h); item.unknown;", "E0100", "Holder<closure at"))
+        for statement, code, part in cases:
+            with self.subTest(statement=statement):
+                path = self.fixture(source.replace("STATEMENT", statement), "user$closure7$env")
+                data = self.envelope(self.invoke("check", path, "--format", "json"))
+                item = data["diagnostics"][0]
+                self.assertEqual(item["code"], code)
+                self.assertIn("user$closure7$env", item["primary_span"]["file"])
+                text = self.invoke("check", path).stderr
+                self.assertIn("user$closure7$env", text)
+                for message in (text, item["message"]):
+                    self.assertIn(part, message)
+                    # Ordinary method lookup can instead report only the missing function.
+                    if "unknown function" not in message:
+                        self.assertIn("closure at main.cx:7:13", message)
+                    self.assertNotIn("$closure0", message)
+
     def test_generated_operation_bounds_name_source_function(self):
         source = """module main;
 import std::task;

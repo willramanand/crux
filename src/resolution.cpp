@@ -183,14 +183,14 @@ std::string render_type(const Type& type, const auto& named) {
 }
 // A closure environment is a compiler-created struct. Point to the literal that
 // created it, including when explaining a failing capture in a structural bound.
-std::string bound_name(const Program& program, const Type& type) {
+std::string diagnostic_name(const Program& program, const Type& type) {
     if (program.structures && type.name.str().find('$') != std::string::npos) {
         // The ordinary spelling of a generic embeds the internal names of its
         // arguments. Render those arguments from the checked types instead.
         const auto instance = [&](const auto& value) {
             std::string text = display_type(value.instance_of->type) + "<";
             for (size_t i = 0; i < value.instance_args.size(); ++i) {
-                text += (i ? ", " : "") + display_bound_type(program, value.instance_args[i]);
+                text += (i ? ", " : "") + display_diagnostic_type(program, value.instance_args[i]);
             }
             return text + ">";
         };
@@ -231,8 +231,8 @@ std::string bound_name(const Program& program, const Type& type) {
 std::string display_type(const Type& type) {
     return render_type(type, [](const Type& named) { return display_name(named.name.str()); });
 }
-std::string display_bound_type(const Program& program, const Type& type) {
-    return render_type(type, [&](const Type& named) { return bound_name(program, named); });
+std::string display_diagnostic_type(const Program& program, const Type& type) {
+    return render_type(type, [&](const Type& named) { return diagnostic_name(program, named); });
 }
 std::string display_function(const Function& function) {
     std::string result = function.public_symbol ? "pub " : "";
