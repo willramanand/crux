@@ -12159,17 +12159,26 @@ class Checker {
                                    const std::string& hint = {},
                                    const FnConformance* callback = nullptr) {
                 // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
-                std::string actual = "type " + display_type(argument);
+                std::string message;
+                if (!callback || !callback->literal) {
+                    message = "type ";
+                }
+                message += display_type(argument);
                 if (callback && callback->literal) {
                     const auto kind = callback->once_body      ? "FnOnce"
                                       : callback->mutable_body ? "FnMut"
                                                                : "Fn";
-                    actual = display_type(argument) + " with signature " + kind +
-                             display_type(callback->signature).substr(2);
+                    message += " with signature ";
+                    message += kind;
+                    message += display_type(callback->signature).substr(2);
                 }
-                std::string message = actual + " does not implement " + bound_name +
-                                      ", required by the bound of '" + p.name + "' in '" + e->text +
-                                      "'";
+                message += " does not implement ";
+                message += bound_name;
+                message += ", required by the bound of '";
+                message += p.name;
+                message += "' in '";
+                message += e->text;
+                message += "'";
                 message += bound_failure_tail(program, bound_name, argument);
                 message += hint;
                 message += declared_bound_help(program, f);
@@ -21898,8 +21907,9 @@ class Checker {
         block.kind = Stmt::Block;
         block.span = st.span;
         block.statements.push_back(std::move(binding));
+        const bool is_inferred_return = inferred_return.site == &st;
         block.statements.push_back(make_stmt(std::move(st)));
-        if (inferred_return.site == &st) {
+        if (is_inferred_return) {
             inferred_return.site = block.statements.back().get();
         }
         st = std::move(block);
