@@ -72425,7 +72425,6 @@ fn main(): i32 {
         self.assertEqual(c_vf["std_snapshot_hit"], 1, c_vf)
         self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
 
-    @normal_backend_and_daemon
     def test_changed_build_uses_fresh_cache_context(self):
         source = self.incremental_fixture()
         work = source.parent
@@ -72463,6 +72462,7 @@ fn main(): i32 {
         self.assertEqual(cold["counters"]["cgus_built"], clean["counters"]["cgus_built"])
         build("reused", "--verify-incremental")
 
+    @normal_backend_and_daemon
     def test_resident_daemon_rejects_another_build(self):
         # A shared socket overrides normal endpoint isolation. The worker must
         # reject a different build before the compile queue or caches see it.
@@ -72499,6 +72499,7 @@ fn main(): i32 {
         finally:
             self.invoke("--daemon-stop", env=env)
 
+    @normal_backend_and_daemon
     def test_resident_daemon_lifecycle_and_bypass(self):
         # Phase 4A: verify daemon auto-spawn, status/stop CLI, CLYNX_DAEMON_ID isolation,
         # CLYNX_DAEMON=off & --no-daemon bypass, and clean idle-timeout exit.
