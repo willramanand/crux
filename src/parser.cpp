@@ -570,7 +570,7 @@ class Parser {
         }
         auto path = take();
         if (at(",")) {
-            s.fail("E0901", spelled + " options (`align = N`) land in L4 slice 2", peek().span);
+            s.fail("E0901", spelled + " does not support options such as `align = N`", peek().span);
         }
         need(")");
         auto e = make_expr();
@@ -1461,16 +1461,13 @@ class Parser {
         // D695: a valid directive whose engine has not landed is refused, never ignored.
         for (const auto& a : builtins) {
             const auto* entry = annotations::find(a.space, a.name);
-            if (const auto step = annotations::pending(*entry, target); !step.empty()) {
-                s.fail("E0901",
-                       "'" + directive_name(a) + "' parsed but has no layout effect yet (" +
-                           std::string(step) + ")",
+            if ((entry->effective & target) == 0) {
+                s.fail("E0901", "'" + directive_name(a) + "' parsed but has no layout effect yet",
                        a.span);
             }
             if (a.space == "layout" && a.name == "gpu" && a.text && *a.text == "hlsl_cbuffer") {
                 s.fail("E0901",
-                       "'@layout::gpu(\"hlsl_cbuffer\")' parsed but has no layout effect yet "
-                       "(H3.4b)",
+                       "'@layout::gpu(\"hlsl_cbuffer\")' parsed but has no layout effect yet",
                        a.span);
             }
         }
@@ -2151,8 +2148,7 @@ class Parser {
                           note.c_str());
             }
             if (word.text == "interrupt") {
-                s.fail("E0608", "calling convention 'interrupt' is not implemented yet (H6.4)",
-                       word.span);
+                s.fail("E0608", "calling convention 'interrupt' is not implemented yet", word.span);
             }
         }
         s.fail("E0608",
@@ -4975,7 +4971,7 @@ class Parser {
                         for (const auto& a : global.annotations) {
                             if (a.space == "link") {
                                 s.fail("E0901",
-                                       "@link:: directives on a static are not implemented (H6.2)",
+                                       "@link:: directives on a static are not implemented",
                                        a.span);
                             }
                         }

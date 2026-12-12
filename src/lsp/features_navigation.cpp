@@ -541,8 +541,9 @@ std::optional<std::pair<Span, std::string>> Server::literal_site(Analysis& analy
                        " (UTF-8, static).\n\n```crux\n" + quoted_value(folded->text) + "\n```";
             } else if (interpolated) {
                 note = std::string("Interpolated text") + (raw ? " (raw)" : "") +
-                       ": constant holes fold to one static literal; runtime holes need R5 "
-                       "`String` (E0901).";
+                       ": constant holes fold to one static literal; runtime holes need a handler "
+                       "target such as "
+                       "`buf.try_write`.";
             } else if (byte_string) {
                 note = "len " + std::to_string(bytes.size()) + " (bytes, static).";
             } else {

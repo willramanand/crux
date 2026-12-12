@@ -711,8 +711,7 @@ void check_bitfield(Source& source, const Structure& structure, const Field& fie
                     [](const auto& a) { return a.space == "layout" && a.name == "align"; })) {
         // clang tests the unit straddle against the type's natural alignment, then rounds the
         // offset up to the explicit one; the engine does not model that yet.
-        source.fail("E0901", "'@layout::align' on a bitfield field is not modelled yet (H3.3b)",
-                    at->span);
+        source.fail("E0901", "'@layout::align' on a bitfield field is not modelled yet", at->span);
     }
     const auto width = at->number.value_or(0);
     const Type& t = field.type;
@@ -2006,7 +2005,7 @@ uint64_t offset_path(const Program& program, const Unit& unit, const Type& root,
         if (layout::bit_width(*field) != 0) {
             source.fail("E0834",
                         "offset_of path names bitfield '" + name +
-                            "', which has no byte offset of its own (D-C59)",
+                            "', which has no byte offset of its own",
                         span);
         }
         indices.push_back(static_cast<size_t>(field - fields.begin()));
@@ -4506,7 +4505,7 @@ std::string atomic_lock_free(const Program& program, const Type& value) {
             return std::string(name)
                 .append(" atomics on ")
                 .append(target)
-                .append(" need cx16 (cpu = \"x86-64-v2\", H5.2); use a Mutex or two 64-bit "
+                .append(" need cx16 (cpu = \"x86-64-v2\"); use a Mutex or two 64-bit "
                         "atomics");
         }
     } else if (!value.pointer() && !value.null_niche() && !flag && !value.integer()) {
@@ -5046,8 +5045,7 @@ Type simd_type(Source& source, const Type& lane, Wide lanes, Span span) {
                     span);
     }
     if (lanes < 1 || lanes > 64) {
-        source.fail("E0850",
-                    "Simd lane count must be 1 to 64 (D-H7.1), found " + const_argument_text(lanes),
+        source.fail("E0850", "Simd lane count must be 1 to 64, found " + const_argument_text(lanes),
                     span);
     }
     return Type::simd_of(lane, static_cast<uint64_t>(lanes));
@@ -5138,9 +5136,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                               span);
         }
         if (made.element->contains_borrow()) {
-            unit.source->fail("E0901",
-                              "a function pointer returning a borrow is not implemented (R4d "
-                              "d3 closures)",
+            unit.source->fail("E0901", "a function pointer returning a borrow is not implemented",
                               span);
         }
         return made;
@@ -7130,9 +7126,8 @@ void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& 
                 }
                 if (!function_bounds) {
                     source.fail("E0901",
-                                "a closure bound on a type's parameter is not implemented "
-                                "(a borrowing closure cannot be stored; owned closures are "
-                                "R4d d4); bound a generic fn's parameter",
+                                "a closure bound on a type's parameter is not implemented; bound a "
+                                "generic fn's parameter",
                                 p.span);
                 }
                 const auto other_bound = [](const std::string& bound) {
@@ -7161,7 +7156,7 @@ void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& 
             if (path == "Linear") {
                 source.fail("E0102",
                             "'Linear' is not a bound: write the prefix `<linear " + p.name +
-                                ">` (linear admission is a parameter prefix, D-C216)",
+                                ">` (linear admission is a parameter prefix)",
                             p.span);
             }
             if (path == "Plain") {
@@ -7651,7 +7646,7 @@ class Checker {
         if (refused) {
             s.fail("E0901",
                    "a @codegen::target_feature fn cannot take or return a Simd over 16 bytes "
-                   "by value yet (D-H7.3 hidden-pointer ABI); note: pass a slice or a "
+                   "by value yet; note: pass a slice or a "
                    "reference, or split into 16-byte vectors",
                    f.span);
         }
@@ -7974,7 +7969,7 @@ class Checker {
             s.fail("E0102",
                    "`*p` copies `" + display_type(e.type) +
                        "` out of raw memory with no lifetime; a pointee holding a borrow cannot "
-                       "be read by value (D667); reborrow a field with `&(*p).f` instead",
+                       "be read by value; reborrow a field with `&(*p).f` instead",
                    e.span);
         }
     }
@@ -11750,7 +11745,7 @@ class Checker {
                                  (!argument.copyable() && type_mentions_parameter(argument)))) {
                 s.fail("E0102",
                        "type " + display_type(argument) + " may have a destructor, but '" +
-                           e->text + "' runs none (D959): an arena holds only types without one",
+                           e->text + "' runs none: an arena holds only types without one",
                        e->span);
             }
             // R4-5 slice 3: a closure view type inferred from the expected result
@@ -12657,9 +12652,7 @@ class Checker {
         }
         const Type returned = bound ? substitute(f, f.result, *bound) : f.result;
         if (returned.contains_borrow() || f.borrow_source) {
-            s.fail("E0901",
-                   "a function pointer returning a borrow is not implemented (R4d d3 closures)",
-                   span);
+            s.fail("E0901", "a function pointer returning a borrow is not implemented", span);
         }
         std::vector<Type> params;
         params.reserve(f.parameters.size());
@@ -14435,7 +14428,7 @@ class Checker {
                        .append(" needs an integer Atomic<T>; `")
                        .append(display_type(value))
                        .append(pointer ? "` atomics have load / store / swap / compare_exchange "
-                                         "only (D-H4.5)"
+                                         "only"
                                        : "` atomics have no arithmetic or nand; use fetch_and / "
                                          "fetch_or / fetch_xor"),
                    span);
@@ -14695,7 +14688,7 @@ class Checker {
             s.fail("E0102",
                    "'" + e->text + "' copies `" + display_type(pointee) +
                        "` out of raw memory with no lifetime; a pointee holding a borrow cannot "
-                       "be read (D665); reborrow the pointee with `&*p` instead",
+                       "be read; reborrow the pointee with `&*p` instead",
                    e->span);
         }
         if (info.arithmetic && pointee == Type{"void"}) {
@@ -15909,7 +15902,7 @@ class Checker {
         if (split && e->args[0]->kind != Expr::Name) {
             s.fail("E0102",
                    "a split anchor must be a named `&mut` reference or view (a local or "
-                   "parameter), not an expression (D772)",
+                   "parameter), not an expression",
                    e->args[0]->span);
         }
         if (unsafe_depth == 0) {
@@ -15930,8 +15923,7 @@ class Checker {
             if (mut ? anchor.form != Type::MutableReference : !anchor.reference()) {
                 s.fail("E0102",
                        spelled + "'s anchor must be " +
-                           (mut ? "a `&mut` reference" : "a reference") +
-                           " the view borrows from (D574)",
+                           (mut ? "a `&mut` reference" : "a reference") + " the view borrows from",
                        e->args[0]->span);
             }
         }
@@ -15967,7 +15959,7 @@ class Checker {
         if (!anchored && !pointer->is_place && !raw_view_pointer_root(*pointer)) {
             s.fail("E0902",
                    "a view without an anchor borrows its pointer; bind the pointer to a local "
-                   "first or pass an anchor (D574)",
+                   "first or pass an anchor",
                    pointer->span);
         }
         expression(e->args[anchored ? 2 : 1], Type{"usize"});
@@ -17107,7 +17099,7 @@ class Checker {
             if (holds_linear(e->args[0]->type, seen)) {
                 s.fail("E0102",
                        "memory::forget cannot end a Linear value (or one holding a Linear "
-                       "value); use its consuming API (D584)",
+                       "value); use its consuming API",
                        e->span);
             }
             // D1092: a `drop fn` struct holding an optional linear field is not Linear, but only
@@ -17115,7 +17107,7 @@ class Checker {
             if (e->args[0]->type.contains_released_linear()) {
                 s.fail("E0102",
                        "memory::forget cannot end a value whose `drop fn` releases a Linear "
-                       "value; let it drop (D1092)",
+                       "value; let it drop",
                        e->span);
             }
         } else {
@@ -17563,14 +17555,14 @@ class Checker {
                    f.span);
         }
         if (!f.generics.empty() && f.generator) {
-            s.fail("E0901", "a generic " + form + " is not implemented yet (R9 step 5)", f.span);
+            s.fail("E0901", "a generic " + form + " is not implemented yet", f.span);
         }
         if (f.result.contains_borrow()) {
             s.fail("E0901",
                    f.generator ? std::string("a `gen fn` yielding a borrow is not implemented "
-                                             "yet (R9: yield owned values)")
+                                             "yet; yield owned values")
                                : std::string("an `async fn` returning a borrow is not "
-                                             "implemented yet (R9: return an owned value)"),
+                                             "implemented yet; return an owned value"),
                    f.span);
         }
         if (f.generator && f.result.name == "void") {
@@ -17849,7 +17841,7 @@ class Checker {
                     } else if (structure.instance_of || !structure.generics.empty()) {
                         s.fail("E0901",
                                "awaiting an instance of a generic operation type is not "
-                               "implemented yet (R9: bind it in a non-generic leaf)",
+                               "implemented yet; bind it in a non-generic leaf",
                                e->span);
                     }
                 }
@@ -19071,7 +19063,7 @@ class Checker {
         if (e->interpolation && !e->link_name.empty()) {
             s.fail("E0901",
                    "interpolation alignment and format need a handler target such as "
-                   "`buf.try_write($\"...\")` (D600)",
+                   "`buf.try_write($\"...\")`",
                    {e->field_indices[0], e->field_indices[1]});
         }
         for (auto& operand : e->args) {
@@ -19087,12 +19079,12 @@ class Checker {
                 s.fail("E0901",
                        "runtime interpolation needs a handler target such as "
                        "`buf.try_write($\"...\")`; $\"...\" folds only when every hole is "
-                       "constant text (D600, D607)",
+                       "constant text",
                        operand->span);
             }
             s.fail("E0102",
-                   "'+' joins only constant text (D601); runtime text needs $\"{a}{b}\" into a "
-                   "target or String.append (R5)",
+                   "'+' joins only constant text; runtime text needs $\"{a}{b}\" into a "
+                   "target or String.append",
                    operand->span);
         }
         // Grow the longer side in place: a long left chain folds in linear time, and a deep
@@ -19187,8 +19179,7 @@ class Checker {
             if (align.empty() || error != std::errc{} || end != align.data() + align.size() ||
                 magnitude > 999999999) {
                 s.fail("E0125",
-                       "interpolation alignment must be an integer literal within +-999999999 "
-                       "(D605)",
+                       "interpolation alignment must be an integer literal within +-999999999",
                        span);
             }
             out.align =
@@ -19203,12 +19194,11 @@ class Checker {
                 std::string_view("EeG").find(format[0]) != std::string_view::npos) {
                 s.fail("E0901",
                        "float format specifiers `E e G` are not implemented yet; floats take "
-                       "`F[n]` or no specifier (D1116)",
+                       "`F[n]` or no specifier",
                        span);
             }
             s.fail("E0125",
-                   "unknown format specifier; integers take `D`, `X`, `x` or `B`, floats `F` "
-                   "(D611)",
+                   "unknown format specifier; integers take `D`, `X`, `x` or `B`, floats `F`",
                    span);
         }
         out.spec = format[0];
@@ -19219,8 +19209,7 @@ class Checker {
                 std::from_chars(digits.data(), digits.data() + digits.size(), out.digits);
             if (error != std::errc{} || end != digits.data() + digits.size() ||
                 out.digits > 999999999) {
-                s.fail("E0125",
-                       "format precision must be a decimal number from 0 to 999999999 (D614)",
+                s.fail("E0125", "format precision must be a decimal number from 0 to 999999999",
                        span);
             }
         }
@@ -19352,14 +19341,11 @@ class Checker {
             };
             if (type.form == Type::Named && type.integer()) {
                 if (type.bits() > 64) {
-                    s.fail("E0901", "128-bit interpolation holes are not implemented yet (R5.9a)",
-                           at);
+                    s.fail("E0901", "128-bit interpolation holes are not implemented yet", at);
                 }
                 if (format.spec == 'F') {
                     s.fail("E0125",
-                           "`F` formats float holes; integer holes take `D`, `X`, `x` or `B` "
-                           "(D1116)",
-                           at);
+                           "`F` formats float holes; integer holes take `D`, `X`, `x` or `B`", at);
                 }
                 const char spec = format.spec ? format.spec : 'D';
                 // Signed: std prints `X` / `x` / `B` as the two's-complement bits of the
@@ -19382,7 +19368,7 @@ class Checker {
                 if (format.spec != 0 && format.spec != 'F') {
                     s.fail("E0125",
                            "float holes take `F[n]` or no specifier; `D`, `X`, `x` and `B` "
-                           "format integers (D1116)",
+                           "format integers",
                            at);
                 }
                 const bool single = type == Type{"f32"};
@@ -19407,7 +19393,7 @@ class Checker {
             if (format.spec != 0 && (text || type == Type{"bool"} || type.character())) {
                 s.fail("E0125",
                        "format specifiers apply to integer and float holes only; bool, char "
-                       "and text holes take an alignment alone (D614)",
+                       "and text holes take an alignment alone",
                        at);
             }
             if (text) {
@@ -19435,12 +19421,12 @@ class Checker {
             if (value->kind == Expr::Name && value->text == "$e") {
                 s.fail("E0107",
                        "main's error type cannot be printed: 'fails E' needs an integer, bool, "
-                       "char, text or a type conforming to 'fmt::Describe' (D851, SA.7)",
+                       "char, text or a type conforming to 'fmt::Describe'",
                        at);
             }
             s.fail("E0102",
                    "this hole type cannot be formatted: holes take integers, floats, bool, "
-                   "char, StringView or a type conforming to 'fmt::Describe' (D603, SA.7)",
+                   "char, StringView or a type conforming to 'fmt::Describe'",
                    at);
         }
         // The steps travel as one `Slice<bool>` view of a caller temp array (the R5.8a pack
@@ -20815,7 +20801,7 @@ class Checker {
                     std::string message = "'";
                     message += f.name;
                     message += "' of a Linear value requires an `unsafe { }` block (the ";
-                    message += "Uninit never drops it; assume_init must take it out, D589)";
+                    message += "Uninit never drops it; assume_init must take it out)";
                     s.fail("E0830", message, e->span);
                 }
             }
@@ -20888,7 +20874,7 @@ class Checker {
                 break;
             }
             if (e->type.character()) {
-                s.fail("E0102", "'as char' is not a conversion; use char.from_u32(x): char? (D535)",
+                s.fail("E0102", "'as char' is not a conversion; use char.from_u32(x): char?",
                        e->span);
             }
             if (e->args[0]->type.character() && !e->type.integer()) {
@@ -21178,8 +21164,7 @@ class Checker {
             // wrapping message, not the generic numeric / integers ones as well.
             if (target.character() && !logical) {
                 if (!compare) {
-                    s.fail("E0102", "char has no arithmetic; convert with 'as u32' (D534)",
-                           e->span);
+                    s.fail("E0102", "char has no arithmetic; convert with 'as u32'", e->span);
                 }
             } else if (wrapping && !target.integer()) {
                 s.fail("E0102", "wrapping operator requires integers", e->span);
@@ -27453,9 +27438,8 @@ class Phases {
                         });
                     if (!function_bounds && (!allow_fn_bounds || (!p.ref && !has_transfer))) {
                         source.fail("E0901",
-                                    "a closure bound on a type's parameter is not implemented "
-                                    "(a borrowing closure cannot be stored; owned closures are "
-                                    "R4d d4); bound a generic fn's parameter",
+                                    "a closure bound on a type's parameter is not implemented; "
+                                    "bound a generic fn's parameter",
                                     p.span);
                     }
                     // R8.1 (D861): the Share / Transfer markers may join the Fn bound
@@ -27491,7 +27475,7 @@ class Phases {
                 if (path == "Linear") {
                     source.fail("E0102",
                                 "'Linear' is not a bound: write the prefix `<linear " + p.name +
-                                    ">` (linear admission is a parameter prefix, D-C216)",
+                                    ">` (linear admission is a parameter prefix)",
                                 p.span);
                 }
                 // H2.3b (D575): `Plain` = builtin marker bound, satisfied exactly when the
@@ -28164,7 +28148,7 @@ class Phases {
             message += "` and keep its documented contract";
         } else {
             message = "'unsafe' marks only a conformance to an unsafe interface or ";
-            message += "Share / Transfer (D703); interface ";
+            message += "Share / Transfer; interface ";
             message += interface.name;
             message += " is safe";
         }
@@ -28683,7 +28667,7 @@ class Phases {
                         message += qualifier_text(decl.target);
                         message += " impl unsafe ";
                         message += path;
-                        message += ";` belongs in the module that declares the type (D-H4.2)";
+                        message += ";` belongs in the module that declares the type";
                         source.fail("E0415", message, decl.target_span);
                     }
                     owner_span = decl.target_span;
@@ -28913,7 +28897,7 @@ class Phases {
                         message += written;
                         message += ";`";
                     }
-                    message += " (conditional conformance is a later addition, D705)";
+                    message += " (conditional conformance is a later addition)";
                     source.fail("E0102", message, decl.target_span);
                 }
                 if (decl.target.form != Type::Named) {

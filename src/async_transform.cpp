@@ -113,7 +113,7 @@ class Transform {
 
     [[noreturn]] void refuse(const std::string& what, Span span) {
         source.fail("E0901",
-                    what + " is not implemented yet in an `async fn` (R9 v1); " +
+                    what + " is not implemented yet in an `async fn`; " +
                         "bind the awaited value with `let` first",
                     span);
     }
@@ -755,7 +755,7 @@ class Transform {
             }
             source.fail("E0209",
                         name + " holds a borrow of the operation's own frame across an `await`; "
-                               "the operation may move once suspended (D1088): borrow from a "
+                               "the operation may move once suspended: borrow from a "
                                "parameter instead, or end the borrow before the `await`",
                         span);
         };

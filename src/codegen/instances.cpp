@@ -2062,7 +2062,7 @@ class Instantiator {
             fail(current_unit, "E0102",
                  "'" + e.text + "' copies `" + display_type(*c->args[0]->type.element) +
                      "` out of raw memory with no lifetime; this generic instance reads a "
-                     "pointee holding a borrow (D665)",
+                     "pointee holding a borrow",
                  e.span);
         }
         // RF1.d (D1027): a generic-side transmute / bitcast, sized now that T is concrete.
@@ -2084,7 +2084,7 @@ class Instantiator {
             fail(current_unit, "E0102",
                  "`*p` copies `" + display_type(c->type) +
                      "` out of raw memory with no lifetime; this generic instance reads a "
-                     "pointee holding a borrow by value (D667)",
+                     "pointee holding a borrow by value",
                  e.span);
         }
         c->raw_value_read = e.raw_value_read;
@@ -3333,7 +3333,7 @@ void run_recheck_mode(const Program& program, const Partition& result) {
                 source.fail("E9000",
                             "internal compiler error: instance '" + f.link_name +
                                 "' keeps a type parameter in " + display_type(t) +
-                                " after substitution (D115 recheck); please report",
+                                " after substitution; please report",
                             span);
             }
         };
@@ -3377,7 +3377,7 @@ void run_recheck_mode(const Program& program, const Partition& result) {
                 source.fail("E9000",
                             "internal compiler error: expanded fn '" + f.link_name +
                                 "' keeps a type parameter in " + display_type(t) +
-                                " after substitution (D115 recheck); please report",
+                                " after substitution; please report",
                             span);
             }
         };

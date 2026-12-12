@@ -9577,8 +9577,8 @@ void recheck_instance_borrows(Program& program, size_t unit, Function& instance)
     if (broken) {
         source.fail("E9000",
                     "internal compiler error: instance '" + instance.link_name +
-                        "' fails the borrow check its generic passed (D115 recheck): " +
-                        broken->code + " " + broken->message + "; please report",
+                        "' fails the borrow check its generic passed: " + broken->code + " " +
+                        broken->message + "; please report",
                     broken->span);
     }
 }

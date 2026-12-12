@@ -6445,7 +6445,7 @@ fn main():i32{
                     '    return 42;\n}\n', exit_code=42)
         data = self.reject('module paren_plus;\nfn main() {\n    let a = "x";\n'
                            '    let s = ("y" + "z") + a;\n}\n', "E0102")
-        self.assertIn("constant text (D601)", data["diagnostics"][0]["message"], data)
+        self.assertIn("constant text", data["diagnostics"][0]["message"], data)
 
     def test_interpolated_hole_comments(self):
         # Step 6 slice 2 review nit: comments inside a hole are trivia (C#); a `}` or `"` in
@@ -6543,7 +6543,7 @@ fn main():i32{
     def test_interpolated_text_rejects(self):
         cases = {
             "runtime hole": ('let n = 3; let s = $"{n}"; }', "E0901", "runtime interpolation"),
-            "runtime plus": ('let a = "x"; let s = "y" + a; }', "E0102", "constant text (D601)"),
+            "runtime plus": ('let a = "x"; let s = "y" + a; }', "E0102", "constant text"),
             "number plus": ('let s = "y" + 1; }', "E0102", "expected StringView, found i32"),
             "format": ('let s = $"{"a":X4}"; }', "E0901", "alignment and format"),
             "alignment": ('let s = $"{"a",5}"; }', "E0901", "alignment and format"),
@@ -20681,9 +20681,9 @@ fn main(): i32 {
              "no lock-free atomic"),
             # H4.2c (D889): `Atomic<T*?>` exists (one word); it has the pointer ops only.
             ("fn f(a: &Atomic<u32*?>): u32*? { return a.fetch_add_wrapping(null); }", "E0102",
-             "D-H4.5"),
+             "load / store / swap / compare_exchange only"),
             ("fn f(a: &Atomic<u32*>): u32* { return a.fetch_add_wrapping(null); }", "E0102",
-             "D-H4.5"),
+             "load / store / swap / compare_exchange only"),
             ("fn f(a: &Atomic<bool>): bool { return a.fetch_add_wrapping(true); }", "E0102",
              "no arithmetic"),
             ("fn f(a: &Atomic<u32>): u32 { return a.load(1); }", "E0102", "takes 0 arguments"),
@@ -28242,8 +28242,8 @@ test "unannotated_always_checked" {{
                  ('@layout::align(16) c struct S<T>{v:T;}','E0609','no layout annotations'),
                  ('c struct S<T>{v:T;} extern C fn f(s: S<u8>);','E0609','cannot be exposed in a C'),
                  ('c struct S{v:u8;} drop fn S(self:&mut S){}','E0609','no custom destructor'),
-                 ('@layout::gpu("hlsl_cbuffer") c struct S{v:u32;}','E0901','(H3.4b)'),
-                 ('@layout::cb_element c struct S{v:u32;}','E0901','(H3.4b)'),
+                 ('@layout::gpu("hlsl_cbuffer") c struct S{v:u32;}','E0901','has no layout effect yet'),
+                 ('@layout::cb_element c struct S{v:u32;}','E0901','has no layout effect yet'),
                  ('c opaque O; c struct S{o:O;}','E0607','no size or value')]
         for text,code,needle in rejects:
             with self.subTest(text=text):
@@ -35732,7 +35732,7 @@ fn main(): i32 {
             ('let f = 1.5; let r = buf.try_write($"{f:G}");', "E0901", "`E e G`"),
             ('let f = 1.5; let r = buf.try_write($"{f:F1000000000}");', "E0125", "precision"),
             ('let f = 1.5; let r = buf.try_write($"{f:Fx}");', "E0125", "precision"),
-            ('let r = buf.try_write($"{storage}");', "E0102", "D603"),
+            ('let r = buf.try_write($"{storage}");', "E0102", "fmt::Describe"),
             ('let r = buf.try_write($"{buf.len()}");', "E0202", "exclusive loan"),
             ('let x = 1; let s = $"{x:X}";', "E0901", "handler target"),
         ]
@@ -39641,7 +39641,7 @@ fn main(): i32 {
         # E0608: unknown names, 32-bit conventions (note: C on x86-64), interrupt (H6.4),
         # target support (vectorcall Windows x64 only; sysv64 / win64 x86-64 only).
         for word, text in (("Rust", "known: C, sysv64"), ("stdcall", "stdcall"),
-                           ("fastcall", "fastcall"), ("interrupt", "H6.4")):
+                           ("fastcall", "fastcall"), ("interrupt", "calling convention 'interrupt' is not implemented")):
             with self.subTest(word=word):
                 data = self.reject(f"module main;\nextern {word} fn f(): c_int;\nfn main() {{}}\n",
                                    "E0608")

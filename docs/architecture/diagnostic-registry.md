@@ -30,3 +30,18 @@ Run the lint against the old sources, then require no matches. Use deliberate
 duplicates, unregistered codes and historical diagnostics as negative controls.
 Run the index tests, manual index coverage and examples for each changed code.
 Check rendered text and JSON for the closure transfer case.
+
+## Implementation notes
+
+The registry already included E0001 through E0004 before this change. The registry
+test now requires them, checks the destructor code and guards the four reservations.
+After editing an entry, run `python -I scripts/gen_diagnostic_index.py`. The generator
+updates chapter 13 and `src/diagnostic_chapters.inc`. The diagnostic index test
+verifies both outputs.
+
+The first literal scan found 62 references in compiler and runtime sources. The
+test also checks registry explanations, where E0901 still mentioned internal
+milestones. It skips comments, accepts compiler tokens used to construct names
+and preserves the published capability keys in the driver. The compiler renders
+closure locations while building a bound failure so that a field path can identify
+the captured variable. It leaves the internal type identity and user text intact.

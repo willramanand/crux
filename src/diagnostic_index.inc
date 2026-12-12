@@ -116,7 +116,7 @@ DIAGNOSTIC(E0890, "`@build::embed` path refused: absolute, `\\`, `:`, device nam
 DIAGNOSTIC(E0891, "`@build::embed` file missing, not a regular file (directory, device) or unreadable", "11")
 DIAGNOSTIC(E0892, "`@build::embed` file over the embed bound (4 GiB - 1 bytes)", "11")
 DIAGNOSTIC(E0894, "`@build::embed_text` file is not valid UTF-8", "11")
-DIAGNOSTIC(E0901, "unsupported feature or target route; generics parsed, not checked yet; a closure capture form not landed yet (borrowed noncopyable ref struct capture, `&FnOnce`, R4d d3-d4); an `if` expression with nested control flow in an arm or `if let name =` after a non-constant operand of a larger expression (D1121, D1125: bind it with `let` first)", "12,4,18")
+DIAGNOSTIC(E0901, "unsupported feature or target route. Examples include borrowing a noncopyable reference struct in a closure, `&FnOnce` and certain nested `if` expressions. For an unsupported nested expression, bind the result with `let` first.", "12,4,18")
 DIAGNOSTIC(E0902, "analysis cannot prove a pattern safe (conservative ownership limit)", "6,14")
 DIAGNOSTIC(E0910, "`break label` / `continue label` names no enclosing loop", "1")
 DIAGNOSTIC(E0911, "loop label shadows the label of an enclosing loop", "1")

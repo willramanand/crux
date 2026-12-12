@@ -57,19 +57,15 @@ struct Entry {
     Argument argument;
     std::span<const std::string_view> choices;
     std::string_view attaches; // diagnostic text: "struct, c struct, c union, field, static"
-    // H3.1a fix (D695): the targets on which the directive has its effect; on any other valid
-    // target it is parsed and checked but its engine has not landed (`lands` names the step) ->
-    // refused (E0901), never silently ignored. 0 = no effect anywhere yet.
+    // The parser rejects valid but unimplemented targets with E0901. Zero means
+    // the directive has no effect on any target yet.
     unsigned effective;
-    std::string_view lands;
 };
 
 // Fixed built-in namespaces (spec): `target build link codegen layout runtime meta`. Any other
 // namespace is a user annotation (UA.1).
 bool reserved_namespace(std::string_view space);
 const Entry* find(std::string_view space, std::string_view name);
-// The step that lands `entry` on `target` (E0901 text), empty when effective there.
-std::string_view pending(const Entry& entry, unsigned target);
 std::span<const Entry> entries();
 // `"builtin_annotations":[...]` body for `crux capabilities`: one object per row.
 std::string capabilities_json();
