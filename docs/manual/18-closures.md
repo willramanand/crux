@@ -302,8 +302,9 @@ fn main(): i32 {
 ```
 
 A `&Fn(A): R` also meets an `F: Fn(A): R` or `FnMut(A): R` bound (a `&mut FnMut(A): R` meets
-`FnMut`), so a type-erased closure can go on into a generic helper; that instance calls through
-the vtable.
+`FnMut`), so a type-erased closure can go on into a generic helper. That instance calls through
+the vtable. A shared `&FnMut` lacks exclusive access to the captures. It cannot be called directly
+or passed as a callable to a generic helper, even one that calls it only once.
 
 ```crux run expect-exit=42
 module closures::erased_bound;
@@ -437,6 +438,12 @@ capture is dropped once, when the owner is dropped or the `FnOnce` call ends. A 
 a capture out (`FnOnce` by its body) boxes only as `own FnOnce` (`E0423` as `own Fn` / `own
 FnMut`). A closure calling a captured `own FnMut` is itself `FnMut`; calling a captured `own FnOnce`
 moves it out, so list it as `[move f]` (`E0205` otherwise) and the closure becomes `FnOnce`.
+
+Pass `&f` for an `own Fn` where a matching `&Fn` is expected. Pass `&mut f`
+for an `own FnMut` where a matching `&mut FnMut` is expected. The owner keeps
+its captures and must stay in place until the last use of the borrow.
+Borrow the owner directly. The erased closure has no separate value to read
+with `*f`. An `own FnOnce` still needs a consuming call.
 
 An owned callback can hide a suspended operation in its captures. Every
 `own Fn`, `own FnMut` and `own FnOnce` therefore keeps its cleanup, including a

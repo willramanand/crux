@@ -36,9 +36,7 @@ fn main(): i32 {
     let off = 10;
     map_in_place(&mut xs, fn(x: i32): i32 => x + off);
     let triple = make_scaler(3);
-    // `sum_by(.., &triple)` passes check but ICEs at build (ice_own_fn_as_ref.cx): wrap it.
-    let via = fn(x: i32): i32 => triple(x);
-    let s = sum_by(xs.as_slice(), &via);
+    let s = sum_by(xs.as_slice(), &triple);
     let c = compose(neg, fn(x: i32): i32 => x * 2, 5);
     return s + c;
 }

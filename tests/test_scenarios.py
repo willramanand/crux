@@ -77,17 +77,14 @@ def compile_case(args, command, source, *options):
 
 
 def lower_s09(args):
-    # L3.7 must fix the checker/lowering disagreement. Quarantine only the known
-    # structured diagnostic. An actual crash, another failure or a fix needs attention.
-    rc, report, errors = compile_case(args, "build", S09, "--backend=llvm", "--emit-obj",
-                                      "-j", "2", "-o", args.work / "obj")
-    if (rc == 1 and report["status"] == "error" and report["checks"]["code_generation"] == "failed"
-            and len(errors) == 1 and errors[0]["code"] == "E9000"
-            and errors[0]["message"] == "internal error: unsupported type reached LLVM lowering"):
-        print(f"SKIP {S09}: L3.7 still needs to fix E9000 in LLVM lowering")
-        return 77
-    print(f"FAIL {S09}: lowering changed (exit {rc}). Promote a successful build in L3.7.\n{report}")
-    return 1
+    # L3.7: this passed check but hit E9000 in lowering. Build without linking.
+    for backend in ("fast", "llvm"):
+        rc, report, errors = compile_case(args, "build", S09, f"--backend={backend}", "--emit-obj",
+                                          "-j", "2", "-o", args.work / backend)
+        if rc != 0 or errors or report["checks"]["code_generation"] != "passed":
+            print(f"FAIL {S09} ({backend}): exit {rc}\n{report}")
+            return 1
+    return 0
 
 
 def main():

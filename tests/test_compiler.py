@@ -8955,6 +8955,83 @@ fn main():i32{
                                 timeout=30 * SCALE)
         self.assertEqual(result.returncode, 42, result.stderr)
 
+    def test_borrow_owned_closure_runs(self):
+        # L3.7: taking &f used to expose the bare Fn interface to lowering (E9000).
+        # A view borrows the owner, including across a generic call and a returned
+        # reborrow. Only the original owner should drop the capture and free its box.
+        body = (
+            "struct Res { id: i32; }\n"
+            "drop fn Res(self: &mut Res) {}\n"
+            "fn make(k: i32): own Fn(i32): i32 {\n"
+            "    let r = Res { id: k };\n"
+            "    return new fn [move r](x: i32): i32 => x * r.id;\n"
+            "}\n"
+            "fn apply(f: &Fn(i32): i32): i32 => f(2);\n"
+            "fn view(r: &own Fn(i32): i32): &Fn(i32): i32 from r { return &*r; }\n"
+            "fn via<T>(r: &own Fn(T): T, x: T): T { let cb: &Fn(T): T = r; return cb(move x); }\n"
+            "fn step(f: &mut FnMut(): i32): i32 => f();\n"
+            "fn twice(r: &mut own FnMut(): i32): i32 { return step(r) + step(&mut *r); }\n"
+            "fn main(): i32 {\n"
+            "    let f = make(3);\n"
+            "    if (apply(&f) != 6 || via<i32>(&f, 2) != 6 || view(&f)(4) != 12) { return 1; }\n"
+            "    if (apply(&make(4)) != 8) { return 2; }\n"
+            "    let r = Res { id: 5 };\n"
+            "    var g: own FnMut(): i32 = new fn [move r](): i32 { r.id += 1; return r.id; };\n"
+            "    if (twice(&mut g) != 13 || step(&mut g) != 8 || g() != 9) { return 3; }\n"
+            "    let moved = move f;\n"
+            "    return moved(14);\n"
+            "}\n")
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, mode=mode, frees=[2, 1, 3],
+                               drops=["$closure0$env", "Res", "$closure0$env", "Res", "$closure1$env", "Res"])
+
+    def test_borrow_owned_closure_rules(self):
+        pre = ("module loans; fn make(k: i32): own Fn(): i32 {\n"
+               "    return new fn [move k](): i32 => k;\n"
+               "}\n")
+        shared = "fn main() { let f = make(1); "
+        mutable = ("fn main() { let k = 1; var g: own FnMut(): i32 =\n"
+                   "new fn [move k](): i32 { k += 1; return k; }; ")
+        cases = {
+            "move while borrowed": (shared + "let r: &Fn(): i32 = &f; let h = move f; r(); }", "E0202"),
+            "borrow escapes": ("fn bad(x: &i32): &Fn(): i32 from x { let f = make(1); return &f; }", "E0204"),
+            "temporary escapes": ("fn main() { let r: &Fn(): i32 = &make(1); r(); }", "E0902"),
+            "conflicting call": (mutable + "let r: &mut FnMut(): i32 = &mut g; g(); r(); }", "E0202"),
+            "shared to exclusive": (mutable + "let r: &mut FnMut(): i32 = &g; }", "E0423"),
+            "FnMut to Fn": (mutable + "let r: &Fn(): i32 = &g; }", "E0423"),
+            "FnOnce to Fn": ("fn main() { let k = 1; let f: own FnOnce(): i32 =\n"
+                             "new fn [move k](): i32 => k; let r: &Fn(): i32 = &f; }", "E0423"),
+            "signature": (shared + "let r: &Fn(i32): i32 = &f; }", "E0423"),
+            "bare interface": (shared + "let r = *f; }", "E0102"),
+            "borrow bare interface": (shared + "let r: &Fn(): i32 = &*f; }", "E0102"),
+        }
+        for name, (body, code) in cases.items():
+            with self.subTest(name=name):
+                self.reject(pre + body, code, status="unsupported" if code == "E0902" else "error")
+
+    def test_fnmut_reference_bound_access(self):
+        # A mutable binding of a shared view still cannot invoke its FnMut target.
+        helpers = (
+            "module access;\n"
+            "fn ap<F: FnMut(): i32>(var f: F): i32 { return f(); }\n"
+            "fn once<F: FnOnce(): i32>(f: F): i32 { return f(); }\n"
+            "fn main(): i32 {\n"
+            "    let n = 0;\n"
+            "    var g: own FnMut(): i32 = new fn [move n](): i32 { n += 1; return n; };\n")
+        for call, code in (("r()", "E0423"), ("ap(r)", "E0414"), ("once(r)", "E0414")):
+            with self.subTest(call=call):
+                self.reject(helpers + "let r: &FnMut(): i32 = &g; return " + call + "; }", code)
+        self.native(helpers +
+                    "    let k = 20;\n"
+                    "    let h: own Fn(): i32 = new fn [move k](): i32 => k;\n"
+                    "    let r: &Fn(): i32 = &h;\n"
+                    "    let m: &mut FnMut(): i32 = &mut g;\n"
+                    "    if (ap(move m) != 1) { return 1; }\n"
+                    "    let next: &mut FnMut(): i32 = &mut g;\n"
+                    "    return ap(r) + once(r) + once(move next);\n"
+                    "}\n", 42)
+
     def test_owned_closure_rules(self):
         # R4d d4 slice 3 (D753): the all-owned rule at `new`, owned closure kinds, consumption.
         pre = ("module main;\nstruct Res { id: i32; }\ndrop fn Res(self: &mut Res) { }\n"

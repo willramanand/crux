@@ -2039,6 +2039,10 @@ class Instantiator {
     E fn_vtable(E c) {
         const Type concrete = *c->args[0]->type.element;
         const Type& sig = *c->type.element;
+        if (concrete.owned_closure()) {
+            // A borrow of an erased owner loads the existing vtable at runtime.
+            return c;
+        }
         if (concrete.fn_pointer()) {
             c->link_name = std::string(fn_pointer_vtable);
             return c;

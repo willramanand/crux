@@ -4569,9 +4569,13 @@ bool satisfies_fn_bound(const Program& program, const GenericParam& p, const Typ
     }
     if (argument.interface_reference() && argument.element->fn_interface()) {
         const auto& fn = *argument.element;
-        const bool mutable_closure =
-            fn.fn_interface_mutable() || argument.form == Type::MutableReference;
-        return kind_meets(mutable_closure, false) && same(*fn.params, *fn.element);
+        // A shared FnMut view cannot be called directly. Moving the view into an
+        // FnMut or FnOnce parameter cannot grant exclusive access to its captures.
+        const bool exclusive = argument.form == Type::MutableReference;
+        if (fn.fn_interface_mutable() && !exclusive) {
+            return false;
+        }
+        return kind_meets(exclusive, false) && same(*fn.params, *fn.element);
     }
     if (argument.form == Type::Parameter) {
         const GenericParam* resolved = own ? own : scope_type_parameter(program, argument);
@@ -10452,6 +10456,12 @@ class Checker {
         return module_member(program, unit, name).has_value();
     }
     void dereference_one(E& e) {
+        if (e->type.owned_closure()) {
+            s.fail("E0102",
+                   "an owned closure " + display(e->type) +
+                       " has no readable referent; call it or borrow the closure directly",
+                   e->span);
+        }
         if (e->type.interface_reference()) {
             s.fail("E0102",
                    "an interface reference " + display(e->type) +
@@ -11319,6 +11329,23 @@ class Checker {
                        e->span);
             }
         };
+        // Borrow an already erased owner just like a direct call (D753). The Cast keeps
+        // the loan on the owner and loads its {env, vtable} pair without moving the box.
+        if (concrete.owned_closure() && target.reference()) {
+            const auto& owned = *concrete.element;
+            if (owned.fn_interface_once()) {
+                s.fail("E0423", mismatch + ": FnOnce consumes its closure; pass it by value",
+                       e->span);
+            }
+            if (owned.fn_interface_mutable() && !sig.fn_interface_mutable()) {
+                s.fail("E0423", mismatch + ": FnMut needs exclusive access; use `&mut FnMut(..)`",
+                       e->span);
+            }
+            exclusive();
+            same_signature(*owned.params, *owned.element);
+            erased_cast({});
+            return;
+        }
         // d3 slice 6 (D754): a bounded `&F` / `&mut F` -> `&Fn` / `&mut FnMut`. The vtable
         // depends on F, so the Cast stays open (empty link_name) and each instance fills it
         // (Instantiator::fn_vtable).
@@ -20081,7 +20108,10 @@ class Checker {
                 expression(e->args[0], operand_expected);
             }
             allow_unsized = false;
+            // A fat closure owner has no addressable Fn payload. Leave the borrow on
+            // the owner for fn_interface_coercion, even when the signatures match.
             if (expected && expected->reference() && e->args[0]->type.form == Type::Owner &&
+                !e->args[0]->type.owned_closure() &&
                 *expected->element == *e->args[0]->type.element) {
                 dereference_one(e->args[0]);
             }
