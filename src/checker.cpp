@@ -6704,7 +6704,7 @@ TypeFacts& type_facts(const Program& program, const Type& type, TypeFacts& ephem
     const bool error_cleanup = error && error->cleanup;
     TypeFacts facts;
     facts.name = type.name;
-    facts.contains_result = !type.reference() && !type.pointer() &&
+    facts.contains_result = !type.reference() && !type.pointer() && !type.signature_leaf() &&
                             (type.form == Type::Result || (type.traits && type.traits->results) ||
                              (element && element->contains_result));
     facts.contains_linear =

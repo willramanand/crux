@@ -1447,6 +1447,40 @@ class CompilerTests(unittest.TestCase):
             for body in programs:
                 with self.subTest(body=body,mode=mode):self.native("module result_transfers; "+body,42,mode=mode)
 
+    def test_fallible_callback_result_obligations(self):
+        # A2 p26f. Borrowing the callback does not store a result in its environment.
+        prefix = "module fallible_callback; enum E { bad }\n"
+        callback = "fn call(f: &mut FnMut(i32): Result<void, E>): i32 { "
+        body = (
+            "fn main(): i32 {\n"
+            "    var n = 0;\n"
+            "    var g = fn(x: i32): void fails E { n += x; return ok(); };\n"
+            "    discard call(&mut g);\n"
+            "    return n;\n"
+            "}\n")
+        self.native(prefix + callback + "discard f(42); return 0; }\n" + body, 42)
+        for ignored in ("f(1);", "let r = f(1);", "discard f(1); let r = f(2);"):
+            with self.subTest(ignored=ignored):
+                self.reject(prefix + callback + ignored + " return 0; }\n" + body, "E0301")
+
+    def test_callback_arrays_do_not_store_call_results(self):
+        # The independent array storage check must agree with the obligation walk.
+        prefix = (
+            "module fallible_array; enum E { bad }\n"
+            "fn get(): i32 fails E { return ok(21); }\n"
+            "fn main(): i32 {\n"
+            "    let f: (fn(): Result<i32, E>)[1] = [get];\n"
+            "    var k = 20;\n"
+            "    var g: (own FnMut(): Result<i32, E>)[1] =\n"
+            "        [new fn [move k](): i32 fails E { k += 1; return ok(k); }];\n")
+        self.native(prefix +
+                    "    let a = match f[0]() { ok(n) => n, err(_) => 0, };\n"
+                    "    return a + match g[0]() { ok(n) => n, err(_) => 0, };\n}\n", 42)
+        for ignored in ("f[0]()", "g[0]()"):
+            with self.subTest(ignored=ignored):
+                data = self.reject(prefix + "    let r = " + ignored + ";\n    return 0;\n}", "E0301")
+                self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 9)
+
     def test_result_obligation_rejections(self):
         prefix="module result_obligations; enum E{bad,} fn read():i32 fails E{return ok(1);} "
         cases=[

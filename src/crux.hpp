@@ -910,7 +910,8 @@ struct Type {
         return contains_result_walk();
     }
     bool contains_result_walk() const {
-        return !reference() && !pointer() && !fn_pointer() &&
+        // A callback's element describes the return type. Only a call produces the result.
+        return !reference() && !pointer() && !signature_leaf() &&
                (form == Result || (traits && traits->results) ||
                 (element && element->contains_result()));
     }
