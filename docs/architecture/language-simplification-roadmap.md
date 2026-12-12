@@ -1,0 +1,225 @@
+# Clynx language simplification roadmap
+
+Status: proposed plan, 2026-12-11. Merges the existing L section of `clynx-packages/ROADMAP.md` with the rows proposed
+by the eight investigator notes (A1–A8 = `lang-review/01..08-*.md`). The lead copies accepted rows into the master
+roadmap; this file is the detailed task source. Design: [language-simplification-design.md](language-simplification-design.md)
+(D-refs), [structural-capabilities.md](structural-capabilities.md) (SC-refs). Choices: [matrix](language-decision-matrix.md),
+[ledger](language-decision-ledger.md). Audit: [language-simplicity-audit.md](language-simplicity-audit.md).
+
+## 1. Rules for every row
+
+Each row below inherits these requirements; a row's own cells add to them.
+
+| Requirement | Content |
+|---|---|
+| Design note | multi-file rows get `docs/architecture/<feature>.md` (problem, approach, file map, verification) before code |
+| Regression test | each fix ships a test shown failing on the old compiler |
+| Compatibility | breaking change → `docs/migration/language.md` entry (L11.1) + fix-it if mechanical (L11.2) + migrate-on-change sweep of std, clynx-packages, cairn main in the same phase. "Mig" column = yes/no |
+| Safety | rows touching borrow, capability, async frame or unsafe code: reviewer effort high + fresh verifier before merge; security review when parsing untrusted files (summaries, manifests, annotations) |
+| Perf | inference / checking rows A/B on the L4.1 harness; default budget ≤ 1% vortex edit time, row may state another |
+| Docs | spec + manual + feature inventory (L2.3) updated in the same change; diagnostics registered (L1.3) before first emission |
+| Gate | step gate = build + touched tests (< 5 min); full suites nightly; phase end = full Windows + Linux suite |
+| Lanes | max 2 in parallel |
+
+Columns: **Id** | **What** (objective + implementation steps) | **Why** (evidence) | **Ref** (design) | **Files** |
+**Gate** (tests + acceptance) | **Deps** | **Risk** | **Mig**.
+
+## 2. Superseded, dropped, renumbered
+
+| Old row | Fate | Reason |
+|---|---|---|
+| L1.2 receiver-view divergence | dropped | Clynx-only bug; resolved by L0.4. Its probes p01–p04 + `autoref` flag + helper extraction → L0.4 / L-OWN.2 (A1 §6) |
+| L2.1, L2.2 parity | dropped | one frontend after L0.4 |
+| L3.6 `program_import` alias spelling | dropped | verified: `src/frontend_cx/program_import.cpp` is compiled only with frontend_cx (CMakeLists 435/455), reached only via `rehydrate_program_from_crux` hooks (frontend_cx/check.cpp:434; main.cpp:2306). Until L0.4 lands it can still affect default `--frontend=crux` standalone builds; L0.4 removes it |
+| L3.1 | = L-OWN.3 | scope widened: any `&mut` field through `&mut` (A1 §7) |
+| L3.2 | = L-OWN.4 | split a (`==` temporaries) / b (rvalue field place) |
+| L3.3 | ⊂ L3.3 structured diagnostics (A7 8.3) | wording fix is one case of structured diagnostics |
+| L3.4 | = L-OWN.1, raised to phase 0 | soundness bug, not precision |
+| L4.3 generic slices first | reordered: L4.3 = instance verdict cache after L4.2 | slices attack ~6.5% of vortex body lines; taint blocks ~90% (A6 §6) |
+| L5.1 export index | renumbered L5.2 | A5 order: COMDAT + hygiene first |
+| L5.2 vendor requirements | renumbered L5.1b (`@link::library`) | A5 |
+| L5.3 profile uuid | closed | answered by A5 §0–§1 (full-closure loader, unit-live retention, single `.text`, link tables) |
+| L6.1 | merged into L2.3 | same file, one row (A7 8.4) |
+| L7.5 `context(msg)` | dropped from the row | allocating generic context violates N3; typed `wraps` variants instead (A2 §6, LD-016) |
+| L9.1 trusted-op ledger | → LC2 + LC5 | provenance rule + contract shapes replace a ledger of names |
+| L9.2 Transfer/Share audit (161) | → LC4, count corrected to 173 | verified code lines: Transfer 100, Share 58, ReloadSafe 15 |
+| L9.4 unsafe review by class | → LC4 | tagged SAFETY classes |
+| L10 8-step list | → L10.0–L10.11 (A4) | order fixed: pinning before borrowing children |
+| A7 8.9 "new L7.7" | renumbered L7.12 | collides with A2's L7.7 lazy `defer` |
+| A7 8.1–8.8 | 8.1 = L3.7; 8.2 ⊂ L1.3; 8.3 = L3.3; 8.4 = L2.3; 8.5 ⊂ L7.6; 8.6 = L6.3; 8.7 = L6.5; 8.8 = L6.6 | dedupe |
+| A8 L-DX.5 bugs | ⊂ L3.7 bug sweep | one sweep row |
+| A8 L-DX.9 safe join/select | = L10.6a | same work |
+| A1 L-OWN.2 | ⊂ L0.4 | C++ tests only |
+| A6 L2.1 amend | dropped | parity gone |
+
+## 3. Phase 0 — correctness and baselines
+
+Gate to leave phase 0: Windows + Linux green; no known false accept; L4.1 baselines recorded.
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| L0.1 | cairn suite green on Windows (branch `fix/baseline-green`) | baseline for every A/B | — | per branch | full Windows suite | — | low | no |
+| L0.2 | Linux green: sqlite symbol allow-list per OS, c-ares Linux config, vendor-stage script | second host | — | recipes, scripts | Linux suite | L0.1 | low | no |
+| L0.3 | Linux CI: workflow, x64 Release + Fast shards; clang pin range | regressions caught on push | — | `.github/workflows` | CI green on push | L0.2 | low | no |
+| L0.4 | Retire the Clynx frontend: tag `frontend-cx-final`; remove `compiler/`, `src/frontend_cx/`, `cruxc0`, `--frontend`, parity tests/scripts/dumps, self-host docs. Keep as C++ tests every Clynx-side case that caught a real bug + receiver probes p01–p04 (valid receiver, conflict, autoref two-phase, single-arg view, pg conn.cx ~2532 shape, cross-module with/without view, incremental callee view change) + extract `resolve_call_receiver_view` + explicit `autoref` flag (A1 §6) | one implementation (F7); default `--frontend=crux` runs the Clynx lexer/parser in production today (main.cpp:612–624, parser.cpp `lex_hook`/`parse_hook`) | D7, A6 §4.2 | listed dirs, main.cpp, parser.cpp, CMakeLists, tests | **before switching: C++ parse of std + clynx-packages + vortex (excl. out/) produces identical ASTs/diagnostics to the Clynx parse**; full Windows suite no new failures vs L0.1; compiler build time before/after | L0.1 | **high** (production lexer/parser switch) | no |
+| L1.1 | Build identity = every semantic input; after L0.4 one compiler → derive from CMake target SOURCES + `.inc`/`.def` (ninja `-t inputs` completeness test); never stdlib sources | ID misses runtime `cpu.c`/`os_random.c`/`math.cpp`, `*.inc`, doc/lsp/bind_c (A6 §5.1) | D3.3 | CMakeLists.txt:124–164, scripts/build_id.cmake | completeness test; source edit changes ID; std comment edit keeps ID; warm == clean | L0.4 | low | no |
+| L1.3 | Diagnostic registry = only source of codes; reserve E0211, E0865, E0922, E0923; message lint bans `(D…)` ledger ids, milestone ids, mangled `$` names; split E0102/E0204/E0902 families; registry includes E0001–4 | ≥50 messages cite deleted D-ids; E0102 overloaded (A7 §3) | D7.1 | `src/diagnostic_index.inc`, gen script, new CTest | lint test fails on today's tree (≥ 50 hits) then 0 | — | low | no |
+| L4.1 | Measure: summary rejects by reason **and taint by effect kind** (`units_tainted`, `fns_tainted`), bodies checked, borrow runs, instances requested vs new, partition keys recomputed; std vs user; `--explain-cache` prints first tainting effect; bench rows incl. new-generic-instance edit; Windows quiet-host + Linux | every inference row's perf gate needs it; vortex 1,500/1,512 units tainted (A6 §1) | D3.3 | checker.cpp effect sites, summary.cpp, noop.cpp, benchmark_builds.py | taint probe (A6 7 cases) as regression; vortex report by kind | — | low | no |
+| L10.0 | Op Transfer/Share: signature-determined + frame slots checked by the transform → E0865; `@task::local` | soundness: probe `async/p14b` | D0.1 | async_transform.cpp, checker.cpp:17549–17604, parser, manual 26 + 13 | p14b → E0865; `@task::local` → E0863 at `thread::start`; Transfer-only frames pass; generic instance; std + rhift build; security review yes | L1.3 | med | yes |
+| L10.0b | Cancellation × linear: codify cancel as error-class exit; linear type without destructor live across await → error; manual 07 + 26 + exit table | lowering/async.cpp:282 waives linear silently (A2 X7) | D0.4, §8 | async_transform.cpp, manual | trace tests: cancel at each state with live linear Txn → rollback once; no-destructor linear across await → error | L10.0 | low | yes |
+| L-OWN.1 | (= L3.4) instance key = spelling + scope id + trait bits; fix df5b test bodies | soundness: probes `ownership/p07` min_m/n/o | D0.2 | checker.cpp `make_instance` 4530, `scope_type_parameter` 1514, std_snapshot, LSP | min_m accept, min_n E0205 at check, min_o rejected at check (not E9000); debug + release + recheck env; instance count + snapshot size measured | — | med | no |
+| LC2 | Seal std recognition: provenance rule (5 points), reserve `std` module root, lang-item table, grep gate | probes `capabilities/p01`, `p02`; 13 + 9 name-check sites | SC §3 | modules.cpp, memory_ops.hpp, checker.cpp module-string sites, annotations.cpp, std decls (`@runtime::lang_item`) | p01/p02 compile errors; grep gate green; negative same-shape test per lang item | L0.4 | low | yes (std root reserved) |
+| LC1a | Memoize `marker_rule` per type id (interim, before LC1) | 2^n: p06 n=24 → 12.8 s; LSP DoS | SC §5 | checker.cpp 1552–1748 | p06 n=24 < 0.3 s; zero verdict diffs on std + tests | — | low | no |
+| L10.11a | Reactor timer heap | Windows `OsReactor` 63-handle cap: 64th deadline never wakes (context.cx:728–733, reactor.cx:511–516) | D6.10 | std/task/reactor.cx, context.cx | 1,000 concurrent deadlines all fire on Windows + Linux | — | low | no |
+| L3.7 | Bug sweep: "parsed but not checked yet" → E0100 + import hint (checker.cpp:3924, 10107, 25258); A2 B1 false E0301 via `&mut FnMut(..): Result` (p26f) + A8 B2 (`&mut Task<fallible>`, borrowing.cpp:6594) as one family; A2 B2 `fails` in callable types; A2 B3 / A8 B3 void `=>` closure + std-internal span; A2 B4 / mangled `$closure0$env` in E0414; A8 B1 `own Fn` → `&Fn` ICE (lowering/types.cpp:261); A8 B4 `own` in expression type args (parser); A8 B5 `meta::Record` over private fields; `defer` E0202 "shared loan" wording; s26 return `&R` E0902; supertrait not implied; `&&I` no auto-deref; V-024; E0611 posix/winsock C-symbol collision | each is a user-visible wrong answer | D0.5 | per bug | each repro as a C++ regression test, failing on old code | L0.4 | low | no |
+| L6.3 | Std doc gate green on both hosts: target-gated harness entry, fix interface-requirement `@fails` bug (src/doc/check.cpp:86–101), sql/http/toml internals → `pub(pkg)`/private, 17 prose `@fails`, async-op `@fails` decision | Windows E0611; Linux 943 E0700 + 37 E0704 (A7 §4) | D7.5 | tests/test_doc_examples_std.py, src/doc/check.cpp, std sources | 0 E0700/E0704 both hosts; gate pre-merge; checker not weakened | — | low | no |
+| L3.5 | fast_x64 SysV variadic calls (al = vector reg count) | std `fcntl` CGUs fall back to LLVM on Linux | — | codegen/fast_x64.cpp | phase6a std-cold green on Linux | L0.2 | low | no |
+| L-DX.10 | Scenario corpus s01–s27 + fail_* files as C++ regression tests with expected rc/diagnostic; each L-DX/L-OWN row flips its fail_* | 5/27 compile first try (A8 §1) | A8 | `tests/ergonomics/` | runner asserts rc; flips tracked per row | — | low | no |
+
+## 4. Phase 1 — foundational simplification
+
+Gate: principle adopted in spec; migration infrastructure live before the first breaking change of phase 2.
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| L6.7 | Adopt the Complexity and Inference Principle + feature-evaluation criteria F1–F8 + Inference-Publication Rule into the spec (design section, normative) | every later row is judged by it | D §0.2–0.3, D3.1 | spec | user approves text | — | low | no |
+| L11.1 | `docs/migration/language.md`: per breaking change id, version/commit, what + why, old → new, grep/regex, rewrite rule, new diagnostic, verify step | user decision (breaking OK, guide required) | D7.8 | docs/migration | first entry lands with the first breaking row | — | low | — |
+| L11.2 | `clynx fix --migrate <id|all>` applies mechanical fix-its (dry-run diff default) | mechanical migration for users + agents | D7.8 | fix-it engine (needs L3.3 `fixes[]`) | per-entry fix-it test | L3.3 | med | — |
+| L11.3 | `docs/migration/AGENT-BRIEF.md` self-contained agent pack | user decision | D7.8 | docs | dry run on one package | L11.1 | low | — |
+| L3.3 | Structured diagnostics: `kind`, `rule`, `origin[]`, `fixes[]`; fill E0202/3/4/7/8/9, E0302, E0863, E0902 (incl. "conflict demonstrated" vs "could not establish" split + legal rewrite note); LSP consumes `fixes[]`, delete message parsing as each lands; footer `clynx explain` | 0 notes / 0 fixes on all probes; LSP parses text at 43 sites (A7 §3) | D7.2 | diagnostic_render.cpp, checkers, lsp/features_actions.cpp | per-code JSON golden; LSP action tests; 16 probes ≥ 8/10, fixes non-empty where mechanical | L1.3, L0.4 | med | no |
+| L2.3 | `features.toml` inventory (= L6.1): feature → parser/checker/borrow/snapshot/LSP/lowering/diags/tests; generates capabilities JSON 2.0, README table, spec status appendix; delete hand string main.cpp:242–333 | ≥11 false entries in the hand string (A7 §5) | D7.3 | new file, main.cpp, project_main | inventory CTest (evidence exists + passes; negative codes) | L6.2 | low | no |
+| L6.2 | Doc limitation rule (every "not yet" pairs with `expect-error`) + contradictions: i128, ArrayList Transfer, README claims, ch6 return sources, stage table, UTF-8 headings, `@codegen::naked` planned, spec l.505 `.map_error` vs manual 09:229, spec destructor block (l.528–539), std/memory/core.cx:283 stale comment, manual 04 default bodies, spec L981, uuid.cx:5–6 O0 claim | A7 §5.1–5.2, A2 §5, A8 B6/B7, A5 §8 | D7 | spec, manual, README | doc build fails when a limit is lifted | — | low | no |
+| L6.5 | Docs layering + rationale recovery: restore ledger lines for ids still cited (or strip ids); spec stage table generated; arch-doc status header lint | ledger (787 D-ids) deleted in 76cfb9886 | D7.6 | docs/ledger.md, lint | 0 dangling `.md`, 0 unresolved D-ids | L2.3 | low | no |
+| L6.6 | Naming sweep Crux → Clynx in user-visible output (binaries, env, cache dir, schema, messages) | A7 §6 | D7.7 | strings, CMake | grep test on user-visible output | L0.4 | low | yes |
+| LC1 | Caps bitset + SCC fixpoint + per-generic formula; one `caps()` replaces marker_rule / plain_rule / zero_valid / `traits()` copy loops / type_facts; `src/capabilities.def`; snapshot carries Caps | Copy ≥8 implementations; recompute per query (A3 §2) | SC §5 | new src/capabilities.{hpp,cpp,def}, checker.cpp 1244–1748, 3661–3706, 6330, 30416–30573, std_snapshot.cpp | zero verdict diffs over std + tests; p06 linear | LC1a, L0.4 | med | no |
+| LC3 | `impl not X;` + redundant-`impl unsafe` lint (error in std); migrate 8 phantom fields; delete redundant opt-ins; fix MySql SAFETY doc | A3 C2, p04 | SC §4 | parser, checker, std files listed in SC §1 | `impl not Share` then `T: Share` → E0863 "opted out at"; lint fires on fixed_bit_set | LC1 | low | yes |
+| LC6 | Pub Copy/Plain assertions `P impl Copy;` / `impl Plain;` (conditional form for generics); non-asserted pub type is not Copy outside its module; private fields leave the fingerprint | API break invisible at decl (A3 C1) | SC §2, D1.1 | checker, interface_text 33545 | decl-site error when a field breaks the assertion; fix-it adds assertions to every pub type inferred Copy today | LC1 | low | yes — open LD-041 |
+| L7.12 | Surface consolidation: delete `pub(std)` (816) → `pub(pkg)`; unreserve `public`/`spawn`/`tasks`; `inline`/`noinline` → `@codegen::*`; lang constructs resolve lang items without import (`gen fn`, `size_of`) | A7 §7 #8–9 | D1.5 | parser.cpp:30, std | old spellings hit a migration diagnostic; sweeps done | L3.3, LC2 | med | yes |
+
+## 5. Phase 2 — ownership and borrowing ergonomics
+
+Gate: vortex + std + packages build after sweeps; borrow-work counter within budget.
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| L-OWN.3 | (= L3.1) canonicalise implicit `&mut` place reborrow to `&mut *place`; delete 38 workarounds (std 31, packages 7; e.g. array_list.cx:686, weft ws.cx:337–433) | probe `ownership/p05` | D2.6 | borrowing.cpp 6357–6420, checker | v1/v2/v7 accept; conflict variant E0202; synthesized Borrow keeps operand span | L0.4 | low | no |
+| L-OWN.4 | (= L3.2a/b) same-full-expression temporaries in `store_scan`; rvalue field place | probe `ownership/p06` | D2.6 | borrowing.cpp 4960, 5244, 6115 | t1/t12/t14 accept; `let v = temp().view()` stays E0902 with "bind" fix-it; dropck test for temporaries with destructors | L0.4 | med | no |
+| L-DX.1 | `&mut T → &T` coercion at known non-generic expected types; none during generic inference | vortex `&*` 774 | D2.4 | checker.cpp `coerce` ~13930; spec §6 | `fail_no_mut_to_shared_coercion.cx` compiles; write-while-shared E0202; vortex green | — | low | no |
+| L-DX.2 | Implicit move of whole local / by-value param in `return`, `ok/err(..)`, tail; `discard x` drops an owned local; fields stay explicit | ~3.4k `return move` | D2.5 | checker move rule; spec | local passes; field still E0205; drop-order test; optional sweep | L0.1 | low | yes (optional sweep) |
+| L-OWN.5 | Instance-level borrowedness; `ref` only on pub types with literal loan fields; merge std twins (BufReader/Reader) | probes p09 r1–r3; twins | D2.1 | checker `contains_borrow`, E0207 sites, borrowing.cpp ref-struct paths | r1–r3 accept for `u32`, reject for `&u32`; pub literal-loan type without `ref` → error + fix-it; audit "ref instance never on heap" assumptions | L-OWN.1 | med | yes |
+| L-OWN.6 | Flip generic default: params admit borrows; `Owned` bound; delete `<ref T>` + `ref type`; std unsafe container audit → `Owned` | ~590 `<ref T>`; user-unfixable E0204 | D2.2 | checker instantiate_type, bounds, borrowing.cpp generic-body rules, std | p09 r4–r6 accept; borrowed closure to `spawn` → "needs Owned"; `ArrayList<StringView>` local ok / stored in owned struct rejected; **borrow work ≤ +5% on synthetic vortex**; audit list closed | L-OWN.5, L4.1 | **high** | yes |
+| L-OWN.7 | Redundant-`from` lint + `clynx fix` sweep; then union default for ≥2 borrowed inputs + caller diagnostic; manual ch6:4 fix | 527 bare `from self`; 528 elidable | D2.3 | checker, lint | p10 f1–f6 + union case | L3.3 | low | yes |
+| L-DX.7 | `for` over exclusive view yields `&mut`; Iterator default methods | A8 C7 | D2.7 | checker for-loop, std/iter.cx | s08/s18/s22 fail_* pass | L-OWN.6 | med | yes |
+| L-DX.8 | Receiver-driven method lookup (defining module of the receiver type) | A8 C9 | D2.9 | checker `find_method` | s04 without `import std::string`; ambiguity rules tested | L7.12 | med | no |
+| L7.2 | `Deref`/`DerefMut` (receiver + field access only; own methods win + shadow lint; hover shows step; never auto-`.lock()`) | `.get()` chains (A8 C8) | D2.9 | checker, std; `docs/architecture/deref.md` | design tests | — | med | no |
+
+## 6. Phase 3 — incremental semantic architecture
+
+Gate: clean == incremental on vortex, classic and incremental_fuzz at every step.
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| L4.2 | Effect log + replay: every `++body_effects` → `record_effect`; summary v4 `fx` lines; replay in `take_summary`; mark stays an assertion under `--verify-incremental` | taint: vortex 1,500/1,512 units, borrow work 98.1% of cold | D3.2 | checker.cpp, summary.hpp/.cpp, borrowing.cpp | vortex edit `units_summarized` ≥ 1,400, borrow work ≤ 30% of cold, outputs identical; tampered `fx` → SummaryStale (security review) | L4.1 | med | no |
+| L4.2b | Partition / placement memo keyed by unit effect multiset | ~1.1 s of 5 s vortex edit is whole-program recompute | D3.3 | codegen/cgu.cpp, instances.cpp, main.cpp:2920 | partition ≤ 20% of today | L4.2 | med | no |
+| L4.3 | Instance verdict cache (template fingerprint + canonical substitution + layouts + impl identities + consts) | next cost after taint | D3.3 | instances.cpp, checker instance clone path | changed-layout instance re-checks; unchanged reused; edit instance checks ≈ new instances | L4.2, L-OWN.1 | med | no |
+| L4.4 | Split surface hash: decl / layout / borrow-export / inline; importer key uses only consumed parts | early cutoff (A6 §2.2) | D3.3 | checker.cpp 33545–34440, build_cache.cpp | flipping a replace bit re-keys callers only | L4.2 | med | no |
+| L-OWN.8 | Receiver views package-scoped: package-internal summary section; fix-it for cross-package rejects; hover + api-diff; summary-edge counter | 0 published views; location-dependent acceptance | D2.8 | borrowing.cpp helper, summary, LSP | same-package accept without view; cross-package reject + fix-it; incremental callee view change | L4.4, L0.4 | med | no |
+| L4.5 | Metadata + memory: stop rebuilding whole-program manifest/JSON per edit; memory sampling at 1/4/default workers | no-op spends 138 of 146 ms validating manifest at 1M lines | D3.3 | noop.cpp, manifest | targets per old row | L4.1 | low | no |
+| L4.6 | Std snapshot accepts async units **and sql family** (sqluuid misses every build, 153 modules) | A5 §1.4 | D5 | std_snapshot.cpp | `std_snapshot_hit=1` warm for sql facade import | L4.1 | low | no |
+| L4.7 | xpkg inline A4–A7 | existing | — | per xpkg-inline.md | per doc | — | — | no |
+| L4.8 | Quiet-host Windows baseline incl. link of 1,570 objects; O2 private edit + link-only profiled | contended-host numbers unusable (A6 §1.4) | D3.3 | bench scripts | Windows numbers with spread | L4.1 | low | no |
+| L4.9 | Per-package checked snapshots (generalise std snapshot) | end state: edit checks only edited package | D3.3 | std_snapshot.cpp generalised | hydrate == check, one field at a time | L4.2–L4.4 | high (schema) | no |
+| L4.10 | Parallel body checking via `BodyResult` | cold `.bodies` scaling | D3.3 | `Phases::bodies` | byte-identical outputs at 1/N workers; TSan | L4.2 | med (threading) | no |
+| L1.4 | `--emit-deps` depfile from the no-op input manifest | external build systems; ID closure check | D3.3 | main.cpp, noop.cpp | depfile ⊇ opened files | L1.1 | low | no |
+
+## 7. Phase 4 — callables and resource management
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| L7.3 | Contextual closure typing: params + return from Fn bound / `&Fn` / `own Fn` / fn ptr / field / typed let; generic `U` from `=>` body; no context → error; untyped `let` closure → error (LD-032 open); bare `f: FnMut(..)` anonymous bound | 504/681 written returns; >85% have context | D4.1 | parser.cpp closure_literal, checker call-arg inference order | each context kind; `Iter.map` generic `U`; B3 regression; sweep drops ≥ 80% of annotations; ≤ 1% vortex edit | L3.7 | med | no |
+| L7.8 | Move-capture inference (M1 body-move, M2 copyable in owning context) | capture lists 100% `move` | D4.3 | checker `scan_closure` | E0205 cases accepted; E0201 note; mutation of inferred copy rejected | L7.3 | low-med | no |
+| L7.4 | `&mut FnOnce(A): R [+ Transfer]`; delete `erase_borrowed_once` (service.cx:576) | only unsafe closure eraser in std | D4.3 | checker call-interface conformance, lowering vtable `call_once` + drop flag | call once / twice (E0201) / never (caller drops) / cross-thread scoped | L7.3 | med | no |
+| L-DX.4 | Capture-free `own Fn` (fn item / capture-free literal, null env, no alloc) | dummy captures in weft | D4.3 | checker `boxed_closure`, `owned_closure_coercion` | s11 fail_* pass; alloc count 0 | — | low | no |
+| L7.9 | Generic fn values + generic non-header `export C fn` + `ffi::callback` | per-type hand trampolines | D4.3 | checker, lowering, symbol naming | pointer to instance; C trampoline per closure type; `--emit-llvm` ABI diff unchanged | L7.3 | med | no |
+| L7.10 | Callable hygiene: `fails` in callable types; lint "bound stricter than needed" + redundant `ref` on Fn bounds (57); std `retain`/`sort_by` kinds | A2 §4 #9 | D4.3 | parser, lint, std | lint tests; std sweep | L7.3 | low | yes |
+| L7.7 | Lazy `defer stmt|block` (checked + emitted per exit; no captures; no control transfer or await out); migrate 23 thoth sites | `defer b.flush(); b.push(4);` E0202; 0 uses in std/packages/vortex | D4.2 | spec §9, parser, borrowing.cpp exit edges, lowering | X6 shape accepted; exit-time value; control transfer rejected; results handled | L3.3 | med | yes |
+| L7.11 | `consume self;` (type's module only) skips destructor; document X5 and X7 | linear commit idiom needs destructuring today | D4.5 | parser, checker | Txn commit without destructuring; outside module → error | — | low | no |
+| L-DX.3 | Opt-in derived Eq/Hash/Order via `const for` default bodies; remove std.hash/Flags privilege | 52 hand impls; std-only privilege (checker 30083) | D1.3 | std/ops.cx, checker | `probe_enum_eq.cx`; field-not-Eq diagnostic; default-body perf on L4.1 | LC2 | med | no |
+| L-DX.6 | `own I` + `std::any` (owned fat ptr, drop slot, `new T as own I`, downcast) | weft di.cx unsafe | D2.9 | checker 5439, lowering vtable, std/any.cx | E0901 file passes; drop once; Transfer rules | LC4 (audit) | **high** | no |
+| L7.6 | Teaching tables (callback decision, exit behavior = design §8 matrix backed by trace tests p10–p16) + LSP ownership hovers (view, origin, Caps + failing path, captures, live-across-await, alloc marker) | A2, A7 8.5 | D7.4, §8 | manual, lsp/features_navigation.cpp | each matrix cell has a trace test; hover tests; live editor check | L3.3, L-OWN.8 | med | no |
+| D4.6 | BufWriter linear vs drop-flush | `process::exit` loses bytes | D4.6 | — | **open LD-035**, no row until decided | — | — | — |
+
+## 8. Phase 5 — std consolidation
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| L5.0 | fast_x64 per-function COMDAT + `/OPT:REF` / `--gc-sections` | single `.text`; `Uuid.nil()` O0 = 1.23 MB, links bcrypt | D5 | codegen/fast_x64.cpp ~3305/6255, main.cpp ~4211 | uuid O0 exe < 250 KB, no bcrypt import; PDB line tables valid | — | med (COFF section limits) | no |
+| L5.1a | Std import hygiene: leaves not facades; split `crypto::kdf`; lint "no facade import inside std" | 37% via facades | D5 | 239 std files, sql/pg/auth.cx:18 | uuid closure ≤ 25 modules; 0 facade imports in std | — | low | no |
+| L5.1b | Link demand from reached externs + `@link::library`; delete tables modules.cpp:2347/2385, main.cpp:2958 | hardcoded vendor tables | D5, SC §7 D | reachability.cpp, sys/vendor | sqluuid builds on Linux without vendor libs; security: bounded lib name charset + count | — | low | no |
+| L5.2 | Export index (old L5.1) | full-closure loader (modules.cpp ~1668) | D5 | summaries, std_snapshot.cpp, modules.cpp follow/visit | sqluuid ≤ uuid + 2 modules; coherence fixtures | L5.1a, L4.6 | med | no |
+| L5.3 | Declaration-only std loading | — | D5 | loader | uuid cold check loads bodies only of reached modules | L5.2 | med | no |
+| L5.4 | Derived contract card (alloc / panics / blocks / thread) in doc JSON, HTML, hover; `--check-conventions` | 139 prose panic mentions, 0 tags | D5 | doc generator, reachability | 100% pub fns carry a card; golden for 10 fns | — | low | no |
+| L5.5 | Naming sweep (`try_` = fails only; `_in` allocator; Duration; iterator/error names; `_to` encoders) | A5 §3 | D5 | std | rows in std-migration.md | L5.4 | low (wide churn) | yes |
+| L5.6 | Consolidation: one stream interface family, delete SqlCancel, AsyncIoResult/AsyncTlsResult, private hex/base64/ascii/int-parse copies; File impl Flush; BufRead; BufReader `using(alloc)` | A5 §3.2 | D5 | std | std-vocabulary rows | L7.1, L7.5 | med | yes |
+| L7.1 | StringView `impl Eq, Order, Hash`; `==` across String/StringView; delete 5 `same_sv` + consumer `eq_sv` | probe `stdlib/sveq` E0102 | D5 | std | sweeps done | — | low | yes |
+| L7.5 | Result as sealed std owner + `map_err, or_err, ok, err, is_ok, is_err, unwrap_or, unwrap_or_else`; no generic allocating `context()` | 49% of mapping arms drop the cause | D4.4 | parser.cpp:5556, std/result.cx | try + map_err chains; `wraps` unchanged | L7.3 | low | yes |
+| LC5 | Sealed contract shapes: `Region` unsafe interface + `create` lang item, `NoDrop` bound, StableList, scope / foreign-symbol lang items, `Unique<T>`; delete name-keyed tables | fresh_loan etc. keyed by fn names (A3 C10) | SC §6 | checker 26670–26675, 26923–26951, 27133–27142, 11723–11731; std/memory | arena suite; user pool implementing Region (+); same-shape non-lang fn (−); "no `&self` free" fuzz per impl | LC2, LC1 | med | yes |
+| L5.7 | Std boundary moves (sqlite/odbc, QUIC/h3, smtp, validate/jobs/logrotate → packages) | A5 §4 | D5 | — | **open LD-038, user decision** | sql-split, L5.1b | — | — |
+
+## 9. Phase 6 — async and concurrency
+
+Order: L10.1 → (L10.2 ∥ L10.3) → L10.4 → L10.5 → L10.6 → L10.7 → L10.8 → L10.9 → L10.10 → L10.11b–d (L10.0,
+L10.0b, L10.11a done in phase 0; L10.6a may ship right after L10.0).
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| L10.1 | Diag quality: parse `async` in interface / closure / `async gen` → E0901 "not yet"; recursion hint names the hand state machine | E0003 today (p03/p05/p08) | D6.9 | parser, checker | p03/p05/p08 → E0901 | L1.3 | low | no |
+| L10.2 | Parking `block_on` + `block_on_spin` + `block_on_with(park)`; leaves return `unsupported` instead of blocking; rhift `async_wait.cx` migration | >1M polls in 500 ms (p11) | D6.2 | task.cx, thread.cx/sys futex, timer.cx, context.cx | p11 ≤ 3 polls, CPU ~0; stale wake ASan; freestanding link | — | low | yes |
+| L10.3 | `task::Context` → `task::Cx` + `task::waker` split | naming (D1126); 05's `PollCx` not taken (LD-015) | D6.8 | std/task, consumers | mechanical sweep | — | low | yes |
+| L10.4 | Flow-based pinning: `pin` param modifier, structural `fixed`, pin facts with P1–P5, E0211, one shared post-check pass; `Operation.poll(pin self)`; std `&mut self` audit for Fixed holders; safe `spawn_in(pin slot)` | D1127 audit rows 8–13, 19 gaps (A4 C3) | D6.3 | parser, AST, new pass, std/task | ≥ 25-case adversarial matrix (accept + reject per audit row), debug + release; guards fail on old compiler; written proof sketch | L10.1, L10.3 | **high** (memory safety) — reviewer high + verifier | yes |
+| L10.5 | Lift E0209 for `async fn` + frame drop-order guarantee + sync `defer` across await; remove async_sql `AtomicShared`/Mutex dodge | p02/p09/p18; 92 + 90 sites | D6.3 | async_transform.cpp:720–817, lowering/async.cpp:282 | p02/p09/p18 run under ASan; drop order per state; A/B fewer atomics/locks per query | L10.4, L7.7 | **high** | yes |
+| L10.6 | (a) `join/join3/select/Either` library (= L-DX.9; after L10.0); (b) `async let` in-frame children; (c) `Group` + `.Op` path + LocalExecutor ready queue | no safe join → unsafe in apps (A8 C11) | D6.4 | std/task, parser, transform | borrow matrix E0202; children borrowing locals; drop at every state; alloc counter flat; TSan cross-thread wake | (a) L10.0; (b)(c) L10.5 | med | yes (`tasks{}` → `async let`) |
+| L10.7 | Cancellation: ambient `Cx.scope`, leaf rule, `timeout/shield/cancel_scope/checkpoint/yield_now`; `block_on` root ctx + `block_on_ctx`; trace tests incl. live linear | A4 C6 | D6.5 | std/task, context.cx | leaf check ≤ 1% on `tcp_1000_echo` | L10.6 | med | no |
+| L10.8 | `defer await expr;` shielded under executor grace; `AsyncTlsStream` close_notify through it; `async drop fn` deferred | A4 C7 | D6.7 | parser, transform | close_notify sent on every exit | L7.7, L10.5 | med | no |
+| L10.9 | `@task::not_across_await` → E0923 on MutexGuard, RwLock guards, cell guards, MainThread tokens | p13 accepted | D6.6 | transform, std | p13 → E0923 | L1.3 | low | yes |
+| L10.10 | Syntax: async fn in interfaces (static, `H.m.Op`, `ErasedOp` caller storage), async closures, `task::boxed` recursion, `async fn main`, streams / `async gen` last | A4 C9 | D6.9 | parser, checker, std | per feature | L10.6 | med | no |
+| L10.11 | (b) `blocking::Pool` + DNS off executor (async_tcp.cx:795); (c) async channel / `Notify` / jobs-handle-as-Operation; (d) `LocalExecutor.run_for(budget)` | A4 C10 | D6.10 | std/task | per item; freestanding link without reactor | L10.2 | low | no |
+
+## 10. Phase 7 — validation and hardening
+
+| Id | What | Why | Ref | Files | Gate | Deps | Risk | Mig |
+|---|---|---|---|---|---|---|---|---|
+| LC4 | Tagged SAFETY audit (= L9.2 + L9.4): `/// SAFETY(<class>)` lint (error in std); tag 173 opt-ins + 1,798 blocks; `Unique<T>` removes M1 (28); M7 (49) human audit; `Owned` audit of unsafe generic containers; per-class test template; compile-fail test with non-transferable element per generic container | 20% of blocks have SAFETY comments; MySql doc false | SC §9 | std, lint | count per class tagged + reviewed; per-container compile-fail tests | LC3 | low (volume) | no |
+| LC7 | Remove D-bucket std knowledge: `@runtime::hook`, `@link::library`, `const fn` for const_constructors, general derive for Flags/Hash, `@test` | 61 sites | SC §7 | modules.cpp, checker, build_cache.cpp:839–845, lowering/abi.cpp:691–695 | 0 D-bucket string compares (grep gate) | LC2, L-DX.3, L5.1b | low | no |
+| LC8 | InteriorMut is Transfer iff contents Transfer (never Share); explicit `impl not Transfer` on MainThread, reactor `local_only` and every type found by the audit | Rust rule; intent rides on accident (p07) | D1.4 | checker / caps table | audit list closed; MainThread still rejected by `thread::start`; deleted `impl unsafe Transfer` lines counted | LC3, LC4 | med | yes |
+| L9.3 | Backend matrix: bounds/overflow/shift/misaligned/cleanup through fast x64, LLVM debug, LLVM opt; fallback counted separately | N12 | — | tests | matrix green | — | low | no |
+| L9.5 | Panic across C API: `--deny-panic-from` example + fallible wrapper | N14 | — | manual ch17 | example builds | — | low | no |
+| L6.4 | Flaky / stale gates: LSP incremental counter test, perf gate schema, dead doc links | — | — | tests | stable over 20 runs | — | low | no |
+| L8.1 | `check --target T --test` compiles test programs; `--lint` covers `tests/`; `slice::eq` inference; u8 ascii import rule; fmt long lines; lockfile line endings | papercuts | — | tools | per item | — | low | no |
+| L8.2 | Needless-`discard` lint — **measure first** what share of vortex's ~9.3k `discard` are needless | A8 §7 | D2.9 | lint | measurement report, then lint | — | low | no |
+| L8.3 | fmt-cx pointer type argument | papercut | — | fmt | test | — | low | no |
+| L11.4 | Run the agent pack on clynx-packages → veyl → rhift → vortex-crux (→ thoth if added); each run's misses fix guide/fix-its before the next | proof of migration | D7.8 | — | each repo builds + tests after pack | L11.1–3 | med | — |
+
+## 11. Long term
+
+| Id | What | Condition |
+|---|---|---|
+| L-SH | Self-hosting: one deliberate port of the C++ frontend to Clynx from tag `frontend-cx-final` | after the language is frozen (spec stable, L phase done) |
+| D1.6 | generators keep/remove (LD-030) | after L10.10 streams |
+| — | `async drop fn` | only on G5.1 evidence after `defer await` |
+
+## 12. Critical path
+
+```
+L0.1 → L0.2 → L0.3
+L0.1 → L0.4 → (L1.1, L3.7, LC2, L3.3) → L11.2
+L1.3 → L10.0 → L10.0b
+L4.1 → L4.2 → (L4.2b, L4.3, L4.4) → L-OWN.8 → L4.9
+L-OWN.1 → L-OWN.5 → L-OWN.6 (gate: L4.1 counters)
+LC1a → LC1 → LC3 → (LC6, LC5, LC4) → LC8
+L7.3 → (L7.8, L7.4, L7.9, L7.10, L7.5)
+L7.7 + L10.4 → L10.5 → L10.6b/c → L10.7 → L10.8
+```
+
+Lane plan (max 2): lane A = soundness + borrow/async (L10.0, L-OWN.1, LC2, then phase 2, then L10.4–L10.5);
+lane B = build + diagnostics + std (L0.4, L1.x, L4.x, L3.3, L5.x). Docs rows (L6.x) fill gaps.

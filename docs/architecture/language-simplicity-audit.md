@@ -215,9 +215,9 @@ Full per-change specs live in the design doc; ordering in the roadmap.
 | 3 | Memoized capability derivation (Caps bitset, SCC fixpoint) | redesign | SC §5 | LC5 |
 | 4 | `&mut → &` coercion at non-generic expected types | improve inference | D2.4 | L-DX.1 |
 | 5 | Implicit move on `return local` / `ok(local)` / tail | simplify syntax | D2.5 | L-DX.2 |
-| 6 | Generic params admit borrows by default; `Owned` bound | generalize | D2.2 | L-OWN.5 |
-| 7 | Default `from` = union of borrowed inputs; redundant-`from` lint | improve inference | D2.3 | L-OWN.6 |
-| 8 | Receiver views inferred inside a package, explicit at the boundary | improve inference | D2.8 | L-OWN.7 |
+| 6 | Generic params admit borrows by default; `Owned` bound | generalize | D2.2 | L-OWN.5, L-OWN.6 |
+| 7 | Default `from` = union of borrowed inputs; redundant-`from` lint | improve inference | D2.3 | L-OWN.7 |
+| 8 | Receiver views inferred inside a package, explicit at the boundary | improve inference | D2.8 | L-OWN.8 |
 | 9 | Contextual closure typing; move-capture inference | improve inference | D4.1 | L7.3, L7.8 |
 | 10 | Lazy `defer` | redesign | D4.2 | L7.7 |
 | 11 | Effect log + replay; instance verdict cache | redesign | D3 | L4.2, L4.3 |

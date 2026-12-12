@@ -10,11 +10,11 @@ Appendix refs: A1–A8 = `lang-review/01..08-*.md`.
 
 | # | Improvement | Payoff | Evidence | Roadmap |
 |---|---|---|---|---|
-| 1 | Close the soundness holes: async op Transfer from the frame, instance cache keyed by scope id, std trust by sealed provenance, cancel × linear rule | safety claims become true | probes async/p14b, ownership/p07, capabilities/p01–p02; lowering/async.cpp:282 | L10.0, L-OWN.1, LC2, L10.9 |
+| 1 | Close the soundness holes: async op Transfer from the frame, instance cache keyed by scope id, std trust by sealed provenance, cancel × linear rule | safety claims become true | probes async/p14b, ownership/p07, capabilities/p01–p02; lowering/async.cpp:282 | L10.0, L-OWN.1, LC2, L10.0b |
 | 2 | Effect log + replay instead of per-unit taint, then instance verdict cache | incremental builds work on generic code (vortex: 1,500/1,512 units tainted today) | A6 §1 | L4.2, L4.3 |
 | 3 | `&mut T → &T` coercion at known non-generic expected types | removes 774 `&*` in vortex | A8 C1 | L-DX.1 |
 | 4 | Implicit move on `return local` / `ok(local)` / tail expression | ~3.4k `return move` sites | A8 C2 | L-DX.2 |
-| 5 | Generic params admit borrows by default; `Owned` bound when needed | deletes ~590 `<ref T>`, twin std types; unlocks `ArrayList<StringView>` | A1 §2 | L-OWN.5 |
+| 5 | Generic params admit borrows by default; `Owned` bound when needed | deletes ~590 `<ref T>`, twin std types; unlocks `ArrayList<StringView>` | A1 §1–§2 | L-OWN.5, L-OWN.6 |
 | 6 | One spelling family for capability facts + memoized derivation | five spellings → one; 2^n marker check → linear | A7 §2.2, A3 C9, probe capabilities/p06 | LC1, LC3, LC5 |
 | 7 | Structured diagnostics: notes, fix-its, registry, LSP on structure | every friction fix above can ship a mechanical fix-it | A7 §3 | L1.3, L3.7 |
 | 8 | Contextual closure typing + move-capture inference | 504 of 681 closure literals write a return type that context already fixes | A2 §1.2 | L7.3, L7.8 |
@@ -75,8 +75,8 @@ Four ownership forms + two loan rules; no lifetime parameters; explicit `own`/`m
 |---|---|---|
 | `&mut → &` coercion | 774 `&*` (vortex) | L-DX.1 |
 | Implicit `return` move | ~3.4k | L-DX.2 |
-| Default-borrowable generics | ~590 `<ref T>` | L-OWN.5 |
-| `from` default + lint | 528 | L-OWN.6 |
+| Default-borrowable generics | ~590 `<ref T>` | L-OWN.6 |
+| `from` default + lint | 528 | L-OWN.7 |
 | Closure return inference | 504 | L7.3 |
 | Lift E0209 | 92 `AtomicShared` + 90 `.lock()` in async_sql | L10.4–L10.6 |
 | E0902 canonicalisation fix | 38 workarounds | L-OWN.3 |
