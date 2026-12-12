@@ -3,6 +3,7 @@
 #include "codegen/pool.hpp"
 #include "const_eval.hpp"
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 #include "hash.hpp"
 #include "layout.hpp"
 #include "lowering/layout.hpp"
@@ -1250,7 +1251,7 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
         }
         return false;
     };
-    const auto shown = [&] { return "`" + display_type(t) + "`"; };
+    const auto shown = [&] { return "`" + display_bound_type(program, t) + "`"; };
     switch (t.form) {
     case Type::Parameter:
         // The param `t` resolved to: the first non-const one of its name (resolve_type_shape's
@@ -1270,7 +1271,9 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
             q && q->plain_bound) {
             return true;
         }
-        return fail([&] { return shown() + " has no `" + display_type(t) + ": Plain` bound"; });
+        return fail([&] {
+            return shown() + " has no `" + display_bound_type(program, t) + ": Plain` bound";
+        });
     case Type::Array: {
         if (t.length == Type::unsized) {
             return fail([&] { return "an unsized array view"; });
@@ -1362,7 +1365,7 @@ bool plain_rule(const Program& program, const Type& t, std::set<std::string>& op
     std::vector<uint64_t> sizes;
     for (const auto& field : structure.fields) {
         const auto named = [&] {
-            return "field `" + field.name + ": " + display_type(field.type) + "`";
+            return "field `" + field.name + ": " + display_bound_type(program, field.type) + "`";
         };
         std::set<std::string> layout_open;
         const auto laid = laid_out(types, program, field.type, layout_open);
@@ -1452,7 +1455,7 @@ std::string plain_failure_tail(const Program& program, const Type& t) {
 // c unions of such members. Non-null pointers, references, owners, native enums, views and
 // destructors are not. Returns the first failing reason, empty when zero-valid.
 std::string zero_valid_failure(const Program& program, const Type& t, std::set<std::string>& open) {
-    const auto shown = [&] { return "`" + display_type(t) + "`"; };
+    const auto shown = [&] { return "`" + display_bound_type(program, t) + "`"; };
     switch (t.form) {
     case Type::Array:
         if (t.length == Type::unsized) {
@@ -1470,7 +1473,8 @@ std::string zero_valid_failure(const Program& program, const Type& t, std::set<s
     case Type::Pointer:
     case Type::ConstPointer:
     case Type::FnPointer:
-        return shown() + " is non-null (zero is not a valid value; use `" + display_type(t) + "?`)";
+        return shown() + " is non-null (zero is not a valid value; use `" +
+               display_bound_type(program, t) + "?`)";
     case Type::Named:
         break;
     default:
@@ -1503,7 +1507,8 @@ std::string zero_valid_failure(const Program& program, const Type& t, std::set<s
     for (const auto& field : structure.fields) {
         if (auto inner = zero_valid_failure(program, field.type, open); !inner.empty()) {
             open.erase(name);
-            return "field `" + field.name + ": " + display_type(field.type) + "`: " + inner;
+            return "field `" + field.name + ": " + display_bound_type(program, field.type) +
+                   "`: " + inner;
         }
     }
     open.erase(name);
@@ -1561,7 +1566,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
         }
         return false;
     };
-    const auto shown = [&] { return "`" + display_type(t) + "`"; };
+    const auto shown = [&] { return "`" + display_bound_type(program, t) + "`"; };
     const char* marker = kind == MarkerKind::Share      ? "Share"
                          : kind == MarkerKind::Transfer ? "Transfer"
                                                         : "ReloadSafe";
@@ -1574,8 +1579,10 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                                                  : p->reload_safe_bound)) {
             return true;
         }
-        return fail(
-            [&] { return shown() + " has no `" + display_type(t) + ": " + marker + "` bound"; });
+        return fail([&] {
+            return shown() + " has no `" + display_bound_type(program, t) + ": " + marker +
+                   "` bound";
+        });
     case Type::Pointer:
     case Type::ConstPointer:
         return fail([&] { return shown() + " is a raw pointer"; });
@@ -1657,7 +1664,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                     text += '.';
                     text += field.name;
                     text += ": ";
-                    text += display_type(field.type);
+                    text += display_bound_type(program, field.type);
                     text += "` -> ";
                     text += inner;
                     return text;
@@ -1715,7 +1722,8 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
             if (!open.insert({name, kind_id}).second) {
                 return true;
             }
-            const bool holds = fields_hold(s.fields, display_type(t));
+            const bool holds =
+                fields_hold(s.fields, why ? display_bound_type(program, t) : std::string());
             open.erase({name, kind_id});
             return holds;
         }
@@ -1738,7 +1746,8 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
             }
             bool holds = true;
             for (const auto& variant : e.variants) {
-                if (!fields_hold(variant.fields, display_type(t) + "." + variant.name)) {
+                if (!fields_hold(variant.fields,
+                                 display_bound_type(program, t) + "." + variant.name)) {
                     holds = false;
                     break;
                 }
@@ -1775,10 +1784,10 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
     if (depth > 32 || t.copyable()) {
         return {};
     }
-    const auto shown = "`" + display_type(t) + "`";
+    const auto shown = "`" + display_bound_type(program, t) + "`";
     const auto part = [&](const Type& inner) {
         auto why = copy_reason(program, inner, depth + 1);
-        return why.empty() ? "`" + display_type(inner) + "` does not copy" : why;
+        return why.empty() ? "`" + display_bound_type(program, inner) + "` does not copy" : why;
     };
     switch (t.form) {
     case Type::Owner:
@@ -1786,7 +1795,7 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
     case Type::MutableReference:
         return shown + " is an exclusive reference";
     case Type::Parameter:
-        return shown + " has no `" + display_type(t) + ": Copy` bound";
+        return shown + " has no `" + display_bound_type(program, t) + ": Copy` bound";
     case Type::Array:
     case Type::Optional:
         return t.element ? "its element " + part(*t.element) : std::string();
@@ -1813,7 +1822,7 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
     if (fields) {
         for (const auto& field : *fields) {
             if (!field.type.copyable()) {
-                return "field `" + field.name + ": " + display_type(field.type) +
+                return "field `" + field.name + ": " + display_bound_type(program, field.type) +
                        "`: " + part(field.type);
             }
         }
@@ -1825,8 +1834,8 @@ std::string copy_reason(const Program& program, const Type& t, int depth = 0) {
         for (const auto& variant : e->second->variants) {
             for (const auto& field : variant.fields) {
                 if (!field.type.copyable()) {
-                    return "variant `" + variant.name + "` payload `" + display_type(field.type) +
-                           "`: " + part(field.type);
+                    return "variant `" + variant.name + "` payload `" +
+                           display_bound_type(program, field.type) + "`: " + part(field.type);
                 }
             }
         }
@@ -4398,8 +4407,9 @@ void check_instance_bounds(Program& program, const std::vector<GenericParam>& ge
         }
         const auto unmet = [&](const std::string& bound_name, const char* code,
                                const std::string& hint = {}) {
-            std::string message = "type " + display_type(argument) + " does not implement " +
-                                  bound_name + ", required by the bound of '" + p.name + "' in " +
+            std::string message = "type " + display_bound_type(program, argument) +
+                                  " does not implement " + bound_name +
+                                  ", required by the bound of '" + p.name + "' in " +
                                   display_type(Type{name});
             message += bound_failure_tail(program, bound_name, argument);
             message += hint;
@@ -11661,9 +11671,9 @@ class Checker {
             const auto unmet = [&](const std::string& bound_name, const char* code,
                                    const std::string& hint = {}) {
                 // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
-                std::string message = "type " + display_type(argument) + " does not implement " +
-                                      bound_name + ", required by the bound of '" + p.name +
-                                      "' in '" + e->text + "'";
+                std::string message =
+                    "type " + display_bound_type(program, argument) + " does not implement " +
+                    bound_name + ", required by the bound of '" + p.name + "' in '" + e->text + "'";
                 message += bound_failure_tail(program, bound_name, argument);
                 message += hint;
                 message += declared_bound_help(program, f);

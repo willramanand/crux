@@ -19737,6 +19737,60 @@ fn main(): i32 {
         data=self.envelope(self.invoke("check",source,"--format","json"))
         self.assertEqual(data["diagnostics"][0]["code"],"E0111",data)
 
+    def test_closure_transfer_reports_source_location(self):
+        source = """module main;
+import std::thread;
+import std::cell::Cell;
+fn main(): i32 {
+    let c = Cell<i32>.new(1);
+    let h = thread::start(fn [move c] (): i32 { return c.get(); });
+    return (move h).join();
+}
+"""
+        data = self.reject(source, "E0863")
+        message = data["diagnostics"][0]["message"]
+        self.assertRegex(message, r"closure at [^\n]+\.cx:6:\d+")
+        self.assertIn("c: std::cell::Cell<i32>", message)
+        self.assertNotIn("$", message)
+        result = self.invoke("check", self.fixture(source))
+        self.assertIn("closure at ", result.stderr)
+        self.assertNotIn("$closure", result.stderr)
+
+    def test_nested_closure_transfer_reports_source_location(self):
+        source = """module main;
+import std::cell::Cell;
+struct Holder<T> { value: T; }
+fn wrap<T>(v: T): Holder<T> { return Holder<T> { value: move v }; }
+fn require<T: Transfer>(x: T) {}
+fn main() {
+    let c = Cell<i32>.new(1);
+    let h = fn [move c] (): i32 { return c.get(); };
+    require(ARG);
+}
+"""
+        for arg, prefix in (("wrap(move h)", "Holder<"), ("(move h, 1)", "("), ("&h", "&")):
+            with self.subTest(arg=arg):
+                data = self.reject(source.replace("ARG", arg), "E0863")
+                message = data["diagnostics"][0]["message"]
+                self.assertRegex(message, re.escape(prefix) + r"closure at [^\n]+\.cx:8:\d+")
+                self.assertIn("c: std::cell::Cell<i32>", message)
+                self.assertNotIn("$", message)
+
+    def test_generated_operation_bounds_name_source_function(self):
+        source = """module main;
+import std::task;
+DECLARATION
+fn require<T: Copy>(x: T) {}
+fn main() { require(work()); }
+"""
+        for declaration, label in (("async fn work(): i32 { return 1; }", "operation"),
+                                   ("gen fn work(): i32 { yield 1; }", "generator")):
+            with self.subTest(declaration=declaration):
+                data = self.reject(source.replace("DECLARATION", declaration), "E0102")
+                message = data["diagnostics"][0]["message"]
+                self.assertIn(label + " from main::work does not implement Copy", message)
+                self.assertNotIn("$", message)
+
     def test_thread_local_static(self):
         # R8.5 (spec 12 rule 8, concurrency.md section 4): one copy per thread, starting from the
         # constant image; T need not be Share; no cleanup (E0862); a borrow cannot cross to a

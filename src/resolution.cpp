@@ -1,6 +1,7 @@
 // Editor resolution support: precise identifier spans and declaration rendering.
-// The checker records use sites through these helpers; this file performs no name lookup.
+// The checker records use sites through these helpers; diagnostics can also render generated types.
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 
 namespace crux {
 namespace {
@@ -78,8 +79,10 @@ std::string display_variant(const Enumeration& enumeration, const Variant& varia
 std::string module_line(const Module& module) {
     return "module " + display_name(module.name) + '\n';
 }
-} // namespace
-std::string display_type(const Type& type) {
+// Use the same spelling for pointers, slices, tuples and other wrappers in
+// diagnostics and editor displays. Only generated nominal names need context.
+std::string render_type(const Type& type, const auto& named) {
+    const auto nested = [&](const Type& child) { return render_type(child, named); };
     switch (type.form) {
     case Type::Parameter:
         return type.name.str();
@@ -88,16 +91,16 @@ std::string display_type(const Type& type) {
             const std::string& spelled = type.name.str();
             std::string text = spelled.substr(0, spelled.find('(') + 1);
             for (size_t i = 0; i < type.params->size(); ++i) {
-                text += (i ? ", " : "") + display_type((*type.params)[i]);
+                text += (i ? ", " : "") + nested((*type.params)[i]);
             }
             text += ')';
-            return type.element->name == "void" ? text : text + ": " + display_type(*type.element);
+            return type.element->name == "void" ? text : text + ": " + nested(*type.element);
         }
         return display_name(type.name.str());
     case Type::Tuple: {
         std::string text = "(";
         for (size_t i = 0; type.params && i < type.params->size(); ++i) {
-            text += (i ? ", " : "") + display_type((*type.params)[i]);
+            text += (i ? ", " : "") + nested((*type.params)[i]);
         }
         text += ')';
         return text;
@@ -106,7 +109,7 @@ std::string display_type(const Type& type) {
         if (type.params) {
             std::string text = "(";
             for (size_t i = 0; i < type.params->size(); ++i) {
-                text += (i ? ", " : "") + display_type((*type.params)[i]);
+                text += (i ? ", " : "") + nested((*type.params)[i]);
             }
             text += ')';
             return text;
@@ -121,16 +124,16 @@ std::string display_type(const Type& type) {
         if (type.name == Type::wstr_name) {
             return "WStr";
         }
-        return display_name(type.name.str());
+        return named(type);
     case Type::Optional:
         return type.element->form == Type::Optional || type.element->form == Type::ConstPointer ||
                        type.element->fn_pointer()
-                   ? '(' + display_type(*type.element) + ")?"
-                   : display_type(*type.element) + '?';
+                   ? '(' + nested(*type.element) + ")?"
+                   : nested(*type.element) + '?';
     case Type::Pointer:
     case Type::ConstPointer: {
         const auto& element = *type.element;
-        auto text = display_type(element);
+        auto text = nested(element);
         if (element.form == Type::Optional || element.reference() || element.form == Type::Owner ||
             (type.form == Type::ConstPointer && element.pointer())) {
             text = '(' + text + ')';
@@ -139,18 +142,18 @@ std::string display_type(const Type& type) {
     }
     case Type::SharedReference:
         if (type.slice()) {
-            return "Slice<" + display_type(*type.element->element) + '>';
+            return "Slice<" + nested(*type.element->element) + '>';
         }
-        return '&' + display_type(*type.element);
+        return '&' + nested(*type.element);
     case Type::MutableReference:
         if (type.slice()) {
-            return "SliceMut<" + display_type(*type.element->element) + '>';
+            return "SliceMut<" + nested(*type.element->element) + '>';
         }
-        return "&mut " + display_type(*type.element);
+        return "&mut " + nested(*type.element);
     case Type::Array: {
         // `T[N]`; a reference, optional or owner element is parenthesized, as in the source.
         const auto& element = *type.element;
-        auto text = display_type(element);
+        auto text = nested(element);
         if (element.form == Type::Optional || element.reference() || element.form == Type::Owner ||
             element.fn_pointer()) {
             text = '(' + text + ')';
@@ -163,20 +166,73 @@ std::string display_type(const Type& type) {
                ']';
     }
     case Type::Owner:
-        return "own " + display_type(*type.element);
+        return "own " + nested(*type.element);
     case Type::Result:
-        return "Result<" + display_type(*type.element) + ", " + display_type(*type.error) + '>';
+        return "Result<" + nested(*type.element) + ", " + nested(*type.error) + '>';
     case Type::FnPointer: {
         std::string text =
             type.c_fn_pointer() ? std::string("extern ") + abi_name(type.fn_abi()) + " fn(" : "fn(";
         for (size_t i = 0; i < type.params->size(); ++i) {
-            text += (i ? ", " : "") + display_type((*type.params)[i]);
+            text += (i ? ", " : "") + nested((*type.params)[i]);
         }
         text += ')';
-        return type.element->name == "void" ? text : text + ": " + display_type(*type.element);
+        return type.element->name == "void" ? text : text + ": " + nested(*type.element);
     }
     }
     return display_name(type.name.str());
+}
+// A closure environment is a compiler-created struct. Point to the literal that
+// created it, including when explaining a failing capture in a structural bound.
+std::string bound_name(const Program& program, const Type& type) {
+    if (program.structures && type.name.str().find('$') != std::string::npos) {
+        // The ordinary spelling of a generic embeds the internal names of its
+        // arguments. Render those arguments from the checked types instead.
+        const auto instance = [&](const auto& value) {
+            std::string text = display_type(value.instance_of->type) + "<";
+            for (size_t i = 0; i < value.instance_args.size(); ++i) {
+                text += (i ? ", " : "") + display_bound_type(program, value.instance_args[i]);
+            }
+            return text + ">";
+        };
+        const auto found = program.structures->find(type.name);
+        if (found != program.structures->end()) {
+            const auto& st = *found->second;
+            const auto& root = st.instance_of ? *st.instance_of : st;
+            if (root.closure) {
+                for (const auto& unit : program.units) {
+                    if (unit && unit->source && unit->module.name == root.module_name) {
+                        const Source& source = *unit->source;
+                        const auto [line, column] = source.position(root.span.start);
+                        auto file = source.path.substr(source.path.find_last_of("/\\") + 1);
+                        return "closure at " + file + ":" + std::to_string(line) + ":" +
+                               std::to_string(column);
+                    }
+                }
+                return "closure";
+            }
+            if (root.async_fn) {
+                const auto& f = *root.async_fn;
+                return std::string(f.generator ? "generator from " : "operation from ") +
+                       display_name(root.module_name + "." + f.name);
+            }
+            if (st.instance_of) {
+                return instance(st);
+            }
+        } else if (program.enumerations) {
+            const auto e = program.enumerations->find(type.name);
+            if (e != program.enumerations->end() && e->second->instance_of) {
+                return instance(*e->second);
+            }
+        }
+    }
+    return display_name(type.name.str());
+}
+} // namespace
+std::string display_type(const Type& type) {
+    return render_type(type, [](const Type& named) { return display_name(named.name.str()); });
+}
+std::string display_bound_type(const Program& program, const Type& type) {
+    return render_type(type, [&](const Type& named) { return bound_name(program, named); });
 }
 std::string display_function(const Function& function) {
     std::string result = function.public_symbol ? "pub " : "";
