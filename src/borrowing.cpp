@@ -9755,6 +9755,9 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
     std::vector<borrow_results::Edges> result_calls(program.units.size());
     const auto check_unit = [&](size_t index, uint64_t& spent) {
         result_calls[index].clear();
+        if (summaries && summaries->trace) {
+            summaries->observations[index].borrow_reports.clear();
+        }
         const auto add_work = [&] {
             spent = borrow_work() > UINT64_MAX - spent ? UINT64_MAX : spent + borrow_work();
         };
@@ -9779,6 +9782,9 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
                 if (plain && (unit.source->diagnostics.size() != first ||
                               unit.source->warnings.size() != warned)) {
                     summaries->tainted[index] = 1;
+                    if (summaries->trace) {
+                        summaries->observations[index].borrow_reports.push_back(&function);
+                    }
                 }
             };
             Replay replay;
@@ -9886,6 +9892,16 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
                 }
             } const add{work, spent};
             check_unit(index, spent);
+        }
+    }
+    if (summaries && summaries->trace) {
+        BodyEffects effects;
+        effects.add(SummaryEffect::BorrowDiagnostic);
+        for (auto& observation : summaries->observations) {
+            for (const Function* function : observation.borrow_reports) {
+                observation.record(*function, effects);
+            }
+            observation.borrow_reports.clear();
         }
     }
     borrow_results::validate(program, result_calls);

@@ -149,6 +149,13 @@ struct CheckIndex {
     }
 };
 namespace {
+void record_body_effect(Program& program, SummaryEffect effect) {
+    ++program.body_effects;
+    if (auto* summaries = program.body_summaries; summaries && summaries->trace) {
+        summaries->active_effects.add(effect);
+    }
+}
+
 // P2 b4: grows whenever a body check reports in `source` or adds program-wide state (counted
 // creations / lookups in body_effects, plus every registry a body may add to). Memos are left
 // out: they hold the same answer whoever fills them.
@@ -4838,7 +4845,7 @@ Type scoped_parameter(const Unit& unit, Span site, const std::string& name) {
 }
 Type make_instance(Program& program, const Structure* structure, const Enumeration* enumeration,
                    std::vector<Type> args, Unit* use, Span use_span) {
-    ++program.body_effects; // P2 b4
+    record_body_effect(program, SummaryEffect::TypeInstance);
     const auto& generics = structure ? structure->generics : enumeration->generics;
     bool defer_bounds = false;
     if (use && !program.navigating) {
@@ -5192,7 +5199,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
 // L2.1 (D633): canonical structural anonymous tuple `(A, B, ...)`. Made on demand wherever a
 // tuple type or literal is checked; identity is its element types (`name = "(A, B, ...)"`).
 Type make_tuple(Program& program, Unit* use, std::vector<Type> elements, Span span) {
-    ++program.body_effects; // P2 b4
+    record_body_effect(program, SummaryEffect::Tuple);
     std::string name = "(";
     for (size_t i = 0; i < elements.size(); ++i) {
         if (i != 0) {
@@ -5780,7 +5787,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
 }
 // The enum behind a resolved `T fails E` (created by the first unit that resolves it, D242).
 Type result_shape(Program& program, Unit& unit, const Type& result, Span span) {
-    ++program.body_effects; // P2 b4
+    record_body_effect(program, SummaryEffect::ResultShape);
     if (auto found = program.enumerations->find(result.name);
         found != program.enumerations->end()) {
         auto& shape = *found->second;
@@ -11798,7 +11805,7 @@ class Checker {
                           interface->module_name + '.' + interface->name;
         cast->field_names = std::move(slots);
         if (std::ranges::any_of(slot_calls, [](const auto& c) { return c != nullptr; })) {
-            ++program.body_effects; // P2 b4
+            record_body_effect(program, SummaryEffect::DynamicCall);
             cast->dyn_slot_calls =
                 std::make_shared<const std::vector<std::shared_ptr<const InstanceCall>>>(
                     std::move(slot_calls));
@@ -12442,7 +12449,7 @@ class Checker {
             generic_call_edges.push_back({current_function, &f, call->args});
         }
         e->instance_call = std::move(call);
-        ++program.body_effects; // P2 b4
+        record_body_effect(program, SummaryEffect::GenericCall);
         Type made = substitute(f, f.result, bound);
         // R8.1: `R fails E` with R bound here names a result shape nothing spelled yet
         // (`Result<i32, i32>`); register it so a match on the call finds its enum. Also when it
@@ -14218,7 +14225,7 @@ class Checker {
     // gets the hidden first param `$env: &Env` (Fn) / `&mut Env` (FnMut).
     void closure_value(E& e, Function& closure, const std::optional<Type>& expected,
                        ExpectedType output) {
-        ++program.body_effects; // P2 b4
+        record_body_effect(program, SummaryEffect::Closure);
         // d3 slice 4 (D749): a closure nested in a closure captures the enclosing closure's own
         // params / locals like any local. d3 slice 5 (D750): a name from beyond it is the
         // enclosing closure's own capture (its scan took the inner captures), so the inner env
@@ -18242,7 +18249,7 @@ class Checker {
     // The operation type a call of async fn `f` returns: `<module>.<f>$op`, noncopyable, made
     // once per fn (the transform gives it the frame's fields).
     Type async_operation(const Function& f) {
-        ++program.body_effects; // P2 b4
+        record_body_effect(program, SummaryEffect::AsyncOperation);
         // The fn's own module (a call may come from another): its link name is
         // `crux_fn_<module>$<name>`.
         std::string home = module.name;
@@ -18467,7 +18474,7 @@ class Checker {
                         e->link_name = instance_link_name(poll->link_name, call->args);
                     }
                     e->instance_call = std::move(call);
-                    ++program.body_effects; // P2 b4
+                    record_body_effect(program, SummaryEffect::AsyncPoll);
                 }
                 return;
             }
@@ -18508,7 +18515,7 @@ class Checker {
                             e->link_name = instance_link_name(poll->link_name, call->args);
                         }
                         e->instance_call = std::move(call);
-                        ++program.body_effects; // P2 b4
+                        record_body_effect(program, SummaryEffect::OperationPoll);
                     } else if (structure.instance_of || !structure.generics.empty()) {
                         s.fail("E0901",
                                "awaiting an instance of a generic operation type is not "
@@ -19075,7 +19082,7 @@ class Checker {
                 call.link_name = instance_link_name(write->link_name, instance->args);
             }
             call.instance_call = std::move(instance);
-            ++program.body_effects; // P2 b4
+            record_body_effect(program, SummaryEffect::WriteInstance);
         }
         call.bound_interface = write->bound_interface;
         call.bound_arguments = write->bound_arguments;
@@ -24786,6 +24793,10 @@ class Checker {
                 return; // a4b: a skipped unit's copied bodies still run
             }
             const auto mark = plain ? body_effect_mark(program, s) : 0;
+            const auto reports = s.diagnostics.size() + s.warnings.size();
+            if (plain && summaries->trace) {
+                summaries->active_effects = {};
+            }
             const Unwind restore(*this);
             const bool checked = recover(s, [&] { body(f); });
             if (f.const_fn && checked) {
@@ -24794,6 +24805,16 @@ class Checker {
             if (plain && body_effect_mark(program, s) != mark &&
                 summaries->current < summaries->tainted.size()) {
                 summaries->tainted[summaries->current] = 1;
+                if (summaries->trace) {
+                    auto effects = summaries->active_effects;
+                    if (reports != s.diagnostics.size() + s.warnings.size()) {
+                        effects.add(SummaryEffect::Diagnostic);
+                    }
+                    if (effects.kinds.none()) {
+                        effects.add(SummaryEffect::Registry);
+                    }
+                    summaries->observations[summaries->current].record(f, effects);
+                }
             }
         };
         auto has_meta_stmt_or_call = [&](const auto& self_expr, const Expr& ex) -> bool {

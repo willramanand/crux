@@ -16527,6 +16527,90 @@ fn main(): i32 {
                 b.write_text(b.read_text().replace(old, new))
                 self.assertEqual(build(), body)
 
+    def test_summary_blocking_effects(self):
+        # A6 section 1.2. Only main changes. ctl is always eligible and cat varies.
+        cases = {
+            "arithmetic": ("", "var t = x; t = t * 3 + 1; return t;", None, 13),
+            "generic_call": ("fn id<T: Copy>(x: T): T { return x; }",
+                             "let y = id(x); return y + 1;", "generic_call", 5),
+            "list": ("import std::collection::ArrayList;",
+                     "var l = ArrayList<u64>.new(); l.push(x); return l.len() as u64;", "generic_call", 1),
+            "generic_struct": ("struct P<T: Copy> { a: T; }",
+                               "let p = P<u64> { a: x }; var y = p.a; y += 1; return y;", "type_instance", 5),
+            "closure": ("", "let g = fn(y: u64): u64 => y + 1; return g(x) + 0;", None, 5),
+            # make_tuple marks a lookup even when its type was already declared.
+            "tuple": ("fn existing(t: (u64, u64)): u64 { return t.0; }",
+                      "let t = (x, x + 1); return t.0 + t.1;", "tuple", 9),
+            "concrete": ("interface S { fn s(self: &Self): u64; } struct U impl S { v: u64; } "
+                         "fn U.s(self: &U): u64 { return self.v + 1; }",
+                         "let u = U { v: x }; var y = u.s(); y += 0; return y;", None, 5),
+        }
+        for label, (declarations, body, effect, value) in cases.items():
+            with self.subTest(feature=label):
+                src = self.module_fixture({
+                    "main.cx": "module main; import ctl; import cat; fn main(): i32 { "
+                               "let v: u64 = 3; let r = ctl::c(v) + cat::f(v); return r as i32; }",
+                    "ctl.cx": "module ctl; pub fn c(x: u64): u64 { let y = x + 7; return y; }",
+                    "cat.cx": f"module cat; {declarations} pub fn f(x: u64): u64 {{ {body} }}",
+                })
+                original = src.read_text()
+                exe, timing = src.parent / "app.exe", src.parent / "timing.json"
+                observed = []
+                for workers in ("1", "4"):
+                    for salt in ("3", "4"):
+                        src.write_text(original.replace("= 3;", f"= {salt};"))
+                        result = self.invoke("build", src, "-o", exe, "--cache-root", src.parent / workers,
+                                             "--timings", timing, "--explain-cache", "-j", workers, timeout=120,
+                                             env={"CLYNX_FRONTEND_THREADS": workers, "CLYNX_STD_CACHE": "off",
+                                                  "CLYNX_DAEMON": "off", "CRUX_INTERNAL_SUMMARIES": "on"})
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(subprocess.run([str(exe)]).returncode, 11 + value)
+                    data = json.loads(timing.read_text())
+                    details, c = data["summary"], data["counters"]
+                    lines = [line for line in result.stderr.splitlines() if line.startswith("[cache] summary ")]
+                    observed.append((details, lines))
+                    user, std = details["user"], details["std"]
+                    for name in ("units_tainted", "fns_tainted"):
+                        self.assertEqual(c[name], user[name] + std[name])
+                        self.assertEqual(user[name], int(bool(effect)), (user, lines))
+                    self.assertEqual(user["lookup"]["local_hit"], 1 if effect else 2)
+                    # The list fixture can also reuse unchanged shipped modules.
+                    self.assertEqual(c["units_summarized"], user["lookup"]["local_hit"] +
+                                     std["lookup"].get("local_hit", 0))
+                    cat = next(line for line in lines if line.startswith("[cache] summary cat "))
+                    if effect:
+                        self.assertIn(f"collection=tainted first_effect={effect} function=f", cat)
+                        self.assertEqual(user["units_by_effect"][effect], 1)
+                        self.assertEqual(user["fns_by_effect"][effect], 1)
+                    else:
+                        self.assertNotIn("first_effect", cat)
+                    if label == "list":
+                        self.assertGreater(std["units_tainted"], 0)
+                        self.assertEqual(user["fns_by_effect"], {"generic_call": 1, "type_instance": 1})
+                self.assertEqual(observed[0], observed[1])
+
+    def test_summary_counts_are_per_function_and_unit(self):
+        src = self.module_fixture({
+            "main.cx": "module app; import lib; fn main(): i32 { return lib::second(2); }",
+            "lib.cx": "module lib; fn id<T: Copy>(x: T): T { return x; } "
+                      "fn first(x: i32): i32 { let y = id(x); return id(y); } "
+                      "pub fn second(x: i32): i32 { let y = id(x); return first(y); }",
+        })
+        exe, timing = src.parent / "app.exe", src.parent / "t.json"
+        result = self.invoke("build", src, "-o", exe, "--timings", timing, "--explain-cache",
+                             "--no-incremental", env={"CRUX_INTERNAL_SUMMARIES": "on"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data = json.loads(timing.read_text())
+        self.assertEqual((data["counters"]["units_tainted"], data["counters"]["fns_tainted"]), (1, 2))
+        user = data["summary"]["user"]
+        self.assertEqual(user["lookup"], {"bypassed": 2})
+        self.assertEqual(user["collection"], {"written": 1, "tainted": 1})
+        self.assertEqual(user["excluded_fns"], {"single_return": 1})
+        self.assertEqual(user["units_by_effect"], {"generic_call": 1})
+        self.assertEqual(user["fns_by_effect"], {"generic_call": 2})
+        self.assertIn("first_effect=generic_call function=first", result.stderr)
+        self.assertEqual(result.stderr.count("[cache] summary lib "), 1)
+
     def test_module_summaries(self):
         # P2 b4: an unchanged unit's plain bodies skip check + borrow check via its keyed
         # summary; the build matches CRUX_INTERNAL_SUMMARIES=off. A planted, forged or truncated
@@ -16544,10 +16628,15 @@ fn main(): i32 {
             self.assertEqual(subprocess.run([str(executable)]).returncode, code)
             return json.loads(timing.read_text())["counters"]["units_summarized"]
         self.assertEqual(build(7), 0)
+        def decision():
+            return json.loads(timing.read_text())["summary"]["user"]
+        self.assertEqual(decision()["lookup"], {"missing_file": 2})
         main.write_text(main.read_text().replace("a + 1", "a + 2"))
         self.assertEqual(build(8), 1)
+        self.assertEqual(decision()["lookup"], {"prediction_miss": 1, "local_hit": 1})
         main.write_text(main.read_text().replace("a + 2", "a + 3"))
         self.assertEqual(build(9, {"CRUX_INTERNAL_SUMMARIES": "off"}), 0)
+        self.assertEqual(json.loads(timing.read_text())["summary"], {})
         files = sorted(cache.rglob("summaries"))
         self.assertEqual(len(files), 1, files)
         good = files[0].read_bytes()
@@ -16556,6 +16645,7 @@ fn main(): i32 {
             files[0].write_bytes(bad)
             main.write_text(main.read_text().replace(f"a + {3 + step}", f"a + {4 + step}"))
             self.assertEqual(build(10 + step), 0, step)
+            self.assertEqual(decision()["lookup"], {"invalid_file": 2})
         main.write_text(main.read_text().replace("a + 6", "a + 7"))
         self.assertEqual(build(13), 1)
 
@@ -16694,6 +16784,7 @@ fn main(): i32 {
         main.write_text(main.read_text().replace("a + 3", "a + 4"))
         summarized, unparsed, on = build(10)
         self.assertEqual((summarized, unparsed), (0, 0))
+        self.assertEqual(json.loads(timing.read_text())["summary"]["user"]["lookup"], {"stale_retry": 3})
         self.assertEqual(on["diagnostics"], off(10))
         # The rerun recorded fresh summaries: the next edit skips again.
         main.write_text(main.read_text().replace("a + 4", "a + 5"))
@@ -27059,11 +27150,12 @@ fn main() { let r: Result<i32, i32> = ok(1); use(move r); }
         for data in (first,second):
             self.assertEqual(data["schema_version"],"0.2")
             self.assertEqual(sorted(data["counters"]),["bodies_unparsed","borrow_work","bytes_hashed","cgus_built",
-                                                       "cgus_reused","fast_cgus","functions_lowered","instances","instances_placed",
+                                                       "cgus_reused","fast_cgus","fns_tainted","functions_lowered","instances","instances_placed",
                                                        "ir_instructions","link_input_bytes","llvm_cgus","modules_checked",
                                                        "object_bytes_reused","object_bytes_streamed","object_digest_hits",
                                                        "processes_spawned","std_snapshot_hit",
-                                                       "units_summarized"])
+                                                       "units_summarized","units_tainted"])
+        self.assertEqual(second["summary"], {})
         built,reused=first["counters"],second["counters"]
         self.assertEqual((built["cgus_built"],built["cgus_reused"],reused["cgus_built"],reused["cgus_reused"]),(1,0,0,1))
         # Link only: code generation runs in process, the panic runtime is embedded.

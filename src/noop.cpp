@@ -84,10 +84,12 @@ std::string Timings::json(bool llvm_loaded) const {
         << ",\"object_bytes_streamed\":" << c.object_bytes_streamed
         << ",\"link_input_bytes\":" << c.link_input_bytes
         << ",\"units_summarized\":" << c.units_summarized
+        << ",\"units_tainted\":" << c.units_tainted << ",\"fns_tainted\":" << c.fns_tainted
         << ",\"bodies_unparsed\":" << c.bodies_unparsed
         << ",\"instances_placed\":" << c.instances_placed << ",\"fast_cgus\":" << c.fast_cgus
         << ",\"llvm_cgus\":" << c.llvm_cgus << ",\"std_snapshot_hit\":" << c.std_snapshot_hit;
-    return out.str() + "}}\n";
+    out << "},\"summary\":" << (summary_json.empty() ? "{}" : summary_json) << "}\n";
+    return out.str();
 }
 
 bool Timings::nested_stage(const std::string& name) {

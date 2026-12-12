@@ -47,6 +47,9 @@ struct Counters {
     uint64_t link_input_bytes = 0;
     // P2 b4: units whose plain bodies a module summary skipped (check + borrow check).
     uint64_t units_summarized = 0;
+    // Distinct units and plain functions that blocked summary collection through effects.
+    uint64_t units_tainted = 0;
+    uint64_t fns_tainted = 0;
     // P2 b4 slice 2: plain bodies never lexed or parsed (lazy, their unit skipped).
     uint64_t bodies_unparsed = 0;
     // P2 b7: instance definitions the partition placed across all CGUs (= instances when each
@@ -65,6 +68,7 @@ struct Counters {
 struct Timings {
     StageMap stages;
     Counters counters;
+    std::string summary_json; // per-origin histograms when the summary pass ran
     bool hit = false;
     // Where `total_ms` starts: construction, or the crux driver's start (adopt_driver_origin).
     std::chrono::steady_clock::time_point origin = std::chrono::steady_clock::now();

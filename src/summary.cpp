@@ -5,6 +5,7 @@
 #include "crux.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <exception>
 #include <functional>
@@ -131,17 +132,40 @@ bool contains_const_for(const Stmt& st) {
     return false;
 }
 
-bool summary_plain_function(const Function& f) {
-    if (!f.generics.empty() || f.owner_generics != 0 || f.const_fn || f.async_function ||
-        f.generator || f.closure || f.instance || !f.body) {
-        return false;
+namespace {
+std::string_view summary_exclusion(const Function& f) {
+    if (!f.generics.empty() || f.owner_generics != 0) {
+        return "generic";
+    }
+    if (f.const_fn) {
+        return "const";
+    }
+    if (f.async_function || f.generator) {
+        return "async_or_generator";
+    }
+    if (f.closure) {
+        return "closure";
+    }
+    if (f.instance) {
+        return "instance";
+    }
+    if (!f.body) {
+        return "no_body";
     }
     if (contains_const_for(*f.body)) {
-        return false;
+        return "const_for";
     }
     // inline_projection needs one `return` statement; anything that shape stays checked.
-    return !(f.body->kind == Stmt::Block && f.body->statements.size() == 1 &&
-             f.body->statements[0] && f.body->statements[0]->kind == Stmt::Return);
+    if (f.body->kind == Stmt::Block && f.body->statements.size() == 1 && f.body->statements[0] &&
+        f.body->statements[0]->kind == Stmt::Return) {
+        return "single_return";
+    }
+    return {};
+}
+} // namespace
+
+bool summary_plain_function(const Function& f) {
+    return summary_exclusion(f).empty();
 }
 
 std::string format_summaries(const Digest& secret, const SummaryFile& file) {
@@ -335,6 +359,104 @@ Digest summary_source_key(const Digest& secret, std::string_view context, const 
     return hasher.digest();
 }
 
+void SummaryObservation::record(const Function& function, BodyEffects effects) {
+    if (first == SummaryEffect::Count) {
+        first = effects.first;
+        first_function = function.name;
+    }
+    auto& stored = functions[function.link_name];
+    if (stored.kinds.none()) {
+        stored.first = effects.first;
+    }
+    stored.kinds |= effects.kinds;
+}
+
+namespace {
+constexpr std::array effect_names{
+    "type_instance", "tuple",           "result_shape",     "dynamic_call",   "generic_call",
+    "closure",       "async_operation", "async_poll",       "operation_poll", "write_instance",
+    "diagnostic",    "registry",        "borrow_diagnostic"};
+static_assert(effect_names.size() == static_cast<size_t>(SummaryEffect::Count));
+
+using Histogram = std::map<std::string_view, uint64_t>;
+void count_effects(Histogram& counts, const BodyEffects& effects) {
+    for (size_t i = 0; i < effect_names.size(); ++i) {
+        if (effects.kinds.test(i)) {
+            ++counts[effect_names[i]];
+        }
+    }
+}
+std::string histogram_json(const Histogram& counts) {
+    std::string out = "{";
+    for (const auto& [name, count] : counts) {
+        if (out.size() > 1) {
+            out += ',';
+        }
+        out += json_string(std::string(name)) + ":" + std::to_string(count);
+    }
+    return out + "}";
+}
+struct SummaryCounts {
+    uint64_t units = 0;
+    uint64_t functions = 0;
+    Histogram lookup, collection, excluded, units_by_effect, fns_by_effect;
+
+    void count(const SummaryObservation& observed) {
+        ++lookup[observed.lookup];
+        ++collection[observed.collection];
+        for (const auto& [reason, n] : observed.excluded) {
+            excluded[reason] += n;
+        }
+        if (!observed.functions.empty()) {
+            ++units;
+            functions += observed.functions.size();
+            BodyEffects combined;
+            for (const auto& entry : observed.functions) {
+                count_effects(fns_by_effect, entry.second);
+                combined.kinds |= entry.second.kinds;
+            }
+            count_effects(units_by_effect, combined);
+        }
+    }
+    std::string json() const {
+        return "{\"lookup\":" + histogram_json(lookup) +
+               ",\"collection\":" + histogram_json(collection) +
+               ",\"excluded_fns\":" + histogram_json(excluded) +
+               ",\"units_tainted\":" + std::to_string(units) +
+               ",\"fns_tainted\":" + std::to_string(functions) +
+               ",\"units_by_effect\":" + histogram_json(units_by_effect) +
+               ",\"fns_by_effect\":" + histogram_json(fns_by_effect) + "}";
+    }
+};
+} // namespace
+
+SummaryReport BodySummaries::report(const Program& program, bool explain) const {
+    SummaryCounts user, standard;
+    SummaryReport result;
+    for (size_t i = 0; i < observations.size(); ++i) {
+        const auto& observed = observations[i];
+        const auto& unit = *program.units[i];
+        (unit.shipped_std ? standard : user).count(observed);
+        if (explain) {
+            auto& line = result.explanation;
+            line += "[cache] summary " + unit.module.name + " lookup=";
+            line += observed.lookup;
+            line += " collection=";
+            line += observed.collection;
+            if (observed.first != SummaryEffect::Count) {
+                line += " first_effect=";
+                line += effect_names[static_cast<size_t>(observed.first)];
+                line += " function=" + observed.first_function;
+            }
+            line += '\n';
+        }
+    }
+    result.units_tainted = user.units + standard.units;
+    result.fns_tainted = user.functions + standard.functions;
+    result.json = "{\"user\":" + user.json() + ",\"std\":" + standard.json() + "}";
+    return result;
+}
+
 void BodySummaries::index() {
     by_predict.clear();
     by_source.clear();
@@ -354,6 +476,10 @@ void BodySummaries::index() {
 }
 
 void BodySummaries::begin(const Program& program) {
+    observations.clear();
+    if (trace) {
+        observations.resize(program.units.size());
+    }
     used.assign(program.units.size(), nullptr);
     predict.assign(program.units.size(), Digest{});
     std_predict.assign(program.units.size(), Digest{});
@@ -465,6 +591,10 @@ void BodySummaries::enter_unit(Program& program, std::size_t index) {
 }
 
 void BodySummaries::take_summary(Program& program, std::size_t index) {
+    auto* observed = trace ? &observations[index] : nullptr;
+    if (observed) {
+        observed->lookup = miss;
+    }
     const std::string unit_digest = unit_input_digest(program, index);
     {
         Hasher hasher(secret);
@@ -493,20 +623,32 @@ void BodySummaries::take_summary(Program& program, std::size_t index) {
         const auto& recorded = candidate->functions;
         for (const auto& r : recorded) {
             if (r.index >= functions.size()) {
+                if (observed) {
+                    observed->lookup = "function_mismatch";
+                }
                 return false;
             }
             const auto& f = functions[r.index];
             if (!summary_plain_function(f) || r.name != f.link_name ||
                 (!r.replaces.empty() && r.replaces.size() != f.parameters.size())) {
+                if (observed) {
+                    observed->lookup = "function_mismatch";
+                }
                 return false;
             }
         }
         for (const auto& dep : candidate->deps) {
             if (!taken_set.contains(digest_bytes(dep))) {
+                if (observed) {
+                    observed->lookup = "dependency_miss";
+                }
                 return false;
             }
         }
         used[index] = candidate;
+        if (observed) {
+            observed->lookup = from_std ? "std_hit" : "local_hit";
+        }
         ++skipped_units;
         if (from_std) {
             used_std[index] = 1;
@@ -601,15 +743,32 @@ bool SummaryCopies::has(const Function* f) const {
 SummaryFile collect_summaries(const Program& program, const std::vector<std::string>& inputs,
                               const SummaryCopies* copies) {
     SummaryFile file;
-    const auto* summaries = program.body_summaries;
+    auto* summaries = program.body_summaries;
     if (!summaries || inputs.size() != program.units.size()) {
         return file;
     }
     std::unordered_map<std::string, bool> seen, seen_source;
     for (size_t index = 0; index < program.units.size(); ++index) {
-        if (program.units[index]->snapshot_hydrated || summaries->tainted[index] ||
-            inputs[index].size() != hash_size ||
-            !seen.emplace(digest_bytes(summaries->predict[index]), true).second) {
+        auto* observed = summaries->trace ? &summaries->observations[index] : nullptr;
+        const auto reject = [&](std::string_view reason) {
+            if (observed) {
+                observed->collection = reason;
+            }
+        };
+        if (program.units[index]->snapshot_hydrated) {
+            reject("snapshot");
+            continue;
+        }
+        if (summaries->tainted[index]) {
+            reject("tainted");
+            continue;
+        }
+        if (inputs[index].size() != hash_size) {
+            reject("invalid_input");
+            continue;
+        }
+        if (!seen.emplace(digest_bytes(summaries->predict[index]), true).second) {
+            reject("duplicate_prediction");
             continue;
         }
         UnitSummary unit;
@@ -617,20 +776,28 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
         std::copy(inputs[index].begin(), inputs[index].end(), unit.input.begin());
         unit.source = summaries->source_key(*program.units[index]->source);
         if (!seen_source.emplace(digest_bytes(unit.source), true).second) {
+            reject("duplicate_source");
             continue;
         }
         const auto& functions = program.units[index]->module.functions;
         if (functions.size() > summary_function_limit || file.units.size() >= summary_unit_limit) {
+            reject("limit");
             continue;
         }
         bool fits = true;
         for (size_t i = 0; i < functions.size(); ++i) {
             const auto& f = functions[i];
-            if (!summary_plain_function(f)) {
+            if (const auto reason = summary_exclusion(f); !reason.empty()) {
+                if (observed) {
+                    ++observed->excluded[reason];
+                }
                 continue;
             }
             // a4b: another CGU lowered a copy of this body; the next build checks it again.
             if (copies && copies->has(&f)) {
+                if (observed) {
+                    ++observed->excluded["copied"];
+                }
                 continue;
             }
             // A record the parser would refuse would refuse the whole file: leave the unit out.
@@ -638,6 +805,7 @@ SummaryFile collect_summaries(const Program& program, const std::vector<std::str
                 f.link_name.size() > summary_name_limit ||
                 f.link_name.find('\n') != std::string::npos) {
                 fits = false;
+                reject("limit");
                 break;
             }
             SummaryFunction function;

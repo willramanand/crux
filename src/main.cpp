@@ -1999,6 +1999,10 @@ static int run_compiler(int argc, char** argv) {
             environment_value("CRUX_INTERNAL_SUMMARIES") != "off") {
             summaries.emplace();
             summaries->read = !summaries_retry() && !no_incremental; // still recorded
+            summaries->trace = explain_cache || !timings_path.empty();
+            if (!summaries->read) {
+                summaries->miss = summaries_retry() ? "stale_retry" : "bypassed";
+            }
             summaries->context =
                 compiler_identity + "\n" + target_description_json(*selected) +
                 "\ncommand=" + command + (test_build ? " test" : "") +
@@ -2028,6 +2032,10 @@ static int run_compiler(int argc, char** argv) {
                                                           summary_size_file)) {
                         daemon_store_summary_file(summary_file, summaries->secret, *file);
                         summaries->loaded = std::move(*file);
+                    } else if (summaries->trace) {
+                        std::error_code ec;
+                        summaries->miss =
+                            !fs::exists(summary_file, ec) && !ec ? "missing_file" : "invalid_file";
                     }
                     // When `std.cxmod` snapshot is active, leave `std_loaded` off so any
                     // unhydrated stdlib units check with complete bodies and publish a 100%
@@ -4689,6 +4697,16 @@ static int run_compiler(int argc, char** argv) {
                 // a4b: what this build's O2 CGUs copied (built or recorded) stays checked.
                 const auto copied = summary_copies(program, cgus, callees);
                 const auto collected_sum = collect_summaries(program, unit_inputs, &copied);
+                if (summaries->trace) {
+                    auto report = summaries->report(program, explain_cache);
+                    timings.counters.units_tainted = report.units_tainted;
+                    timings.counters.fns_tainted = report.fns_tainted;
+                    timings.summary_json = std::move(report.json);
+                    if (explain_cache) {
+                        const progress::Hold quiet;
+                        std::cerr << report.explanation;
+                    }
+                }
                 const auto text = format_summaries(summaries->secret, collected_sum);
                 const auto current = read_bounded(summary_file, text.size() + 1);
                 if (current.status != BoundedRead::Ok || current.text != text) {

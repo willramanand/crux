@@ -15,10 +15,12 @@
 #include "crux.hpp"
 #include "hash.hpp"
 
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -109,6 +111,51 @@ struct SummaryStale final : std::exception {
     }
 };
 
+// L4.1 observations are per build. They never enter the wire format or decide eligibility.
+enum class SummaryEffect {
+    TypeInstance,
+    Tuple,
+    ResultShape,
+    DynamicCall,
+    GenericCall,
+    Closure,
+    AsyncOperation,
+    AsyncPoll,
+    OperationPoll,
+    WriteInstance,
+    Diagnostic,
+    Registry,
+    BorrowDiagnostic,
+    Count
+};
+struct BodyEffects {
+    std::bitset<static_cast<size_t>(SummaryEffect::Count)> kinds;
+    SummaryEffect first = SummaryEffect::Count;
+    void add(SummaryEffect kind) {
+        if (kinds.none()) {
+            first = kind;
+        }
+        kinds.set(static_cast<size_t>(kind));
+    }
+};
+struct SummaryObservation {
+    std::string_view lookup = "not_checked";
+    std::string_view collection = "written";
+    std::map<std::string_view, uint64_t> excluded;
+    std::unordered_map<std::string, BodyEffects> functions;
+    std::string first_function;
+    SummaryEffect first = SummaryEffect::Count;
+    // A borrow worker writes only its unit. Merge after the final pass, never from a failed try.
+    std::vector<const Function*> borrow_reports;
+    void record(const Function& function, BodyEffects effects);
+};
+struct SummaryReport {
+    uint64_t units_tainted = 0;
+    uint64_t fns_tainted = 0;
+    std::string json;
+    std::string explanation;
+};
+
 // Per-build summary state the checker and borrow checker consult (Program::body_summaries).
 // Slice 2: as the loader's BodySkips, a unit whose source key has a summary lexes its recorded
 // plain bodies as lazy placeholders. A lazy unit that then takes no summary parses them at
@@ -126,6 +173,11 @@ struct BodySummaries final : BodySkips {
     SummaryFile loaded;
     SummaryFile std_loaded;
     bool read = true; // false: record only (the retry after SummaryStale)
+    bool trace = false;
+    std::string_view miss = "prediction_miss";
+    BodyEffects active_effects;                   // the checker processes plain bodies serially
+    std::vector<SummaryObservation> observations; // empty unless tracing
+    SummaryReport report(const Program& program, bool explain) const;
     // By unit index, sized at begin():
     std::vector<const UnitSummary*> used; // the summary a skipped unit took, else null
     std::vector<Digest> predict;          // the prediction computed before its bodies
