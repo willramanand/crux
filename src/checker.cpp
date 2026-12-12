@@ -674,15 +674,19 @@ static void bind_builtin(Program& program, const Unit& unit, Function& function)
                       function.span);
 }
 
-// The parser loads the literal leaf before signatures. An incomplete editor
-// overlay can still leave a required declaration missing.
-static Type lang_item_type(const Program& program, LangItem id, Source& source, Span span) {
+// An incomplete editor overlay may omit a required declaration. Report the
+// missing role at its use before constructing a concrete type or an instance.
+static const Structure* require_lang_struct(const Program& program, LangItem id, Source& source,
+                                            Span span) {
     const auto* declaration = program.lang_struct(id);
     const auto& spec = lang_item_spec(id);
     if (!declaration || declaration->type.literal_role() != spec.literal) {
         source.fail("E0801", "missing shipped lang item '" + std::string(spec.name()) + "'", span);
     }
-    return declaration->type;
+    return declaration;
+}
+static Type lang_item_type(const Program& program, LangItem id, Source& source, Span span) {
+    return require_lang_struct(program, id, source, span)->type;
 }
 static Type string_view_type(const Program& program, Source& source, Span span) {
     return lang_item_type(program, LangItem::StringView, source, span);
@@ -7592,14 +7596,14 @@ void resolve_bounds_in(Program& program, Unit& unit, std::vector<GenericParam>& 
                                 home->name,
                             p.span);
             }
-            if (home->name == "std.meta" && interface->name == "Record") {
+            if (program.is_lang_item(LangItem::Record, interface)) {
                 if (p.record_bound) {
                     source.fail("E0101", "duplicate bound 'Record'", p.span);
                 }
                 p.record_bound = true;
                 continue;
             }
-            if (home->name == "std.meta" && interface->name == "Enum") {
+            if (program.is_lang_item(LangItem::Enum, interface)) {
                 if (p.enum_bound) {
                     source.fail("E0101", "duplicate bound 'Enum'", p.span);
                 }
@@ -16861,20 +16865,8 @@ class Checker {
         e->kind = Expr::PointerMethod;
         e->text = name;
         if (name == "type_id" || name == "layout_id") {
-            const char* want = name == "layout_id" ? "LayoutId" : "TypeId";
-            const std::string_view key =
-                name == "layout_id" ? "std.reflect.LayoutId" : "std.reflect.TypeId";
-            Type tid;
-            if (const auto found = program.structures->find(key);
-                found != program.structures->end()) {
-                tid = Type{found->first};
-            }
-            if (tid.name == "void") {
-                s.fail("E9000",
-                       std::string("internal error: std::reflect::") + want + " not loaded",
-                       e->span);
-            }
-            e->type = std::move(tid);
+            const auto id = name == "layout_id" ? LangItem::LayoutId : LangItem::TypeId;
+            e->type = lang_item_type(program, id, s, e->span);
         } else {
             e->type = name == "reflect_kind" ? Type{"u32"} : string_view_type(program, s, e->span);
         }
@@ -16929,16 +16921,7 @@ class Checker {
                 s.fail(code, "meta::of<T>() takes one type argument and no arguments", e->span);
             }
             const Type t = resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
-            const auto* type_template = [&]() -> const Structure* {
-                if (const auto found = program.structures->find("std.meta.Type");
-                    found != program.structures->end() && !found->second->instance_of) {
-                    return found->second;
-                }
-                return nullptr;
-            }();
-            if (!type_template) {
-                s.fail("E9000", "internal error: std::meta::Type not loaded", e->span);
-            }
+            const auto* type_template = require_lang_struct(program, LangItem::Type, s, e->span);
             const Type type_inst =
                 make_instance(program, type_template, nullptr, {t}, &unit, e->span);
             auto zero = make_expr();
@@ -19008,10 +18991,7 @@ class Checker {
             } else if (query && *query == "type_name") {
                 return string_view_type(program, s, e->span);
             } else if (query && *query == "type_id") {
-                if (const auto found = program.structures->find("std.reflect.TypeId");
-                    found != program.structures->end()) {
-                    return Type{found->first};
-                }
+                return lang_item_type(program, LangItem::TypeId, s, e->span);
             } else if (query && *query == "black_box") {
                 if (e->type_args && e->type_args->size() == 1 && !(*e->type_args)[0].value) {
                     return resolve_local((*e->type_args)[0].type, (*e->type_args)[0].span);
@@ -22646,16 +22626,8 @@ class Checker {
                 }
             }
             if (is_methods) {
-                const auto* method_template = [&]() -> const Structure* {
-                    if (const auto found = program.structures->find("std.meta.Method");
-                        found != program.structures->end() && !found->second->instance_of) {
-                        return found->second;
-                    }
-                    return nullptr;
-                }();
-                if (!method_template) {
-                    s.fail("E9000", "internal error: std::meta::Method not loaded", st.span);
-                }
+                const auto* method_template =
+                    require_lang_struct(program, LangItem::Method, s, st.span);
                 const Type meth_type =
                     make_instance(program, method_template, nullptr, {target}, &unit, st.span);
                 st.const_for->field_type = meth_type;
@@ -22694,16 +22666,8 @@ class Checker {
                 return false;
             }
             if (is_variants) {
-                const auto* variant_template = [&]() -> const Structure* {
-                    if (const auto found = program.structures->find("std.meta.Variant");
-                        found != program.structures->end() && !found->second->instance_of) {
-                        return found->second;
-                    }
-                    return nullptr;
-                }();
-                if (!variant_template) {
-                    s.fail("E9000", "internal error: std::meta::Variant not loaded", st.span);
-                }
+                const auto* variant_template =
+                    require_lang_struct(program, LangItem::Variant, s, st.span);
                 const Type var_type =
                     make_instance(program, variant_template, nullptr, {target}, &unit, st.span);
                 st.const_for->field_type = var_type;
@@ -22811,16 +22775,7 @@ class Checker {
                                                  st.span, module.name, is_variant_fields});
                 }
             }
-            const auto* field_template = [&]() -> const Structure* {
-                if (const auto found = program.structures->find("std.meta.Field");
-                    found != program.structures->end() && !found->second->instance_of) {
-                    return found->second;
-                }
-                return nullptr;
-            }();
-            if (!field_template) {
-                s.fail("E9000", "internal error: std::meta::Field not loaded", st.span);
-            }
+            const auto* field_template = require_lang_struct(program, LangItem::Field, s, st.span);
             std::vector<GenericParam> loop_params;
             if (program.type_parameters) {
                 loop_params = *program.type_parameters;
@@ -27964,14 +27919,14 @@ class Phases {
                                     home->name,
                                 p.span);
                 }
-                if (home->name == "std.meta" && interface->name == "Record") {
+                if (program.is_lang_item(LangItem::Record, interface)) {
                     if (p.record_bound) {
                         source.fail("E0101", "duplicate bound 'Record'", p.span);
                     }
                     p.record_bound = true;
                     continue;
                 }
-                if (home->name == "std.meta" && interface->name == "Enum") {
+                if (program.is_lang_item(LangItem::Enum, interface)) {
                     if (p.enum_bound) {
                         source.fail("E0101", "duplicate bound 'Enum'", p.span);
                     }
@@ -28602,13 +28557,13 @@ class Phases {
         if (interface->poisoned) {
             throw Poisoned{};
         }
-        if (home->name == "std.meta" && interface->name == "Record") {
+        if (program.is_lang_item(LangItem::Record, interface)) {
             source.fail("E0102",
                         "'meta::Record' is inferred for struct and c struct types and cannot be "
                         "implemented manually",
                         span);
         }
-        if (home->name == "std.meta" && interface->name == "Enum") {
+        if (program.is_lang_item(LangItem::Enum, interface)) {
             source.fail("E0102",
                         "'meta::Enum' is inferred for enum types and cannot be implemented "
                         "manually",

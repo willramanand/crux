@@ -5,26 +5,31 @@ import std::string::StringView;
 
 /// Marker interface implemented by every `struct` and `c struct`.
 /// Cannot be implemented manually; satisfied by user `struct` and `c struct` types.
+@runtime::lang_item("Record")
 pub interface Record {}
 
 /// Marker interface implemented by every Crux `enum`.
 /// Cannot be implemented manually; satisfied by user `enum` types.
+@runtime::lang_item("Enum")
 pub interface Enum {}
 
 /// Compile-time descriptor for a single field of `T`, with field type `F`.
 /// Only valid as the loop variable of a `const for` statement over `meta::fields<T>()` or
 /// `v.fields()`.
+@runtime::lang_item("Field")
 pub struct Field<linear ref T, linear ref F> {
     _sealed: u8;
 }
 
 /// Compile-time descriptor for a single variant of enum `E`.
 /// Only valid as the loop variable of a `const for` statement over `meta::variants<E>()`.
+@runtime::lang_item("Variant")
 pub struct Variant<linear ref E> {
     _sealed: u8;
 }
 
 /// Compile-time descriptor for a type `T`, returned by `meta::of<T>()`.
+@runtime::lang_item("Type")
 pub struct Type<linear ref T> {
     _sealed: u8;
 }
@@ -151,6 +156,7 @@ pub fn Variant.fields(self: Self);
 
 /// Compile-time descriptor for an inherent method or associated function on `T`.
 /// Only valid as the loop variable of a `const for` statement over `meta::methods<T>()`.
+@runtime::lang_item("Method")
 pub struct Method<linear ref T> {
     _sealed: u8;
 }

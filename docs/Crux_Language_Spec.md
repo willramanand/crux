@@ -1016,6 +1016,9 @@ declaration used for text literals (section 10). The compiler also identifies `C
 `InteriorMut`, `Atomic`, `Caller`, `PanicInfo` and the task `Context` by their annotated declarations.
 The same rule applies to the enums `MemoryOrder`, `AllocError` and `Poll`, the operator interfaces in
 `std::ops`, and the interfaces `std::iter::Iterator`, `std::task::Operation` and `std::hash::Hash`.
+The compiler recognizes the inferred bounds `std::meta::Record` and `std::meta::Enum` by declaration.
+It also uses sealed declarations for `Type`, `Field`, `Variant` and `Method` in `std::meta` and for
+`TypeId` and `LayoutId` in `std::reflect`.
 Generic instances use the identity of their template. Imports and re-exports preserve declaration
 identity even when renamed. Using a marker outside shipped std, placing it on another declaration
 or omitting it from the designated declaration gives E0801. A local struct, enum or interface with

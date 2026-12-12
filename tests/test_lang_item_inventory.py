@@ -66,16 +66,18 @@ class LangItemInventory(unittest.TestCase):
             self.assertIsNotNone(body)
             self.assertNotRegex(body[1], r'\bname\b|_path\b')
         checker = (SOURCE / 'checker.cpp').read_text(encoding='utf-8')
-        resolver = re.search(r'static Type lang_item_type\(.*?\n\}', checker, re.S)
+        resolver = re.search(r'static const Structure\* require_lang_struct\(.*?\n\}'
+                             r'\s*static Type lang_item_type\(.*?\n\}', checker, re.S)
         self.assertIsNotNone(resolver)
+        self.assertIn('program.lang_struct(id)', resolver[0])
         self.assertNotRegex(resolver[0], r'\bcanonical_type\(|\bType\s*\{')
 
     def test_no_interface_lookup_by_module(self):
         # Only Range still uses the ops module spelling. An interface query must
         # start from the bound role, including in code generation.
-        module = re.compile(r'"(std\.(?:iter|task|ops|hash))"')
+        module = re.compile(r'"(std\.(?:iter|task|ops|hash|meta))"')
         found = [(source, name) for source, text in sources() for name in module.findall(text)]
-        self.assertEqual(found, [('checker.cpp', 'std.ops')])
+        self.assertCountEqual(found, [('builtin_roles.hpp', 'std.meta'), ('checker.cpp', 'std.ops')])
 
     def test_builtin_registry_matches_shipped_sources(self):
         text = (SOURCE / 'builtin_roles.hpp').read_text(encoding='utf-8')

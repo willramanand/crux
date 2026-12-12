@@ -108,6 +108,19 @@ declaring module. A local `Mul` with the same method signature leaves
 checker binds each role again after reading the snapshot. The public interface
 hash includes the annotation.
 
+## Reflection
+
+The checker infers the `Record` and `Enum` bounds only for the registered
+interfaces in `std::meta`. A local interface with either name still requires
+an explicit implementation. Field visibility follows the existing reflection
+rules. A struct with private fields can satisfy `Record`.
+
+The compiler instantiates the registered `Type`, `Field`, `Variant` and
+`Method` templates for `meta::of` and `const for`. The `type_id` and
+`layout_id` queries return the registered `TypeId` and `LayoutId` types.
+An incomplete editor buffer that omits a required descriptor reports E0801.
+These bindings reuse the struct and interface annotations in snapshot format 8.
+
 ## Builtin functions
 
 The parser records `@runtime::builtin` on a bodiless function. The checker

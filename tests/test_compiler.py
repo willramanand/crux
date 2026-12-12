@@ -32462,6 +32462,14 @@ fn main(): i32 {
         'Hash': 'pub interface Hash { fn hash(self: &Self, state: &mut SipHash13); } pub struct SipHash13 {}',
         'Task': 'pub struct Task<O> { op: O; }',
         'LocalExecutor': 'pub struct LocalExecutor { live: usize; }',
+        'Record': 'pub interface Record {}',
+        'Enum': 'pub interface Enum {}',
+        'Field': 'pub struct Field<linear ref T, linear ref F> { _sealed: u8; }',
+        'Variant': 'pub struct Variant<linear ref E> { _sealed: u8; }',
+        'Type': 'pub struct Type<linear ref T> { _sealed: u8; }',
+        'Method': 'pub struct Method<linear ref T> { _sealed: u8; }',
+        'LayoutId': 'pub struct LayoutId { pub hi: u64; pub lo: u64; }',
+        'TypeId': 'pub struct TypeId { pub hi: u64; pub lo: u64; }',
     }
 
     def test_lang_items_require_shipped_declaration(self):
@@ -32524,6 +32532,66 @@ fn main(): i32 {
     if (twice.x != 42) { return 5; }
     slot.write(real.load_explicit(.relaxed));
     unsafe { return fake.load() + slot.assume_init(); }
+}
+"""
+        self.snapshot_cold_warm_off(root, env, program, warm_hit=1)
+
+    def test_meta_lang_item_reexports(self):
+        files = {
+            'facade.cx': ('module facade; pub import std::meta::Record as Shape; '
+                          'pub import std::meta::Enum as Cases;'),
+            'main.cx': ('module main; import facade; struct Row { hidden: u8; } enum Kind { a } '
+                        'fn check<R: facade::Shape, E: facade::Cases>() {} '
+                        'fn main() { check<Row, Kind>(); }'),
+        }
+        data = self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+        self.assertEqual(data['diagnostics'], [], data)
+        for name in ('Shape', 'Cases'):
+            with self.subTest(alias=name):
+                files['main.cx'] = (f'module main; import facade; struct Fake impl facade::{name} {{}} '
+                                    'fn main() {}')
+                data = self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+                self.assertTrue(any(d['code'] == 'E0102' and 'cannot be implemented' in d['message']
+                                    for d in data['diagnostics']), data)
+        for name, twin in [('Record', 'struct Row {}'), ('Enum', 'enum Row { a }')]:
+            with self.subTest(twin=name):
+                self.reject(f'module main; import std::meta; interface {name} {{}} {twin} '
+                            f'fn require<T: {name}>() {{}} fn main() {{ require<Row>(); }}', 'E0414')
+
+    def test_meta_lang_items_cold_warm_off(self):
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix='snap_meta_roles_'))
+        env = {'CLYNX_STD_CACHE': str(root / 'std_cache'), 'CLYNX_STD_SNAPSHOT': 'on',
+               'CLYNX_DAEMON': '0', 'CRUX_DAEMON': '0', 'CRUX_INTERNAL_STD_SNAPSHOT_STRICT': '1'}
+        program = """
+module main;
+import std::meta as m;
+import std::meta::Record as Shape;
+import std::meta::Enum as Cases;
+import std::reflect as r;
+import std::reflect::type_id as identify;
+import std::reflect::layout_id as layout;
+interface Record {}
+interface Enum {}
+struct Type<T> impl Record, Enum { value: T; }
+fn Type.name(self: &Self): i32 { return 42; }
+struct Row { pub x: u8; }
+pub fn Row.get(self: &Self): u8 { return self.x; }
+enum Kind { first, second }
+fn inspect<T: Shape, E: Cases>(): i32 {
+    var count: i32 = 0;
+    const for (f in m::fields<T>()) { if (f.index() == 0) { count += 1; } }
+    const for (v in m::variants<E>()) { count += 1; }
+    const for (method in m::methods<T>()) { if (method.has_receiver()) { count += 1; } }
+    return count;
+}
+fn main(): i32 {
+    let t: m::Type<Row> = m::of<Row>();
+    if (t.name().byte_len() == 0 || inspect<Row, Kind>() != 4) { return 1; }
+    let identity: r::TypeId = identify<Row>();
+    let shape: r::LayoutId = layout<Row>();
+    if (identity != r::type_id<Row>() || shape != r::layout_id<Row>()) { return 2; }
+    let local = Type<i32> { value: 0 };
+    return local.name();
 }
 """
         self.snapshot_cold_warm_off(root, env, program, warm_hit=1)

@@ -1543,6 +1543,48 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
+    def test_meta_lang_items_require_shipped_markers(self):
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        for module, names in [('meta', ('Record', 'Enum', 'Field', 'Variant', 'Type', 'Method')),
+                              ('reflect', ('LayoutId', 'TypeId'))]:
+            with self.subTest(module=module):
+                path = stdlib / 'std' / (module + '.cx')
+                source = path.read_text(encoding='utf-8')
+                edited = source
+                for name in names:
+                    edited = edited.replace(f'@runtime::lang_item("{name}")', '')
+                client = self.client(folders=[stdlib])
+                client.open(path, edited)
+                diagnostics = errors(client.diagnostics(path, 1))
+                self.assertFalse(any(d['code'] == 'E9000' for d in diagnostics), diagnostics)
+                for name in names:
+                    self.assertTrue(any(d['code'] == 'E0801' and
+                                        d['message'] == f'missing @runtime::lang_item on {name}'
+                                        for d in diagnostics), diagnostics)
+                self.change(client, path, 2, source)
+                self.assertEqual(errors(client.diagnostics(path, 2)), [])
+                self.assertEqual(client.stop(), 0)
+
+    def test_missing_reflect_descriptor_reports_lang_item(self):
+        # A partial editor buffer can still include the compiler operation
+        # before the user restores its result declaration.
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'reflect.cx'
+        client = self.client(folders=[stdlib])
+        for version, (fn, role) in enumerate([('type_id', 'TypeId'), ('layout_id', 'LayoutId')], 1):
+            text = ('module std::reflect;\n'
+                    f'@runtime::builtin pub fn {fn}<T>(): i32;\n'
+                    f'fn local() {{ discard {fn}<u32>(); }}\n')
+            if version == 1:
+                client.open(path, text)
+            else:
+                self.change(client, path, version, text)
+            diagnostics = errors(client.diagnostics(path, version))
+            self.assertFalse(any(d['code'] == 'E9000' for d in diagnostics), diagnostics)
+            self.assertTrue(any(d['code'] == 'E0801' and f"missing shipped lang item '{role}'" in d['message']
+                                for d in diagnostics), diagnostics)
+        self.assertEqual(client.stop(), 0)
+
     def test_interface_lang_item_checks_marker_and_arity(self):
         stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
         path = stdlib / 'std' / 'ops.cx'

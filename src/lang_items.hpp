@@ -44,6 +44,14 @@ enum class LangItem {
     Hash,
     Task,
     LocalExecutor,
+    Record,
+    Enum,
+    Field,
+    Variant,
+    Type,
+    Method,
+    LayoutId,
+    TypeId,
     Count
 };
 enum class LangItemKind { Struct, RefStruct, Enum, Interface };
@@ -102,6 +110,14 @@ inline constexpr std::array<LangItemSpec, static_cast<size_t>(LangItem::Count)> 
     {LangItem::Hash, "std.hash.Hash", LangItemKind::Interface, 0},
     {LangItem::Task, "std.task.local.Task", LangItemKind::Struct, 1},
     {LangItem::LocalExecutor, "std.task.local.LocalExecutor", LangItemKind::Struct, 0},
+    {LangItem::Record, "std.meta.Record", LangItemKind::Interface, 0},
+    {LangItem::Enum, "std.meta.Enum", LangItemKind::Interface, 0},
+    {LangItem::Field, "std.meta.Field", LangItemKind::Struct, 2},
+    {LangItem::Variant, "std.meta.Variant", LangItemKind::Struct, 1},
+    {LangItem::Type, "std.meta.Type", LangItemKind::Struct, 1},
+    {LangItem::Method, "std.meta.Method", LangItemKind::Struct, 1},
+    {LangItem::LayoutId, "std.reflect.LayoutId", LangItemKind::Struct, 0},
+    {LangItem::TypeId, "std.reflect.TypeId", LangItemKind::Struct, 0},
 }};
 
 constexpr const LangItemSpec& lang_item_spec(LangItem id) {
