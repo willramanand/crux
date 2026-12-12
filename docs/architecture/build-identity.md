@@ -1,7 +1,7 @@
 # L1.1 — One build identity for the compiler and project tool
 
 **Status** — The input collector, executable marker, no-op context and daemon protocol are
-implemented. The quiet-host timing run remains open. No language changes.
+implemented. The quiet-host clean build timing remains open. No language changes.
 This replaces the two-stage proposal in [the performance audit, §5](lang-review/06-build-perf-architecture.md).
 See [the L roadmap](language-simplification-roadmap.md) for dependencies.
 
@@ -187,5 +187,22 @@ restoring the preset recovered the original ID.
 Editing a std comment left the ID unchanged. With the same compiler and cache, changing the
 body of `i32.max` changed a probe's exit code from 17 to 13 and restoring it returned 17.
 One Windows run with concurrent work took 116 seconds for a clean pair at five jobs, 7.9 seconds
-for the LSP edit at four jobs and 0.12 seconds unchanged. Remeasure on a quiet host at final
-acceptance.
+for the LSP edit at four jobs and 0.12 seconds unchanged.
+
+## Windows timing follow-up
+
+On 2026-12-12 we measured a Release build of `90106e600` on Windows x64 with Clang 23.1.1.
+Each trial used a fresh Ninja build directory. We timed `ninja -C <build> -j4 cruxc crux`
+after configuration. A comment in `src/lsp/diagnostics.cpp` changed the shared ID and caused
+both tools to relink. The next build reported no work and preserved the header timestamp.
+Restoring the source restored the original ID. Both binaries contained the expected ID at
+each step.
+
+The first edited build took 7.020 seconds and the unchanged build took 0.055 seconds.
+The load samples before and after these two builds showed 4% and 6% CPU use respectively,
+with no competing build tools. The second edit and unchanged samples showed interference.
+
+Clean builds took 70.47, 80.43 and 76.60 seconds. Each started below 12% CPU use with
+no other build tool detected. Each post-build check detected another compiler process.
+Half-second process samples during the third run also confirmed overlap. Repeat the clean
+build while the host is idle before using any clean time as a baseline.
