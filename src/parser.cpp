@@ -1924,6 +1924,9 @@ class Parser {
         close_angle();
         return std::make_shared<const TypeArguments>(std::move(arguments));
     }
+    static bool fn_interface_name(std::string_view word) {
+        return word == "Fn" || word == "FnMut" || word == "FnOnce";
+    }
     // `<T: A + B, const N: usize>` after a declaration name (R4c c1, D114).
     std::vector<GenericParam> generic_params() {
         std::vector<GenericParam> params;
@@ -1972,7 +1975,7 @@ class Parser {
                 do {
                     param.bounds.push_back(path());
                     const auto& bound = param.bounds.back();
-                    if ((bound == "Fn" || bound == "FnMut" || bound == "FnOnce") && at("(")) {
+                    if (fn_interface_name(bound) && at("(")) {
                         // R4d d3 slice 2 (spec grammar fn_interface): `Fn(A, B): R`.
                         mark(take(), SyntaxLayout::List);
                         std::vector<Type> inputs;
@@ -2080,9 +2083,13 @@ class Parser {
                 // Only a parenthesized type: never a call such as `f(b)`.
                 // R4d d2: `fn(` opens a function pointer type's parameters.
                 // L2.1: `: (` opens a tuple return type (`fn(): (i32, i32)`).
+                // Only `own Fn(..)` is unambiguous. Even `&Fn(x)` can be a borrowed
+                // call between two comparisons: `f(a < b, &Fn(x), c > (d))`.
+                const bool owned_callback =
+                    i >= from + 2 && ts[i - 2].text == "own" && fn_interface_name(before);
                 if (before != "<" && before != "," && before != "(" && before != "&" &&
                     before != "mut" && before != "own" && before != "fn" && before != ":" &&
-                    before != "fails") {
+                    before != "fails" && !owned_callback) {
                     fail_all();
                 } else {
                     ++parens;
@@ -2266,8 +2273,7 @@ class Parser {
                                           variadic, abi);
         }
         const auto path_start = peek().span.start;
-        if (const auto& word = peek().text; (word == "Fn" || word == "FnMut" || word == "FnOnce") &&
-                                            pos + 1 < ts.size() && ts[pos + 1].text == "(") {
+        if (fn_interface_name(peek().text) && pos + 1 < ts.size() && ts[pos + 1].text == "(") {
             // R4d d3 slice 3 (D748): `Fn(A): R` as a type (the referent of `&Fn(A): R`).
             const std::string kind = take().text;
             mark(need("("), SyntaxLayout::List);

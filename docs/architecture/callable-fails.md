@@ -28,6 +28,12 @@ type-argument scan. Give the scanner enough information to recognize explicit
 arguments such as `own FnMut(i32): void fails E`. Keep ordinary calls in
 comparisons out of the type grammar.
 
+Only `own` before `Fn`, `FnMut` or `FnOnce` commits the expression scan to a
+call interface. The name alone can be a function call and even `&Fn(x)` can
+borrow a call result in `f(a < b, &Fn(x), c > (d))`. Two tokens of lookbehind
+at the opening parenthesis distinguish the owned form. Borrowed callable
+types can use a type alias in explicit expression type arguments.
+
 Exercise the checker and native calls in `tests/test_compiler.py`. Cover
 signature mismatches, missing error types and the existing factory syntax.
 Check both layout and rendering against the C++ formatter through

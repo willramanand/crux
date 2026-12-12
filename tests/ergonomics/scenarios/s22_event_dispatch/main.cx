@@ -23,8 +23,6 @@ struct App {
     clicks: i32;
 }
 
-// `ArrayList<own FnMut(..)>.new()` in expression position: E0003 "expected identifier" at `own`
-// (fail_first_try.cx) -> alias.
 type Handler = own FnMut(&mut App, &Event);
 
 struct Bus {
@@ -52,8 +50,8 @@ fn Bus.emit(self: &mut Bus, app: &mut App, e: &Event) {
 
 fn main(): i32 {
     var bus = Bus {
-        key_handlers: ArrayList<Handler>.new(),
-        click_handlers: ArrayList<Handler>.new(),
+        key_handlers: ArrayList<own FnMut(&mut App, &Event)>.new(),
+        click_handlers: ArrayList<own FnMut(&mut App, &Event)>.new(),
     };
     var app = App { keys: 0, clicks: 0 };
     let weight: i32 = 2;

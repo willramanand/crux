@@ -8370,6 +8370,36 @@ fn main(): i32 {
                     "fn main() { exec(fn(): i32 fails Other => err(.other)); }", "E0414")
         self.reject(pre + "fn lose(f: &Fn(): i32 fails E) { let r = f(); } fn main() {}", "E0301")
 
+    def test_callable_expression_type_arguments(self):
+        self.native("""module main;
+import std::collection::ArrayList;
+enum E { bad }
+type Borrowed = &Fn(i32): i32 fails E;
+fn count<ref T>(): i32 => 42;
+fn main(): i32 {
+    let list = ArrayList<own FnMut(i32): void fails E>.new();
+    let empty = ArrayList<own FnMut(i32)>.new();
+    let readers = ArrayList<own Fn(i32): i32>.new();
+    let nested = ArrayList<ArrayList<own FnOnce(i32): i32 fails E>>.new();
+    if (list.len() != 0 || empty.len() != 0) { return 1; }
+    if (readers.len() != 0 || nested.len() != 0) { return 2; }
+    return count<Borrowed>();
+}""", 42)
+        bad = "module m; fn main() { let a = List<own FnMut(): void fails >.new(); }"
+        error = self.reject(bad, "E0003")["diagnostics"][0]
+        self.assertEqual(error["primary_span"]["start_byte"], bad.index(">"))
+        # A call or a borrow in a comparison list still has its ordinary meaning.
+        self.accept("""module main;
+fn Fn(x: i32): i32 => x;
+fn both(a: bool, b: bool) {}
+fn all3(a: bool, v: &i32, b: bool) {}
+fn main() {
+    let a = 1;
+    let b = 2;
+    both(a < Fn(a), b > (a));
+    all3(a < b, &Fn(a), b > (a));
+}""")
+
     def test_closure_bound_rules(self):
         # R4d d3 slice 2 (D747): a closure type argument keeps its loans for the call (E0202),
         # cannot escape through the generic fn's result or another type (E0204), must match

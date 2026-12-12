@@ -48,7 +48,7 @@ SCENARIOS = {
     },
     "s20_cancellation": {"probe_enum_eq.cx": "E0412 E0102"},  # L-DX.3
     "s21_ecs_update": {"fail_spawn_keyword.cx": "E0003 E0003 E0003"},
-    "s22_event_dispatch": {"fail_first_try.cx": "E0003 E0003 E0003 E0003 E0110"},  # L3.7
+    "s22_event_dispatch": {"fail_first_try.cx": "E0110"},  # L3.7: remaining HashMap import
     "s23_asset_loading": {},
     "s24_gpu_resources": {"fail_leak_buf.cx": "E0208", "fail_leak_mesh.cx": "E0208"},
     "s25_custom_allocator": {"fail_unsafe_fn_body.cx": "E0830"},

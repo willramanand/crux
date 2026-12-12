@@ -621,10 +621,13 @@ fn generic_params(src: StringView, p: &mut Layout) {
     close_angle(src, p);
 }
 
+fn fn_interface_name(src: StringView, word: lex::Token): bool {
+    return is(src, word, "Fn") || is(src, word, "FnMut") || is(src, word, "FnOnce");
+}
+
 // True at `Fn(`, `FnMut(` or `FnOnce(` (C++ parser.cpp: the word, then `(` right after).
 fn at_fn_interface(src: StringView, p: &mut Layout): bool {
-    let word = at(src, p, "Fn") || at(src, p, "FnMut") || at(src, p, "FnOnce");
-    return word && is(src, lex::next(src, p.tok.end), "(");
+    return fn_interface_name(src, p.tok) && is(src, lex::next(src, p.tok.end), "(");
 }
 
 // Leave an ungrouped trailing `fails` for the enclosing signature, like C++.
@@ -3818,7 +3821,8 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
                 }
             }
         } else if (is(src, t, "(")) {
-            // Only a parenthesized type: never a call such as `f(b)`.
+            // Only `own Fn(..)` is unambiguous. Both Fn(x) and &Fn(x) can be expressions.
+            let owned_callback = is(src, earlier, "own") && fn_interface_name(src, before);
             if (first == false && (is(src, before, "<") || is(src, before, ",") || is(
                 src,
                 before,
@@ -3827,7 +3831,7 @@ fn scan_type_arguments(src: StringView, p: &mut Layout) {
                 src,
                 before,
                 "fn"
-            ) || is(src, before, ":") || is(src, before, "fails"))) {
+            ) || is(src, before, ":") || is(src, before, "fails") || owned_callback)) {
                 parens += 1;
             } else {
                 fail_open(p, head, count);

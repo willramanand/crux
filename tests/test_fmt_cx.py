@@ -488,6 +488,11 @@ LAYOUT_SNIPPETS = {
                        b"fn factory():fn():i32 fails E { let f:own FnOnce():i32 fails E=make(); }\n"
                        b"fn both():(fn():i32 fails E) fails Other { let n=size_of<fn():i32 fails E>(); }\n"
                        b"fn nested(f:fn(fn():i32 fails E): (fn():i32 fails E) fails Other) {}\n"),
+    "owned-callable-args": (b"module m;\nfn main() { let a=List<own FnMut(&mut S,&E)>.new();\n"
+                            b"let b=List<List<own FnOnce(i32):i32 fails E>>.new();\n"
+                            b"let c=List<own Fn():void fails E>.new();\n"
+                            b"both(a<Fn(a),b>(a)); all3(a<b,&Fn(a),b>(a)); }\n"),
+    "reject-owned-callable-args": b"module m;\nfn f() { let a=List<own FnMut(): void fails >.new(); }\n",
     "reject-callable-fails-error": b"module m;\nfn f<F: Fn(): void fails >(g: F) {}\n",
     "reject-callable-fails-result": b"module m;\nfn f(g: &Fn() fails E) {}\n",
     "reject-callable-fails-twice": b"module m;\nfn f(g: fn(): i32 fails E fails Other) {}\n",
