@@ -32,8 +32,10 @@ checks, and reads during linking. The linker has its own `link_input_bytes`.
 ## Reproducing the measurements
 
 Run `scripts/benchmark_builds.py` with `--crux-counters` to keep a `counters`
-array beside `samples_ms` on each live Crux row. Entry positions match across
-the two arrays. Warm-up and restore builds stay outside the samples. The flag
+array beside `samples_ms` on each live Crux row. This requires the default
+`--command build`. The test command cannot produce a timings file.
+Entry positions match across the two arrays. Warm-up and restore builds stay
+outside the samples. The flag
 also applies to a live baseline. It adds the cost of writing the timings file,
 so leave it off when comparing with historical wall times.
 

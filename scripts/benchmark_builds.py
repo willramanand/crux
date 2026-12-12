@@ -73,7 +73,7 @@ benchmarks/performance/<UTC date>/<os>-builds-<label>.json:
              settings.cpu_method names it; less sensitive to host contention than wall), cpu_median_ms,
              sample_contended (per sample: load before or after it was contended, or lease lapsed),
              lease_lapsed (per sample),
-             counters (optional, one --timings counters object per live Crux sample with --crux-counters),
+             counters (optional, one --timings counters object per live Crux build sample with --crux-counters),
              rebuilt (per sample; crux: cache entries whose objects were rewritten, ninja: compile steps,
              cargo: crates compiled, go: packages built, c3: null = always full), salts, exits, errors,
              load (sampled between builds: before each sample + after the last), contended}]
@@ -1637,7 +1637,8 @@ def main(argv=None):
     parser.add_argument("--crux", type=Path, required=True, help="crux executable (cruxc beside it)")
     parser.add_argument("--baseline-crux", type=Path, help="A/B: baseline crux (cruxc beside it)")
     parser.add_argument("--crux-counters", action="store_true",
-                        help="include --timings counters for each live Crux sample, including a live baseline. "
+                        help="include --timings counters for each live Crux build sample, including a live baseline. "
+                             "Requires --command build. "
                              "Writing the report is part of the measured time.")
     parser.add_argument("--baseline-cache", nargs="?", type=Path, const=bench_baselines.DEFAULT_INDEX, metavar="INDEX",
                         help="reference rows from committed result JSONs through this index instead of measuring "
@@ -1745,6 +1746,8 @@ def main(argv=None):
     args.opts_1m = args.opts_1m.split(",")
     args.scenarios = args.scenarios.split(",")
     selected = args.tools.split(",")
+    if args.crux_counters and tests:
+        parser.error("--crux-counters requires --command build")
     if args.crux_counters and "--timings" in args.crux_arg + args.baseline_crux_arg:
         parser.error("--crux-counters supplies its own --timings path")
     if args.command == "test" and not vortex:

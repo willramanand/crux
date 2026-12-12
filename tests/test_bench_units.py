@@ -596,10 +596,13 @@ class CruxEnvTests(unittest.TestCase):
     def test_vortex_test_flags_validated(self):
         # P2 a1: tests exist only in the vortex shape, and test-body times only a `crux test` run.
         cases = ((["--command", "test"], "--command test needs --shape vortex"),
+                 (["--shape", "vortex", "--command", "test", "--crux-counters"],
+                  "--crux-counters requires --command build"),
                  (["--shape", "vortex", "--scenarios", "test-body"], "test-body needs --command test"),
                  (["--scenarios", "test-body"], "test-body needs --command test"))
         for extra, message in cases:
             with self.subTest(extra=extra), self.assertRaises(SystemExit), \
+                    mock.patch.object(bench, "find_clang", side_effect=AssertionError("tool setup started")), \
                     contextlib.redirect_stderr(io.StringIO()) as err:
                 bench.main(["--crux", "x", "--work", tempfile.gettempdir(), *extra])
             self.assertIn(message, err.getvalue())
