@@ -8712,6 +8712,40 @@ fn main() {
     all3(a < b, &Fn(a), b > (a));
 }""")
 
+    def test_closure_bound_diagnostic_sites(self):
+        pre = """module main;
+fn apply<T: Copy, F: Fn(T): bool>(x: T, f: F) {}
+fn main() {
+    let k = 1;
+"""
+        for literal, separate in (("fn(v: i32) => v > k", False),
+                                  ("fn(v: i32) => v > k", True),
+                                  ("fn(v: i32) => v > 1", False)):
+            with self.subTest(literal=literal, separate=separate):
+                text = pre + (f"    let compare = {literal};\n" if separate else "")
+                actual = "compare" if separate else literal
+                text += f"    apply(1 as u8, {actual});\n}}"
+                diag = self.reject(text, "E0414")["diagnostics"][0]
+                self.assertIn("does not implement Fn(u8): bool", diag["message"])
+                self.assertIn("(i32): bool", diag["message"])
+                self.assertNotIn("$closure", json.dumps(diag))
+                at = diag["primary_span"]
+                self.assertEqual((at["start_byte"], at["end_byte"]),
+                                 (text.rindex(actual), text.rindex(actual) + len(actual)))
+                spans = [r["span"] for r in diag["related"]]
+                self.assertEqual([text[s["start_byte"]:s["end_byte"]] for s in spans],
+                                 [literal, "F"] if separate else ["F"])
+
+        source = self.module_fixture({
+            "main.cx": "module main; import dep; fn main() { let n = 4; "
+                       "dep::run(fn(x: i32) => x + n); }",
+            "dep.cx": "module dep; pub fn run<F: Fn(): i32>(f: F) {}",
+        })
+        diag = self.envelope(self.invoke("check", source, "--format", "json"))["diagnostics"][0]
+        self.assertEqual(diag["code"], "E0414")
+        self.assertEqual(Path(diag["primary_span"]["file"]).name, "main.cx")
+        self.assertEqual(Path(diag["related"][-1]["span"]["file"]).name, "dep.cx")
+
     def test_closure_bound_rules(self):
         # R4d d3 slice 2 (D747): a closure type argument keeps its loans for the call (E0202),
         # cannot escape through the generic fn's result or another type (E0204), must match

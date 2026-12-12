@@ -4600,6 +4600,7 @@ struct FnConformance {
     Type signature; // as a native `fn(A): R` pointer type
     bool mutable_body = false;
     bool once_body = false;
+    const Function* literal = nullptr;
 };
 std::optional<FnConformance> closure_fn_conformance(const Program& program, const Type& argument) {
     if (argument.fn_pointer()) {
@@ -4619,7 +4620,7 @@ std::optional<FnConformance> closure_fn_conformance(const Program& program, cons
         params.push_back(closure.parameters[i].type);
     }
     return FnConformance{Type::function_pointer(std::move(params), closure.result, false),
-                         found->second->closure_mutable, found->second->closure_once};
+                         found->second->closure_mutable, found->second->closure_once, &closure};
 }
 bool satisfies_fn_bound(const Program& program, const GenericParam& p, const Type& sig,
                         const Type& argument, const GenericParam* own = nullptr) {
@@ -12147,15 +12148,50 @@ class Checker {
                 continue;
             }
             const auto unmet = [&](const std::string& bound_name, const char* code,
-                                   const std::string& hint = {}) {
+                                   const std::string& hint = {},
+                                   const FnConformance* callback = nullptr) {
                 // E0414 = no declared conformance (D568); `Copy` is no impl, so E0102 (D593).
-                std::string message = "type " + display_type(argument) + " does not implement " +
-                                      bound_name + ", required by the bound of '" + p.name +
-                                      "' in '" + e->text + "'";
+                std::string actual = "type " + display_type(argument);
+                if (callback && callback->literal) {
+                    const auto kind = callback->once_body      ? "FnOnce"
+                                      : callback->mutable_body ? "FnMut"
+                                                               : "Fn";
+                    actual = display_type(argument) + " with signature " + kind +
+                             display_type(callback->signature).substr(2);
+                }
+                std::string message = actual + " does not implement " + bound_name +
+                                      ", required by the bound of '" + p.name + "' in '" + e->text +
+                                      "'";
                 message += bound_failure_tail(program, bound_name, argument);
                 message += hint;
                 message += declared_bound_help(program, f);
-                s.fail(code, message, e->span);
+                if (!callback) {
+                    s.fail(code, message, e->span);
+                }
+                // The argument belongs to the caller. A separately bound literal
+                // and a requirement in another module each own their own span.
+                Span use = e->span;
+                for (size_t j = 0; j < f.parameters.size() && j < e->args.size(); ++j) {
+                    const auto& type = f.parameters[j].type;
+                    if (type.form == Type::Parameter && type.name == p.name) {
+                        use = e->args[j]->span;
+                        break;
+                    }
+                }
+                Diagnostic diagnostic{code, std::move(message), use, s.locate(use)};
+                if (const auto* literal = callback->literal) {
+                    const auto* owner = unit_owning(*literal, &Module::functions);
+                    if (owner && (owner != &unit || literal->span.start != use.start ||
+                                  literal->span.end != use.end)) {
+                        diagnostic.related.push_back(
+                            {owner->source->locate(literal->span), "closure defined here"});
+                    }
+                }
+                if (const auto* owner = unit_owning(f, &Module::functions)) {
+                    diagnostic.related.push_back(
+                        {owner->source->locate(p.span), "callable bound declared here"});
+                }
+                s.fail(std::move(diagnostic));
             };
             // R6a.7 slice 3 (spec 14): a c opaque type has no size or value, so `rd<T>(p: T*)`
             // inferred from a `Tally*` must not bind T to it (the body reads and binds a T).
@@ -12178,13 +12214,16 @@ class Checker {
                 !(declared ? declared->copy_bound || declared->plain_bound : argument.copyable())) {
                 unmet("Copy", "E0102");
             }
-            if (p.fn_signature &&
-                !meets_fn_bound(p, substitute_signature(f, *p.fn_signature, bound), argument)) {
-                unmet(std::string(p.fn_bound_once      ? "FnOnce"
-                                  : p.fn_bound_mutable ? "FnMut"
-                                                       : "Fn") +
-                          display_type(*p.fn_signature).substr(2),
-                      "E0414");
+            if (p.fn_signature) {
+                const auto required = substitute_signature(f, *p.fn_signature, bound);
+                if (!meets_fn_bound(p, required, argument)) {
+                    const auto callback = fn_conformance(argument);
+                    unmet(std::string(p.fn_bound_once      ? "FnOnce"
+                                      : p.fn_bound_mutable ? "FnMut"
+                                                           : "Fn") +
+                              display_type(required).substr(2),
+                          "E0414", {}, callback ? &*callback : nullptr);
+                }
             }
             if (p.plain_bound && !plain_type(program, argument)) {
                 unmet("Plain", "E0832");
