@@ -5867,12 +5867,13 @@ class BorrowChecker {
     // statements ending in `return` or a `never` call only, so this walks them in place (like
     // `?`'s early exit) and runs the `return` checks of the Return step; the branch then ends.
     void leaving_arm(const Stmt& body, State& branch) {
+        const auto outer = branch.held_results();
         for (const auto& st : body.statements) {
             if (!st || !branch.reachable()) {
                 continue;
             }
             if (st->kind != Stmt::Return) {
-                simple(*st, branch);
+                simple(*st, branch, outer);
                 if (st->kind == Stmt::Expression && st->expr && st->expr->kind == Expr::Call &&
                     st->expr->terminates) {
                     branch.set_reachable(false);
@@ -5887,7 +5888,9 @@ class BorrowChecker {
                 check_holes(branch, st->span);
                 verify_return(value, st->span);
             }
-            branch.set_held_results({});
+            // Return transfers only its own value. Earlier arguments of
+            // the enclosing expression have no callee on this exit.
+            branch.set_held_results(outer);
             check_results(branch, st->span,
                           st->expr && st->expr->result_constructor && st->expr->text == ".err");
             branch.set_reachable(false);
@@ -6120,7 +6123,7 @@ class BorrowChecker {
                         if (!st || !branch.reachable()) {
                             continue;
                         }
-                        simple(*st, branch);
+                        simple(*st, branch, held_results);
                         if (st->kind == Stmt::Binding && st->symbol >= 0) {
                             arm_locals.push_back(st->symbol);
                         }
@@ -7548,7 +7551,7 @@ class BorrowChecker {
     }
     // A straight-line statement (the forward graph's Simple step); its Enter step charged it and
     // pruned at its Before point.
-    void simple(const Stmt& st, State& state) {
+    void simple(const Stmt& st, State& state, State::HeldResults outer = {}) {
         switch (st.kind) {
         case Stmt::Binding: {
             generic_results.storage(st.type);
@@ -7858,7 +7861,7 @@ class BorrowChecker {
             return;
         }
         state.clear_held();
-        state.set_held_results({});
+        state.set_held_results(outer);
         prune(state, liveness->after(&st));
     }
 
@@ -8560,8 +8563,7 @@ class BorrowChecker {
     void check_results(const State& state, Span span, bool error_exit) {
         check_holes(state, span);
         if (state.held_results().definite) {
-            source.fail("E0301",
-                        "error propagation would discard an earlier unhandled result argument",
+            source.fail("E0301", "this exit would discard an earlier unhandled result argument",
                         span);
         }
         for (const int slot : state.held_results().slots) {

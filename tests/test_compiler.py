@@ -1568,6 +1568,32 @@ fn sink<T>(x: T) {}
                 self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
                 self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 5)
 
+    def test_result_arguments_across_early_match_returns(self):
+        head = ("module main; fn read(): i32 fails i32 { return ok(1); } "
+                "fn take<T>(x: T, n: i32) { discard move x; }\n")
+        for before in ("", "let z = 42; "):
+            for generic, result in (("<T>", "T"), ("", "Result<i32, i32>")):
+                with self.subTest(generic=generic, before=before):
+                    body = (f"fn lose{generic}(x: {result}, b: i32) {{ "
+                            "take(move x, match b { 1 => { " + before + "return; }, _ => 1, }); }\n")
+                    self.reject(head + body + "fn main() { lose(read(), 1); }", "E0301")
+                    if generic:
+                        self.native(head + body + "fn main() { lose(7, 1); }", 0)
+        self.reject(head + """
+fn lose<T>(x: T, b: i32): i32 fails i32 {
+    take(move x, match b { 1 => { let n = 0; return read(); }, _ => 1, });
+    return read();
+}
+fn main() { discard lose(read(), 1); }
+""", "E0301")
+        self.native(head + """
+fn pass<T>(x: T, b: i32): T {
+    let n = match b { 1 => { let z = 42; return move x; }, _ => 1, };
+    return move x;
+}
+fn main() { discard pass(read(), 1); }
+""", 0)
+
     def test_generic_result_consuming_methods(self):
         for bound in ("", "linear "):
             head = ("module main;\nstruct Holder<" + bound + "T> { item: T?; }\n"
