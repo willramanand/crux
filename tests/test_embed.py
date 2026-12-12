@@ -233,7 +233,8 @@ class Embed(unittest.TestCase):
     def test_bad_forms(self):
         self.refuse("unknown", '@build::embedd("ok.txt")', "E0801", "unknown built-in")
         self.refuse("not_literal", '@build::embed(1)', "E0802", "takes one string literal")
-        self.refuse("align", '@build::embed("ok.txt", align = 16)', "E0901", "slice 2")
+        self.refuse("align", '@build::embed("ok.txt", align = 16)', "E0901",
+                    "@build::embed does not support options such as `align = N`")
 
     def test_declaration_position(self):
         main = self.package("declaration", {"main.cx":
