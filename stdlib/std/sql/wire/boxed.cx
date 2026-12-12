@@ -39,7 +39,10 @@ pub(std) fn box_value<T>(v: T): u8* {
 pub(std) fn release_boxed<T>(raw: u8*) {
     let size = if (memory::size_of<T>() == 0) { 1 as usize } else { memory::size_of<T>() };
     unsafe {
-        let _gone = memory::transmute<BoxPtr<T>>(raw).read();
+        let value = memory::transmute<BoxPtr<T>>(raw).read();
         memory::free(raw, size, memory::align_of<T>());
+        // Cancellation can leave a result in an unpolled operation.
+        // Drop the moved value after releasing its empty block.
+        discard move value;
     }
 }

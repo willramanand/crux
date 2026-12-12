@@ -65328,6 +65328,50 @@ fn main(): i32 {
             self.assertTrue(notices.exists(), f"Async TLS binary must emit THIRD_PARTY_NOTICES.txt: {notices}")
             self.assertIn("aws-lc", notices.read_text(encoding="utf-8").lower())
 
+    def test_std_sql_cancel_unpolled_result(self):
+        # Check the public SQL path, including the generic poll and drop
+        # thunks, without connecting to a database.
+        self.accept("""module main;
+import std::sql::async_sql::AsyncConnection;
+fn main() { let op = AsyncConnection.connect("unused://never-polled/"); }
+""", env={"CLYNX_STD_CACHE": "off", "CLYNX_DAEMON": "0"})
+
+        # The wire box is internal to std. Exercise its actual functions
+        # in the trace fixture with observable success and error payloads.
+        source = ROOT / "stdlib" / "std" / "sql" / "wire" / "boxed.cx"
+        boxed = source.read_text(encoding="utf-8").split("module std::sql::wire::boxed;")[1]
+        body = boxed.replace("pub(std) ", "") + """
+struct Success {}
+struct Failure {}
+drop fn Success(self: &mut Success) {}
+drop fn Failure(self: &mut Failure) {}
+struct Op { pending: Result<Success, Failure>; }
+drop fn Op(self: &mut Op) {}
+struct Erased { data: u8*; release: ReleaseFn; }
+drop fn Erased(self: &mut Erased) { (self.release)(self.data); }
+fn erase<T>(op: T): Erased {
+    let data = box_value(move op);
+    let release: ReleaseFn = release_boxed<T>;
+    return Erased { data: data, release: release };
+}
+fn main() {
+    { let first = erase(Op { pending: ok(Success {}) }); }
+    { let second = erase(Op { pending: err(Failure {}) }); }
+}
+"""
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.resources(body, 0, mode=mode,
+                               drops=["Erased", "Op", "Success", "Erased", "Op", "Failure"])
+
+        # A release thunk that merely reads and abandons its value still
+        # loses a result, even when called through a function pointer.
+        self.reject("""module main;
+struct Op { pending: Result<i32, i32>; }
+fn abandon<T>(p: T*) { unsafe { let gone = p.read(); } }
+fn main() { let release: fn(Op*) = abandon<Op>; }
+""", "E0301")
+
     def test_std_sql_async_pg_mysql(self):
         # Milestones A3 + M2.3: Async PostgreSQL + Async MySQL drivers, TLS/auth, prepared/LRU/cursors,
         # AsyncTx, timeout/SqlCancel, Pool.acquire_async waiters/timeout/cancellation/mixed handoff,
