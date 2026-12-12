@@ -50,6 +50,7 @@ import std::task::reactor::OsReactor;
 import std::task::timer;
 import std::thread;
 import std::time::Duration;
+import tds_mock::read_tds_msg;
 
 struct T {
     n: i32;
@@ -137,43 +138,6 @@ fn write_all<S: io::Write>(s: &mut S, bytes: Slice<u8>): bool {
         }
     }
     return true;
-}
-
-fn read_tds_msg<S: io::Read>(s: &mut S, recv: &mut RecvBuf, pr: &mut PacketReader): (u8, ArrayList<u8>)? {
-    var tmp: u8[4096] = [0; 4096];
-    while (true) {
-        match pr.next_message(recv) {
-            ok(ready) => {
-                if (ready) {
-                    let mtype = pr.msg_type();
-                    var copy = ArrayList<u8>.new();
-                    copy.extend_from_slice(pr.payload(&*recv));
-                    pr.release_current(recv);
-                    return (mtype, move copy);
-                }
-            },
-            err(_) => {
-                return null;
-            },
-        }
-        match s.read(&mut tmp) {
-            ok(n) => {
-                if (n == 0) {
-                    return null;
-                }
-                match recv.feed(&tmp[0..n]) {
-                    ok() => {},
-                    err(_) => {
-                        return null;
-                    },
-                }
-            },
-            err(_) => {
-                return null;
-            },
-        }
-    }
-    return null;
 }
 
 fn send_tds_pkt<S: io::Write>(s: &mut S, ptype: u8, status: u8, payload: Slice<u8>): bool {

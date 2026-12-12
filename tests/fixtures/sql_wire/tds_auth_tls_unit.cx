@@ -8,6 +8,7 @@ import std::collection::ArrayList;
 import std::fmt;
 import std::io;
 import std::io::stdio;
+import std::io::stream::SliceReader;
 import std::net::addr::SocketAddr;
 import std::net::tcp::TcpListener;
 import std::net::tcp::TcpStream;
@@ -35,6 +36,7 @@ import std::string::String;
 import std::string::StringView;
 import std::thread;
 import std::time::Duration;
+import tds_mock::read_tds_msg;
 
 struct T {
     n: i32;
@@ -110,43 +112,6 @@ fn write_all<S: io::Write>(s: &mut S, bytes: Slice<u8>): bool {
         }
     }
     return true;
-}
-
-fn read_tds_msg<S: io::Read>(s: &mut S, recv: &mut RecvBuf, pr: &mut PacketReader): (u8, ArrayList<u8>)? {
-    var tmp: u8[4096] = [0; 4096];
-    while (true) {
-        match pr.next_message(recv) {
-            ok(ready) => {
-                if (ready) {
-                    let mtype = pr.msg_type();
-                    var copy = ArrayList<u8>.new();
-                    copy.extend_from_slice(pr.payload(&*recv));
-                    pr.release_current(recv);
-                    return (mtype, move copy);
-                }
-            },
-            err(_) => {
-                return null;
-            },
-        }
-        match s.read(&mut tmp) {
-            ok(n) => {
-                if (n == 0) {
-                    return null;
-                }
-                match recv.feed(&tmp[0..n]) {
-                    ok() => {},
-                    err(_) => {
-                        return null;
-                    },
-                }
-            },
-            err(_) => {
-                return null;
-            },
-        }
-    }
-    return null;
 }
 
 fn send_tds_msg<S: io::Write>(s: &mut S, ptype: u8, payload: Slice<u8>): bool {
@@ -820,12 +785,54 @@ fn check_encrypt_off_refused_and_routing_limit(t: &mut T) {
     discard (move rth).join();
 }
 
+fn check_prelogin_boundary(t: &mut T) {
+    // Both packets of the final handshake message and the start of encrypted LOGIN7
+    // arrive together. TlsStream must still be able to read the entire TLS record.
+    let bytes: u8[23] = [
+        0x12, 0, 0, 9, 0, 0, 1, 0, 0xaa,
+        0x12, 1, 0, 9, 0, 0, 2, 0, 0xbb,
+        0x17, 3, 3, 0, 16,
+    ];
+    var input = SliceReader.new(&bytes);
+    var recv = RecvBuf.new(64);
+    var pr = PacketReader.new(64);
+    if let m = read_tds_msg(&mut input, &mut recv, &mut pr) {
+        t.ok(
+            m.0 == packet::PKT_PRELOGIN && m.1.len() == 2 && m.1.as_slice()[0] == 0xaa && m.1.as_slice()[1] == 0xbb,
+            "fragmented PRELOGIN"
+        );
+    } else {
+        t.ok(false, "read fragmented PRELOGIN");
+    }
+    t.ok(
+        recv.is_empty() && input.remaining().len() == 5 && input.remaining()[0] == 0x17,
+        "PRELOGIN leaves encrypted LOGIN7 on the transport"
+    );
+}
+
+fn rejects_incomplete_packet(bytes: Slice<u8>): bool {
+    var input = SliceReader.new(bytes);
+    var recv = RecvBuf.new(64);
+    var pr = PacketReader.new(64);
+    return read_tds_msg(&mut input, &mut recv, &mut pr) == null;
+}
+
+fn check_invalid_prelogin(t: &mut T) {
+    let short: u8[8] = [0x12, 1, 0, 7, 0, 0, 1, 0];
+    let partial: u8[9] = [0x12, 1, 0, 10, 0, 0, 1, 0, 0xaa];
+    t.ok(rejects_incomplete_packet(&short), "PRELOGIN length below header size");
+    t.ok(rejects_incomplete_packet(&partial[0..7]), "truncated PRELOGIN header");
+    t.ok(rejects_incomplete_packet(&partial), "truncated PRELOGIN payload");
+}
+
 fn main(): i32 {
     var t = T { n: 0, first: 0 };
     check_config_and_login7(&mut t);
     check_tds7_in_prelogin_pinned(&mut t);
     check_tds8_strict_alpn_and_mismatch_hash(&mut t);
     check_encrypt_off_refused_and_routing_limit(&mut t);
+    check_prelogin_boundary(&mut t);
+    check_invalid_prelogin(&mut t);
     if (t.first == 0) {
         discard stdio::println("tds_auth_tls_unit PASS");
     }

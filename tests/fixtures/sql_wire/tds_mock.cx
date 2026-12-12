@@ -1,0 +1,55 @@
+module tds_mock;
+
+import std::collection::ArrayList;
+import std::io;
+import std::sql::tds::packet;
+import std::sql::tds::packet::PacketReader;
+import std::sql::wire::buf::RecvBuf;
+
+/// Read one message without consuming any of the next record. After the last
+/// PRELOGIN packet the peer can send encrypted LOGIN7 on this same transport.
+pub fn read_tds_msg<ref S: io::Read>(s: &mut S, recv: &mut RecvBuf, pr: &mut PacketReader): (u8, ArrayList<u8>)? {
+    while (true) {
+        match pr.next_message(recv) {
+            ok(ready) => {
+                if (ready) {
+                    let mtype = pr.msg_type();
+                    var copy = ArrayList<u8>.new();
+                    copy.extend_from_slice(pr.payload(&*recv));
+                    pr.release_current(recv);
+                    return (mtype, move copy);
+                }
+            },
+            err(_) => {
+                return null;
+            },
+        }
+        // next_message consumed every complete non-final packet.
+        var target = packet::HEADER_LEN;
+        if (recv.len() >= packet::HEADER_LEN) {
+            target = match packet::parse_header(recv.unread()) {
+                ok(h) => h.length as usize,
+                err(_) => {
+                    return null;
+                },
+            };
+        }
+        let need = target - recv.len();
+        let n = match s.read(recv.io_scratch_mut(need)) {
+            ok(count) => count,
+            err(_) => {
+                return null;
+            },
+        };
+        if (n == 0) {
+            return null;
+        }
+        match recv.feed_io_scratch(n) {
+            ok() => {},
+            err(_) => {
+                return null;
+            },
+        }
+    }
+    return null;
+}
