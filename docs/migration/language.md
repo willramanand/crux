@@ -90,3 +90,32 @@ as `@task::Trace` keep their meaning.
 
 Run `cruxc check` on the entry point and rebuild the application to check concrete
 generic frames. Exercise local execution and every remaining worker handoff.
+
+## L10.0b — Roll back linear values on cancellation
+
+Find the introducing revision with
+`git log -1 --format=%h --diff-filter=A -- docs/architecture/linear-cancellation.md`.
+Search for `linear struct`, `linear enum`, `async fn`, `gen fn`, `await` and
+`yield`. Previously, dropping a suspended operation could silently abandon
+a pending linear value. The compiler now reports E0208 if cancellation can
+reach a linear value with no rollback destructor.
+
+If the value can be finished early, change
+`let t = open(); discard await next(); (move t).finish();` to
+`let t = open(); (move t).finish(); discard await next();`.
+Otherwise implement a synchronous `drop fn` that releases resources and
+rolls back unfinished work. Keep the explicit success path. A by-value
+argument needs rollback even if the first statement consumes it, because
+the body might never run.
+
+Search for `memory::forget` and `Uninit` too. A generated operation or generator
+can own a linear local after the first poll or `next`, even with no arguments.
+All generated frames keep their cleanup, including trivial frames, nested
+owners and frames passed through generic helpers. Replace `memory::forget(move op)`
+(E0102) with a scope that drops `op`. Replace a safe `Uninit.write` (E0830)
+with an optional or another owner that drops its contents.
+
+Check the entry point, rebuild each concrete generic call and exercise
+dropping the operation before polling and after each pending poll. Check
+that each live transaction rolls back exactly once and completed work
+stays committed.

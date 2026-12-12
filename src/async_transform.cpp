@@ -106,7 +106,7 @@ void each_symbol(const Stmt& st, const std::function<void(int)>& visit) {
 }
 
 class Transform {
-    const Program& program;
+    Program& program;
     Source& source;
     Function& f;
     int next = 0;
@@ -128,7 +128,7 @@ class Transform {
         name->type = binding.type;
         name->span = span;
         name->is_place = true;
-        if (!binding.type.needs_cleanup()) {
+        if (!binding.type.needs_cleanup() && !binding.type.contains_linear()) {
             return name;
         }
         auto moved = make_expr();
@@ -855,7 +855,7 @@ class Transform {
     }
 
   public:
-    Transform(const Program& program, Source& source, Function& f)
+    Transform(Program& program, Source& source, Function& f)
         : program(program), source(source), f(f) {}
     void run() {
         int top = -1;
@@ -885,6 +885,14 @@ class Transform {
         collect(*f.body);
         if (awaits > 0) {
             frame_loans();
+        }
+        // A syntactic move to the left of a nested await executes only after
+        // resumption. Check the pending set on the normalized body, even for
+        // operations whose only cancellation point is their unpolled state.
+        if (std::ranges::any_of(frame, [](const auto& binding) {
+                return binding.second.second.contains_linear();
+            })) {
+            check_frame_cancellation(program, source, f);
         }
         op.fields.clear();
         op.async_slots.clear();

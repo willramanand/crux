@@ -1,0 +1,60 @@
+# Linear values in cancellable frames
+
+Dropping an operation before its first poll or while a child is pending can end
+an owned linear value without executing the code that would consume it.
+Generators have the same problem before the first call to `next` and after
+each yield. Dropping the frame runs synchronous cleanup and cannot suspend.
+
+Treat cancellation as an error exit. Require a destructor for every live
+linear obligation at each cancellation point. A destructor on an unrelated
+field does not provide rollback. An empty optional and a value already moved
+out have no such obligation. The success path still requires consumption.
+
+## Checking the frame
+
+The constructor owns its by-value parameters immediately. The transform in
+`src/async_transform.cpp` lifts suspension points into separate statements.
+Use the resulting order to check pending obligations with the control flow
+and projection facts in `src/borrowing.cpp`. For example, in
+`take(move t, await child())`, the suspension precedes the move in the frame.
+Check each concrete generic instance after substitution. Report E0208 at the
+parameter or suspension. Leave the guarded cleanup in `src/lowering/async.cpp`
+in charge of destruction.
+
+Replay the ordinary borrow analysis only on normalized bodies with linear
+slots. Check the constructor before granting a consumer's exemption, and
+check pending paths after evaluating the operand of each suspension. At
+`yield` the caller owns the yielded value. At `await` the frame still owns a
+temporary child until the child completes. A summarized payload can hide
+several linear roots, so inspect each distinct type in the summary. Charge
+the same work meter as the rest of borrow analysis. Preserve the original
+body's inferred replacement facts.
+
+## Keeping cleanup available
+
+An operation with no arguments can create a transaction and then await a
+pending child. At revision `f0363e1d4` a native probe polled two such operations
+once each. Ordinary scope exit printed the rollback message. Calling
+`memory::forget` on the second operation skipped rollback. Passing the
+operation to an ordinary generic helper that used `forget` or a safe
+`Uninit.write` also skipped rollback.
+
+Callers see an opaque frame. The signature and type stay the same as the
+frame acquires or releases values. Mark all generated operations and
+generators as potentially releasing linear values, including trivial frames.
+This conservative rule keeps changes to the body from changing what callers
+can do. The marker propagates through owning fields and existing checks
+reject both ways of skipping cleanup. Check these sites again when a generic
+function gets a concrete type. An unsafe write still requires the caller to
+recover the initialized value. Ordinary generic containers and executors can
+own the frame. Hand-written operations keep their ordinary field rules.
+
+## Verification
+
+In `tests/test_compiler.py`, demonstrate the old compiler accepting a missing
+rollback. Cover unpolled arguments, nested values, lifted awaits, branch
+joins, consumption before suspension, concrete generic calls and generators.
+Trace rollback before the first poll and at successive suspensions in debug
+and release. Include completion and a move into a child to check for double
+destruction. Check the cleanup and async chapters, the specification and
+the migration guide together.

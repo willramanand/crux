@@ -22384,6 +22384,248 @@ fn main(): i32 {
 }"""
         self.native(good, 1)
 
+    CANCEL_LINEAR = """module main;
+import std::task;
+import std::iter;
+linear struct Ticket { id: u32; }
+fn Ticket.finish(self: Ticket) {}
+fn take(t: Ticket, x: u32) { (move t).finish(); }
+async fn one(): u32 { return 1; }
+"""
+
+    def test_async_cancellation_requires_rollback(self):
+        cases = [
+            ("async fn f(t: Ticket) { (move t).finish(); }", "t: Ticket"),
+            ("async fn f() { let t = Ticket { id: 1 }; discard await one(); (move t).finish(); }",
+             "await one"),
+            ("async fn f() { let t = Ticket { id: 1 }; take(move t, await one()); }", "await one"),
+            ("async fn f(b: bool) { let t = Ticket { id: 1 }; if (b) { (move t).finish(); return; }"
+             " discard await one(); (move t).finish(); }", "await one"),
+            ("async fn f() { let t: Ticket? = Ticket { id: 1 }; discard await one();"
+             " if let x = move t { (move x).finish(); } }", "await one"),
+            ("struct Box { t: Ticket; } async fn f(b: Box) { let Box { t } = move b;"
+             " (move t).finish(); }", "b: Box"),
+            ("struct Guard {} drop fn Guard(self: &mut Guard) {}"
+             " struct Holder { ticket: Ticket; other: Guard; }"
+             " async fn f(h: Holder) { let Holder { ticket, other } = move h;"
+             " (move ticket).finish(); }", "h: Holder"),
+            ("@task::local async fn f() { var t = Ticket { id: 1 }; (move t).finish();"
+             " t = Ticket { id: 2 }; discard await one(); (move t).finish(); }", "await one"),
+            ("async fn f(b: bool) { let t: Ticket? = if (b) { Ticket { id: 1 } } else { null };"
+             " discard await one(); if let x = move t { (move x).finish(); } }", "await one"),
+            ("enum Slot { full { t: Ticket }, empty }"
+             " async fn f() { let s = Slot.full { t: Ticket { id: 1 } }; discard await one();"
+             " match move s { .full { t } => { (move t).finish(); }, .empty => {} } }", "await one"),
+            ("gen fn f(t: Ticket): u32 { (move t).finish(); yield 1; }", "t: Ticket"),
+            ("gen fn f(): u32 { let t = Ticket { id: 1 }; yield 1; (move t).finish(); }", "yield 1"),
+        ]
+        for body, where in cases:
+            with self.subTest(body=body):
+                text = self.CANCEL_LINEAR + body + " fn main() {}"
+                d = self.reject(text, "E0208")["diagnostics"][0]
+                self.assertIn("cancellation", d["message"])
+                self.assertIn("Ticket", d["message"])
+                self.assertEqual(d["primary_span"]["start_byte"], text.rindex(where))
+
+        child = self.CANCEL_LINEAR + """
+linear struct Manual impl task::Operation {}
+type Manual.Output = u32;
+fn Manual.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {
+    return task::Poll<u32>.pending;
+}
+async fn wait() { discard await Manual {}; }
+fn main() {}"""
+        d = self.reject(child, "E0208")["diagnostics"][0]
+        self.assertIn("cancellation", d["message"])
+        self.assertIn("Manual", d["message"])
+        self.assertEqual(d["primary_span"]["start_byte"], child.index("await Manual"))
+
+    def test_async_cancellation_moved_before_suspend(self):
+        self.accept(self.CANCEL_LINEAR + """
+async fn both(flag: bool) {
+    let t = Ticket { id: 1 };
+    if (flag) { (move t).finish(); } else { take(move t, 1); }
+    discard await one();
+}
+async fn empty() {
+    let t: Ticket? = null;
+    discard await one();
+    if let x = move t { (move x).finish(); }
+}
+enum Slot { full { t: Ticket }, empty }
+async fn empty_variant() {
+    let s = Slot.empty;
+    discard await one();
+    match move s { .full { t } => { (move t).finish(); }, .empty => {} }
+}
+async fn after() {
+    let t = Ticket { id: await one() };
+    (move t).finish();
+}
+async fn looped() {
+    var i: u32 = 0;
+    while (i < 3) {
+        let t = Ticket { id: i };
+        (move t).finish();
+        i += await one();
+    }
+}
+gen fn items(): u32 {
+    let t = Ticket { id: 1 };
+    (move t).finish();
+    yield 1;
+}
+gen fn transferred(): Ticket {
+    let t = Ticket { id: 1 };
+    yield move t;
+}
+fn main() {}""")
+
+    def test_async_cancellation_generic_instance(self):
+        body = """async fn id<linear T>(x: T): T { return move x; }
+fn main() { let op = id(Ticket { id: 1 }); }"""
+        source = self.fixture(self.CANCEL_LINEAR + body)
+        data = self.envelope(self.invoke("build", source, "-o", source.parent / "bad.exe",
+                                         "--format", "json"))
+        self.assertIn("E0208", [d["code"] for d in data["diagnostics"]], data)
+        self.assertIn("cancellation", data["diagnostics"][0]["message"])
+        self.native(self.CANCEL_LINEAR + "drop fn Ticket(self: &mut Ticket) {} " + body, 0)
+
+    def test_async_cancellation_frames_cannot_forget_linear_arguments(self):
+        head = self.CANCEL_LINEAR.replace("import std::task;", "import std::task; import std::memory;")
+        for frame in ["async fn id(x: Ticket): Ticket { return move x; }",
+                      "async fn id<linear T>(x: T): T { return move x; }"]:
+            with self.subTest(frame=frame):
+                start = head + "drop fn Ticket(self: &mut Ticket) {} " + frame + """
+fn slot<T>(x: &T): memory::Uninit<T> { return memory::Uninit<T>.new(); }
+fn main() { let op = id(Ticket { id: 1 });
+"""
+                self.reject(start + "memory::forget(move op); }", "E0102")
+                self.reject(start + "var u = slot(&op); u.write(move op); }", "E0830")
+
+    def test_async_cancellation_opaque_frames(self):
+        head = self.CANCEL_LINEAR.replace("import std::task;", "import std::task; import std::memory;")
+        prelude = head + """
+drop fn Ticket(self: &mut Ticket) {}
+struct Box<T> { item: T; }
+fn wrap<T>(x: T): Box<T> { return Box<T> { item: move x }; }
+fn slot<T>(x: &T): memory::Uninit<T> { return memory::Uninit<T>.new(); }
+struct Pending impl task::Operation {}
+type Pending.Output = u32;
+fn Pending.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {
+    return task::Poll<u32>.pending;
+}
+async fn held() {
+    let t = Ticket { id: 1 };
+    discard await Pending {};
+    (move t).finish();
+}
+gen fn tickets(): u32 {
+    let t = Ticket { id: 1 };
+    yield t.id;
+    (move t).finish();
+}
+fn main() {
+    let waker = task::Waker.noop();
+    var cx = task::Context.from_waker(&waker);
+"""
+        for setup in ["var op = held(); discard op.poll(&mut cx);",
+                      "var op = tickets(); discard op.next();",
+                      "let op = wrap(wrap(one()));"]:
+            with self.subTest(setup=setup):
+                self.reject(prelude + setup + "memory::forget(move op); }", "E0102")
+                self.reject(prelude + setup + "var u = slot(&op); u.write(move op); }", "E0830")
+        # T is ordinary until the concrete frame is substituted at build time.
+        for sink, code in [("memory::forget(move x);", "E0102"),
+                           ("var u = memory::Uninit<T>.new(); u.write(move x);", "E0830")]:
+            with self.subTest(sink=sink):
+                source = self.fixture(prelude + """
+    var op = held();
+    discard op.poll(&mut cx);
+    sink(wrap(move op));
+}
+fn sink<T>(x: T) { """ + sink + " }")
+                data = self.envelope(self.invoke("build", source, "-o", source.parent / "bad.exe",
+                                                 "--format", "json"))
+                self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+        self.native(prelude + """
+    let box = wrap(wrap(held()));
+    let job = wrap(round_trip(one()));
+    let value = task::block_on(move job.item);
+    memory::forget(Pending {});
+}
+fn round_trip<T>(x: T): T {
+    var u = memory::Uninit<T>.new();
+    unsafe { u.write(move x); return u.assume_init(); }
+}""", 0)
+
+    def test_async_cancellation_rollback_once(self):
+        source = """module main;
+import std::task;
+import std::iter;
+import std::io;
+linear struct Txn { id: u32; }
+drop fn Txn(self: &mut Txn) {
+    if (self.id == 1) { discard io::println("rollback 1"); }
+    else { discard io::println("rollback 2"); }
+}
+fn commit(t: Txn) {
+    let Txn { id } = move t;
+    discard io::println("commit");
+}
+struct Once impl task::Operation { polled: bool; }
+type Once.Output = u32;
+fn Once.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {
+    if (self.polled) { return task::Poll<u32>.ready { value: 1 }; }
+    self.polled = true;
+    return task::Poll<u32>.pending;
+}
+async fn inner(t: Txn): u32 {
+    let a = await Once { polled: false };
+    let other = Txn { id: 2 };
+    let b = await Once { polled: false };
+    commit(move other);
+    commit(move t);
+    return a + b;
+}
+async fn outer(t: Txn): u32 { return await inner(move t); }
+gen fn numbers(t: Txn): u32 { yield t.id; commit(move t); }
+fn main(): i32 {
+    let waker = task::Waker.noop();
+    var cx = task::Context.from_waker(&waker);
+    discard io::println("unpolled");
+    { let op = outer(Txn { id: 1 }); }
+    discard io::println("first");
+    {
+        var op = outer(Txn { id: 1 });
+        if (op.poll(&mut cx).is_ready()) { return 1; }
+    }
+    discard io::println("second");
+    {
+        var op = outer(Txn { id: 1 });
+        if (op.poll(&mut cx).is_ready()) { return 2; }
+        if (op.poll(&mut cx).is_ready()) { return 3; }
+    }
+    discard io::println("complete");
+    {
+        var op = outer(Txn { id: 1 });
+        discard op.poll(&mut cx);
+        discard op.poll(&mut cx);
+        if (!op.poll(&mut cx).is_ready()) { return 4; }
+    }
+    discard io::println("iterator");
+    { let it = numbers(Txn { id: 1 }); }
+    { var it = numbers(Txn { id: 2 }); discard it.next(); }
+    return 0;
+}
+"""
+        expected = ["unpolled", "rollback 1", "first", "rollback 1", "second",
+                    "rollback 2", "rollback 1", "complete", "commit", "commit",
+                    "iterator", "rollback 1", "rollback 2"]
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.native(source, 0, mode=mode).stdout.splitlines(), expected)
+
     def test_async_operation_frame_markers(self):
         head = self.ASYNC_HANDOFF
         live = """async fn holds(): u32 {

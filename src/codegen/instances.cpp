@@ -462,6 +462,7 @@ class Instantiator {
     std::pair<Span, size_t> root_request{};
     bool expanding_concrete = false;
     bool preserve_place = false;
+    bool in_unsafe_block = false;
     std::map<int, const Expr*> const_struct_bindings;
     // UA.2 / UA.5 / M3: active `const for` expansion scopes and per-iteration symbol remapping.
     struct MetaScope {
@@ -2056,6 +2057,15 @@ class Instantiator {
             count_expr->constant = Wide(c->type.length);
             c->count = to_shared_expr(std::move(count_expr));
         }
+        // D1092: an ordinary generic T can conceal a frame or a holder that
+        // needs its drop glue. Recheck both no-drop sinks after substitution.
+        if (e.kind == Expr::PointerMethod && e.text == "forget" && c->args.size() == 1 &&
+            c->args[0]->type.contains_released_linear()) {
+            fail(current_unit, "E0102",
+                 "memory::forget cannot end a value whose cleanup may release a Linear "
+                 "value; let it drop",
+                 e.span);
+        }
         // The checker saw `T*`, not `void*`: an instance with T = void must not reach the GEP.
         if (e.kind == Expr::PointerMethod && pointer_arithmetic_method(e.text) &&
             c->args[0]->type.pointer() && *c->args[0]->type.element == Type{"void"}) {
@@ -2196,6 +2206,22 @@ class Instantiator {
             call->generic = e.instance_call->generic;
             for (const auto& argument : e.instance_call->args) {
                 call->args.push_back(substitute(argument));
+            }
+            if (!in_unsafe_block && e.kind == Expr::Call && c->args.size() > 1 &&
+                !call->generic->parameters.empty() && call->generic->parameters[0].name == "self") {
+                const Type* base = &c->args[0]->type;
+                while (base->reference() || base->form == Type::Owner) {
+                    base = base->element.get();
+                }
+                if (base->traits && base->traits->never_drops &&
+                    std::any_of(c->args.begin() + 1, c->args.end(), [](const E& arg) {
+                        return arg->type.contains_released_linear();
+                    })) {
+                    fail(current_unit, "E0830",
+                         "storing a value whose cleanup may release a Linear value in Uninit "
+                         "requires an `unsafe { }` block",
+                         e.span);
+                }
             }
             // L-7 slice 2: a table loader called from a generic body checks its table type
             // here, once the instance makes it concrete (the checker skipped a parameter).
@@ -2675,9 +2701,12 @@ class Instantiator {
             c->place = clone(*s.place);
             preserve_place = false;
         }
+        const bool surrounding_unsafe = in_unsafe_block;
+        in_unsafe_block = in_unsafe_block || s.unsafe_block;
         for (const auto& child : s.statements) {
             c->statements.push_back(clone(*child));
         }
+        in_unsafe_block = surrounding_unsafe;
         if (s.body) {
             bool bound_const_struct = false;
             std::optional<const Expr*> prev_binding;

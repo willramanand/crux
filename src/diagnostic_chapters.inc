@@ -128,6 +128,7 @@ static constexpr DiagnosticChapter links_E0207[] = {
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0208[] = {
     {"07-cleanup.md", "Cleanup: `defer` and destructors", "Linear types: cleanup that must not be skipped", "linear-types-cleanup-that-must-not-be-skipped"},
+    {"26-async.md", "Async: `std::task`, `async fn`, `await`", "`async fn` and `await`", "async-fn-and-await"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0209[] = {
     {"26-async.md", "Async: `std::task`, `async fn`, `await`", "`async fn` and `await`", "async-fn-and-await"},

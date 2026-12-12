@@ -3246,6 +3246,8 @@ void check_borrows(Program& program, uint64_t& work, bool root_only = false,
 // Phase 7A: borrow-checks ONLY the specified `units` subset (in `program.order` order), leaving
 // all other units' borrow state untouched; valid only while `program.borrows_checked` is true.
 void check_borrows_units(Program& program, const std::vector<size_t>& units, uint64_t& work);
+// Recheck pending linear obligations in actual frame order, after lifting suspensions.
+void check_frame_cancellation(Program& program, Source& source, Function& function);
 void refuse_std_only(const Unit& unit);
 enum class ThreadMarker { Transfer, Share };
 bool thread_marker(const Program& program, const Type& type, ThreadMarker marker);

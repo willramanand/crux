@@ -3844,6 +3844,11 @@ static void apply_instance_overrides(TypeTraits& traits, const Structure& templa
     if (template_struct.async_fn) {
         traits.copyable = false;
         traits.cleanup = true;
+        // Like a non-generic frame, a generated instance owns its rollback.
+        // A substituted linear T adds no second obligation on the operation.
+        traits.released_linear = true;
+        traits.linear_root = false;
+        traits.linear = false;
     }
 }
 // DF.4a (spec 9 Linear): an instance of a `linear struct` (`declared_linear`), or one whose
@@ -17246,11 +17251,11 @@ class Checker {
                        "value); use its consuming API",
                        e->span);
             }
-            // D1092: a `drop fn` struct holding an optional linear field is not Linear, but only
-            // its drop glue (P0009 when still set) ends that field; forget would skip it.
+            // D1092: only drop glue can release optional linear fields and
+            // cancel opaque frames. A safe leak would skip it.
             if (e->args[0]->type.contains_released_linear()) {
                 s.fail("E0102",
-                       "memory::forget cannot end a value whose `drop fn` releases a Linear "
+                       "memory::forget cannot end a value whose cleanup may release a Linear "
                        "value; let it drop",
                        e->span);
             }
@@ -17749,6 +17754,9 @@ class Checker {
         // R9 step 4: a frame may hold resources (live locals, an awaited child), so an operation
         // always drops through its flagged drop glue (lowering emit_drop).
         op.type.traits->cleanup = true;
+        // A poll or next may acquire a linear local even if the signature has
+        // no linear argument. Callers cannot see the current state of a frame.
+        op.type.traits->released_linear = true;
         // R9 step 5 (D1088): the operation holds every borrowed argument's loans until it is
         // dropped (spec 12), so it is a `ref struct`; until the transform lays out the frame its
         // fields carry the borrowed parameters, the paths the borrow check puts those loans at.
@@ -20948,7 +20956,8 @@ class Checker {
                 if (stores_linear) {
                     std::string message = "'";
                     message += f.name;
-                    message += "' of a Linear value requires an `unsafe { }` block (the ";
+                    message += "' of a value that may hold a Linear value requires an "
+                               "`unsafe { }` block (the ";
                     message += "Uninit never drops it; assume_init must take it out)";
                     s.fail("E0830", message, e->span);
                 }

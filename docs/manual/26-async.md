@@ -58,6 +58,24 @@ is a resume point. Dropping an operation before it is ready (cancellation) drops
 locals and pending child operation alive at its last suspension; polling one again after it
 returned `ready` panics (P0012).
 
+Cancellation is an error exit for [linear values](07-cleanup.md#linear-types-cleanup-that-must-not-be-skipped).
+An unpolled operation already owns its by-value arguments. At each suspension it
+also owns any initialized locals and its pending child. Every live linear value
+needs a synchronous rollback destructor (E0208). This rule also applies to local
+operations and to generators before the first `next` and after each `yield`.
+
+For example, `take(move ticket, await one())` suspends before `take` receives
+the ticket. If rollback is impossible, finish the ticket in a separate statement
+before awaiting, or create it after the await. Calling an async function that
+takes the ticket by value also requires rollback because the caller can drop
+the operation immediately.
+
+An operation can acquire a linear value inside its body even when the caller
+passes no arguments. Every generated operation and generator therefore reserves
+its cleanup, including one with a trivial body. You can move it into a container
+that drops its contents. You cannot pass it or that container to
+`memory::forget` (E0102) or safely write it to `Uninit` (E0830).
+
 ```crux
 module manual::async_fn;
 import std::task;

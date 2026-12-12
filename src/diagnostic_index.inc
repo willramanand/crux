@@ -40,7 +40,7 @@ DIAGNOSTIC(E0204, "reference outlives its source, or returned borrow not from th
 DIAGNOSTIC(E0205, "overlapping move / reassignment (also: a closure moving out a capture it only borrows; list it as `[move x]`)", "5,18")
 DIAGNOSTIC(E0206, "use of a partly moved value, or partial move out of a type with a destructor", "5")
 DIAGNOSTIC(E0207, "`ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference); a `new fn ..` closure that borrows a capture (all-owned rule, list it as `[move x]`)", "6,18")
-DIAGNOSTIC(E0208, "a linear value not consumed: it leaves its scope, is overwritten, `discard`-ed or dropped (`_`, a catch-all, field selection) before a move ends it", "7")
+DIAGNOSTIC(E0208, "a linear value leaves its scope, is overwritten, discarded or dropped before consumption, or it lacks a rollback destructor at a cancellation point", "7,26")
 DIAGNOSTIC(E0209, "a borrow of an async operation's own frame (a local, a by-value parameter, a loop view) is live across an `await`; the operation may move once suspended", "26")
 DIAGNOSTIC(E0210, "invalid destructor result or effect", "7")
 DIAGNOSTIC(E0211, "reserved for pinning violations", "")

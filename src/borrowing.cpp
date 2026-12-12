@@ -6,6 +6,7 @@
 #include "borrow_view.hpp"
 #include "codegen/pool.hpp"
 #include "crux.hpp"
+#include "diagnostic_render.hpp"
 #include "hash.hpp"
 #include "progress.hpp"
 #include "summary.hpp"
@@ -2360,6 +2361,7 @@ class BorrowChecker {
     Program& program;
     const ReceiverViewLookup* receiver_views = nullptr;
     size_t current_unit = SIZE_MAX;
+    bool cancellation = false;
     // The body's interned tables (sp2), freed with the checker: pools first, so every set below
     // refers into them.
     borrow_place::IdPool id_table{charge};
@@ -2638,6 +2640,50 @@ class BorrowChecker {
             }
         }
         return false;
+    }
+    // A path can name a particular linear root or summarize many possible
+    // obligations in an unexamined payload. Visit each summarized type once,
+    // even when many fields share it. A cleanup flag on some other field does
+    // not give this root a rollback destructor.
+    void check_rollback(const Type& type, const Facts<Projection>& pending, Span span,
+                        std::string_view point) const {
+        if (!type.contains_linear() || pending.empty()) {
+            return;
+        }
+        const auto check_root = [&](const Type& at) {
+            if (at.form == Type::Named && at.traits && at.traits->linear_root &&
+                !at.traits->destructor) {
+                source.fail("E0208",
+                            "cancellation " + std::string(point) + " could drop a live linear `" +
+                                display_diagnostic_type(program, at) +
+                                "` without rollback. Supply a synchronous `drop fn` or consume "
+                                "the value before suspension",
+                            span);
+            }
+        };
+        std::vector<const Type*> work;
+        std::unordered_set<const Type*> seen;
+        const auto visit = [&](const Type& base, const Facts<Projection>& paths) {
+            charge(1 + paths.size());
+            for (const auto& path : paths) {
+                if (summary(path)) {
+                    const auto* sub = summary_types[path.back()];
+                    if (sub->contains_linear() && seen.insert(sub).second) {
+                        work.push_back(sub);
+                    }
+                } else if (const auto* at = type_at(base, path, 0)) {
+                    check_root(*at);
+                }
+            }
+        };
+        visit(type, pending);
+        while (!work.empty()) {
+            const auto* sub = work.back();
+            work.pop_back();
+            Facts<Projection> paths;
+            result_paths(*sub, {}, paths, true);
+            visit(*sub, paths);
+        }
     }
     // E0208 at an exit or overwrite that would end the linear value(s) pending in `local`.
     void fail_linear(const Local& local, std::string_view what, Span span) {
@@ -5779,6 +5825,20 @@ class BorrowChecker {
             // R9 step 3: an operation temporary is consumed; a named one is polled in place
             // (D1058, read here; step 5 makes it the loan holder across the suspension).
             auto value = expression(*e.args[0], state, e.args[0]->is_place);
+            if (cancellation && state.reachable()) {
+                // The operand has been evaluated. A yielded value leaves the
+                // frame, but a child polled by value stays there until ready.
+                if (!e.yield_value && !e.args[0]->is_place) {
+                    check_rollback(e.args[0]->type, value.results, e.span, "at `await`");
+                }
+                charge(1 + state.pending().size());
+                for (const int id : state.pending()) {
+                    if (const auto* local = state.local(id)) {
+                        check_rollback(local->type, local->pending_results, e.span,
+                                       e.yield_value ? "at `yield`" : "at `await`");
+                    }
+                }
+            }
             Value result = unknown(e.type);
             if (!e.args[0]->is_place) {
                 result.moves = std::move(value.moves);
@@ -6568,7 +6628,7 @@ class BorrowChecker {
                         if (auto parameter = whole_parameter(loan.path, *argument_type.element)) {
                             ReplacementCall edge{e.link_name, argument_index, *parameter,
                                                  arg->span};
-                            if (replacement_edges.insert(edge).second) {
+                            if (!cancellation && replacement_edges.insert(edge).second) {
                                 function.replacement_calls.push_back(std::move(edge));
                             }
                         }
@@ -7383,7 +7443,8 @@ class BorrowChecker {
                     }
                 }
                 access(place, true, state, st.span);
-                if (auto parameter = whole_parameter(place.path, st.place->type)) {
+                if (auto parameter = whole_parameter(place.path, st.place->type);
+                    !cancellation && parameter) {
                     function.replaces_parameters[*parameter] = true;
                     function.replacement_spans[*parameter] = st.span;
                 }
@@ -8252,7 +8313,8 @@ class BorrowChecker {
             end_locals = std::max(end_locals, locals);
         }
     }
-    void run() {
+    void run(bool check_cancellation = false) {
+        cancellation = check_cancellation;
         borrow_work() = spent;
         site_units() = {};
         site_units()[static_cast<size_t>(Site::other)] = spent; // split sums to `units`
@@ -8387,9 +8449,13 @@ class BorrowChecker {
     void analyse() {
         // Sized before anything here can throw (liveness internal errors, the meter): the E0210
         // destructor pass indexes [0] of every body, a failed one too.
-        function.replaces_parameters.assign(function.parameters.size(), false);
-        function.replacement_spans.resize(function.parameters.size());
-        function.replacement_calls.clear();
+        // Cancellation replay must preserve the transitive replacement facts
+        // computed from the original bodies.
+        if (!cancellation) {
+            function.replaces_parameters.assign(function.parameters.size(), false);
+            function.replacement_spans.resize(function.parameters.size());
+            function.replacement_calls.clear();
+        }
         compute_liveness();
         State state;
         carried_parameters.clear();
@@ -8401,6 +8467,11 @@ class BorrowChecker {
             const auto& parameter = function.parameters[index];
             parameter_roots[Root::parameter(parameter.symbol)] = index;
             auto value = unknown(parameter.type);
+            if (cancellation) {
+                check_rollback(parameter.type, value.results, parameter.span,
+                               function.generator ? "before the first `next`"
+                                                  : "before the first poll");
+            }
             if (parameter.type.contains_borrow()) {
                 std::vector<std::pair<Projection, Type::Form>> paths;
                 borrow_paths(parameter.type, {}, paths);
@@ -8557,8 +8628,8 @@ uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
                                      .count());
 }
 void check_body(Source& source, Function& function, Program& program, Replay& replay,
-                const ReceiverViewLookup* receiver_views = nullptr,
-                size_t current_unit = SIZE_MAX) {
+                const ReceiverViewLookup* receiver_views = nullptr, size_t current_unit = SIZE_MAX,
+                bool cancellation = false) {
     const TypeFlagsScope flags_scope(program);
     const Engine engine = borrow_engine();
     const size_t first = source.diagnostics.size();
@@ -8581,7 +8652,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     if (small_dense(function)) {
         try {
             BorrowChecker(source, function, program, Engine::dense, 0, receiver_views, current_unit)
-                .run();
+                .run(cancellation);
             replay.small = true;
             return;
         } catch (const Stop&) {
@@ -8598,7 +8669,8 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         mark.cut();
     }
     try {
-        BorrowChecker(source, function, program, engine, 0, receiver_views, current_unit).run();
+        BorrowChecker(source, function, program, engine, 0, receiver_views, current_unit)
+            .run(cancellation);
         return;
     } catch (const AddressedMiss&) {
         // D188: the dense rerun's result is the body's whole result (verdict, diagnostics,
@@ -8624,7 +8696,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         BorrowChecker rerun(source, function, program, Engine::dense, 0, receiver_views,
                             current_unit);
         rerun.after_addressed_miss();
-        rerun.run();
+        rerun.run(cancellation);
         return;
     } catch (const Stop&) {
         if (engine != Engine::sparse || source.diagnostics.size() <= first ||
@@ -8653,7 +8725,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         }
         BorrowChecker(source, function, program, Engine::dense, replay.sparse_units, receiver_views,
                       current_unit)
-            .run();
+            .run(cancellation);
     } catch (const Stop&) {
         if (source.diagnostics.size() <= first || last_failure().source != &source ||
             source.diagnostics[first].code != "E0002") {
@@ -9277,6 +9349,33 @@ void infer_receiver_views(Program& program, const ReceiverViewLookup& lookup,
     }
 }
 
+ReceiverViewLookup receiver_view_lookup(const Program& program) {
+    ReceiverViewLookup rv_lookup;
+    size_t total_fns = 0;
+    for (const auto& u : program.units) {
+        total_fns += u->module.functions.size() + u->module.synthesized_methods.size();
+    }
+    rv_lookup.unit_of.reserve(total_fns);
+    rv_lookup.by_link.reserve(total_fns);
+    for (size_t u = 0; u < program.units.size(); ++u) {
+        for (const auto& f : program.units[u]->module.functions) {
+            rv_lookup.unit_of.emplace(&f, u);
+            if (!f.link_name.empty()) {
+                rv_lookup.by_link.emplace(f.link_name, std::pair{u, &f});
+            }
+        }
+        for (const auto& fp : program.units[u]->module.synthesized_methods) {
+            if (fp) {
+                rv_lookup.unit_of.emplace(fp.get(), u);
+                if (!fp->link_name.empty()) {
+                    rv_lookup.by_link.emplace(fp->link_name, std::pair{u, fp.get()});
+                }
+            }
+        }
+    }
+    return rv_lookup;
+}
+
 void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
                             const std::vector<size_t>* only_units = nullptr) {
     BorrowLog* const log = BorrowLog::instance();
@@ -9325,29 +9424,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
     if (summaries) {
         apply_summary_bits(program);
     }
-    ReceiverViewLookup rv_lookup;
-    size_t total_fns = 0;
-    for (const auto& u : program.units) {
-        total_fns += u->module.functions.size() + u->module.synthesized_methods.size();
-    }
-    rv_lookup.unit_of.reserve(total_fns);
-    rv_lookup.by_link.reserve(total_fns);
-    for (size_t u = 0; u < program.units.size(); ++u) {
-        for (const auto& f : program.units[u]->module.functions) {
-            rv_lookup.unit_of.emplace(&f, u);
-            if (!f.link_name.empty()) {
-                rv_lookup.by_link.emplace(f.link_name, std::pair{u, &f});
-            }
-        }
-        for (const auto& fp : program.units[u]->module.synthesized_methods) {
-            if (fp) {
-                rv_lookup.unit_of.emplace(fp.get(), u);
-                if (!fp->link_name.empty()) {
-                    rv_lookup.by_link.emplace(fp->link_name, std::pair{u, fp.get()});
-                }
-            }
-        }
-    }
+    const auto rv_lookup = receiver_view_lookup(program);
     const size_t rv_workers = frontend_workers(order.size());
     infer_receiver_views(program, rv_lookup, order, rv_workers);
     // One unit's bodies in order; `spent` sums their meter readings (saturating).
@@ -9558,6 +9635,15 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
 void set_borrow_engine_for_testing(std::optional<bool> dense) {
     engine_override() =
         dense ? std::optional<Engine>(*dense ? Engine::dense : Engine::sparse) : std::nullopt;
+}
+
+void check_frame_cancellation(Program& program, Source& source, Function& function) {
+    const auto views = receiver_view_lookup(program);
+    const auto unit =
+        std::ranges::find_if(program.units, [&](const auto& u) { return u->source == &source; });
+    Replay replay;
+    check_body(source, function, program, replay, &views,
+               static_cast<size_t>(unit - program.units.begin()), true);
 }
 
 void recheck_instance_borrows(Program& program, size_t unit, Function& instance) {

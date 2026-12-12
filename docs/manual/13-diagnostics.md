@@ -437,7 +437,7 @@ A reserved code identifies a planned check. The compiler does not yet issue that
 | `E0205` | overlapping move / reassignment (also: a closure moving out a capture it only borrows; list it as `[move x]`) | [5](05-ownership.md), [18](18-closures.md) |
 | `E0206` | use of a partly moved value, or partial move out of a type with a destructor | [5](05-ownership.md) |
 | `E0207` | `ref struct` stored outside locals, parameters, results and other ref structs, or a ref struct field referencing a ref struct (self-reference); a `new fn ..` closure that borrows a capture (all-owned rule, list it as `[move x]`) | [6](06-borrowing.md), [18](18-closures.md) |
-| `E0208` | a linear value not consumed: it leaves its scope, is overwritten, `discard`-ed or dropped (`_`, a catch-all, field selection) before a move ends it | [7](07-cleanup.md) |
+| `E0208` | a linear value leaves its scope, is overwritten, discarded or dropped before consumption, or it lacks a rollback destructor at a cancellation point | [7](07-cleanup.md), [26](26-async.md) |
 | `E0209` | a borrow of an async operation's own frame (a local, a by-value parameter, a loop view) is live across an `await`; the operation may move once suspended | [26](26-async.md) |
 | `E0210` | invalid destructor result or effect | [7](07-cleanup.md) |
 | `E0211` | reserved for pinning violations | |

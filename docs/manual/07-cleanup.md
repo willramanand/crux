@@ -121,6 +121,19 @@ success exit of its scope, by a move into a by-value parameter or field, a `retu
 method declared in the type's module (its consumers). Forgetting the step is a compile error (`E0208`), not a
 silent drop. On an error exit (`try`, `return err(..)`) a live linear value is cleaned up normally.
 
+Cancelling an operation or dropping an unfinished generator also takes an error exit.
+Each live linear value must have a synchronous `drop fn` for rollback (E0208).
+This includes arguments before the body starts and values still owned by the frame
+when it suspends. A value already consumed needs no rollback. Normal completion
+still requires explicit consumption.
+
+| Exit | Duty for a live linear value |
+|---|---|
+| Normal scope exit, successful return, loop exit | Consume it explicitly. |
+| Failed `try` or `return err(..)` | Run normal cleanup. |
+| Cancellation before starting, at `await` or after `yield` | Run rollback once. Reject the frame if the value lacks a destructor. |
+| Panic | The process terminates without unwinding. |
+
 ```crux run expect-exit=0
 module cleanup::linear_txn;
 
