@@ -22605,6 +22605,30 @@ fn main() {
         reject_build(generic + "async fn parent(big: Big): u8 {return await child(1 as u32);} "
                      "fn main(){let held = parent(Big {bytes:[0;600000]});}")
 
+    def test_async_optional_frame_layout_limit(self):
+        # The state word adds four bytes. The optional needs four more.
+        # In the generic case the local payload appears only at instantiation.
+        for child, call, limit in (
+                ("async fn child(big: Big): u32 { return 1; }", "child(Big {bytes: [0; N]})", 1048572),
+                ("async fn child<T>(x: T): u8 { let b = Big {bytes: [0; N]}; return b.bytes[0]; }",
+                 "child(1 as u32)", 1048568)):
+            for length, held, fits in ((limit, call, True), (limit - 4, f"pack({call})", True),
+                                       (limit, f"pack({call})", False)):
+                with self.subTest(length=length, held=held):
+                    source = self.fixture(f"""module main;
+import std::task;
+const N: usize = {length};
+struct Big {{ bytes: u8[N]; }}
+{child}
+fn pack<T>(a: T): T? {{ return move a; }}
+fn main() {{ let held = {held}; }}""")
+                    data = self.envelope(self.invoke("build", source, "-o", source.parent / "frame.exe",
+                                                     "--format", "json"))
+                    if fits:
+                        self.assertEqual(data["status"], "success", data)
+                    else:
+                        self.assertIn("E0002", [d["code"] for d in data["diagnostics"]], data)
+
     def test_async_cancellation_scoped_handoff(self):
         for worker in ("thread", "jobs"):
             with self.subTest(worker=worker):

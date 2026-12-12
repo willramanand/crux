@@ -96,7 +96,9 @@ after it.
 Run this pass after the ordinary transform and again after concrete generic
 frames have their fields. Standalone generic arrays and optionals have no
 record in the field graph. The instantiator in `src/codegen/instances.cpp`
-keeps one use site per concrete storage type to check after this second pass.
+checks their size as soon as it substitutes the element type. When generic
+frames can change size, it keeps one use site per concrete storage type to
+check again after the second pass.
 
 ## Verification
 

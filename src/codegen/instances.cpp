@@ -667,6 +667,7 @@ class Instantiator {
         }
         auto made = Type::compose(t.form, std::move(element));
         if (made.form == Type::Optional) {
+            check_storage(made, request_unit, request_span);
             remember_storage(made);
         }
         return made;
