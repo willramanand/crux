@@ -21,6 +21,7 @@ import std::task;
 /// One spawned operation, in caller storage: the operation, its output once ready, and the
 /// link to the executor entry driving it. Dropping a spawned task removes it from its
 /// executor; moving one while spawned is undefined (`spawn_in` contract).
+@runtime::lang_item("Task")
 pub struct Task<O: task::Operation> {
     op: O;
     output: O.Output?;
@@ -45,6 +46,7 @@ struct Entry {
 
 /// The executor: a fixed table of entries. Not moved while tasks are spawned on it (their
 /// links and wakers hold its address).
+@runtime::lang_item("LocalExecutor")
 pub struct LocalExecutor {
     entries: ArrayList<Entry>;
     live: usize;

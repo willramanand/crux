@@ -42,6 +42,8 @@ enum class LangItem {
     Iterator,
     Operation,
     Hash,
+    Task,
+    LocalExecutor,
     Count
 };
 enum class LangItemKind { Struct, RefStruct, Enum, Interface };
@@ -98,6 +100,8 @@ inline constexpr std::array<LangItemSpec, static_cast<size_t>(LangItem::Count)> 
     {LangItem::Iterator, "std.iter.Iterator", LangItemKind::Interface, 0},
     {LangItem::Operation, "std.task.Operation", LangItemKind::Interface, 0},
     {LangItem::Hash, "std.hash.Hash", LangItemKind::Interface, 0},
+    {LangItem::Task, "std.task.local.Task", LangItemKind::Struct, 1},
+    {LangItem::LocalExecutor, "std.task.local.LocalExecutor", LangItemKind::Struct, 0},
 }};
 
 constexpr const LangItemSpec& lang_item_spec(LangItem id) {

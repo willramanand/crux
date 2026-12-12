@@ -259,6 +259,15 @@ entry's generation, so a wake for a finished or dropped task is a no-op, even on
 holds the entry. A leaf wakes its waker before it returns `pending`, or the task is never polled
 again; wakers must not outlive the executor.
 
+For a fallible operation, bind the task and its executor to local variables.
+Spawn the task directly, call that executor's `run()`, then take the output and
+handle the result. An unsuccessful spawn can leave the output empty, so check
+the optional even if the executor has finished. Taking before `run()` finishes
+cannot discharge the obligation. Neither can polling until stalled. A pending
+task can still produce a result later. If a call through an alias or a branch
+leaves completion uncertain, the compiler keeps the obligation and reports
+E0301 on an overwrite or unhandled exit.
+
 A program with an `async fn` imports `std::task` (its operations implement `task::Operation`;
 E0901 otherwise). An `async fn` may be generic (`async fn run<B: Backend>(dev: &B.Device)`): each
 instance has its own operation type, and its body may await generic operations (`FenceWait<B>`)

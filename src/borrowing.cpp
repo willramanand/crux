@@ -933,6 +933,10 @@ struct Local {
     Type type;
     Value value;
     int scope = 0;
+    // A fallible Task local can still receive an output through an executor's
+    // registered pointer. Nonnegative values identify that executor's local.
+    static constexpr int unknown_executor = -2, idle = -1;
+    int task_executor = unknown_executor;
     Facts<Projection> pending_results;
     // Sorted by path. One path never nests another (moving x.a requires all of x.a) except
     // after a join, where x.a from one side and x.a.b from the other are both kept.
@@ -1282,6 +1286,9 @@ struct StateTraits {
                     NoteSite::join_local); // the joined handle (keyed phi / union)
     }
     static void join_local(Local& mine, const Local& theirs) {
+        if (mine.task_executor != theirs.task_executor) {
+            mine.task_executor = Local::unknown_executor;
+        }
         if (mine.status != theirs.status) {
             mine.status = Local::MaybeMoved;
         }
@@ -2200,10 +2207,43 @@ const char* fault_name(Fault fault) {
     return "?";
 }
 
+enum class TaskEffect { None, Create, Spawn, Run, Take };
+
 struct ReceiverViewLookup {
     explicit ReceiverViewLookup(const Program& program);
     std::unordered_map<std::string_view, std::pair<size_t, const Function*>> by_link;
     std::unordered_map<const Function*, size_t> unit_of;
+    // Resolved anew from the sealed types in the current program, including on
+    // a snapshot hit. No caller or cached body supplies an effect flag.
+    const Function* task_new = nullptr;
+    const Function* task_spawn = nullptr;
+    const Function* task_run = nullptr;
+    const Function* task_take = nullptr;
+
+    TaskEffect task_effect(const Expr& e) const {
+        if (!task_new || !task_spawn || !task_run || !task_take || e.kind != Expr::Call ||
+            e.dyn_slot != -1 || e.args.empty()) {
+            return TaskEffect::None;
+        }
+        if (e.instance_call) {
+            const auto* callee = e.instance_call->generic;
+            if (callee == task_new) {
+                return TaskEffect::Create;
+            }
+            if (callee == task_spawn) {
+                return TaskEffect::Spawn;
+            }
+            if (callee == task_take) {
+                return TaskEffect::Take;
+            }
+        } else if (!e.link_name.empty() && e.link_name == task_run->link_name) {
+            const auto found = by_link.find(e.link_name);
+            if (found != by_link.end() && found->second.second == task_run) {
+                return TaskEffect::Run;
+            }
+        }
+        return TaskEffect::None;
+    }
 };
 
 struct PermitEntry {
@@ -3841,6 +3881,42 @@ class BorrowChecker {
             return arm.wildcard ? named.contains(at[depth]) : at[depth] != arm.variant_index;
         });
     }
+    // See docs/architecture/local-task-results.md. A constructor proves only
+    // that the private output starts empty. Never erase obligations in the op
+    // or in any other field, even if a future Task layout adds more storage.
+    bool fresh_task(const Type& type, const Expr& init) const {
+        if (!receiver_views || receiver_views->task_effect(init) != TaskEffect::Create ||
+            !type.contains_result() || type.contains_linear() ||
+            !program.is_lang_item(LangItem::Task, type)) {
+            return false;
+        }
+        for (const auto& field : program.structures->at(type.name)->fields) {
+            if (field.type.contains_result() &&
+                (field.name != "output" || field.type.form != Type::Optional)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Only the exact place `&mut local` (including method autoref) is tracked.
+    static int borrowed_local(const Expr& arg) {
+        if (arg.kind == Expr::Borrow && arg.type.form == Type::MutableReference &&
+            arg.args.size() == 1 && arg.args[0]->kind == Expr::Name &&
+            arg.args[0]->link_name.empty()) {
+            return arg.args[0]->symbol;
+        }
+        return -1;
+    }
+    // run() ends all registrations on this executor. The pending result itself
+    // stays live until take() transfers it to the caller.
+    static void update_registrations(State& state, int executor, int next) {
+        charge(1 + state.pending().size());
+        for (const int id : state.pending()) {
+            if (const auto* local = state.local(id); local && local->task_executor == executor) {
+                state.local_mut(id).task_executor = next;
+            }
+        }
+    }
     // A callee given `&mut` to result-bearing storage may store a new result there (D149): the
     // referent's obligations are pending again and its variant facts are unknown.
     void reinstate(const Path& path, const Type& referent, State& state) {
@@ -3848,6 +3924,7 @@ class BorrowChecker {
             return;
         }
         auto* local = local_at(state, path);
+        local->task_executor = Local::unknown_executor;
         auto prefix = obligation_prefix(path.fields);
         const Type* type = &referent;
         if (prefix.size() != path.fields.size()) {
@@ -5139,8 +5216,13 @@ class BorrowChecker {
         if (!pending.empty()) {
             state.add_pending(id);
         }
-        state.set_local(
-            id, {Local::Ready, std::move(type), std::move(value), level, std::move(pending), {}});
+        state.set_local(id, {Local::Ready,
+                             std::move(type),
+                             std::move(value),
+                             level,
+                             Local::unknown_executor,
+                             std::move(pending),
+                             {}});
         if (auto [at, added] = root_scopes.try_emplace(local_root(id), level);
             added || at->second != level) {
             at->second = level;
@@ -6397,6 +6479,10 @@ class BorrowChecker {
         case Expr::Call: {
             Value result = unknown(e.type);
             bool capture = registering_defer && registering_defer->expr.get() == &e;
+            const auto effect =
+                receiver_views && !capture ? receiver_views->task_effect(e) : TaskEffect::None;
+            const int receiver = effect == TaskEffect::None ? -1 : borrowed_local(*e.args[0]);
+            int spawned_task = -1;
             const ReceiverView* arg0_view = nullptr;
             if (receiver_views && e.dyn_slot == -1 && !e.args.empty() && e.args[0] &&
                 e.args[0]->type.reference() && e.args[0]->type.element &&
@@ -6702,11 +6788,34 @@ class BorrowChecker {
                     place.ignore_local = source_local;
                     place.held_limit = argument_start;
                     access(place, referent_mut(loan), state, arg->span);
+                    if (argument_type.form == Type::MutableReference && !state.pending().empty() &&
+                        effect != TaskEffect::Spawn && effect != TaskEffect::Run &&
+                        place.path.root.is_local() &&
+                        program.is_lang_item(LangItem::LocalExecutor, *argument_type.element)) {
+                        update_registrations(state, place.path.root.symbol(),
+                                             Local::unknown_executor);
+                    }
                     if (argument_type.form == Type::MutableReference &&
                         argument_type.element->contains_result()) {
                         // The callee may overwrite the referent: a result still pending under it
                         // would be lost, as with a direct store through the reference (D149).
                         const auto* owner = local_find(state, place.path);
+                        if (owner && owner->task_executor == Local::idle && place.certain &&
+                            place.path.fields.empty() && reference.at.empty() &&
+                            borrowed_local(*arg) == place.path.root.symbol()) {
+                            if (effect == TaskEffect::Take && argument_index == 0) {
+                                // The sealed method returns the old output, leaving null.
+                                // The call result carries its own ordinary obligation.
+                                auto& slot = state.local_mut(place.path.root.symbol());
+                                slot.pending_results.clear();
+                                slot.value.results.clear();
+                                continue;
+                            }
+                            if (effect == TaskEffect::Spawn && argument_index == 1 &&
+                                receiver >= 0) {
+                                spawned_task = place.path.root.symbol();
+                            }
+                        }
                         if (owner &&
                             any_result(*argument_type.element,
                                        project_results(owner->pending_results,
@@ -6851,6 +6960,13 @@ class BorrowChecker {
             } else {
                 for (const auto& [path, referent] : replaced) {
                     reinstate(path, *referent, state);
+                }
+                if (spawned_task >= 0) {
+                    // A failed spawn on an idle slot leaves it idle. Either way
+                    // no other executor can subsequently publish an output.
+                    state.local_mut(spawned_task).task_executor = receiver;
+                } else if (effect == TaskEffect::Run && receiver >= 0) {
+                    update_registrations(state, receiver, Local::idle);
                 }
             }
             // Position-independent: a deferred replace is checked at registration too, since
@@ -7360,6 +7476,17 @@ class BorrowChecker {
     }
     // The static-text root's name (D427): no link name contains a space.
     static constexpr const char* static_text_name = "static text";
+    void store_local(State& state, int id, const Type& type, Value value, int level, Span span,
+                     const Expr& init) {
+        const bool fresh = fresh_task(type, init);
+        if (fresh) {
+            value.results.clear();
+        }
+        store(state, id, type, std::move(value), level, span);
+        if (fresh && state.reachable()) {
+            state.local_mut(id).task_executor = Local::idle;
+        }
+    }
     // A straight-line statement (the forward graph's Simple step); its Enter step charged it and
     // pruned at its Before point.
     void simple(const Stmt& st, State& state) {
@@ -7386,7 +7513,7 @@ class BorrowChecker {
             if (!state.reachable()) {
                 return;
             }
-            store(state, st.symbol, st.type, std::move(value), scope, st.span);
+            store_local(state, st.symbol, st.type, std::move(value), scope, st.span, *st.expr);
             break;
         }
         case Stmt::Assign: {
@@ -7535,7 +7662,11 @@ class BorrowChecker {
                     drop_carried(overwritten, state, st.span);
                 }
                 const int level = state.local_at(id).scope;
-                store(state, id, st.type, std::move(value), level, st.span);
+                if (!state.pending().empty() &&
+                    program.is_lang_item(LangItem::LocalExecutor, st.type)) {
+                    update_registrations(state, id, Local::unknown_executor);
+                }
+                store_local(state, id, st.type, std::move(value), level, st.span, right);
             } else if (st.place->kind == Expr::Index) {
                 // PF1.b (D1036): an element write is a weak update of the array's loans (the
                 // index is unknown, so every other element may still hold the old ones).
@@ -7603,6 +7734,7 @@ class BorrowChecker {
                         reinstate(target.path, st.place->type, state);
                         continue;
                     }
+                    local->task_executor = Local::unknown_executor;
                     embed(local->value, target.path.fields, value);
                     // D110: the field (and every field moved below it) is initialised again.
                     // They are contiguous from the target's lower bound; the erase shifts the
@@ -8276,9 +8408,10 @@ class BorrowChecker {
             const Value& x = a.value;
             const Value& y = b.value;
             return a.status == b.status && a.scope == b.scope &&
-                   a.pending_results == b.pending_results && a.moved_fields == b.moved_fields &&
-                   a.move_site == b.move_site && x.absences == y.absences && x.moves == y.moves &&
-                   x.results == y.results && x.tags == y.tags && x.terminal == y.terminal &&
+                   a.task_executor == b.task_executor && a.pending_results == b.pending_results &&
+                   a.moved_fields == b.moved_fields && a.move_site == b.move_site &&
+                   x.absences == y.absences && x.moves == y.moves && x.results == y.results &&
+                   x.tags == y.tags && x.terminal == y.terminal &&
                    x.references.frozen() == y.references.frozen() && a.type == b.type;
         };
         for (uint32_t at = 0; at < graph.blocks.size() && at < oracle.size(); ++at) {
@@ -9418,7 +9551,29 @@ ReceiverViewLookup::ReceiverViewLookup(const Program& program) {
     unit_of.reserve(total_fns);
     by_link.reserve(total_fns);
     for (size_t u = 0; u < program.units.size(); ++u) {
+        const auto& unit = *program.units[u];
+        const auto contains_role = [&](LangItem role) {
+            return std::ranges::any_of(unit.module.structures, [&](const Structure& decl) {
+                return program.lang_struct(role) == &decl;
+            });
+        };
+        const bool local_tasks = unit.shipped_std && program.lang_struct(LangItem::Task) &&
+                                 contains_role(LangItem::Task) &&
+                                 contains_role(LangItem::LocalExecutor);
         for (const auto& f : program.units[u]->module.functions) {
+            // The trusted contract covers only these declarations in the
+            // defining unit of both sealed types. Callers use identity.
+            if (local_tasks && f.public_symbol && !f.poisoned) {
+                if (f.name == "Task.new" && f.parameters.size() == 1) {
+                    task_new = &f;
+                } else if (f.name == "Task.take" && f.parameters.size() == 1) {
+                    task_take = &f;
+                } else if (f.name == "LocalExecutor.spawn_in" && f.parameters.size() == 2) {
+                    task_spawn = &f;
+                } else if (f.name == "LocalExecutor.run" && f.parameters.size() == 1) {
+                    task_run = &f;
+                }
+            }
             unit_of.emplace(&f, u);
             if (!f.link_name.empty()) {
                 by_link.emplace(f.link_name, std::pair{u, &f});
@@ -9711,7 +9866,13 @@ void recheck_instance_borrows(Program& program, size_t unit, Function& instance)
     Replay replay;
     std::optional<Diagnostic> broken;
     try {
-        recover(source, [&] { check_body(source, instance, program, replay); });
+        std::optional<ReceiverViewLookup> views;
+        if (program.lang_struct(LangItem::Task)) {
+            views.emplace(program);
+        }
+        recover(source, [&] {
+            check_body(source, instance, program, replay, views ? &*views : nullptr, unit);
+        });
     } catch (const Stop&) { // NOLINT(bugprone-empty-catch): Stop follows a recorded diagnostic,
                             // read just below and turned into the E9000 recheck report
     }

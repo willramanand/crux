@@ -43,7 +43,7 @@ SCENARIOS = {
         "fail_void_task.cx": "E0102",  # L3.7
     },
     "s19_async": {
-        "fail_spawn_fallible.cx": "E0301",  # L3.7
+        "fail_spawn_fallible.cx": "",  # L3.7 tracks the slot until the executor finishes.
         "probe_seq.cx": "",
     },
     "s20_cancellation": {"probe_enum_eq.cx": "E0412 E0102"},  # L-DX.3

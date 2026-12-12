@@ -1254,7 +1254,7 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
 
 // The inventory test compares this table with src/lang_items.hpp.
 fn lang_item(src: StringView, arg: lex::Token): bool {
-    let names = "StringView CStr WStr Uninit InteriorMut Atomic Caller PanicInfo Context MemoryOrder AllocError Poll Add Sub Mul Div Rem Neg BitAnd BitOr BitXor Shl Shr BitNot Eq Order Index IndexMut Iterator Operation Hash".bytes();
+    let names = "StringView CStr WStr Uninit InteriorMut Atomic Caller PanicInfo Context MemoryOrder AllocError Poll Add Sub Mul Div Rem Neg BitAnd BitOr BitXor Shl Shr BitNot Eq Order Index IndexMut Iterator Operation Hash Task LocalExecutor".bytes();
     var start: usize = 0;
     var end: usize = 0;
     while (end <= names.len()) {

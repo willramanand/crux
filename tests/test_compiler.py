@@ -23897,6 +23897,97 @@ fn main(): i32 { return task::block_on(frame(1)) as i32; }""")
                 self.assertEqual(diagnostics[0]["code"], code, built)
                 self.assertIn(needle, diagnostics[0]["message"])
 
+    TASK_RESULT = """module local_results;
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+enum E { bad }
+async fn fetch(n: i32): i32 fails E {
+    if (n < 0) { return err(.bad); }
+    return ok(n);
+}
+"""
+
+    def test_fallible_local_tasks(self):
+        # Check both the original pair of timer operations and the ready/error cases.
+        source = ROOT / "tests/ergonomics/scenarios/s19_async/fail_spawn_fallible.cx"
+        self.native(source.read_text(), 100, build_timeout=60)
+        program = self.TASK_RESULT + """
+fn main(): i32 {
+    var ex = LocalExecutor.new(1);
+    var a = Task.new(fetch(-1));
+    var b = Task.new(fetch(42));
+    unsafe {
+        if (!ex.spawn_in(&mut a)) { assert(false, "first spawn"); }
+        if (ex.spawn_in(&mut b)) { assert(false, "full executor"); }
+    }
+    ex.run();
+    if let r = a.take() {
+        match r { ok(_) => { assert(false, "success"); }, err(_) => {}, }
+    } else { assert(false, "empty"); }
+    if let r = b.take() { discard r; assert(false, "unexpected output"); }
+    unsafe { discard ex.spawn_in(&mut b); }
+    ex.run();
+    if let r = b.take() {
+        return match r { ok(n) => n, err(_) => 1, };
+    }
+    return 2;
+}
+"""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix="task_results_"))
+        env = {"CLYNX_STD_CACHE": str(root / "std_cache"), "CLYNX_STD_SNAPSHOT": "on",
+               "CLYNX_DAEMON": "0", "CRUX_INTERNAL_STD_SNAPSHOT_STRICT": "1"}
+        self.snapshot_cold_warm_off(root, env, program, warm_hit=1)
+
+    def test_fallible_task_obligations(self):
+        start = (self.TASK_RESULT + "fn work(flag: bool) {\n"
+                 "    var ex = LocalExecutor.new(1);\n"
+                 "    var b = Task.new(fetch(42));\n"
+                 "    unsafe { discard ex.spawn_in(&mut b); }\n")
+        finish = "\nreturn;\n}\nfn main() {}\n"
+        for body in (
+                "ex.run();",
+                "discard b.take(); ex.run();",
+                "discard ex.run_until_stalled(); discard b.take();",
+                "var other = LocalExecutor.new(1); other.run(); discard b.take(); ex.run();",
+                "if (flag) { ex.run(); } discard b.take();",
+                "let alias = &mut ex; alias.run(); discard b.take();",
+                "ex = LocalExecutor.new(1); ex.run(); discard b.take();",
+                "ex.run(); if (flag) { discard b.take(); }",
+                "ex.run(); let result = b.take();",
+                "ex.run(); if let result = b.take() {}",
+                "ex.run(); b = Task.new(fetch(1));",
+                "ex.run(); unsafe { discard ex.spawn_in(&mut b); }",
+                "var other = LocalExecutor.new(1); unsafe { discard other.spawn_in(&mut b); } "
+                "other.run(); discard b.take();",
+                "ex.run(); let alias = &mut b; discard alias.take();"):
+            with self.subTest(body=body):
+                data = self.reject(start + body + finish, "E0301")
+                self.assertNotEqual(data["diagnostics"][0]["primary_span"]["start_line"],
+                                    start.count("\n"), data)
+        self.accept(start + "if (flag) { ex.run(); } else { ex.run(); } discard b.take();" + finish)
+        self.reject(self.TASK_RESULT + """
+struct Saved impl task::Operation { prior: Result<i32, E>; }
+type Saved.Output = i32;
+fn Saved.poll(self: &mut Self, cx: &mut task::Context): task::Poll<i32> {
+    return task::Poll<i32>.pending;
+}
+fn main() { let t = Task.new(Saved { prior: ok(1) }); }
+""", "E0301")
+        self.reject(self.TASK_RESULT +
+                    "struct Local { k: u32; } fn Local.run(self: &mut Local) {}\n" +
+                    start[len(self.TASK_RESULT):] +
+                    "var other = Local { k: 0 }; other.run(); discard b.take(); ex.run();" + finish,
+                    "E0301")
+        self.reject("""module twin;
+import std::task::local;
+enum E { bad }
+struct Task { output: Result<i32, E>?; }
+fn Task.new(): Task { let r: Result<i32, E> = ok(1); return Task { output: r }; }
+fn Task.take(self: &mut Task): Result<i32, E>? { return null; }
+fn main() { var t = Task.new(); discard t.take(); }
+""", "E0301")
+
     def test_async_local_executor(self):
         # R9 step 7 (docs/architecture/async.md, D1089): LocalExecutor over tasks in caller
         # storage. A 100-frame loop that respawns async fn tasks into reused slots keeps the
@@ -32133,6 +32224,8 @@ fn main(): i32 {
         'Operation': 'pub interface Operation { type Output; fn poll(self: &mut Self, cx: &mut Context): Poll<Self.Output>; }'
                       ' pub struct Context {} pub enum Poll<T> { ready { pub value: T }, pending }',
         'Hash': 'pub interface Hash { fn hash(self: &Self, state: &mut SipHash13); } pub struct SipHash13 {}',
+        'Task': 'pub struct Task<O> { op: O; }',
+        'LocalExecutor': 'pub struct LocalExecutor { live: usize; }',
     }
 
     def test_lang_items_require_shipped_declaration(self):

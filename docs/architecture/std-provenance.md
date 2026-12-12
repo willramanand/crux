@@ -71,6 +71,11 @@ The editor uses the same identity when offering atomic methods or suggesting a
 async function uses the task module's `Context` and `Poll`. Atomic operations
 use `MemoryOrder` and fallible allocation uses `AllocError`.
 
+The borrow checker resolves four [local task methods](local-task-results.md)
+from the shipped unit that defines both `Task` and `LocalExecutor`. It compares
+each direct call with the corresponding declaration before tracking a
+fallible output across spawn, completion and take.
+
 The declaration pass assigns a literal role to the shared type traits of the
 bound `StringView`, `CStr` and `WStr` declarations. Borrow checking and lowering
 consult those traits. A bare type path carries no role. An incomplete editor

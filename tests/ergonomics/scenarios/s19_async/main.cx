@@ -24,9 +24,8 @@ async fn fetch_pair(a: u32, b: u32): u32 fails LoadError {
     return ok(x + y);
 }
 
-// Spawning a fallible op: `spawn_in(&mut ta)` with ta: Task<fetch op> -> E0301 "a result may be
-// overwritten by the callee before it is handled or discarded" (fail_spawn_fallible.cx).
-// Workaround: an infallible wrapper task.
+// This variant handles errors in the child. The companion fail_spawn_fallible.cx
+// handles each result after the executor finishes.
 async fn fetch_or_zero(id: u32): u32 {
     return match await fetch(id) {
         ok(v) => v,
