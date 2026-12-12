@@ -26412,17 +26412,18 @@ fn main(): i32 {
             with self.subTest(path=path.relative_to(ROOT).as_posix()):
                 data = self.envelope(result)
                 self.assertEqual([d for d in data['diagnostics'] if d['severity'] == 'error'], [], data)
-        # The privilege follows the canonical path, not the declared name: a user file outside
-        # stdlib/ that declares a `std` module (even at stdlib's relative path) gets none.
+        # A user file at the same relative path cannot declare a reserved module.
+        # With an ordinary name it reaches type checking without std privileges.
         body = ('pub fn f(): i32 { var b: u8[1] = [65];'
                 ' unsafe { let v = StringView.from_utf8_unchecked(b[0..1]); } return 0; }')
         for module in ('std/string/utf8.cx', 'std.cx'):
-            with self.subTest(module=module):
-                logical = module[:-3].replace('/', '::')
-                source = self.module_fixture({'main.cx': 'module app; fn main() {}',
-                                              module: 'module ' + logical + '; ' + body})
-                data = self.envelope(self.invoke('check', source.parent / module, '--format', 'json'))
-                self.assertIn('E0110', [d['code'] for d in data['diagnostics']], data)
+            logical = module[:-3].replace('/', '::')
+            for name, code in ((logical, 'E0116'), ('consumer', 'E0110')):
+                with self.subTest(module=module, name=name):
+                    source = self.module_fixture({'main.cx': 'module app; fn main() {}',
+                                                  module: 'module ' + name + '; ' + body})
+                    data = self.envelope(self.invoke('check', source.parent / module, '--format', 'json'))
+                    self.assertEqual([d['code'] for d in data['diagnostics']], [code], data)
 
     def test_std_declaration_reserved(self):
         # The entry file has no import edge on which to detect shadowing.
