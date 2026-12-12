@@ -18184,6 +18184,7 @@ class Checker {
         const auto span = st.expr->span;
         auto attempt = make_expr();
         attempt->kind = Expr::Try;
+        attempt->text = "$return";
         attempt->span = span;
         attempt->args.push_back(std::move(st.expr));
         auto made = make_expr();
@@ -18218,6 +18219,54 @@ class Checker {
         cast_site = e.get();
         expression(e, type);
         cast_site = outer;
+    }
+    void check_move(Expr& move) {
+        const auto& value = *move.args[0];
+        if (!value.type.copyable() && !value.is_place) {
+            s.fail("E0106", "move requires an existing noncopyable place", move.span);
+        }
+        move.type = value.type;
+        move.constant = value.constant;
+        move.floating_constant = value.floating_constant;
+        record_partial_move(value);
+    }
+    // L-DX.2: only the value delivered to the caller moves. Check first, so a call named
+    // ok or err stays a call and a copyable projection of an owner stays a copy.
+    void move_return_value(E& e) {
+        if (e->kind == Expr::Match) {
+            for (auto& arm : e->arms) {
+                if (arm->expr) {
+                    move_return_value(arm->expr);
+                }
+            }
+            return;
+        }
+        if (e->kind == Expr::Present || (e->kind == Expr::Variant && e->result_constructor)) {
+            if (!e->args.empty()) {
+                move_return_value(e->args[0]);
+            }
+            return;
+        }
+        if (!e->is_place || e->type.copyable()) {
+            return;
+        }
+        const Expr* root = e.get();
+        while (root->kind == Expr::Member) {
+            root = root->args[0].get();
+            if (root->type.reference() || root->type.form == Type::Owner) {
+                return;
+            }
+        }
+        if (root->kind != Expr::Name || root->symbol < 0 || !root->link_name.empty()) {
+            return;
+        }
+        auto move = make_expr();
+        move->kind = Expr::Move;
+        move->text = "move";
+        move->span = e->span;
+        move->args.push_back(std::move(e));
+        check_move(*move);
+        e = std::move(move);
     }
     // R9 step 3 (docs/architecture/async.md 2.1): what an `async fn` may declare before the
     // transform handles it; its body checks like a sync body with `result` = the declared one.
@@ -20197,6 +20246,10 @@ class Checker {
                 s.fail("E0302", "try requires exactly the enclosing function's error type",
                        e->span);
             }
+            if (e->text == "$return") {
+                // wrap_return inserts this try even for a void success payload.
+                move_return_value(e->args[0]);
+            }
             e->wrap = -1;
             if (*e->args[0]->type.error != *result.error) {
                 e->wrap = wrap_variant(*result.error, *e->args[0]->type.error, e->span);
@@ -20600,13 +20653,7 @@ class Checker {
             break;
         case Expr::Move:
             expression(e->args[0]);
-            if (!e->args[0]->type.copyable() && !e->args[0]->is_place) {
-                s.fail("E0106", "move requires an existing noncopyable place", e->span);
-            }
-            e->type = e->args[0]->type;
-            e->constant = e->args[0]->constant;
-            e->floating_constant = e->args[0]->floating_constant;
-            record_partial_move(*e->args[0]);
+            check_move(*e);
             break;
         case Expr::Null:
             if (!expected || expected->form != Type::Optional) {
@@ -22430,6 +22477,7 @@ class Checker {
                            st.span);
                 }
                 current_function->result = st.expr->type;
+                move_return_value(st.expr);
                 st.kind = Stmt::Return;
                 return true;
             }
@@ -22554,6 +22602,7 @@ class Checker {
             }
             if (st.expr) {
                 site_expression(st.expr, result);
+                move_return_value(st.expr);
             } else if (result.name != "void") {
                 s.fail("E0102", "return requires a " + result.name + " value", st.span);
             }

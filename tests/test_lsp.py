@@ -5489,6 +5489,18 @@ pub fn take<I: Get>(x: &I) { discard x.get(); }
         self.assertEqual(client.diagnostics(main,2)['diagnostics'],[])
         self.assertEqual(client.stop(),0)
 
+    def test_implicit_move_return_diagnostics(self):
+        head = self.OWNER_HEAD + 'fn pass(x: own Item): own Item => x;\n'
+        text = head + 'fn Pair.first(self: Pair): own Item { return self.a; }\nfn main() {}\n'
+        main = self.write('return_moves/main.cx', text)
+        client = self.client()
+        client.open(main, text)
+        self.assertEqual(errors(client.diagnostics(main)), [])
+        call = text.replace('return self.a;', 'return pass(self.a);')
+        self.assertEqual([d['code'] for d in self.recheck(client, main, call, 2)], ['E0205'])
+        self.assertEqual(self.recheck(client, main, text, 3), [])
+        self.assertEqual(client.stop(), 0)
+
     def test_code_action_insert_explicit_move(self):
         # E0205: noncopyable local or field gets "Insert explicit 'move'"; overlapping move
         # and static move errors get no action.

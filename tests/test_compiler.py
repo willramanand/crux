@@ -599,6 +599,115 @@ class CompilerTests(unittest.TestCase):
     PARTIAL = ("struct Item{value:i32;} struct Pair{a:own Item;b:own Item;} fn take(x:own Item){} "
                "fn pair(a:i32,b:i32):Pair{return {a:new Item{value:a},b:new Item{value:b}};} ")
 
+    def test_return_moves_cleanup(self):
+        # L-DX.2. Check both branches. The unselected field drops before the caller
+        # releases the result. A condition with a side effect runs exactly once.
+        programs = [
+            ("""
+            fn Pair.first(self: Pair): own Item => (self.a);
+            fn make(): Pair { let p = pair(42, 0); return p; }
+            fn main(): i32 {
+                let f = fn(x: own Item) => x;
+                let x = f(make().first());
+                return x.value;
+            }
+            """, [2, 1], []),
+            ("""
+            fn tick(n: &mut i32): bool { *n += 1; return *n == 1; }
+            fn pick(p: Pair, n: &mut i32): own Item {
+                return if tick(n) { p.a } else { p.b };
+            }
+            fn main(): i32 {
+                var n = 0;
+                let a = pick(pair(20, 0), &mut n);
+                let b = pick(pair(0, 20), &mut n);
+                return n + a.value + b.value;
+            }
+            """, [2, 3, 4, 1], []),
+            ("""
+            fn pick(p: Pair, i: i32): own Item {
+                return match i { 0 => p.a, _ => p.b, };
+            }
+            fn main(): i32 {
+                let a = pick(pair(20, 0), 0);
+                let b = pick(pair(0, 22), 1);
+                return a.value + b.value;
+            }
+            """, [2, 3, 4, 1], []),
+            ("""
+            fn pick(c: bool): own Item? {
+                return if c { let p = pair(42, 0); p.a } else { null };
+            }
+            fn main(): i32 {
+                if let x = pick(true) { return x.value; }
+                return 0;
+            }
+            """, [2, 1], []),
+            ("""
+            fn pick(p: Pair, c: bool): own Item fails own Item {
+                return if c { ok(p.a) } else { err(p.b) };
+            }
+            fn read(c: bool): i32 {
+                return match pick(pair(20, 22), c) { ok(a) => a.value, err(b) => b.value, };
+            }
+            fn main(): i32 { return read(true) + read(false); }
+            """, [2, 1, 3, 4], []),
+            ("""
+            struct D { v: own Item; }
+            drop fn D(self: &mut D) {}
+            fn pass(d: D): D { return d; }
+            fn main(): i32 {
+                let d = pass(D { v: new Item { value: 42 } });
+                return d.v.value;
+            }
+            """, [1], ["D"]),
+        ]
+        for mode in ("debug", "release"):
+            for body, frees, drops in programs:
+                with self.subTest(body=body, mode=mode):
+                    self.resources(self.PARTIAL + body, frees=frees, drops=drops, mode=mode)
+
+    def test_return_moves_instantiated(self):
+        body = """
+        struct Duo<T> { a: T; b: T; }
+        fn first<T>(p: Duo<T>): T => p.a;
+        fn pass<T>(x: T): T { return x; }
+        fn handle(x: &mut i32): &mut i32 { return x; }
+        fn main(): i32 {
+            let x = first(Duo<own Item> { a: new Item { value: 40 }, b: new Item { value: 0 } });
+            var n = first(Duo<i32> { a: 1, b: 0 });
+            let r = handle(&mut n);
+            *r += 1;
+            let y = pass(move x);
+            return y.value + pass(n);
+        }
+        """
+        for recheck in ("0", "1"):
+            with self.subTest(recheck=recheck), mock.patch.dict(
+                    os.environ, CRUX_INTERNAL_RECHECK_INSTANCES=recheck):
+                self.resources(self.PARTIAL + body, frees=[2, 1], drops=[])
+
+    def test_return_moves_rejections(self):
+        cases = [
+            ("fn Pair.f(self: &Pair): own Item => self.a;", "E0205"),
+            ("fn Pair.f(self: &mut Pair): own Item => self.a;", "E0205"),
+            ("fn f(p: own Pair): own Item => p.a;", "E0205"),
+            ("fn f(p: Pair[2]): Pair => p[0];", "E0205"),
+            ("drop fn Pair(self: &mut Pair) {} fn f(p: Pair): own Item => p.a;", "E0206"),
+            ("fn f(p: Pair): Pair { take(move p.a); return p; }", "E0206"),
+            ("fn inspect(i: &Item) {} fn f(p: Pair): own Item { defer inspect(&*p.a); return p.a; }", "E0202"),
+            ("fn f(x: own Item): own Item { defer take(move x); return x; }", "E0201"),
+            ("fn f(x: own Item): Pair { return { a: x, b: new Item { value: 0 } }; }", "E0205"),
+            ("fn f(x: own Item) { discard x; }", "E0205"),
+            ("fn f(x: own Item, y: own Item) { var p = move x; p = y; }", "E0205"),
+            ("fn pass(x: own Item): own Item => x; fn f(p: Pair): own Item => pass(p.a);", "E0205"),
+            ("fn ok(x: own Item): own Item => x; fn f(x: own Item): own Item => ok(x);", "E0205"),
+            ("fn f(x: own Item) { let g = fn() => x; let a = g(); }", "E0205"),
+        ]
+        for body, code in cases:
+            with self.subTest(body=body):
+                self.reject("module returns; " + self.PARTIAL + body + "fn main() {}", code)
+
     def test_partial_moves_execute(self):
         # D110: a field moves out of an aggregate without a custom destructor; the rest drops at
         # scope end, a reassigned field or whole value is whole again. Before R4a.6 every one

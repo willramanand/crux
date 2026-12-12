@@ -16,10 +16,10 @@ ROOT = Path(__file__).resolve().parent / "ergonomics" / "scenarios"
 S09 = "s09_higher_order/ice_own_fn_as_ref.cx"
 SCENARIOS = {
     "s01_basics": {},
-    "s02_structs_methods": {"fail_return_field_no_move.cx": "E0205"},  # L-DX.2 keeps field moves explicit.
+    "s02_structs_methods": {"fail_return_field_no_move.cx": ""},  # L-DX.2 by-value receiver
     "s03_borrowed_views": {},
     "s04_borrowed_aggregates": {},
-    "s05_generic_containers": {"fail_return_no_move.cx": "E0205"},  # L-DX.2
+    "s05_generic_containers": {"fail_return_no_move.cx": ""},  # L-DX.2 generic optional
     "s06_generic_fns": {},
     "s07_interfaces": {"fail_own_iface.cx": "E0102 E0901"},  # L3.7, L-DX.6
     "s08_iteration": {"fail_iter_mut_slice.cx": "E0104"},  # L-DX.7

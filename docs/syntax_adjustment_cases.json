@@ -7,7 +7,7 @@
     "interface_declaration": "struct Type impl Interface",
     "interface_methods": "module-scope fn Type.method",
     "explicit_move": "retained",
-    "implicit_move": "not_adopted",
+    "implicit_move": "return_values",
     "inline": "optional_optimizer_hint_not_header_linkage"
   },
   "instructions": [
@@ -198,14 +198,14 @@
       }
     },
     {
-      "id": "named_return_requires_move",
+      "id": "named_return_moves_implicitly",
       "minimum_stage": "M2",
       "files": {
-        "main.crn": "module tests.named_return;\nstruct Item { value: u32; }\nfn create(): own Item {\n    let item = new Item { value: 1 };\n    return item;\n}\nfn main() { }\n"
+        "main.crn": "module tests.named_return;\nstruct Item { value: u32; }\nfn create(): own Item {\n    let item = new Item { value: 1 };\n    return item;\n}\nfn main(): i32 { let item = create(); return item.value as i32; }\n"
       },
       "expected": {
-        "status": "compile_error",
-        "diagnostic_code": "E0205"
+        "status": "run_success",
+        "exit_code": 1
       }
     },
     {
@@ -284,6 +284,6 @@
     "C-layout struct conformance adds no instance fields and preserves target C layout.",
     "Cross-module inlined-body changes invalidate only actual dependent compilation artifacts; non-inlined callers retain interface-based caching.",
     "Public C exports keep required symbols even when internal calls are inlined.",
-    "Formatter and API/capability queries use the accepted declaration form and do not advertise implicit moves."
+    "Formatter and API/capability queries use the accepted declaration form and limit implicit moves to return values."
   ]
 }
