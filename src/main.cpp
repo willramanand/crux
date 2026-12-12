@@ -2571,9 +2571,9 @@ static int run_compiler(int argc, char** argv) {
             const progress::Scope codegen_stage(progress::Stage::codegen, cgus.cgus.size());
             for (size_t cgu = 0; cgu < cgus.cgus.size(); ++cgu) {
                 const progress::Step step(nullptr);
-                if (allow_fast_obj && fast_x64_eligible(*selected, opt_level, lowering_options,
-                                                        cgus.cgus[cgu], false, thin_lto,
-                                                        check_sinks_obj)) {
+                if (allow_fast_obj &&
+                    fast_x64_eligible(*selected, opt_level, lowering_options, cgus.cgus[cgu], false,
+                                      thin_lto, check_sinks_obj)) {
                     auto fast = emit_cgu_fast_x64(program, cgus, cgu, lowering_options);
                     if (fast.supported) {
                         write_file(output / ("cgu-" + std::to_string(cgu) + ".o"), fast.object);
@@ -2598,10 +2598,9 @@ static int run_compiler(int argc, char** argv) {
                     built.api.LLVMDisposeMessage(message);
                 }
                 const auto emitted =
-                    emit_object(built.module, {triple, optimize, true, check_sinks_obj, false, false,
-                                               false,
-                                               llvm_target_cpu(build), llvm_target_features(build),
-                                               opt_level, thin_lto});
+                    emit_object(built.module, {triple, optimize, true, check_sinks_obj, false,
+                                               false, false, llvm_target_cpu(build),
+                                               llvm_target_features(build), opt_level, thin_lto});
                 if (!emitted.error.empty()) {
                     source.fail("E9001", "LLVM object generation failed: " + emitted.error, {0, 0});
                 }
