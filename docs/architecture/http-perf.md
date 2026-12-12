@@ -215,6 +215,14 @@ Evidence for (d):
 - `OsReactor` re-based on this poller (fixes its 63 cap + linear search; `task/reactor.cx:172-180,242-249`)
   so `async` leaves (`TcpReadable` etc.) and the server share one mechanism.
 
+The shared HTTP/2 TLS server uses blocking reads on one connection thread. A poller wake or
+timeout can leave a Windows AFD request armed. The next fast read can consume the bytes before
+the loop takes the queued completion. Before reading on an ordinary readiness event, the same
+thread checks TLS buffers and socket readiness again. A stale event returns control to the
+loop so workers, shutdown, deferred streams and deadlines can progress. Close and error events
+still reach the read path. Linux uses level-triggered epoll here. The check adds no shared state
+and preserves the transport timeout for partial TLS records.
+
 ### 4.5 Accept path
 
 - One listener, nonblocking, registered in shard 0's poller (or a dedicated accept shard when

@@ -1452,7 +1452,10 @@ fn H2PollerWait.step(
             var idx: usize = 0;
             while (idx < self.events.len()) {
                 if (self.events[idx].token == 1) {
-                    return false;
+                    // A wake or timeout can leave an AFD poll armed. The fast path above
+                    // may have drained the input before we take its queued completion.
+                    // Recheck before a blocking read, preserving EOF and error handling.
+                    return !self.events[idx].closed && !tls_tcp_input_ready(stream);
                 }
                 idx += 1;
             }

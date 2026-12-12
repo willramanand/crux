@@ -1209,6 +1209,143 @@ fn check_h2_abrupt_tcp_close(): bool {
     return drained && got_unblocked;
 }
 
+// Bit 7: A poll timeout leaves a Windows AFD read armed. While the next producer
+// poll runs, send one PING, then stay silent. The fast path reads the PING before
+// the poller takes its completion. That old event must not stall the next DATA.
+static PING_GATE: Atomic<u32> = Atomic.new(0);
+
+fn pending_until_ping(): http::Response {
+    var polls: u32 = 0;
+    return http::Response.chunked(
+        200,
+        "text/plain",
+        new fn [move polls](buf: &mut ArrayList<u8>): http::ChunkPoll {
+            polls += 1;
+            // Two deferrals allow the dispatch wake and then a poll timeout. Defer
+            // once more after reading the PING so DATA needs another loop turn.
+            if (polls == 3) {
+                PING_GATE.store_explicit(1, .release);
+                let start = Instant.now();
+                while (PING_GATE.load_explicit(.acquire) != 2 && start.elapsed() < ms(2000)) {
+                    thread::sleep(ms(1));
+                }
+            }
+            if (polls < 5) {
+                return http::ChunkPoll.pending;
+            }
+            buf.push(42);
+            return http::ChunkPoll.done;
+        }
+    );
+}
+
+fn ping_deferred_stream(port: u16, pin: u8[32]): bool {
+    let alpns: StringView[1] = ["h2"];
+    let cfg = match tls::ClientConfig.new(tls::Trust.pinned_one(pin)).with_alpn(&alpns[..]) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    let cli = match tls::ClientContext.new(move cfg) {
+        ok(c) => move c,
+        err(_) => {
+            return false;
+        },
+    };
+    let ctx = Context.none().with_timeout(ms(3000));
+    var sock = match tcp::TcpStream.connect_host(&ctx, "127.0.0.1", port) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        },
+    };
+    discard sock.set_nodelay(true);
+    discard sock.set_context(&ctx);
+    var stream = match cli.connect("127.0.0.1", move sock) {
+        ok(s) => move s,
+        err(_) => {
+            return false;
+        },
+    };
+    var request = ArrayList<u8>.new();
+    request.extend_from_slice("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".bytes());
+    let empty: u8[0] = [];
+    push_h2_frame(&mut request, 4, 0, 0, &empty);
+    let hdr = encode_get_headers("/pending");
+    push_h2_frame(&mut request, 1, 5, 1, hdr.as_slice());
+    match io::write_all(&mut stream, request.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    while (PING_GATE.load_explicit(.acquire) != 1) {
+        if (ctx.is_done()) {
+            return false;
+        }
+        thread::sleep(ms(1));
+    }
+    var ping = ArrayList<u8>.new();
+    push_h2_frame(&mut ping, 6, 0, 0, "pingpong".bytes());
+    match io::write_all(&mut stream, ping.as_slice()) {
+        ok() => {},
+        err(_) => {
+            return false;
+        },
+    }
+    PING_GATE.store_explicit(2, .release);
+    var ack = false;
+    while (!ctx.is_done()) {
+        if let fr = read_h2_frame_tls(&mut stream) {
+            if (fr.ftype == 6 && fr.flags == 1) {
+                ack = true;
+            } else if (fr.ftype == 0 && fr.sid == 1) {
+                return ack && fr.payload.len() == 1 && fr.payload[0] == 42;
+            }
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
+fn check_h2_stale_readiness(): bool {
+    let bound = if let b = bind_loopback() {
+        move b
+    } else {
+        return false;
+    };
+    let port = bound.1;
+    let lst = move bound.0;
+    let alpns: StringView[1] = ["h2"];
+    let pair = if let p = make_self_signed(&alpns[..]) {
+        move p
+    } else {
+        return false;
+    };
+    let pin = pair.1;
+    let sctx = sync::AtomicShared.new(move pair.0);
+    let sa = sync::AtomicShared.new(
+        http::Server.new(
+            fn(ex: &mut http::Exchange): http::Response {
+                discard &*ex;
+                return pending_until_ping();
+            }
+        )
+    );
+    let stop = CancelSource.new();
+    let tok = stop.context();
+    let h = thread::start(
+        fn [move sa, move lst, move sctx, move tok](): bool {
+            return http::Server.serve_tls_with_drain(&sa, &lst, &sctx, &tok, ms(2000));
+        }
+    );
+    let delivered = ping_deferred_stream(port, pin);
+    stop.cancel();
+    return (move h).join() && delivered;
+}
+
 pub fn main(): i32 {
     var fail_mask: i32 = 0;
     if (!check_wss_h1_tls()) {
@@ -1231,6 +1368,9 @@ pub fn main(): i32 {
     }
     if (!check_h2_abrupt_tcp_close()) {
         fail_mask = fail_mask | 64;
+    }
+    if (!check_h2_stale_readiness()) {
+        fail_mask = fail_mask | 128;
     }
     return fail_mask;
 }
