@@ -127,6 +127,12 @@ This includes arguments before the body starts and values still owned by the fra
 when it suspends. A value already consumed needs no rollback. Normal completion
 still requires explicit consumption.
 
+For example, an `ArrayList<Ticket>` can store tickets behind a pointer. Its
+destructor drops the elements, so a linear `Ticket` must have its own rollback
+destructor if the list survives a suspension. The compiler cannot prove a list
+is empty by inspecting its length. Finish the list before suspending if its
+elements have no rollback.
+
 | Exit | Duty for a live linear value |
 |---|---|
 | Normal scope exit, successful return, loop exit | Consume it explicitly. |

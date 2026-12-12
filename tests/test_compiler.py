@@ -22550,6 +22550,76 @@ fn main(): i32 {
 }""".replace("WORKER", worker)
                 self.assertEqual(self.native(code, 1).stdout.splitlines(), ["drop"])
 
+    def test_async_cancellation_hidden_elements(self):
+        head = self.CANCEL_LINEAR.replace("import std::iter;", """import std::iter;
+import std::collection::ArrayList;
+import std::io;
+import std::memory;""")
+        source = head + """
+struct Pending impl task::Operation {}
+type Pending.Output = u32;
+fn Pending.poll(self: &mut Self, cx: &mut task::Context): task::Poll<u32> {
+    return task::Poll<u32>.pending;
+}
+async fn held(): u32 {
+    var xs = ArrayList<Ticket>.new();
+    xs.push(Ticket { id: 1 });
+    discard await Pending {};
+    while (true) {
+        let item = xs.pop();
+        if let ticket = move item { (move ticket).finish(); } else { break; }
+    }
+    (move xs).destroy_empty();
+    return 1;
+}
+fn pack<T>(x: T): ArrayList<T> {
+    var xs = ArrayList<T>.new();
+    xs.push(move x);
+    return move xs;
+}
+fn slot<T>(x: &T): memory::Uninit<T> { return memory::Uninit<T>.new(); }
+fn main() {
+    let waker = task::Waker.noop();
+    var cx = task::Context.from_waker(&waker);
+    var op = held();
+    discard op.poll(&mut cx);
+"""
+        d = self.reject(source + "}", "E0208")["diagnostics"][0]
+        self.assertIn("cancellation", d["message"])
+        self.assertIn("Ticket", d["message"])
+        self.assertEqual(d["primary_span"]["start_byte"], source.index("await Pending"))
+        source = source.replace("struct Pending", """
+drop fn Ticket(self: &mut Ticket) { discard io::println("rollback"); }
+struct Pending""")
+        for wrap in ["let xs = pack(move op);",
+                     "let f: own FnOnce(): u32 = new fn [move op](): u32 => task::block_on(move op);"
+                     " let xs = pack(move f);"]:
+            with self.subTest(wrap=wrap):
+                code = source + wrap
+                self.assertEqual(self.native(code + "}", 0).stdout.splitlines(), ["rollback"])
+                self.reject(code + "memory::forget(move xs); }", "E0102")
+                self.reject(code + "var u = slot(&xs); u.write(move xs); }", "E0830")
+
+    def test_async_cancellation_visible_storage(self):
+        self.native(self.CANCEL_LINEAR.replace("import std::iter;", "import std::memory;") + """
+struct Holder<linear T> { item: T?; }
+drop fn Holder(self: &mut Self) {}
+fn Holder.finish(self: Self) {}
+async fn empty() {
+    let h = Holder<Ticket> { item: null };
+    discard await one();
+    (move h).finish();
+}
+ref struct View<T> { x: &T; }
+drop fn View(self: &mut Self) {}
+struct Raw<T> { p: const T*; }
+fn inspect<T>(x: &T) {
+    memory::forget(View<T> { x: x });
+    memory::forget(Raw<T> { p: &raw *x });
+    memory::forget(memory::Uninit<T>.new());
+}
+fn main() { let op = one(); inspect(&op); }""", 0)
+
     def test_async_cancellation_opaque_frames(self):
         head = self.CANCEL_LINEAR.replace("import std::task;", "import std::task; import std::memory;")
         prelude = head + """

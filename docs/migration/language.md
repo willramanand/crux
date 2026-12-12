@@ -122,6 +122,12 @@ callback only captures an integer. For example, replace
 move the callback to its next owner. Borrowed callbacks and function pointers
 keep their existing rules.
 
+Check containers with a destructor, including lists of operations or stored
+callbacks. Their type arguments keep the same cleanup restrictions even if
+the allocation is behind a pointer. For a list of linear elements without
+rollback, drain the list, consume each element and call `destroy_empty` before
+awaiting. The compiler treats the list as potentially populated until then.
+
 Check the entry point, rebuild each concrete generic call and exercise
 dropping the operation before polling and after each pending poll. Check
 that each live transaction rolls back exactly once and completed work

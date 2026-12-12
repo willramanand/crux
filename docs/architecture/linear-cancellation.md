@@ -61,6 +61,23 @@ The scoped thread and job APIs move the closure into a raw slot before the
 worker takes it. Write the value into the slot directly so that a scoped
 worker can receive a frame without using `memory::forget` on a second copy.
 
+## Generic owners
+
+A container can own elements in a separate allocation. Looking only at its
+fields misses those elements when the allocation is represented by a pointer.
+An array list of suspended operations and an array list of boxed callbacks
+both need their cleanup. Preserve the restriction through type arguments of
+generic owners with a destructor. Borrowing views and uninitialized storage
+keep their existing rules.
+
+A linear parameter also gives its owning instance a linear obligation even
+when the concrete element is absent from the visible fields. In that case
+check the element for rollback at cancellation. When a field holds the
+argument by value, use the existing projection facts. An empty optional
+field can then stay empty across suspension. This rule uses declarations,
+so a dynamically allocated list can require element rollback even when
+the list happens to be empty.
+
 ## Verification
 
 In `tests/test_compiler.py`, demonstrate the old compiler accepting a missing

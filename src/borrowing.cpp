@@ -2641,6 +2641,34 @@ class BorrowChecker {
         }
         return false;
     }
+    // Is the element represented in the projection tree? A visible field
+    // already has precise facts (e.g. a known-empty optional). A raw pointer
+    // to an allocation and the contents of Uninit have no such projection.
+    bool has_element_projection(const Type& owner, const Type& element) const {
+        std::vector<const Type*> work{&owner};
+        std::unordered_set<const Type*> seen;
+        while (!work.empty()) {
+            const auto* type = work.back();
+            work.pop_back();
+            charge(1);
+            if (*type == element) {
+                return true;
+            }
+            if (!type->contains_linear() || (type->traits && type->traits->never_drops) ||
+                !seen.insert(type).second) {
+                continue;
+            }
+            Facts<Projection> fields;
+            result_paths(*type, {}, fields, true);
+            charge(fields.size());
+            for (const auto& field : fields) {
+                if (summary(field)) {
+                    work.push_back(summary_types[field.back()]);
+                }
+            }
+        }
+        return false;
+    }
     // A path can name a particular linear root or summarize many possible
     // obligations in an unexamined payload. Visit each summarized type once,
     // even when many fields share it. A cleanup flag on some other field does
@@ -2650,9 +2678,18 @@ class BorrowChecker {
         if (!type.contains_linear() || pending.empty()) {
             return;
         }
+        std::vector<const Type*> work;
+        std::unordered_set<const Type*> seen;
+        const auto enqueue = [&](const Type& sub) {
+            if (sub.contains_linear() && seen.insert(&sub).second) {
+                work.push_back(&sub);
+            }
+        };
         const auto check_root = [&](const Type& at) {
-            if (at.form == Type::Named && at.traits && at.traits->linear_root &&
-                !at.traits->destructor) {
+            if (at.form != Type::Named || !at.traits || !at.traits->linear_root) {
+                return;
+            }
+            if (!at.traits->destructor) {
                 source.fail("E0208",
                             "cancellation " + std::string(point) + " could drop a live linear `" +
                                 display_diagnostic_type(program, at) +
@@ -2660,17 +2697,40 @@ class BorrowChecker {
                                 "the value before suspension",
                             span);
             }
+            // A generic owner can drop its storage while silently abandoning
+            // elements held behind a pointer. D869 makes each admitted linear
+            // argument part of the owner's duty even without a visible field.
+            const auto hidden = [&](const auto& instance) {
+                if (!instance.instance_of) {
+                    return;
+                }
+                const auto& params = instance.instance_of->generics;
+                charge(instance.instance_args.size());
+                for (size_t i = 0; i < instance.instance_args.size() && i < params.size(); ++i) {
+                    const auto& arg = instance.instance_args[i];
+                    if (params[i].linear && arg.contains_linear() &&
+                        !has_element_projection(at, arg)) {
+                        enqueue(arg);
+                    }
+                }
+            };
+            if (at.traits->enumeration) {
+                const auto* item = program.enumerations->at(at.name);
+                if (!item->ref_enum) {
+                    hidden(*item);
+                }
+            } else {
+                const auto* item = program.structures->at(at.name);
+                if (!item->ref_struct) {
+                    hidden(*item);
+                }
+            }
         };
-        std::vector<const Type*> work;
-        std::unordered_set<const Type*> seen;
         const auto visit = [&](const Type& base, const Facts<Projection>& paths) {
             charge(1 + paths.size());
             for (const auto& path : paths) {
                 if (summary(path)) {
-                    const auto* sub = summary_types[path.back()];
-                    if (sub->contains_linear() && seen.insert(sub).second) {
-                        work.push_back(sub);
-                    }
+                    enqueue(*summary_types[path.back()]);
                 } else if (const auto* at = type_at(base, path, 0)) {
                     check_root(*at);
                 }

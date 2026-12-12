@@ -3875,6 +3875,40 @@ bool instance_linear_root(const Instance& instance, bool declared_linear) {
     }
     return declared_linear;
 }
+// A destructor can own elements through a raw allocation or uninitialized
+// storage. Its fields alone cannot tell whether it must run. Borrowing views
+// still inherit cleanup duties from any fields they hold by value.
+template <typename Instance> void settle_instance_traits(Instance& instance) {
+    const auto& declaration = *instance.instance_of;
+    auto& traits = *instance.type.traits;
+    traits.destructor = declaration.destructor != nullptr;
+    traits.linear_root = instance_linear_root(instance, declaration.linear);
+    bool view;
+    if constexpr (requires { instance.fields; }) {
+        view = declaration.ref_struct;
+        settle_traits(traits, [&](const auto& visit) {
+            for (const auto& field : instance.fields) {
+                visit(field.type);
+            }
+        });
+        apply_instance_overrides(traits, declaration);
+    } else {
+        view = declaration.ref_enum;
+        traits.enumeration = true;
+        settle_traits(traits, [&](const auto& visit) {
+            for (const auto& variant : instance.variants) {
+                for (const auto& field : variant.fields) {
+                    visit(field.type);
+                }
+            }
+        });
+    }
+    if (traits.destructor && !view && !traits.never_drops) {
+        traits.released_linear =
+            traits.released_linear ||
+            std::ranges::any_of(instance.instance_args, &Type::contains_released_linear);
+    }
+}
 namespace {
 // DF.4a: the first linear-root struct inside `type` (depth-capped: `own` makes types recursive).
 const Structure* linear_root_structure(const Program& program, const Type& type, int depth) {
@@ -4994,13 +5028,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
             },
             [&] {
                 instance.linear = structure->linear;
-                instance.type.traits->linear_root = instance_linear_root(instance, instance.linear);
-                settle_traits(*instance.type.traits, [&](const auto& visit) {
-                    for (const auto& f : instance.fields) {
-                        visit(f.type);
-                    }
-                });
-                apply_instance_overrides(*instance.type.traits, *structure);
+                settle_instance_traits(instance);
             });
         copy_instance_annotations(instance, *structure);
         return instance.type;
@@ -5045,17 +5073,7 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
                 instance.variants.push_back(std::move(copy));
             }
         },
-        [&] {
-            instance.type.traits->linear_root = instance_linear_root(instance, enumeration->linear);
-            settle_traits(*instance.type.traits, [&](const auto& visit) {
-                for (const auto& variant : instance.variants) {
-                    for (const auto& f : variant.fields) {
-                        visit(f.type);
-                    }
-                }
-            });
-            instance.type.traits->enumeration = true;
-        });
+        [&] { settle_instance_traits(instance); });
     copy_instance_annotations(instance, *enumeration);
     return instance.type;
 }
@@ -30641,19 +30659,7 @@ class Phases {
             for (auto& instance : program.structure_instances) {
                 const auto before = *instance->type.traits;
                 // Instances made before the template's destructor was declared.
-                instance->type.traits->destructor = instance->instance_of->destructor != nullptr;
-                instance->type.traits->linear_root =
-                    instance_linear_root(*instance, instance->instance_of->linear);
-                settle_traits(*instance->type.traits, [&](const auto& visit) {
-                    for (const auto& f : instance->fields) {
-                        visit(f.type);
-                    }
-                });
-                // Same overrides as make_instance: the fields alone (an operation's borrowed
-                // parameters before its frame is laid out) do not tell. G5.0: std.cxmod brings
-                // operation instances in before this loop, so without this a warm build's
-                // `read$op<AsyncTcpStream>` settled as no-cleanup and was never dropped.
-                apply_instance_overrides(*instance->type.traits, *instance->instance_of);
+                settle_instance_traits(*instance);
                 const auto& after = *instance->type.traits;
                 // linear_root follows the `<linear T>` arguments, which settle in this loop too.
                 changed = changed || before.copyable != after.copyable ||
@@ -30665,17 +30671,7 @@ class Phases {
             }
             for (auto& instance : program.enumeration_instances) {
                 const auto before = *instance->type.traits;
-                instance->type.traits->destructor = instance->instance_of->destructor != nullptr;
-                instance->type.traits->linear_root =
-                    instance_linear_root(*instance, instance->instance_of->linear);
-                settle_traits(*instance->type.traits, [&](const auto& visit) {
-                    for (const auto& variant : instance->variants) {
-                        for (const auto& f : variant.fields) {
-                            visit(f.type);
-                        }
-                    }
-                });
-                instance->type.traits->enumeration = true;
+                settle_instance_traits(*instance);
                 const auto& after = *instance->type.traits;
                 // linear_root follows the `<linear T>` arguments, which settle in this loop too.
                 changed = changed || before.copyable != after.copyable ||
@@ -30702,6 +30698,7 @@ class Phases {
                           before.interior != after.interior ||
                           before.loan_drop != after.loan_drop || before.linear != after.linear ||
                           before.borrows != after.borrows ||
+                          before.released_linear != after.released_linear ||
                           before.mutable_borrows != after.mutable_borrows;
             }
         } while (changed);
