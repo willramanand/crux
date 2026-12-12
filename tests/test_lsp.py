@@ -7713,6 +7713,12 @@ class LspTests(unittest.TestCase):
             'pub struct FnTag {}\n'
         )
         net_path = self.write('net.cx', net_text)
+        self.write('app/task.cx', (
+            'module app::task;\n'
+            'pub import net::FnTag as no_share;\n'
+            '@meta::annotation("fn") pub struct local {}\n'
+            '@meta::annotation("fn") pub struct Trace {}\n'
+        ))
         main_text = (
             'module main;\n\n'
             'import net;\n'
@@ -7820,6 +7826,21 @@ class LspTests(unittest.TestCase):
         )
         self.assertEqual(
             complete_at(main_text + '@task::\nfn go() {}\n', '@task::\n', 7), [],
+        )
+        # Reserved spellings shadow user annotations, including re-exports, even
+        # when the declaration cannot accept the built-in. An alias avoids both.
+        task_text = main_text.replace('import net;', 'import net;\nimport app::task;\nimport app::task as tags;')
+        self.assertEqual(
+            complete_at(task_text + '@task::\nfn go() {}\n', '@task::\n', 7),
+            ['Trace'],
+        )
+        self.assertEqual(
+            complete_at(task_text + '@tags::\nfn go() {}\n', '@tags::\n', 7),
+            ['Trace', 'local', 'no_share'],
+        )
+        self.assertEqual(
+            complete_at(task_text + '@task::\nasync fn go() {}\n', '@task::\n', 7),
+            ['Trace', 'local', 'no_share'],
         )
         self.assertEqual(
             complete_at(main_text.replace('@net::Wire', '@meta::\n@net::Wire'), '@meta::\n', 7),

@@ -1354,6 +1354,10 @@ std::vector<Candidate> annotation_candidates(const Program& program, const Unit&
     }
     const auto consider_struct = [&](const std::string& label, const Unit& owner,
                                      const Structure& st, bool is_public) {
+        // The parser reserves these exact paths even on non-async declarations.
+        if (qualifier == "task" && annotations::find(qualifier, label)) {
+            return;
+        }
         const bool is_visible = is_public || owner.module.name == root.module.name;
         if (!is_visible || st.meta_annotation_targets == 0 ||
             (st.meta_annotation_targets & mask) == 0 || !seen.insert(label).second) {
