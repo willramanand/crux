@@ -75,7 +75,26 @@ void source_positions() {
     require(source.position(5) == std::pair<size_t, size_t>{1, 1}, "empty text is line 1 column 1");
 }
 
+void declaration_capture_scopes() {
+    crux::Source source{"closures.cx",
+                        R"(module closures;
+                           fn prior(stale: i32) {}
+                           test "fresh" { discard fn(): i32 => 1; }
+                           fn another(stale: i32) {}
+                           bench "fresh" (b: &mut test::Bencher) { discard fn(): i32 => 2; })",
+                        {}};
+    auto module = crux::parse(source, crux::lex(source));
+    require(source.diagnostics.empty(), "unexpected closure parse error");
+    const auto& test = module.functions.at(4);
+    const auto& bench = module.functions.at(5);
+    require(test.closure && test.closure_outer.empty(),
+            "test closure inherited a parameter from another declaration");
+    require(bench.closure && bench.closure_outer == std::vector<std::string>{"b"},
+            "bench closure should see only the benchmark parameter");
+}
+
 void run() {
+    declaration_capture_scopes();
     source_positions();
     crux::Source preserved{
         "syntax-layout.cx",

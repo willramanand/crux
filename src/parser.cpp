@@ -4330,6 +4330,8 @@ class Parser {
         bool declarations_started = false;
         while (peek().kind != Token::End) {
             auto origin = pos;
+            // A module declaration cannot capture parameters of an earlier function.
+            local_names.clear();
             pending = {};
             partial.reset();
             try {
@@ -5189,7 +5191,6 @@ class Parser {
                     expect(Pending::Kind::Function, f.name); // destructors are never named
                 }
                 signature(f);
-                local_names.clear();
                 for (const auto& p : f.parameters) {
                     local_names.push_back(p.name);
                 }
