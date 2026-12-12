@@ -12,36 +12,6 @@ import std::string::String;
 import std::string::StringView;
 import std::time::Duration;
 
-/// ASCII equality ignoring ASCII case (`A..Z` vs `a..z`).
-pub(std) fn eq_ascii_icase(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        var ca = ab[i];
-        var cb = bb[i];
-        if (ca >= 65 && ca <= 90) {
-            ca = ca + 32;
-        }
-        if (cb >= 65 && cb <= 90) {
-            cb = cb + 32;
-        }
-        if (ca != cb) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
-/// Exact byte equality for two `StringView` values.
-pub(std) fn eq_sv(a: StringView, b: StringView): bool {
-    return a.byte_len() == b.byte_len() && a.starts_with(b);
-}
-
 /// HTTP request methods defined by RFC 9110.
 pub enum Method: u8 impl fmt::Describe {
     get = 0,
@@ -57,28 +27,28 @@ pub enum Method: u8 impl fmt::Describe {
 
 /// Parses an HTTP method token (case-sensitive per RFC 9110, fallback `.other`).
 pub fn Method.parse(name: StringView): Self {
-    if (eq_sv(name, "GET")) {
+    if (name == "GET") {
         return .get;
     }
-    if (eq_sv(name, "HEAD")) {
+    if (name == "HEAD") {
         return .head;
     }
-    if (eq_sv(name, "POST")) {
+    if (name == "POST") {
         return .post;
     }
-    if (eq_sv(name, "PUT")) {
+    if (name == "PUT") {
         return .put;
     }
-    if (eq_sv(name, "DELETE")) {
+    if (name == "DELETE") {
         return .delete;
     }
-    if (eq_sv(name, "PATCH")) {
+    if (name == "PATCH") {
         return .patch;
     }
-    if (eq_sv(name, "OPTIONS")) {
+    if (name == "OPTIONS") {
         return .options;
     }
-    if (eq_sv(name, "CONNECT")) {
+    if (name == "CONNECT") {
         return .connect;
     }
     return .other;
@@ -400,7 +370,7 @@ pub fn Headers.set(self: &mut Self, name: StringView, value: StringView) fails H
 pub fn Headers.get(self: &Self, name: StringView): StringView? from self {
     var i: usize = 0;
     while (i < self.items.len()) {
-        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+        if (self.items[i].name.view().eq_ignore_ascii_case(name)) {
             return self.items[i].value.view();
         }
         i += 1;
@@ -413,7 +383,7 @@ pub fn Headers.get_all(self: &Self, name: StringView): ArrayList<String> {
     var out = ArrayList<String>.new();
     var i: usize = 0;
     while (i < self.items.len()) {
-        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+        if (self.items[i].name.view().eq_ignore_ascii_case(name)) {
             out.push(String.from(self.items[i].value.view()));
         }
         i += 1;
@@ -425,7 +395,7 @@ pub fn Headers.get_all(self: &Self, name: StringView): ArrayList<String> {
 pub fn Headers.contains(self: &Self, name: StringView): bool {
     var i: usize = 0;
     while (i < self.items.len()) {
-        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+        if (self.items[i].name.view().eq_ignore_ascii_case(name)) {
             return true;
         }
         i += 1;
@@ -437,7 +407,7 @@ pub fn Headers.contains(self: &Self, name: StringView): bool {
 pub fn Headers.remove(self: &mut Self, name: StringView) {
     var i: usize = 0;
     while (i < self.items.len()) {
-        if (eq_ascii_icase(self.items[i].name.view(), name)) {
+        if (self.items[i].name.view().eq_ignore_ascii_case(name)) {
             discard self.items.remove(i);
         } else {
             i += 1;
@@ -858,7 +828,7 @@ pub fn Uri.parse(target: StringView): Self fails HttpError {
 pub fn Uri.query_get(self: &Self, key: StringView): StringView? from self {
     var i: usize = 0;
     while (i < self.query.len()) {
-        if (eq_sv(self.query[i].key.view(), key)) {
+        if (self.query[i].key.view() == key) {
             return self.query[i].value.view();
         }
         i += 1;
@@ -871,7 +841,7 @@ pub fn Uri.query_all(self: &Self, key: StringView): ArrayList<String> {
     var out = ArrayList<String>.new();
     var i: usize = 0;
     while (i < self.query.len()) {
-        if (eq_sv(self.query[i].key.view(), key)) {
+        if (self.query[i].key.view() == key) {
             out.push(String.from(self.query[i].value.view()));
         }
         i += 1;

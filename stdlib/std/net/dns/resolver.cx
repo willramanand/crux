@@ -32,7 +32,6 @@ import std::net::dns::error::RCODE_NXDOMAIN;
 import std::net::dns::error::RCODE_REFUSED;
 import std::net::dns::error::RCODE_SERVFAIL;
 import std::net::dns::error::RecordType;
-import std::net::dns::error::eq_ascii_icase;
 import std::net::dns::hosts::lookup_hosts_ips;
 import std::net::dns::hosts::lookup_hosts_ptrs;
 import std::net::dns::wire::CaaRecord;
@@ -490,7 +489,7 @@ fn clone_record(r: &Record): Record {
 fn contains_icase(list: &ArrayList<String>, target: StringView): bool {
     var i: usize = 0;
     while (i < list.len()) {
-        if (eq_ascii_icase(list[i].view(), target)) {
+        if (list[i].view().eq_ignore_ascii_case(target)) {
             return true;
         }
         i += 1;
@@ -517,7 +516,9 @@ fn Resolver.resolve_exact_with_cname(
             var i: usize = 0;
             while (i < resp.answers.len()) {
                 let rec = &resp.answers[i];
-                if (rec.rclass == DNS_CLASS_IN && eq_ascii_icase(rec.name.view(), cur.view()) && rec.rtype == rtype) {
+                if (rec.rclass == DNS_CLASS_IN
+                    && rec.name.view().eq_ignore_ascii_case(cur.view())
+                    && rec.rtype == rtype) {
                     matches.push(clone_record(rec));
                 }
                 i += 1;
@@ -533,7 +534,7 @@ fn Resolver.resolve_exact_with_cname(
             i = 0;
             while (i < resp.answers.len()) {
                 let rec = &resp.answers[i];
-                if (rec.rclass == DNS_CLASS_IN && eq_ascii_icase(rec.name.view(), cur.view())) {
+                if (rec.rclass == DNS_CLASS_IN && rec.name.view().eq_ignore_ascii_case(cur.view())) {
                     match &rec.rdata {
                         .cname { target } => {
                             next_target = String.from(target.view());

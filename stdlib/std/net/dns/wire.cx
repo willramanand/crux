@@ -18,7 +18,6 @@ import std::net::dns::error::MAX_NAME_WIRE_BYTES;
 import std::net::dns::error::MAX_RR_COUNT;
 import std::net::dns::error::RecordType;
 import std::net::dns::error::clone_bytes;
-import std::net::dns::error::eq_ascii_icase;
 import std::ops::Eq;
 import std::string::String;
 import std::string::StringView;
@@ -682,7 +681,7 @@ pub(std) fn response_matches_query(
     let q = &resp.questions[0];
     return q.qclass == DNS_CLASS_IN
         && q.rtype == qtype
-        && eq_ascii_icase(q.name.view(), qname_norm);
+        && q.name.view().eq_ignore_ascii_case(qname_norm);
 }
 
 fn push_dec_u8_bytes(out: &mut ArrayList<u8>, v: u8) {

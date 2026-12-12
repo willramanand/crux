@@ -21,8 +21,6 @@ import std::http::types::Method;
 import std::http::types::QueryParam;
 import std::http::types::Status;
 import std::http::types::Uri;
-import std::http::types::eq_ascii_icase;
-import std::http::types::eq_sv;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::io;
@@ -175,7 +173,7 @@ pub fn Request.with_json_body(self: Self, json_text: StringView): Self fails Htt
 pub fn Request.path_param(self: &Self, name: StringView): StringView? from self {
     var i: usize = 0;
     while (i < self.path_params.len()) {
-        if (eq_sv(self.path_params[i].key.view(), name)) {
+        if (self.path_params[i].key.view() == name) {
             return self.path_params[i].value.view();
         }
         i += 1;
@@ -209,7 +207,7 @@ pub fn Request.cookies(self: &Self): ArrayList<Cookie> {
     let hdrs = self.headers.as_slice();
     var i: usize = 0;
     while (i < hdrs.len()) {
-        if (eq_ascii_icase(hdrs[i].name.view(), "cookie")) {
+        if (hdrs[i].name.view().eq_ignore_ascii_case("cookie")) {
             var parsed = parse_cookie_header(hdrs[i].value.view());
             var k: usize = 0;
             while (k < parsed.len()) {
@@ -232,7 +230,7 @@ pub fn Request.cookie(self: &Self, name: StringView): StringView? from self {
     let hdrs = self.headers.as_slice();
     var hi: usize = 0;
     while (hi < hdrs.len()) {
-        if (eq_ascii_icase(hdrs[hi].name.view(), "cookie")) {
+        if (hdrs[hi].name.view().eq_ignore_ascii_case("cookie")) {
             let raw = hdrs[hi].value.view().bytes();
             var start: usize = 0;
             var pos: usize = 0;
@@ -243,7 +241,7 @@ pub fn Request.cookie(self: &Self, name: StringView): StringView? from self {
                             let c_name = StringView.from_utf8_unchecked(
                                 raw[bounds.0..bounds.1]
                             );
-                            if (eq_sv(c_name, name)) {
+                            if (c_name == name) {
                                 return StringView.from_utf8_unchecked(
                                     raw[bounds.2..bounds.3]
                                 );
@@ -783,15 +781,14 @@ pub fn Response.write_to<ref W: io::Write>(
     while (i < hdrs.len()) {
         let nm = hdrs[i].name.view();
         let vl = hdrs[i].value.view();
-        if (eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
+        if (nm.eq_ignore_ascii_case("content-length") && is_valid_header_value(vl)) {
             explicit_clen = vl;
-        } else if (!eq_ascii_icase(nm, "content-length") && !eq_ascii_icase(
-            nm,
+        } else if (!nm.eq_ignore_ascii_case("content-length") && !nm.eq_ignore_ascii_case(
             "transfer-encoding"
-        ) && (allow_conn_hdr || !eq_ascii_icase(nm, "connection")) && is_valid_header_name(nm) && is_valid_header_value(
+        ) && (allow_conn_hdr || !nm.eq_ignore_ascii_case("connection")) && is_valid_header_name(nm) && is_valid_header_value(
             vl
         )) {
-            if (eq_ascii_icase(nm, "date")) {
+            if (nm.eq_ignore_ascii_case("date")) {
                 has_date = true;
             }
             append_bytes(&mut head, nm.bytes());

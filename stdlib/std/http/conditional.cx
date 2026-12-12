@@ -9,7 +9,6 @@ import std::collection::ArrayList;
 import std::http::message::Request;
 import std::http::message::Response;
 import std::http::types::Status;
-import std::http::types::eq_ascii_icase;
 import std::path::Path;
 import std::slice;
 import std::string::String;
@@ -370,7 +369,7 @@ pub fn if_none_match_matches(req: &Request, server_etag: StringView): bool {
     let hdrs = (*req).headers.as_slice();
     var hi: usize = 0;
     while (hi < hdrs.len()) {
-        if (eq_ascii_icase(hdrs[hi].name.view(), "if-none-match")) {
+        if (hdrs[hi].name.view().eq_ignore_ascii_case("if-none-match")) {
             let val = hdrs[hi].value.view().bytes();
             var start: usize = 0;
             var in_quotes = false;

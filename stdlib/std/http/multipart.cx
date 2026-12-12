@@ -7,7 +7,6 @@ module std::http::multipart;
 import std::collection::ArrayList;
 import std::http::types::Headers;
 import std::http::types::HttpError;
-import std::http::types::eq_ascii_icase;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::io;
@@ -196,7 +195,7 @@ pub fn parse_multipart_boundary(content_type: StringView): String fails HttpErro
     let (mt_s, mt_e) = trim_ows_bounds(b, 0, first_semi);
     unsafe {
         let media_type = StringView.from_utf8_unchecked(b[mt_s..mt_e]);
-        if (!eq_ascii_icase(media_type, "multipart/form-data")) {
+        if (!media_type.eq_ignore_ascii_case("multipart/form-data")) {
             return err(
                 HttpError.with_detail(
                     .unsupported_media_type,
@@ -227,7 +226,7 @@ pub fn parse_multipart_boundary(content_type: StringView): String fails HttpErro
                 let (vs, ve) = trim_ows_bounds(b, eq + 1, pe);
                 unsafe {
                     let pname = StringView.from_utf8_unchecked(b[ns..ne]);
-                    if (eq_ascii_icase(pname, "boundary")) {
+                    if (pname.eq_ignore_ascii_case("boundary")) {
                         if (boundary_out != null) {
                             return err(
                                 HttpError.with_detail(
@@ -825,7 +824,7 @@ fn parse_content_disposition(val: StringView): (String, String?) fails HttpError
     let (ds, de) = trim_ows_bounds(b, 0, first_semi);
     unsafe {
         let disp = StringView.from_utf8_unchecked(b[ds..de]);
-        if (!eq_ascii_icase(disp, "form-data")) {
+        if (!disp.eq_ignore_ascii_case("form-data")) {
             return err(
                 HttpError.with_detail(.invalid_request, "Content-Disposition must be form-data")
             );
@@ -854,9 +853,9 @@ fn parse_content_disposition(val: StringView): (String, String?) fails HttpError
                 let (vs, ve) = trim_ows_bounds(b, eq + 1, pe);
                 unsafe {
                     let pname = StringView.from_utf8_unchecked(b[ns..ne]);
-                    if (eq_ascii_icase(pname, "name")) {
+                    if (pname.eq_ignore_ascii_case("name")) {
                         part_name = try unquote_param_value(b[vs..ve], true, true);
-                    } else if (eq_ascii_icase(pname, "filename")) {
+                    } else if (pname.eq_ignore_ascii_case("filename")) {
                         file_name = try unquote_param_value(b[vs..ve], true, true);
                     }
                 }

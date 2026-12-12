@@ -6,7 +6,6 @@ module std::http::qpack;
 
 import std::collection::ArrayList;
 import std::fmt;
-import std::http::types::eq_sv;
 import std::string::String;
 import std::string::StringView;
 
@@ -240,7 +239,7 @@ pub fn static_entry(index: usize): (StringView, StringView)? {
 
 fn check_static_pair(idx: usize, name: StringView, value: StringView): usize? {
     if let entry = static_entry(idx) {
-        if (eq_sv(entry.0, name) && eq_sv(entry.1, value)) {
+        if (entry.0 == name && entry.1 == value) {
             return idx;
         }
     }
@@ -251,7 +250,7 @@ fn check_static_range(start: usize, end_excl: usize, name: StringView, value: St
     var i = start;
     while (i < end_excl) {
         if let entry = static_entry(i) {
-            if (eq_sv(entry.0, name) && eq_sv(entry.1, value)) {
+            if (entry.0 == name && entry.1 == value) {
                 return i;
             }
         }
@@ -653,7 +652,7 @@ pub fn find_static_name(name: StringView): usize? {
         3 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "age")) {
+                    if (name == "age") {
                         return 2;
                     }
                 },
@@ -663,22 +662,22 @@ pub fn find_static_name(name: StringView): usize? {
         4 => {
             match first {
                 100 => {
-                    if (eq_sv(name, "date")) {
+                    if (name == "date") {
                         return 6;
                     }
                 },
                 101 => {
-                    if (eq_sv(name, "etag")) {
+                    if (name == "etag") {
                         return 7;
                     }
                 },
                 108 => {
-                    if (eq_sv(name, "link")) {
+                    if (name == "link") {
                         return 11;
                     }
                 },
                 118 => {
-                    if (eq_sv(name, "vary")) {
+                    if (name == "vary") {
                         return 59;
                     }
                 },
@@ -688,12 +687,12 @@ pub fn find_static_name(name: StringView): usize? {
         5 => {
             match first {
                 58 => {
-                    if (eq_sv(name, ":path")) {
+                    if (name == ":path") {
                         return 1;
                     }
                 },
                 114 => {
-                    if (eq_sv(name, "range")) {
+                    if (name == "range") {
                         return 55;
                     }
                 },
@@ -703,22 +702,22 @@ pub fn find_static_name(name: StringView): usize? {
         6 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "accept")) {
+                    if (name == "accept") {
                         return 29;
                     }
                 },
                 99 => {
-                    if (eq_sv(name, "cookie")) {
+                    if (name == "cookie") {
                         return 5;
                     }
                 },
                 111 => {
-                    if (eq_sv(name, "origin")) {
+                    if (name == "origin") {
                         return 90;
                     }
                 },
                 115 => {
-                    if (eq_sv(name, "server")) {
+                    if (name == "server") {
                         return 92;
                     }
                 },
@@ -728,28 +727,28 @@ pub fn find_static_name(name: StringView): usize? {
         7 => {
             match first {
                 58 => {
-                    if (eq_sv(name, ":method")) {
+                    if (name == ":method") {
                         return 15;
                     }
-                    if (eq_sv(name, ":scheme")) {
+                    if (name == ":scheme") {
                         return 22;
                     }
-                    if (eq_sv(name, ":status")) {
+                    if (name == ":status") {
                         return 24;
                     }
                 },
                 97 => {
-                    if (eq_sv(name, "alt-svc")) {
+                    if (name == "alt-svc") {
                         return 83;
                     }
                 },
                 112 => {
-                    if (eq_sv(name, "purpose")) {
+                    if (name == "purpose") {
                         return 91;
                     }
                 },
                 114 => {
-                    if (eq_sv(name, "referer")) {
+                    if (name == "referer") {
                         return 13;
                     }
                 },
@@ -759,12 +758,12 @@ pub fn find_static_name(name: StringView): usize? {
         8 => {
             match first {
                 105 => {
-                    if (eq_sv(name, "if-range")) {
+                    if (name == "if-range") {
                         return 89;
                     }
                 },
                 108 => {
-                    if (eq_sv(name, "location")) {
+                    if (name == "location") {
                         return 12;
                     }
                 },
@@ -774,12 +773,12 @@ pub fn find_static_name(name: StringView): usize? {
         9 => {
             match first {
                 101 => {
-                    if (eq_sv(name, "expect-ct")) {
+                    if (name == "expect-ct") {
                         return 87;
                     }
                 },
                 102 => {
-                    if (eq_sv(name, "forwarded")) {
+                    if (name == "forwarded") {
                         return 88;
                     }
                 },
@@ -789,22 +788,22 @@ pub fn find_static_name(name: StringView): usize? {
         10 => {
             match first {
                 58 => {
-                    if (eq_sv(name, ":authority")) {
+                    if (name == ":authority") {
                         return 0;
                     }
                 },
                 101 => {
-                    if (eq_sv(name, "early-data")) {
+                    if (name == "early-data") {
                         return 86;
                     }
                 },
                 115 => {
-                    if (eq_sv(name, "set-cookie")) {
+                    if (name == "set-cookie") {
                         return 14;
                     }
                 },
                 117 => {
-                    if (eq_sv(name, "user-agent")) {
+                    if (name == "user-agent") {
                         return 95;
                     }
                 },
@@ -814,7 +813,7 @@ pub fn find_static_name(name: StringView): usize? {
         12 => {
             match first {
                 99 => {
-                    if (eq_sv(name, "content-type")) {
+                    if (name == "content-type") {
                         return 44;
                     }
                 },
@@ -824,25 +823,25 @@ pub fn find_static_name(name: StringView): usize? {
         13 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "accept-ranges")) {
+                    if (name == "accept-ranges") {
                         return 32;
                     }
-                    if (eq_sv(name, "authorization")) {
+                    if (name == "authorization") {
                         return 84;
                     }
                 },
                 99 => {
-                    if (eq_sv(name, "cache-control")) {
+                    if (name == "cache-control") {
                         return 36;
                     }
                 },
                 105 => {
-                    if (eq_sv(name, "if-none-match")) {
+                    if (name == "if-none-match") {
                         return 9;
                     }
                 },
                 108 => {
-                    if (eq_sv(name, "last-modified")) {
+                    if (name == "last-modified") {
                         return 10;
                     }
                 },
@@ -852,7 +851,7 @@ pub fn find_static_name(name: StringView): usize? {
         14 => {
             match first {
                 99 => {
-                    if (eq_sv(name, "content-length")) {
+                    if (name == "content-length") {
                         return 4;
                     }
                 },
@@ -862,18 +861,18 @@ pub fn find_static_name(name: StringView): usize? {
         15 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "accept-encoding")) {
+                    if (name == "accept-encoding") {
                         return 31;
                     }
-                    if (eq_sv(name, "accept-language")) {
+                    if (name == "accept-language") {
                         return 72;
                     }
                 },
                 120 => {
-                    if (eq_sv(name, "x-forwarded-for")) {
+                    if (name == "x-forwarded-for") {
                         return 96;
                     }
-                    if (eq_sv(name, "x-frame-options")) {
+                    if (name == "x-frame-options") {
                         return 97;
                     }
                 },
@@ -883,12 +882,12 @@ pub fn find_static_name(name: StringView): usize? {
         16 => {
             match first {
                 99 => {
-                    if (eq_sv(name, "content-encoding")) {
+                    if (name == "content-encoding") {
                         return 42;
                     }
                 },
                 120 => {
-                    if (eq_sv(name, "x-xss-protection")) {
+                    if (name == "x-xss-protection") {
                         return 62;
                     }
                 },
@@ -898,7 +897,7 @@ pub fn find_static_name(name: StringView): usize? {
         17 => {
             match first {
                 105 => {
-                    if (eq_sv(name, "if-modified-since")) {
+                    if (name == "if-modified-since") {
                         return 8;
                     }
                 },
@@ -908,12 +907,12 @@ pub fn find_static_name(name: StringView): usize? {
         19 => {
             match first {
                 99 => {
-                    if (eq_sv(name, "content-disposition")) {
+                    if (name == "content-disposition") {
                         return 3;
                     }
                 },
                 116 => {
-                    if (eq_sv(name, "timing-allow-origin")) {
+                    if (name == "timing-allow-origin") {
                         return 93;
                     }
                 },
@@ -923,7 +922,7 @@ pub fn find_static_name(name: StringView): usize? {
         22 => {
             match first {
                 120 => {
-                    if (eq_sv(name, "x-content-type-options")) {
+                    if (name == "x-content-type-options") {
                         return 61;
                     }
                 },
@@ -933,7 +932,7 @@ pub fn find_static_name(name: StringView): usize? {
         23 => {
             match first {
                 99 => {
-                    if (eq_sv(name, "content-security-policy")) {
+                    if (name == "content-security-policy") {
                         return 85;
                     }
                 },
@@ -943,12 +942,12 @@ pub fn find_static_name(name: StringView): usize? {
         25 => {
             match first {
                 115 => {
-                    if (eq_sv(name, "strict-transport-security")) {
+                    if (name == "strict-transport-security") {
                         return 56;
                     }
                 },
                 117 => {
-                    if (eq_sv(name, "upgrade-insecure-requests")) {
+                    if (name == "upgrade-insecure-requests") {
                         return 94;
                     }
                 },
@@ -958,7 +957,7 @@ pub fn find_static_name(name: StringView): usize? {
         27 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "access-control-allow-origin")) {
+                    if (name == "access-control-allow-origin") {
                         return 35;
                     }
                 },
@@ -968,10 +967,10 @@ pub fn find_static_name(name: StringView): usize? {
         28 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "access-control-allow-headers")) {
+                    if (name == "access-control-allow-headers") {
                         return 33;
                     }
-                    if (eq_sv(name, "access-control-allow-methods")) {
+                    if (name == "access-control-allow-methods") {
                         return 76;
                     }
                 },
@@ -981,10 +980,10 @@ pub fn find_static_name(name: StringView): usize? {
         29 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "access-control-expose-headers")) {
+                    if (name == "access-control-expose-headers") {
                         return 79;
                     }
-                    if (eq_sv(name, "access-control-request-method")) {
+                    if (name == "access-control-request-method") {
                         return 81;
                     }
                 },
@@ -994,7 +993,7 @@ pub fn find_static_name(name: StringView): usize? {
         30 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "access-control-request-headers")) {
+                    if (name == "access-control-request-headers") {
                         return 80;
                     }
                 },
@@ -1004,7 +1003,7 @@ pub fn find_static_name(name: StringView): usize? {
         32 => {
             match first {
                 97 => {
-                    if (eq_sv(name, "access-control-allow-credentials")) {
+                    if (name == "access-control-allow-credentials") {
                         return 73;
                     }
                 },

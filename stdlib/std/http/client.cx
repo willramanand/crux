@@ -14,8 +14,6 @@ import std::http::types::HttpErrorKind;
 import std::http::types::Method;
 import std::http::types::QueryParam;
 import std::http::types::Status;
-import std::http::types::eq_ascii_icase;
-import std::http::types::eq_sv;
 import std::http::types::form_urlencode;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
@@ -556,10 +554,7 @@ fn bytes_to_list(raw: Slice<u8>): ArrayList<u8> {
 }
 
 fn same_origin(a: &ParsedUrl, b: &ParsedUrl): bool {
-    return (*a).port == (*b).port && eq_sv(
-        (*a).scheme.view(),
-        (*b).scheme.view()
-    ) && eq_sv((*a).host.view(), (*b).host.view());
+    return (*a).port == (*b).port && (*a).scheme.view() == (*b).scheme.view() && (*a).host.view() == (*b).host.view();
 }
 
 fn path_part(pq: StringView): StringView {
@@ -1175,10 +1170,9 @@ fn serialize_h1_request(req: &ClientRequest, parsed: &ParsedUrl, keep_alive: boo
         if (!is_valid_header_name(nm) || !is_valid_header_value(vl)) {
             return err(HttpError.with_detail(.invalid_header, "invalid request header"));
         }
-        if (!eq_ascii_icase(nm, "host") && !eq_ascii_icase(nm, "content-length") && !eq_ascii_icase(
-            nm,
+        if (!nm.eq_ignore_ascii_case("host") && !nm.eq_ignore_ascii_case("content-length") && !nm.eq_ignore_ascii_case(
             "transfer-encoding"
-        ) && !eq_ascii_icase(nm, "connection")) {
+        ) && !nm.eq_ignore_ascii_case("connection")) {
             out.extend_from_slice(nm.bytes());
             out.extend_from_slice(": ".bytes());
             out.extend_from_slice(vl.bytes());
@@ -1578,7 +1572,7 @@ extern C fn h2_cli_on_header(
                 if let vs = move vl_opt {
                     vl = move vs;
                 }
-                if (eq_sv(nm.view(), ":status")) {
+                if (nm.view() == ":status") {
                     if let code = parse_h2_status(vl.view()) {
                         st.saw_status = true;
                         st.status_code = code;
@@ -1978,13 +1972,11 @@ fn h2_make_nv(name: &String, value: &String): nghttp2::nghttp2_nv {
 }
 
 fn is_forbidden_h2_req_header(nm: StringView): bool {
-    return eq_ascii_icase(nm, "host") || eq_ascii_icase(nm, "connection") || eq_ascii_icase(
-        nm,
+    return nm.eq_ignore_ascii_case("host") || nm.eq_ignore_ascii_case("connection") || nm.eq_ignore_ascii_case(
         "keep-alive"
-    ) || eq_ascii_icase(nm, "proxy-connection") || eq_ascii_icase(nm, "transfer-encoding") || eq_ascii_icase(
-        nm,
-        "upgrade"
-    ) || eq_ascii_icase(nm, "content-length");
+    ) || nm.eq_ignore_ascii_case("proxy-connection") || nm.eq_ignore_ascii_case(
+        "transfer-encoding"
+    ) || nm.eq_ignore_ascii_case("upgrade") || nm.eq_ignore_ascii_case("content-length");
 }
 
 fn H2Conn.send_request(
@@ -2221,10 +2213,7 @@ struct PoolKey {
 }
 
 fn pool_key_eq(a: &PoolKey, b: &PoolKey): bool {
-    return (*a).port == (*b).port && eq_sv(
-        (*a).scheme.view(),
-        (*b).scheme.view()
-    ) && eq_sv((*a).host.view(), (*b).host.view());
+    return (*a).port == (*b).port && (*a).scheme.view() == (*b).scheme.view() && (*a).host.view() == (*b).host.view();
 }
 
 fn make_pool_key(u: &ParsedUrl): PoolKey {
@@ -2311,7 +2300,7 @@ fn build_effective_tls_config(cfg: &ClientConfig, tls_cfg: tls::ClientConfig): t
     if (!(*cfg).allow_http2) {
         var i: usize = 0;
         while (i < eff.alpn.len()) {
-            if (eq_sv(eff.alpn[i].view(), "h2")) {
+            if (eff.alpn[i].view() == "h2") {
                 discard eff.alpn.remove(i);
             } else {
                 i += 1;
@@ -2466,7 +2455,7 @@ fn Client.open_transport(self: &Self, ctx: &Context, parsed: &ParsedUrl): Pooled
     discard tcp.set_nodelay(true);
     try apply_socket_timeouts(&tcp, self.config.read_timeout, ctx);
 
-    if (eq_sv((*parsed).scheme.view(), "http")) {
+    if ((*parsed).scheme.view() == "http") {
         return ok(PooledTransport.h1_tcp { stream: move tcp });
     }
 
@@ -2487,7 +2476,7 @@ fn Client.open_transport(self: &Self, ctx: &Context, parsed: &ParsedUrl): Pooled
     var use_h2 = false;
     if (self.config.allow_http2) {
         if let proto = tls_stream.alpn_protocol() {
-            use_h2 = eq_sv(proto.view(), "h2");
+            use_h2 = proto.view() == "h2";
         }
     }
     if (use_h2) {
@@ -2625,7 +2614,7 @@ fn Client.send_single_attempt(
 
 fn Client.send_once(self: &Self, ctx: &Context, req: &ClientRequest, parsed: &ParsedUrl): ClientResponse fails HttpError {
     let key = make_pool_key(parsed);
-    let is_https = eq_sv((*parsed).scheme.view(), "https");
+    let is_https = (*parsed).scheme.view() == "https";
 
     if let pooled = self.checkout_transport(&key, is_https) {
         var saw_resp = false;

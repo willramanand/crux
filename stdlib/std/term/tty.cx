@@ -7,6 +7,7 @@ import std::env;
 import std::fmt;
 import std::io::error::Error as IoError;
 import std::ops::Eq;
+import std::slice;
 import std::string::StringView;
 @target::os("windows")
 import std::term::sys_win32 as sys;
@@ -175,21 +176,6 @@ pub fn should_color_with(
     return is_tty;
 }
 
-fn bytes_eq_sv(bytes: Slice<u8>, expected: StringView): bool {
-    let target = expected.bytes();
-    if (bytes.len() != target.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < bytes.len()) {
-        if (bytes[i] != target[i]) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 fn env_is_nonempty(name: StringView): bool {
     match env::var_os(name) {
         ok(maybe) => {
@@ -210,7 +196,7 @@ fn env_is_force_color(): bool {
         ok(maybe) => {
             if let v = &maybe {
                 let bytes = v.as_bytes();
-                return bytes.len() > 0 && !bytes_eq_sv(bytes, "0");
+                return bytes.len() > 0 && !slice::eq<u8>(bytes, b"0");
             }
             return false;
         },
@@ -225,7 +211,7 @@ fn env_equals(name: StringView, expected: StringView): bool {
     match env::var_os(name) {
         ok(maybe) => {
             if let v = &maybe {
-                return bytes_eq_sv(v.as_bytes(), expected);
+                return slice::eq<u8>(v.as_bytes(), expected.bytes());
             }
             return false;
         },

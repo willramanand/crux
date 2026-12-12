@@ -12,8 +12,6 @@ import std::context::Context;
 import std::encoding::base64;
 import std::http::message::UpgradeStream;
 import std::http::types::Headers;
-import std::http::types::eq_ascii_icase;
-import std::http::types::eq_sv;
 import std::http::websocket::error::WsAlpnMode;
 import std::http::websocket::error::WsError;
 import std::http::websocket::error::WsErrorKind;
@@ -399,7 +397,7 @@ extern C fn h2_ws_cli_on_header(
                 if let vs = move vl_opt {
                     vl = move vs;
                 }
-                if (eq_sv(nm.view(), ":status")) {
+                if (nm.view() == ":status") {
                     if let code = parse_h2_ws_status(vl.view()) {
                         st.saw_status = true;
                         st.status_code = code;
@@ -1640,7 +1638,7 @@ pub fn dial_client_transport(
 
     var negotiated_h2 = false;
     if let proto = tls_s.alpn_protocol() {
-        negotiated_h2 = eq_sv(proto.view(), "h2");
+        negotiated_h2 = proto.view() == "h2";
     }
 
     if (want_h2 && negotiated_h2) {

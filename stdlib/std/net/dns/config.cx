@@ -20,8 +20,6 @@ import std::net::dns::error::MAX_CONFIG_FILE_BYTES;
 import std::net::dns::error::MAX_NAMESERVERS;
 import std::net::dns::error::MAX_NDOTS;
 import std::net::dns::error::MAX_SEARCH_DOMAINS;
-import std::net::dns::error::ascii_tolower;
-import std::net::dns::error::eq_ascii_icase;
 import std::net::dns::hosts::HostEntry;
 import std::net::dns::hosts::load_system_hosts;
 import std::net::dns::hosts::read_file_capped;
@@ -196,7 +194,7 @@ fn tok_eq_ascii(tok: Slice<u8>, lit: StringView): bool {
     }
     var i: usize = 0;
     while (i < tok.len()) {
-        if (ascii_tolower(tok[i]) != ascii_tolower(lb[i])) {
+        if (tok[i].to_ascii_lowercase() != lb[i].to_ascii_lowercase()) {
             return false;
         }
         i += 1;
@@ -267,7 +265,7 @@ fn add_search_token(search: &mut ArrayList<String>, tok: Slice<u8>) {
             }
             var i: usize = 0;
             while (i < search.len()) {
-                if (eq_ascii_icase(search[i].view(), norm.view())) {
+                if (search[i].view().eq_ignore_ascii_case(norm.view())) {
                     return;
                 }
                 i += 1;

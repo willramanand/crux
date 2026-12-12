@@ -306,31 +306,6 @@ pub fn RecordType.description(self: &Self): StringView {
     };
 }
 
-/// Lowercases ASCII uppercase letters (`A..Z` -> `a..z`).
-pub(std) fn ascii_tolower(b: u8): u8 {
-    if (b >= 65 && b <= 90) {
-        return b + 32;
-    }
-    return b;
-}
-
-/// ASCII case-insensitive equality check for domain names.
-pub(std) fn eq_ascii_icase(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ascii_tolower(ab[i]) != ascii_tolower(bb[i])) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
-}
-
 /// Copies byte slice `src` into a newly allocated `ArrayList<u8>`.
 pub(std) fn clone_bytes(src: Slice<u8>): ArrayList<u8> {
     var out = ArrayList<u8>.new();

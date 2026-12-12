@@ -12,7 +12,6 @@ import std::http::message::UpgradeCallback;
 import std::http::message::UpgradeStream;
 import std::http::types::Headers;
 import std::http::types::Method;
-import std::http::types::eq_ascii_icase;
 import std::http::websocket::conn::WebSocket;
 import std::http::websocket::error::DEFAULT_MAX_FRAGMENTS;
 import std::http::websocket::error::DEFAULT_MAX_FRAME_BYTES;
@@ -135,7 +134,7 @@ pub fn WsServerConfig.with_max_fragments(self: Self, n: usize): Self {
 pub fn is_upgrade_request(req: &Request): bool {
     if ((*req).method == Method.connect) {
         if let proto = &(*req).protocol {
-            return eq_ascii_icase((*proto).view(), "websocket");
+            return (*proto).view().eq_ignore_ascii_case("websocket");
         }
         return false;
     }

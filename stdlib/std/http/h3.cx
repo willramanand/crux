@@ -31,8 +31,6 @@ import std::http::types::QueryParam;
 import std::http::types::ServerLimits;
 import std::http::types::Status;
 import std::http::types::Uri;
-import std::http::types::eq_ascii_icase;
-import std::http::types::eq_sv;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::memory::core as memory;
@@ -187,13 +185,12 @@ fn has_uppercase_ascii(sv: StringView): bool {
 }
 
 fn is_forbidden_h3_header(nm: StringView, vl: StringView): bool {
-    if (eq_ascii_icase(nm, "connection") || eq_ascii_icase(nm, "keep-alive") || eq_ascii_icase(
-        nm,
+    if (nm.eq_ignore_ascii_case("connection") || nm.eq_ignore_ascii_case("keep-alive") || nm.eq_ignore_ascii_case(
         "proxy-connection"
-    ) || eq_ascii_icase(nm, "transfer-encoding") || eq_ascii_icase(nm, "upgrade")) {
+    ) || nm.eq_ignore_ascii_case("transfer-encoding") || nm.eq_ignore_ascii_case("upgrade")) {
         return true;
     }
-    if (eq_ascii_icase(nm, "te") && !eq_ascii_icase(vl, "trailers")) {
+    if (nm.eq_ignore_ascii_case("te") && !vl.eq_ignore_ascii_case("trailers")) {
         return true;
     }
     return false;
@@ -516,27 +513,27 @@ fn validate_and_apply_headers(
                 set_req_http_err(st, 400, "Invalid HTTP/3 pseudo-header placement");
                 return;
             }
-            if (eq_sv(nm, ":method")) {
+            if (nm == ":method") {
                 if (saw_method || vl.byte_len() == 0) {
                     set_req_http_err(st, 400, "Invalid or duplicate :method pseudo-header");
                     return;
                 }
                 saw_method = true;
                 method_sv = String.from(vl);
-            } else if (eq_sv(nm, ":scheme")) {
+            } else if (nm == ":scheme") {
                 if (saw_scheme || vl.byte_len() == 0) {
                     set_req_http_err(st, 400, "Invalid or duplicate :scheme pseudo-header");
                     return;
                 }
                 saw_scheme = true;
-            } else if (eq_sv(nm, ":path")) {
+            } else if (nm == ":path") {
                 if (saw_path || vl.byte_len() == 0) {
                     set_req_http_err(st, 400, "Invalid or duplicate :path pseudo-header");
                     return;
                 }
                 saw_path = true;
                 path_sv = String.from(vl);
-            } else if (eq_sv(nm, ":authority")) {
+            } else if (nm == ":authority") {
                 if (saw_authority || !is_valid_header_value(vl)) {
                     set_req_http_err(st, 400, "Invalid or duplicate :authority pseudo-header");
                     return;
@@ -925,13 +922,13 @@ fn build_h3_response_headers(resp: &Response): ArrayList<QpackHeader> {
     while (i < raw_hdrs.len()) {
         let nm = raw_hdrs[i].name.view();
         let vl = raw_hdrs[i].value.view();
-        if (!is_forbidden_h3_header(nm, vl) && !eq_ascii_icase(nm, "content-length") && is_valid_header_name(
+        if (!is_forbidden_h3_header(nm, vl) && !nm.eq_ignore_ascii_case("content-length") && is_valid_header_name(
             nm
         ) && is_valid_header_value(vl)) {
             hdrs.push(
                 QpackHeader { name: ascii_lower_string(nm), value: String.from(vl) }
             );
-        } else if (eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
+        } else if (nm.eq_ignore_ascii_case("content-length") && is_valid_header_value(vl)) {
             hdrs.push(
                 QpackHeader {
                     name: String.from("content-length"),
@@ -3020,7 +3017,7 @@ pub fn H3Client.start_request(self: &mut Self, req: &Request): quic::StreamId fa
     while (i < rh.len()) {
         let nm = rh[i].name.view();
         let vl = rh[i].value.view();
-        if (!eq_ascii_icase(nm, "host") && !is_forbidden_h3_header(nm, vl)) {
+        if (!nm.eq_ignore_ascii_case("host") && !is_forbidden_h3_header(nm, vl)) {
             qh.push(
                 QpackHeader { name: ascii_lower_string(nm), value: String.from(vl) }
             );
@@ -3110,7 +3107,7 @@ fn drain_cli_resp_frames(cli: &mut H3Client, idx: usize) fails quic::Error {
                             while (fi < fields.len()) {
                                 let nm = fields[fi].name.view();
                                 let vl = fields[fi].value.view();
-                                if (eq_sv(nm, ":status")) {
+                                if (nm == ":status") {
                                     if let code = parse_status_u16(vl) {
                                         rs.status = Status.from_code(code);
                                     } else {

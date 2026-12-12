@@ -10,7 +10,6 @@ import std::compress::zstd;
 import std::http::message::Request;
 import std::http::message::Response;
 import std::http::message::ResponseBody;
-import std::http::types::eq_ascii_icase;
 import std::string::String;
 import std::string::StringView;
 
@@ -140,7 +139,7 @@ fn ensure_vary_accept_encoding(resp: &mut Response) {
     var first_val = String.new();
     var i: usize = 0;
     while (i < hdrs.len()) {
-        if (eq_ascii_icase(hdrs[i].name.view(), "vary")) {
+        if (hdrs[i].name.view().eq_ignore_ascii_case("vary")) {
             let val = hdrs[i].value.view().bytes();
             var start: usize = 0;
             var pos: usize = 0;
@@ -235,7 +234,7 @@ fn negotiate_encoding(req: &Request, cfg: &CompressConfig): ChosenEncoding {
     let hdrs = (*req).headers.as_slice();
     var hi: usize = 0;
     while (hi < hdrs.len()) {
-        if (eq_ascii_icase(hdrs[hi].name.view(), "accept-encoding")) {
+        if (hdrs[hi].name.view().eq_ignore_ascii_case("accept-encoding")) {
             let raw = hdrs[hi].value.view().bytes();
             var start: usize = 0;
             var pos: usize = 0;

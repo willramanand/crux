@@ -12,8 +12,6 @@ import std::net::addr::IpAddr;
 import std::net::dns::error::DnsError;
 import std::net::dns::error::DnsErrorKind;
 import std::net::dns::error::MAX_HOSTS_FILE_BYTES;
-import std::net::dns::error::ascii_tolower;
-import std::net::dns::error::eq_ascii_icase;
 import std::path::PathView;
 import std::string::String;
 import std::string::StringView;
@@ -105,7 +103,7 @@ fn tok_to_lower_name(tok: Slice<u8>): String? {
     out.reserve(end);
     var i: usize = 0;
     while (i < end) {
-        out.push(ascii_tolower(tok[i]));
+        out.push(tok[i].to_ascii_lowercase());
         i += 1;
     }
     return String.from_utf8_lossy(out.as_slice());
@@ -169,7 +167,7 @@ pub(std) fn lookup_hosts_ips(entries: &ArrayList<HostEntry>, name_norm: StringVi
         var ni: usize = 0;
         var matched = false;
         while (ni < e.names.len()) {
-            if (eq_ascii_icase(e.names[ni].view(), name_norm)) {
+            if (e.names[ni].view().eq_ignore_ascii_case(name_norm)) {
                 matched = true;
                 break;
             }

@@ -35,8 +35,6 @@ import std::http::types::Method;
 import std::http::types::QueryParam;
 import std::http::types::ServerLimits;
 import std::http::types::Uri;
-import std::http::types::eq_ascii_icase;
-import std::http::types::eq_sv;
 import std::io;
 import std::io::error::Error as IoError;
 import std::io::error::ErrorKind as IoErrorKind;
@@ -977,7 +975,7 @@ fn check_expect_header(req: &Request): ExpectHeaderState {
     var saw_expect = false;
     var i: usize = 0;
     while (i < hdrs.len()) {
-        if (eq_ascii_icase(hdrs[i].name.view(), "expect")) {
+        if (hdrs[i].name.view().eq_ignore_ascii_case("expect")) {
             saw_expect = true;
             let b = hdrs[i].value.view().bytes();
             var start: usize = 0;
@@ -990,7 +988,7 @@ fn check_expect_header(req: &Request): ExpectHeaderState {
             }
             unsafe {
                 let trimmed = StringView.from_utf8_unchecked(b[start..end]);
-                if (!eq_ascii_icase(trimmed, "100-continue")) {
+                if (!trimmed.eq_ignore_ascii_case("100-continue")) {
                     return .invalid;
                 }
             }
@@ -1571,7 +1569,7 @@ fn serve_h2_shared<H: ExchangeHandler + Share + Transfer>(
 
 fn tls_negotiated_h2(alpn: String?): bool {
     if let proto = move alpn {
-        return eq_sv(proto.view(), "h2");
+        return proto.view() == "h2";
     }
     return false;
 }

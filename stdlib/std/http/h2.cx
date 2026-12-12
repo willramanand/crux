@@ -28,8 +28,6 @@ import std::http::types::Method;
 import std::http::types::QueryParam;
 import std::http::types::ServerLimits;
 import std::http::types::Uri;
-import std::http::types::eq_ascii_icase;
-import std::http::types::eq_sv;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::io;
@@ -663,7 +661,7 @@ fn finalize_stream_internal(state: &mut H2ConnState, idx: usize, extended_connec
         );
         return;
     }
-    if (st.saw_protocol && !eq_sv(st.method_str.view(), "CONNECT")) {
+    if (st.saw_protocol && st.method_str.view() != "CONNECT") {
         state.completed.push(
             H2ReadyRequest {
                 stream_id: st.stream_id,
@@ -864,27 +862,27 @@ extern C fn h2_on_header(
                         fail_stream(st, 400, "Pseudo-header after regular HTTP/2 header");
                         return 0;
                     }
-                    if (eq_sv(nm_v, ":method")) {
+                    if (nm_v == ":method") {
                         if (st.saw_method || vl.is_empty()) {
                             fail_stream(st, 400, "Invalid or duplicate :method pseudo-header");
                             return 0;
                         }
                         st.saw_method = true;
                         st.method_str = move vl;
-                    } else if (eq_sv(nm_v, ":path")) {
+                    } else if (nm_v == ":path") {
                         if (st.saw_path || vl.is_empty()) {
                             fail_stream(st, 400, "Invalid or duplicate :path pseudo-header");
                             return 0;
                         }
                         st.saw_path = true;
                         st.path_str = move vl;
-                    } else if (eq_sv(nm_v, ":scheme")) {
+                    } else if (nm_v == ":scheme") {
                         if (st.saw_scheme || vl.is_empty()) {
                             fail_stream(st, 400, "Invalid or duplicate :scheme pseudo-header");
                             return 0;
                         }
                         st.saw_scheme = true;
-                    } else if (eq_sv(nm_v, ":authority")) {
+                    } else if (nm_v == ":authority") {
                         if (st.saw_authority) {
                             fail_stream(st, 400, "Duplicate :authority pseudo-header");
                             return 0;
@@ -895,7 +893,7 @@ extern C fn h2_on_header(
                             return 0;
                         }
                         st.authority_str = move vl;
-                    } else if (eq_sv(nm_v, ":protocol")) {
+                    } else if (nm_v == ":protocol") {
                         if (st.saw_protocol || vl.is_empty() || !is_valid_header_value(vl_v)) {
                             fail_stream(st, 400, "Invalid or duplicate :protocol pseudo-header");
                             return 0;
@@ -914,10 +912,11 @@ extern C fn h2_on_header(
                     fail_stream(st, 400, "Invalid HTTP/2 header name or value");
                     return 0;
                 }
-                if (eq_ascii_icase(nm_v, "connection") || eq_ascii_icase(nm_v, "keep-alive") || eq_ascii_icase(
-                    nm_v,
-                    "proxy-connection"
-                ) || eq_ascii_icase(nm_v, "transfer-encoding") || eq_ascii_icase(nm_v, "upgrade")) {
+                if (nm_v.eq_ignore_ascii_case("connection")
+                    || nm_v.eq_ignore_ascii_case("keep-alive")
+                    || nm_v.eq_ignore_ascii_case("proxy-connection")
+                    || nm_v.eq_ignore_ascii_case("transfer-encoding")
+                    || nm_v.eq_ignore_ascii_case("upgrade")) {
                     fail_stream(st, 400, "Connection-specific header forbidden in HTTP/2");
                     return 0;
                 }
@@ -1027,7 +1026,7 @@ extern C fn h2_on_frame_recv(
                     }
                 } else if (is_req_headers && end_headers) {
                     if let idx = find_stream_index(&state.streams, sid) {
-                        if (eq_sv(state.streams[idx].method_str.view(), "CONNECT") && state.streams[idx].saw_protocol) {
+                        if (state.streams[idx].method_str.view() == "CONNECT" && state.streams[idx].saw_protocol) {
                             finalize_stream_internal(state, idx, true);
                         }
                     }
@@ -1348,10 +1347,11 @@ fn u64_to_string(v: u64): String {
 }
 
 fn is_forbidden_h2_resp_header(nm: StringView): bool {
-    return eq_ascii_icase(nm, "connection") || eq_ascii_icase(nm, "keep-alive") || eq_ascii_icase(
-        nm,
-        "proxy-connection"
-    ) || eq_ascii_icase(nm, "transfer-encoding") || eq_ascii_icase(nm, "upgrade");
+    return nm.eq_ignore_ascii_case("connection")
+        || nm.eq_ignore_ascii_case("keep-alive")
+        || nm.eq_ignore_ascii_case("proxy-connection")
+        || nm.eq_ignore_ascii_case("transfer-encoding")
+        || nm.eq_ignore_ascii_case("upgrade");
 }
 
 fn make_nv(name: &String, value: &String): nghttp2::nghttp2_nv {
@@ -1389,20 +1389,21 @@ fn build_h2_response_headers(mut_resp: &Response, no_body_status: bool, is_upgra
     while (i < hdrs.len()) {
         let nm = hdrs[i].name.view();
         let vl = hdrs[i].value.view();
-        let skip_upgrade_ws_hdr = is_upgrade && (eq_ascii_icase(nm, "sec-websocket-accept") || eq_ascii_icase(
-            nm,
-            "sec-websocket-key"
-        ) || eq_ascii_icase(nm, "sec-websocket-version"));
-        if (!is_forbidden_h2_resp_header(nm) && !skip_upgrade_ws_hdr && !eq_ascii_icase(
-            nm,
-            "content-length"
-        ) && is_valid_header_name(nm) && is_valid_header_value(vl)) {
-            if (eq_ascii_icase(nm, "date")) {
+        let skip_upgrade_ws_hdr = is_upgrade
+            && (nm.eq_ignore_ascii_case("sec-websocket-accept")
+                || nm.eq_ignore_ascii_case("sec-websocket-key")
+                || nm.eq_ignore_ascii_case("sec-websocket-version"));
+        if (!is_forbidden_h2_resp_header(nm)
+            && !skip_upgrade_ws_hdr
+            && !nm.eq_ignore_ascii_case("content-length")
+            && is_valid_header_name(nm)
+            && is_valid_header_value(vl)) {
+            if (nm.eq_ignore_ascii_case("date")) {
                 saw_date = true;
             }
             owned_names.push(ascii_lower_string(nm));
             owned_vals.push(String.from(vl));
-        } else if (!is_upgrade && eq_ascii_icase(nm, "content-length") && is_valid_header_value(vl)) {
+        } else if (!is_upgrade && nm.eq_ignore_ascii_case("content-length") && is_valid_header_value(vl)) {
             owned_names.push(String.from("content-length"));
             owned_vals.push(String.from(vl));
             saw_content_len = true;

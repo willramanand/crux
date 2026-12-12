@@ -10,8 +10,6 @@ import std::encoding::base64;
 import std::http::message::Request;
 import std::http::types::Headers;
 import std::http::types::Method;
-import std::http::types::eq_ascii_icase;
-import std::http::types::eq_sv;
 import std::http::types::is_valid_header_name;
 import std::http::types::is_valid_header_value;
 import std::http::websocket::error::WsError;
@@ -250,19 +248,18 @@ pub fn is_forbidden_ws_header(name: StringView): bool {
     if (name.starts_with(":")) {
         return true;
     }
-    return eq_ascii_icase(name, "host") || eq_ascii_icase(name, "connection") || eq_ascii_icase(
-        name,
-        "upgrade"
-    ) || eq_ascii_icase(name, "content-length") || eq_ascii_icase(name, "transfer-encoding") || eq_ascii_icase(
-        name,
-        "keep-alive"
-    ) || eq_ascii_icase(name, "proxy-connection") || eq_ascii_icase(name, "sec-websocket-key") || eq_ascii_icase(
-        name,
-        "sec-websocket-accept"
-    ) || eq_ascii_icase(name, "sec-websocket-version") || eq_ascii_icase(
-        name,
-        "sec-websocket-protocol"
-    ) || eq_ascii_icase(name, "sec-websocket-extensions");
+    return name.eq_ignore_ascii_case("host")
+        || name.eq_ignore_ascii_case("connection")
+        || name.eq_ignore_ascii_case("upgrade")
+        || name.eq_ignore_ascii_case("content-length")
+        || name.eq_ignore_ascii_case("transfer-encoding")
+        || name.eq_ignore_ascii_case("keep-alive")
+        || name.eq_ignore_ascii_case("proxy-connection")
+        || name.eq_ignore_ascii_case("sec-websocket-key")
+        || name.eq_ignore_ascii_case("sec-websocket-accept")
+        || name.eq_ignore_ascii_case("sec-websocket-version")
+        || name.eq_ignore_ascii_case("sec-websocket-protocol")
+        || name.eq_ignore_ascii_case("sec-websocket-extensions");
 }
 
 /// Validates a custom handshake header `(name, value)` against RFC 9110 token/field-value rules
@@ -403,7 +400,7 @@ pub fn negotiate_subprotocol(
     while (i < supported.len()) {
         var j: usize = 0;
         while (j < offered.len()) {
-            if (eq_sv(supported[i].view(), offered[j].view())) {
+            if (supported[i].view() == offered[j].view()) {
                 return String.from(supported[i].view());
             }
             j += 1;
@@ -460,7 +457,7 @@ fn check_allowed_origin(req: &Request, allowed_origins: Slice<String>): bool {
     let ov = org_vals[0].view();
     var i: usize = 0;
     while (i < allowed_origins.len()) {
-        if (eq_ascii_icase(ov, allowed_origins[i].view())) {
+        if (ov.eq_ignore_ascii_case(allowed_origins[i].view())) {
             return true;
         }
         i += 1;
@@ -488,7 +485,7 @@ pub fn validate_server_upgrade_request(
     if ((*req).method == Method.connect) {
         // RFC 8441 HTTP/2 Extended CONNECT
         if let proto = &(*req).protocol {
-            if (!eq_ascii_icase(proto.view(), "websocket")) {
+            if (!proto.view().eq_ignore_ascii_case("websocket")) {
                 return err(WsError.http_status(400, "Extended CONNECT :protocol must be websocket"));
             }
         } else {
@@ -509,7 +506,7 @@ pub fn validate_server_upgrade_request(
         }
         let ver_opt = try single_trimmed_header(&(*req).headers, "Sec-WebSocket-Version");
         if let ver = move ver_opt {
-            if (!eq_sv(ver.view(), "13")) {
+            if (ver.view() != "13") {
                 return err(WsError.http_status(426, "unsupported Sec-WebSocket-Version (expected 13)"));
             }
         } else {
@@ -562,7 +559,7 @@ pub fn validate_server_upgrade_request(
 
     let ver_opt = try single_trimmed_header(&(*req).headers, "Sec-WebSocket-Version");
     if let ver = move ver_opt {
-        if (!eq_sv(ver.view(), "13")) {
+        if (ver.view() != "13") {
             return err(WsError.http_status(426, "unsupported Sec-WebSocket-Version (expected 13)"));
         }
     } else {
@@ -603,7 +600,7 @@ fn validate_server_subprotocol_choice(
     }
     var i: usize = 0;
     while (i < offered.len()) {
-        if (eq_sv(proto, offered[i].view())) {
+        if (proto == offered[i].view()) {
             return ok(String.from(proto));
         }
         i += 1;
@@ -637,7 +634,7 @@ pub fn validate_client_h1_response(
     let expected_accept = compute_accept_key(client_key);
     let accept_opt = try single_trimmed_header(headers, "Sec-WebSocket-Accept");
     if let acc = move accept_opt {
-        if (!eq_sv(acc.view(), expected_accept.view())) {
+        if (acc.view() != expected_accept.view()) {
             return err(WsError.with_detail(.handshake_failed, "Sec-WebSocket-Accept digest mismatch"));
         }
     } else {
