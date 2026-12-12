@@ -374,8 +374,11 @@ fn parse_offset_at(c: &mut Cursor): i32? fails SqlError {
 
 /// A parsed timestamp plus its UTC offset in seconds (`has_offset` false: zoneless text).
 pub(std) struct ZonedStamp {
+    /// Date and time as written before applying any offset.
     pub stamp: Timestamp;
+    /// Whether the input specified a time zone offset.
     pub has_offset: bool;
+    /// Signed UTC offset in seconds when present.
     pub offset_secs: i32;
 }
 

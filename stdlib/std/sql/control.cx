@@ -111,6 +111,7 @@ fn QueryControl.now_ns(self: &Self): u64 {
     return U64_MAX;
 }
 
+/// Sets the statement time limit in nanoseconds. Zero disables the limit.
 pub(std) fn QueryControl.set_timeout_ns(self: &Self, ns: u64) {
     self.timeout_ns.store(ns);
 }
@@ -147,6 +148,7 @@ pub(std) fn QueryControl.arm_deadline(self: &Self) {
     self.deadline_ns.store(if (now > U64_MAX - t) { U64_MAX } else { now + t });
 }
 
+/// Clears the active deadline while retaining the configured timeout.
 pub(std) fn QueryControl.disarm_deadline(self: &Self) {
     self.deadline_ns.store(0);
 }
@@ -183,6 +185,7 @@ pub(std) fn QueryControl.cancel_was_sent(self: &Self): bool {
     return self.cancel_sent.load() == 1;
 }
 
+/// Clears the active ODBC statement from the cancellation target.
 pub(std) fn QueryControl.end_odbc_call(self: &Self) {
     var g = self.target.lock();
     g.get_mut().odbc_stmt = 0;
@@ -262,6 +265,7 @@ SqlCancel impl unsafe Share;
 /// SAFETY: as above.
 SqlCancel impl unsafe Transfer;
 
+/// Creates a cancellation handle sharing the supplied query control.
 pub(std) fn SqlCancel.of(ctl: &AtomicShared<QueryControl>): SqlCancel {
     return SqlCancel { ctl: ctl.clone() };
 }

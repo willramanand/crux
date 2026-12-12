@@ -54,6 +54,7 @@ pub(std) struct StreamBox {
 /// SAFETY: `new` takes `S: Transfer`, and nothing else reaches the block.
 StreamBox impl unsafe Transfer;
 
+/// Takes ownership of the stream and erases its concrete type.
 pub(std) fn StreamBox.new<S: WireStream + Transfer>(stream: S): StreamBox {
     let raw = box_value<S>(move stream);
     unsafe {
@@ -65,6 +66,7 @@ pub(std) fn StreamBox.new<S: WireStream + Transfer>(stream: S): StreamBox {
     }
 }
 
+/// Borrows the boxed stream exclusively for I/O.
 pub(std) fn StreamBox.get(self: &mut Self): &mut WireStream from self {
     unsafe {
         return memory::transmute<DynStreamMut>(
@@ -73,6 +75,7 @@ pub(std) fn StreamBox.get(self: &mut Self): &mut WireStream from self {
     }
 }
 
+/// Borrows the stream through its shared interface.
 pub(std) fn StreamBox.get_ref(self: &Self): &WireStream from self {
     unsafe {
         return memory::transmute<DynStream>(RawParts { data: self.data, table: self.table });
@@ -98,17 +101,24 @@ pub(std) fn Transport.of_stream<S: WireStream + Transfer>(stream: S): Transport 
 /// `WireStream` adapter over `UnixStream` so PG & MySQL `Transport` wrap Unix sockets
 /// transparently without adding a `unix` arm to `Transport` (preserves A6 pay-for-what-you-use).
 pub(std) struct UnixWireStream impl WireStream, unsafe Transfer {
+    /// Unix domain socket carrying SQL protocol bytes.
     pub inner: UnixStream;
 }
 
+/// Reads up to the buffer length and returns the byte count.
+/// @fails The underlying socket read failed.
 pub(std) fn UnixWireStream.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::Error {
     return self.inner.read(buf);
 }
 
+/// Writes a prefix of the bytes and returns the number accepted.
+/// @fails The underlying socket write failed.
 pub(std) fn UnixWireStream.write(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
     return self.inner.write(bytes);
 }
 
+/// Flushes pending output on the Unix stream.
+/// @fails The underlying flush failed.
 pub(std) fn UnixWireStream.flush(self: &mut Self) fails io::Error {
     return self.inner.flush();
 }
@@ -130,6 +140,8 @@ pub(std) fn Transport.read(self: &mut Self, buf: SliceMut<u8>): usize fails io::
     }
 }
 
+/// Writes to the active transport and returns the accepted prefix length.
+/// @fails The selected transport could not write the data.
 pub(std) fn Transport.write_some(self: &mut Self, bytes: Slice<u8>): usize fails io::Error {
     match self {
         .tcp { s } => {

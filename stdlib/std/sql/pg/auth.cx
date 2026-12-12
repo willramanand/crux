@@ -67,10 +67,15 @@ pub fn ChannelBinding.parse(s: StringView): ChannelBinding fails SqlError {
 
 /// Parsed `require_auth` policy bitmask (matches libpq `require_auth` comma-separated methods).
 pub struct AuthPolicy {
+    /// Whether authentication may complete without a password challenge.
     pub allow_trust: bool;
+    /// Whether the server may request a cleartext password over TLS.
     pub allow_password: bool;
+    /// Whether an MD5 password challenge is permitted.
     pub allow_md5: bool;
+    /// Whether SCRAM-SHA-256 is permitted.
     pub allow_scram: bool;
+    /// Whether SCRAM-SHA-256-PLUS with channel binding is permitted.
     pub allow_scram_plus: bool;
 }
 

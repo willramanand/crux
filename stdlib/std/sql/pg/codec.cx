@@ -40,60 +40,111 @@ import std::string::StringView;
 import std::string::utf8;
 import std::time::DateTime;
 
+/// PostgreSQL type OID for `bool`.
 pub const OID_BOOL: u32 = 16;
+/// PostgreSQL type OID for `bytea`.
 pub const OID_BYTEA: u32 = 17;
+/// PostgreSQL type OID for `"char"`.
 pub const OID_CHAR: u32 = 18;
+/// PostgreSQL type OID for `name`.
 pub const OID_NAME: u32 = 19;
+/// PostgreSQL type OID for `int8`.
 pub const OID_INT8: u32 = 20;
+/// PostgreSQL type OID for `int2`.
 pub const OID_INT2: u32 = 21;
+/// PostgreSQL type OID for `int4`.
 pub const OID_INT4: u32 = 23;
+/// PostgreSQL type OID for `text`.
 pub const OID_TEXT: u32 = 25;
+/// PostgreSQL type OID for `oid`.
 pub const OID_OID: u32 = 26;
+/// PostgreSQL type OID for `json`.
 pub const OID_JSON: u32 = 114;
+/// PostgreSQL type OID for `xml`.
 pub const OID_XML: u32 = 142;
+/// PostgreSQL type OID for `float4`.
 pub const OID_FLOAT4: u32 = 700;
+/// PostgreSQL type OID for `float8`.
 pub const OID_FLOAT8: u32 = 701;
+/// PostgreSQL type OID for `bpchar`.
 pub const OID_BPCHAR: u32 = 1042;
+/// PostgreSQL type OID for `varchar`.
 pub const OID_VARCHAR: u32 = 1043;
+/// PostgreSQL type OID for `date`.
 pub const OID_DATE: u32 = 1082;
+/// PostgreSQL type OID for `time`.
 pub const OID_TIME: u32 = 1083;
+/// PostgreSQL type OID for `timestamp`.
 pub const OID_TIMESTAMP: u32 = 1114;
+/// PostgreSQL type OID for `timestamptz`.
 pub const OID_TIMESTAMPTZ: u32 = 1184;
+/// PostgreSQL type OID for `interval`.
 pub const OID_INTERVAL: u32 = 1186;
+/// PostgreSQL type OID for `timetz`.
 pub const OID_TIMETZ: u32 = 1266;
+/// PostgreSQL type OID for `numeric`.
 pub const OID_NUMERIC: u32 = 1700;
+/// PostgreSQL type OID for `uuid`.
 pub const OID_UUID: u32 = 2950;
+/// PostgreSQL type OID for `jsonb`.
 pub const OID_JSONB: u32 = 3802;
 
 // PostgreSQL 1D array OIDs
+/// PostgreSQL type OID for `bool[]`.
 pub const OID_BOOL_ARRAY: u32 = 1000;
+/// PostgreSQL type OID for `bytea[]`.
 pub const OID_BYTEA_ARRAY: u32 = 1001;
+/// PostgreSQL type OID for `name[]`.
 pub const OID_NAME_ARRAY: u32 = 1003;
+/// PostgreSQL type OID for `int2[]`.
 pub const OID_INT2_ARRAY: u32 = 1005;
+/// PostgreSQL type OID for `int4[]`.
 pub const OID_INT4_ARRAY: u32 = 1007;
+/// PostgreSQL type OID for `text[]`.
 pub const OID_TEXT_ARRAY: u32 = 1009;
+/// PostgreSQL type OID for `oid[]`.
 pub const OID_OID_ARRAY: u32 = 1028;
+/// PostgreSQL type OID for `json[]`.
 pub const OID_JSON_ARRAY: u32 = 199;
+/// PostgreSQL type OID for `xml[]`.
 pub const OID_XML_ARRAY: u32 = 143;
+/// PostgreSQL type OID for `float4[]`.
 pub const OID_FLOAT4_ARRAY: u32 = 1021;
+/// PostgreSQL type OID for `float8[]`.
 pub const OID_FLOAT8_ARRAY: u32 = 1022;
+/// PostgreSQL type OID for `bpchar[]`.
 pub const OID_BPCHAR_ARRAY: u32 = 1014;
+/// PostgreSQL type OID for `varchar[]`.
 pub const OID_VARCHAR_ARRAY: u32 = 1015;
+/// PostgreSQL type OID for `int8[]`.
 pub const OID_INT8_ARRAY: u32 = 1016;
+/// PostgreSQL type OID for `date[]`.
 pub const OID_DATE_ARRAY: u32 = 1182;
+/// PostgreSQL type OID for `time[]`.
 pub const OID_TIME_ARRAY: u32 = 1183;
+/// PostgreSQL type OID for `timestamp[]`.
 pub const OID_TIMESTAMP_ARRAY: u32 = 1115;
+/// PostgreSQL type OID for `timestamptz[]`.
 pub const OID_TIMESTAMPTZ_ARRAY: u32 = 1185;
+/// PostgreSQL type OID for `numeric[]`.
 pub const OID_NUMERIC_ARRAY: u32 = 1231;
+/// PostgreSQL type OID for `uuid[]`.
 pub const OID_UUID_ARRAY: u32 = 2951;
+/// PostgreSQL type OID for `jsonb[]`.
 pub const OID_JSONB_ARRAY: u32 = 3807;
 
 // PostgreSQL built-in range OIDs
+/// PostgreSQL type OID for `int4range`.
 pub const OID_INT4RANGE: u32 = 3904;
+/// PostgreSQL type OID for `numrange`.
 pub const OID_NUMRANGE: u32 = 3906;
+/// PostgreSQL type OID for `tsrange`.
 pub const OID_TSRANGE: u32 = 3908;
+/// PostgreSQL type OID for `tstzrange`.
 pub const OID_TSTZRANGE: u32 = 3910;
+/// PostgreSQL type OID for `daterange`.
 pub const OID_DATERANGE: u32 = 3912;
+/// PostgreSQL type OID for `int8range`.
 pub const OID_INT8RANGE: u32 = 3926;
 
 /// Maximum 1D array elements accepted when decoding untrusted server bytes.
@@ -101,9 +152,13 @@ pub const MAX_PG_ARRAY_ELEMENTS: usize = 4194304;
 
 /// PostgreSQL range wire flags (`range_serialize` / `range_deserialize`).
 pub const PG_RANGE_EMPTY: u8 = 0x01;
+/// Binary range flag for an inclusive lower endpoint.
 pub const PG_RANGE_LB_INC: u8 = 0x02;
+/// Binary range flag for an inclusive upper endpoint.
 pub const PG_RANGE_UB_INC: u8 = 0x04;
+/// Binary range flag for an unbounded lower endpoint.
 pub const PG_RANGE_LB_INF: u8 = 0x08;
+/// Binary range flag for an unbounded upper endpoint.
 pub const PG_RANGE_UB_INF: u8 = 0x10;
 
 /// Days from Unix epoch (1970-01-01) to PostgreSQL epoch (2000-01-01).
@@ -307,6 +362,8 @@ fn push_padded_u64(out: &mut ArrayList<u8>, v: u64, width: usize) {
 // Binary decoders
 // ---------------------------------------------------------------------------------------------
 
+/// Reads a binary Boolean from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_bool_bin(raw: Slice<u8>): bool fails SqlError {
     if (raw.len() != 1) {
         return err(proto_err("PostgreSQL binary bool must be 1 byte"));
@@ -320,6 +377,8 @@ pub fn decode_bool_bin(raw: Slice<u8>): bool fails SqlError {
     return err(proto_err("PostgreSQL binary bool byte must be 0 or 1"));
 }
 
+/// Reads a binary signed 16-bit integer from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_i16_bin(raw: Slice<u8>): i64 fails SqlError {
     if (raw.len() != 2) {
         return err(proto_err("PostgreSQL binary int2 must be 2 bytes"));
@@ -331,6 +390,8 @@ pub fn decode_i16_bin(raw: Slice<u8>): i64 fails SqlError {
     };
 }
 
+/// Reads a binary signed 32-bit integer from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_i32_bin(raw: Slice<u8>): i64 fails SqlError {
     if (raw.len() != 4) {
         return err(proto_err("PostgreSQL binary int4 must be 4 bytes"));
@@ -342,6 +403,8 @@ pub fn decode_i32_bin(raw: Slice<u8>): i64 fails SqlError {
     };
 }
 
+/// Reads a binary unsigned 32-bit object identifier from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_oid_bin(raw: Slice<u8>): i64 fails SqlError {
     if (raw.len() != 4) {
         return err(proto_err("PostgreSQL binary oid must be 4 bytes"));
@@ -353,6 +416,8 @@ pub fn decode_oid_bin(raw: Slice<u8>): i64 fails SqlError {
     };
 }
 
+/// Reads a binary signed 64-bit integer from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_i64_bin(raw: Slice<u8>): i64 fails SqlError {
     if (raw.len() != 8) {
         return err(proto_err("PostgreSQL binary int8 must be 8 bytes"));
@@ -364,6 +429,8 @@ pub fn decode_i64_bin(raw: Slice<u8>): i64 fails SqlError {
     };
 }
 
+/// Reads a binary single-precision float from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_f32_bin(raw: Slice<u8>): f64 fails SqlError {
     if (raw.len() != 4) {
         return err(proto_err("PostgreSQL binary float4 must be 4 bytes"));
@@ -379,6 +446,8 @@ pub fn decode_f32_bin(raw: Slice<u8>): f64 fails SqlError {
     return ok(f as f64);
 }
 
+/// Reads a binary double-precision float from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_f64_bin(raw: Slice<u8>): f64 fails SqlError {
     if (raw.len() != 8) {
         return err(proto_err("PostgreSQL binary float8 must be 8 bytes"));
@@ -509,6 +578,8 @@ pub fn decode_date_cell(raw: Slice<u8>): DateCell fails SqlError {
     return ok(DateCell.text { s: move out });
 }
 
+/// Reads a binary date relative to 2000-01-01 from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError {
     match decode_date_cell(raw) {
         ok(c) => {
@@ -555,6 +626,8 @@ pub fn decode_time_cell(raw: Slice<u8>): TimeCell fails SqlError {
     };
 }
 
+/// Reads a binary time in microseconds since midnight from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError {
     match decode_time_cell(raw) {
         ok(c) => {
@@ -665,6 +738,8 @@ pub fn normalize_timestamptz_text(sv: StringView): String? {
     };
 }
 
+/// Reads a binary timestamp in microseconds from the PostgreSQL epoch from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError {
     match decode_timestamp_cell(raw, false) {
         ok(c) => {
@@ -690,6 +765,8 @@ pub fn decode_timestamptz_text(raw: Slice<u8>): String fails SqlError {
     return ok(move s);
 }
 
+/// Reads a binary 16-byte UUID from one PostgreSQL cell.
+/// @fails The cell has the wrong width or its value cannot be represented.
 pub fn decode_uuid_bin(raw: Slice<u8>): Uuid fails SqlError {
     if (raw.len() != 16) {
         return err(proto_err("PostgreSQL binary uuid must be 16 bytes"));
@@ -703,6 +780,8 @@ pub fn decode_uuid_bin(raw: Slice<u8>): Uuid fails SqlError {
     return ok(Uuid { bytes: b });
 }
 
+/// Borrows the UTF-8 payload after the JSONB version byte.
+/// @fails The version is missing or unsupported, or the payload is invalid UTF-8.
 pub fn decode_jsonb_bin(raw: Slice<u8>): StringView fails SqlError from raw {
     if (raw.len() == 0 || raw[0] != 1) {
         return err(proto_err("PostgreSQL binary jsonb must start with version byte 1"));
@@ -713,6 +792,8 @@ pub fn decode_jsonb_bin(raw: Slice<u8>): StringView fails SqlError from raw {
     };
 }
 
+/// Borrows the text of a PostgreSQL cell without copying it.
+/// @fails The bytes are invalid UTF-8.
 pub fn decode_text_utf8(raw: Slice<u8>): StringView fails SqlError from raw {
     return match utf8::view(raw) {
         ok(v) => ok(v),
@@ -729,6 +810,7 @@ pub enum NumericValue {
     neg_inf,
 }
 
+/// Classification of a binary NUMERIC as finite, NaN or signed infinity.
 pub enum NumericKind {
     finite,
     nan,
@@ -736,6 +818,8 @@ pub enum NumericKind {
     neg_inf,
 }
 
+/// Classifies a binary NUMERIC and writes finite decimal digits to `out`.
+/// @fails The numeric header, dimensions or base-10000 digits are invalid.
 pub fn decode_numeric_bin_into(raw: Slice<u8>, out: &mut ArrayList<u8>): NumericKind fails SqlError {
     if (raw.len() < 8) {
         return err(proto_err("PostgreSQL binary numeric shorter than 8-byte header"));
@@ -845,6 +929,8 @@ pub fn decode_numeric_bin_into(raw: Slice<u8>, out: &mut ArrayList<u8>): Numeric
     return ok(NumericKind.finite);
 }
 
+/// Returns finite NUMERIC values as decimal text and identifies special values separately.
+/// @fails The numeric header, dimensions or base-10000 digits are invalid.
 pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError {
     var out = ArrayList<u8>.with_capacity(32);
     let kind = try decode_numeric_bin_into(raw, &mut out);
@@ -878,6 +964,8 @@ fn write_buf_err(msg: StringView): SqlError {
     return SqlError.with_detail(.invalid_argument, 0, msg);
 }
 
+/// Appends a binary Boolean to the parameter buffer.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_bool_bin(buf: &mut WriteBuf, v: bool) fails SqlError {
     return match buf.put_u8(if (v) { 1 } else { 0 }) {
         ok() => ok(),
@@ -885,6 +973,8 @@ pub fn encode_bool_bin(buf: &mut WriteBuf, v: bool) fails SqlError {
     };
 }
 
+/// Appends a binary signed 16-bit integer to the parameter buffer.
+/// @fails The value is out of range or the buffer cannot accept it.
 pub fn encode_i16_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     if (v < -32768 || v > 32767) {
         return err(SqlError.of(.narrowing_overflow));
@@ -895,6 +985,8 @@ pub fn encode_i16_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     };
 }
 
+/// Appends a binary signed 32-bit integer to the parameter buffer.
+/// @fails The value is out of range or the buffer cannot accept it.
 pub fn encode_i32_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     if (v < -2147483648 || v > 2147483647) {
         return err(SqlError.of(.narrowing_overflow));
@@ -905,6 +997,8 @@ pub fn encode_i32_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     };
 }
 
+/// Appends a binary unsigned 32-bit object identifier to the parameter buffer.
+/// @fails The value is out of range or the buffer cannot accept it.
 pub fn encode_oid_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     if (v < 0 || v > 4294967295) {
         return err(SqlError.of(.narrowing_overflow));
@@ -915,6 +1009,8 @@ pub fn encode_oid_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     };
 }
 
+/// Appends a binary signed 64-bit integer to the parameter buffer.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_i64_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     return match buf.put_i64_be(v) {
         ok() => ok(),
@@ -922,6 +1018,8 @@ pub fn encode_i64_bin(buf: &mut WriteBuf, v: i64) fails SqlError {
     };
 }
 
+/// Appends a binary single-precision float to the parameter buffer.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_f32_bin(buf: &mut WriteBuf, v: f64) fails SqlError {
     let f = v as f32;
     let bits = memory::bitcast<u32>(f);
@@ -931,6 +1029,8 @@ pub fn encode_f32_bin(buf: &mut WriteBuf, v: f64) fails SqlError {
     };
 }
 
+/// Appends a binary double-precision float to the parameter buffer.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_f64_bin(buf: &mut WriteBuf, v: f64) fails SqlError {
     let bits = memory::bitcast<u64>(v);
     return match buf.put_u64_be(bits) {
@@ -939,6 +1039,8 @@ pub fn encode_f64_bin(buf: &mut WriteBuf, v: f64) fails SqlError {
     };
 }
 
+/// Appends a binary date relative to 2000-01-01 to the parameter buffer.
+/// @fails The value is out of range or the buffer cannot accept it.
 pub fn encode_date_bin(buf: &mut WriteBuf, d: &Date) fails SqlError {
     let unix_days = days_from_civil(d.year, d.month, d.day);
     let pg_days = unix_days - PG_EPOCH_UNIX_DAYS;
@@ -951,6 +1053,8 @@ pub fn encode_date_bin(buf: &mut WriteBuf, d: &Date) fails SqlError {
     };
 }
 
+/// Appends a binary time in microseconds since midnight to the parameter buffer.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_time_bin(buf: &mut WriteBuf, t: &Time) fails SqlError {
     let us = ((t.hour as i64) * 3600 + (t.minute as i64) * 60 + (t.second as i64)) * 1000000 + ((t.nanosecond / 1000) as i64);
     return match buf.put_i64_be(us) {
@@ -959,6 +1063,8 @@ pub fn encode_time_bin(buf: &mut WriteBuf, t: &Time) fails SqlError {
     };
 }
 
+/// Appends a binary timestamp in microseconds from the PostgreSQL epoch to the parameter buffer.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_timestamp_bin(buf: &mut WriteBuf, ts: &Timestamp) fails SqlError {
     let days = days_from_civil(ts.date.year, ts.date.month, ts.date.day) - PG_EPOCH_UNIX_DAYS;
     let time_us = ((ts.time.hour as i64) * 3600 + (ts.time.minute as i64) * 60 + (ts.time.second as i64)) * 1000000 + ((ts.time.nanosecond / 1000) as i64);
@@ -969,6 +1075,8 @@ pub fn encode_timestamp_bin(buf: &mut WriteBuf, ts: &Timestamp) fails SqlError {
     };
 }
 
+/// Writes a TIMESTAMPTZ instant in microseconds from the PostgreSQL epoch.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_datetime_bin(buf: &mut WriteBuf, dt: &DateTime) fails SqlError {
     let secs = dt.to_unix_secs();
     let us = (secs * 1000000 + ((dt.nanosecond / 1000) as i64)) - PG_EPOCH_UNIX_US;
@@ -978,6 +1086,8 @@ pub fn encode_datetime_bin(buf: &mut WriteBuf, dt: &DateTime) fails SqlError {
     };
 }
 
+/// Appends a binary 16-byte UUID to the parameter buffer.
+/// @fails The value could not be written to the parameter buffer.
 pub fn encode_uuid_bin(buf: &mut WriteBuf, u: &Uuid) fails SqlError {
     return match buf.put_bytes(&u.bytes) {
         ok() => ok(),
@@ -1019,6 +1129,8 @@ fn write_numeric_hdr(
     return ok();
 }
 
+/// Writes a decimal as a binary NUMERIC with base-10000 digits.
+/// @fails The value exceeds numeric limits or the buffer cannot accept it.
 pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError {
     let scale = dec.scale();
     if (scale > MAX_PG_NUMERIC_SCALE) {
@@ -2095,10 +2207,15 @@ fn push_range_bound_text(out: &mut ArrayList<u8>, s: StringView) {
 
 /// Parsed PostgreSQL range literal components.
 pub struct ParsedPgRange {
+    /// Whether the input was the empty range.
     pub is_empty: bool;
+    /// Whether the lower bound belongs to the range.
     pub lower_inclusive: bool;
+    /// Lower endpoint text, if present.
     pub lower: String?;
+    /// Whether the upper bound belongs to the range.
     pub upper_inclusive: bool;
+    /// Upper endpoint text, if present.
     pub upper: String?;
 }
 
@@ -2608,7 +2725,9 @@ fn decode_pg_elem_for<T: SqlDecode>(raw_elem: String): T fails SqlError {
 /// Typed 1D PostgreSQL array wrapper (`bool[]`, `int4[]`, `int8[]`, `text[]`, `bytea[]`,
 /// `date[]`, `timestamp[]`, `timestamptz[]`, `numeric[]`, `uuid[]`, etc.) with NULL elements.
 pub struct PgArray<T> {
+    /// Elements in storage order with SQL NULL represented by `null`.
     pub items: ArrayList<T?>;
+    /// PostgreSQL subscript of the first element.
     pub lower_bound: i32;
 }
 
@@ -2723,8 +2842,11 @@ pub enum RangeBound<T> {
 
 /// Typed PostgreSQL range value (`empty`, `[)`, `()`, `(]`, `[]`, and unbounded bounds).
 pub struct PgRange<T> {
+    /// Whether the range contains no values.
     pub is_empty: bool;
+    /// Inclusive, exclusive or unbounded lower endpoint.
     pub lower: RangeBound<T>;
+    /// Inclusive, exclusive or unbounded upper endpoint.
     pub upper: RangeBound<T>;
 }
 

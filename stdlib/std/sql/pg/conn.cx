@@ -143,20 +143,33 @@ pub type PgNoticeFn = fn(&ErrorFields);
 
 /// Configuration for connecting to a PostgreSQL server via `Connection.connect_pg` or URL.
 pub struct PgConfig {
+    /// Server host name or address.
     pub host: String;
+    /// Server TCP port.
     pub port: u16;
+    /// Role to authenticate as.
     pub user: String;
+    /// Secret used for password-based authentication.
     pub password: Secret;
+    /// Database to select at startup.
     pub database: String;
+    /// Client name reported to the server.
     pub application_name: String;
     /// `null` defaults to `.prefer` for loopback hosts and `.verify_full` for remote hosts.
     pub sslmode: SslMode?;
+    /// How the connection starts TLS negotiation.
     pub sslnegotiation: SslNegotiation;
+    /// Root certificate location for verifying the server.
     pub sslrootcert: String;
+    /// Client certificate location.
     pub sslcert: String;
+    /// Private key location for the client certificate.
     pub sslkey: String;
+    /// Policy for binding SCRAM authentication to the TLS channel.
     pub channel_binding: ChannelBinding;
+    /// Authentication methods accepted from the server.
     pub require_auth: String;
+    /// Time budget for establishing the connection.
     pub connect_timeout: Duration;
     /// LRU statement cache size (`0` = unnamed statements only; default `128`).
     pub stmt_cache_capacity: usize;
@@ -2025,8 +2038,11 @@ const MAX_NONBLOCKING_READ_BYTES: usize = 1048576;
 
 /// Asynchronous notification received from PostgreSQL (`NotificationResponse`, `'A'`).
 pub struct PgNotification {
+    /// Backend process ID that sent the notification.
     pub pid: i32;
+    /// Name supplied to LISTEN and NOTIFY.
     pub channel: String;
+    /// Message delivered with the notification.
     pub payload: String;
 }
 
@@ -3143,16 +3159,20 @@ fn PgConn.invalidate_cached_stmt(self: &mut Self, wire_sql: StringView) {
 // WireDriver implementation
 // ---------------------------------------------------------------------------------------------
 
+/// Returns the driver tag for PostgreSQL.
 pub fn PgConn.driver_tag(self: &Self): u32 {
     discard self;
     return PG_DRIVER_TAG;
 }
 
+/// Returns the SQL dialect used by the server.
 pub fn PgConn.dialect(self: &Self): Dialect {
     discard self;
     return Dialect.postgres;
 }
 
+/// Prepares SQL with `?` placeholders and returns a statement ID.
+/// @fails The driver could not prepare the statement.
 pub fn PgConn.prepare(self: &mut Self, sql: StringView): u32 fails SqlError {
     if (self.broken) {
         var e = io_err("PostgreSQL connection is broken", 0);
@@ -3222,6 +3242,7 @@ pub fn PgConn.prepare(self: &mut Self, sql: StringView): u32 fails SqlError {
     return ok(slot as u32);
 }
 
+/// Releases the prepared statement identified by `id`.
 pub fn PgConn.close_stmt(self: &mut Self, id: u32) {
     if (self.cursor_open) {
         self.close_cursor();
@@ -3235,6 +3256,8 @@ pub fn PgConn.close_stmt(self: &mut Self, id: u32) {
     }
 }
 
+/// Runs the prepared statement with `args` and returns the affected row count.
+/// @fails Binding or execution failed.
 pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError {
     if (self.broken) {
         var e = io_err("PostgreSQL connection is broken", 0);
@@ -3329,6 +3352,8 @@ pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlE
     return err(SqlError.of(.protocol_error));
 }
 
+/// Runs the prepared statement and positions the cursor before its first row.
+/// @fails Binding or query execution failed.
 pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError {
     if (self.broken) {
         var e = io_err("PostgreSQL connection is broken", 0);
@@ -3569,10 +3594,13 @@ pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlEr
     return err(SqlError.of(.protocol_error));
 }
 
+/// Borrows the column names of the open cursor.
 pub fn PgConn.header(self: &Self): &RowHeader from self {
     return &self.cur_header;
 }
 
+/// Advances the cursor and returns false at the end of the result.
+/// @fails The driver could not read the next row.
 pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
     if (self.broken) {
         var e = io_err("PostgreSQL connection is broken", 0);
@@ -3712,10 +3740,12 @@ pub fn PgConn.fetch(self: &mut Self): bool fails SqlError {
     }
 }
 
+/// Borrows the current row until the cursor advances or closes.
 pub fn PgConn.row(self: &Self): &ColReader from self {
     return &self.row_reader;
 }
 
+/// Closes the cursor and handles any unread results.
 pub fn PgConn.close_cursor(self: &mut Self) {
     if (!self.cursor_open) {
         return;
@@ -3738,6 +3768,8 @@ pub fn PgConn.close_cursor(self: &mut Self) {
     self.cursor_timed_out = false;
 }
 
+/// Starts a transaction with the requested options.
+/// @fails The connection or transaction options prevent starting a transaction.
 pub fn PgConn.begin(self: &mut Self, opts: &TxOptions) fails SqlError {
     if (self.in_transaction()) {
         return err(
@@ -3763,11 +3795,15 @@ pub fn PgConn.begin(self: &mut Self, opts: &TxOptions) fails SqlError {
     return ok();
 }
 
+/// Commits the open transaction.
+/// @fails The driver could not complete the commit.
 pub fn PgConn.commit(self: &mut Self) fails SqlError {
     discard try self.exec_simple_internal("COMMIT");
     return ok();
 }
 
+/// Rolls back the open transaction.
+/// @fails The driver could not complete the rollback.
 pub fn PgConn.rollback(self: &mut Self) fails SqlError {
     match self.exec_simple_internal("ROLLBACK") {
         ok(_) => {
@@ -3780,6 +3816,7 @@ pub fn PgConn.rollback(self: &mut Self) fails SqlError {
     }
 }
 
+/// Reports whether a transaction is open on this connection.
 pub fn PgConn.in_transaction(self: &Self): bool {
     return match self.proto_state.tx_status {
         .idle => false,
@@ -3787,10 +3824,13 @@ pub fn PgConn.in_transaction(self: &Self): bool {
     };
 }
 
+/// Reports whether the driver can no longer safely reuse this connection.
 pub fn PgConn.is_broken(self: &Self): bool {
     return self.broken;
 }
 
+/// Sets a time limit for subsequent queries. Pass `null` to remove it.
+/// @fails The driver rejected the timeout.
 pub fn PgConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError {
     var ns: u64 = 0;
     if let t = timeout {
@@ -3800,10 +3840,12 @@ pub fn PgConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlEr
     return ok();
 }
 
+/// Returns a handle for cancelling the active operation from another thread.
 pub fn PgConn.cancel_handle(self: &mut Self): SqlCancel {
     return SqlCancel.of(&self.ctl);
 }
 
+/// Clears the query timeout and detaches previously issued cancellation handles.
 pub fn PgConn.reset_controls(self: &mut Self) {
     self.ctl = QueryControl.new();
 }
@@ -6003,6 +6045,7 @@ fn PgCopyBinarySink.param_copied(self: &mut Self, p: &SqlParam) {
     }
 }
 
+/// Reports whether the driver implements native streaming bulk copy.
 pub fn PgConn.supports_bulk_copy(self: &Self): bool {
     discard self;
     return true;

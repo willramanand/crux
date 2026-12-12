@@ -126,12 +126,15 @@ pub enum TxStatus: u8 {
 
 /// One `ParameterStatus` entry stored on `ServerParams`.
 pub struct ParamStatusEntry {
+    /// Name of the runtime parameter reported by the server.
     pub name: String;
+    /// Server-reported value of the parameter.
     pub value: String;
 }
 
 /// Server runtime parameters reported via `ParameterStatus` (`'S'`).
 pub struct ServerParams {
+    /// Runtime parameters collected from ParameterStatus messages.
     pub entries: ArrayList<ParamStatusEntry>;
     /// True until the server reports `standard_conforming_strings != "on"`.
     pub standard_conforming_strings: bool;
@@ -217,33 +220,53 @@ pub enum AuthMsg {
 
 /// Column metadata inside a `RowDescription` (`'T'`).
 pub struct ColumnDesc {
+    /// Result column name.
     pub name: String;
+    /// Source table OID, or zero if the column has no known source table.
     pub table_oid: u32;
+    /// Source attribute number, or zero if unavailable.
     pub col_attr: i16;
+    /// PostgreSQL type identifier of the column.
     pub type_oid: u32;
+    /// Declared type width in bytes, negative for a variable-width type.
     pub type_size: i16;
+    /// Type modifier carrying details such as a declared precision.
     pub type_mod: i32;
+    /// Wire format code, zero for text and one for binary.
     pub format: i16;
 }
 
 /// Borrowed/offset slice of one `DataRow` (`'D'`) cell relative to the frame body.
 pub struct DataCell {
+    /// Whether the column is SQL NULL.
     pub is_null: bool;
+    /// Start of the cell within the DataRow body.
     pub offset: usize;
+    /// Number of bytes occupied by the cell data.
     pub len: usize;
 }
 
 /// Parsed fields of a PostgreSQL `ErrorResponse` (`'E'`) or `NoticeResponse` (`'N'`).
 pub struct ErrorFields {
+    /// Localized severity reported by the server.
     pub severity: String;
+    /// Nonlocalized severity, when supplied.
     pub severity_v: String;
+    /// Five-character SQLSTATE code.
     pub sqlstate: String;
+    /// Primary diagnostic message.
     pub message: String;
+    /// Additional information about the failure.
     pub detail: String;
+    /// Suggested corrective action from the server.
     pub hint: String;
+    /// Server-reported character position in the original statement.
     pub position: String;
+    /// Name of the constraint associated with the diagnostic.
     pub constraint: String;
+    /// Name of the table associated with the diagnostic.
     pub table: String;
+    /// Name of the column associated with the diagnostic.
     pub column: String;
 }
 
@@ -1462,11 +1485,17 @@ pub enum ProtoPhase {
 
 /// Sans-IO state tracker enforcing valid PostgreSQL backend message ordering.
 pub struct ProtoState {
+    /// Current stage of the backend message exchange.
     pub phase: ProtoPhase;
+    /// Whether a protocol version negotiation message has been processed.
     pub negotiated: bool;
+    /// Whether a row description has arrived for the current result.
     pub has_row_desc: bool;
+    /// Transaction status reported by ReadyForQuery.
     pub tx_status: TxStatus;
+    /// Protocol minor version requested at startup.
     pub requested_minor: i32;
+    /// Effective minor version after server negotiation.
     pub negotiated_minor: i32;
 }
 
@@ -1549,6 +1578,8 @@ pub fn ProtoState.on_data_row(self: &mut Self) fails SqlError {
     return ok();
 }
 
+/// Checks a backend message and advances the protocol state.
+/// @fails The connection is broken or the message violates the expected protocol sequence.
 pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError {
     match self.phase {
         .broken => {

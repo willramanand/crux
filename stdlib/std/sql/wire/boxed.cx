@@ -10,7 +10,9 @@ import std::memory::core as memory;
 
 /// The two words of an interface reference (data first, then the vtable).
 pub(std) struct RawParts {
+    /// Address of the concrete value behind the erased interface.
     pub data: u8*;
+    /// Dispatch table paired with that value.
     pub table: usize*;
 }
 

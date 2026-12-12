@@ -8027,63 +8027,63 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 
 | Item | Kind | Signature | Doc |
 |---|---|---|---|
-| `OID_BOOL:` | const | `pub const OID_BOOL: u32 = 16` |  |
-| `OID_BYTEA:` | const | `pub const OID_BYTEA: u32 = 17` |  |
-| `OID_CHAR:` | const | `pub const OID_CHAR: u32 = 18` |  |
-| `OID_NAME:` | const | `pub const OID_NAME: u32 = 19` |  |
-| `OID_INT8:` | const | `pub const OID_INT8: u32 = 20` |  |
-| `OID_INT2:` | const | `pub const OID_INT2: u32 = 21` |  |
-| `OID_INT4:` | const | `pub const OID_INT4: u32 = 23` |  |
-| `OID_TEXT:` | const | `pub const OID_TEXT: u32 = 25` |  |
-| `OID_OID:` | const | `pub const OID_OID: u32 = 26` |  |
-| `OID_JSON:` | const | `pub const OID_JSON: u32 = 114` |  |
-| `OID_XML:` | const | `pub const OID_XML: u32 = 142` |  |
-| `OID_FLOAT4:` | const | `pub const OID_FLOAT4: u32 = 700` |  |
-| `OID_FLOAT8:` | const | `pub const OID_FLOAT8: u32 = 701` |  |
-| `OID_BPCHAR:` | const | `pub const OID_BPCHAR: u32 = 1042` |  |
-| `OID_VARCHAR:` | const | `pub const OID_VARCHAR: u32 = 1043` |  |
-| `OID_DATE:` | const | `pub const OID_DATE: u32 = 1082` |  |
-| `OID_TIME:` | const | `pub const OID_TIME: u32 = 1083` |  |
-| `OID_TIMESTAMP:` | const | `pub const OID_TIMESTAMP: u32 = 1114` |  |
-| `OID_TIMESTAMPTZ:` | const | `pub const OID_TIMESTAMPTZ: u32 = 1184` |  |
-| `OID_INTERVAL:` | const | `pub const OID_INTERVAL: u32 = 1186` |  |
-| `OID_TIMETZ:` | const | `pub const OID_TIMETZ: u32 = 1266` |  |
-| `OID_NUMERIC:` | const | `pub const OID_NUMERIC: u32 = 1700` |  |
-| `OID_UUID:` | const | `pub const OID_UUID: u32 = 2950` |  |
-| `OID_JSONB:` | const | `pub const OID_JSONB: u32 = 3802` |  |
-| `OID_BOOL_ARRAY:` | const | `pub const OID_BOOL_ARRAY: u32 = 1000` |  |
-| `OID_BYTEA_ARRAY:` | const | `pub const OID_BYTEA_ARRAY: u32 = 1001` |  |
-| `OID_NAME_ARRAY:` | const | `pub const OID_NAME_ARRAY: u32 = 1003` |  |
-| `OID_INT2_ARRAY:` | const | `pub const OID_INT2_ARRAY: u32 = 1005` |  |
-| `OID_INT4_ARRAY:` | const | `pub const OID_INT4_ARRAY: u32 = 1007` |  |
-| `OID_TEXT_ARRAY:` | const | `pub const OID_TEXT_ARRAY: u32 = 1009` |  |
-| `OID_OID_ARRAY:` | const | `pub const OID_OID_ARRAY: u32 = 1028` |  |
-| `OID_JSON_ARRAY:` | const | `pub const OID_JSON_ARRAY: u32 = 199` |  |
-| `OID_XML_ARRAY:` | const | `pub const OID_XML_ARRAY: u32 = 143` |  |
-| `OID_FLOAT4_ARRAY:` | const | `pub const OID_FLOAT4_ARRAY: u32 = 1021` |  |
-| `OID_FLOAT8_ARRAY:` | const | `pub const OID_FLOAT8_ARRAY: u32 = 1022` |  |
-| `OID_BPCHAR_ARRAY:` | const | `pub const OID_BPCHAR_ARRAY: u32 = 1014` |  |
-| `OID_VARCHAR_ARRAY:` | const | `pub const OID_VARCHAR_ARRAY: u32 = 1015` |  |
-| `OID_INT8_ARRAY:` | const | `pub const OID_INT8_ARRAY: u32 = 1016` |  |
-| `OID_DATE_ARRAY:` | const | `pub const OID_DATE_ARRAY: u32 = 1182` |  |
-| `OID_TIME_ARRAY:` | const | `pub const OID_TIME_ARRAY: u32 = 1183` |  |
-| `OID_TIMESTAMP_ARRAY:` | const | `pub const OID_TIMESTAMP_ARRAY: u32 = 1115` |  |
-| `OID_TIMESTAMPTZ_ARRAY:` | const | `pub const OID_TIMESTAMPTZ_ARRAY: u32 = 1185` |  |
-| `OID_NUMERIC_ARRAY:` | const | `pub const OID_NUMERIC_ARRAY: u32 = 1231` |  |
-| `OID_UUID_ARRAY:` | const | `pub const OID_UUID_ARRAY: u32 = 2951` |  |
-| `OID_JSONB_ARRAY:` | const | `pub const OID_JSONB_ARRAY: u32 = 3807` |  |
-| `OID_INT4RANGE:` | const | `pub const OID_INT4RANGE: u32 = 3904` |  |
-| `OID_NUMRANGE:` | const | `pub const OID_NUMRANGE: u32 = 3906` |  |
-| `OID_TSRANGE:` | const | `pub const OID_TSRANGE: u32 = 3908` |  |
-| `OID_TSTZRANGE:` | const | `pub const OID_TSTZRANGE: u32 = 3910` |  |
-| `OID_DATERANGE:` | const | `pub const OID_DATERANGE: u32 = 3912` |  |
-| `OID_INT8RANGE:` | const | `pub const OID_INT8RANGE: u32 = 3926` |  |
+| `OID_BOOL:` | const | `pub const OID_BOOL: u32 = 16` | PostgreSQL type OID for `bool`. |
+| `OID_BYTEA:` | const | `pub const OID_BYTEA: u32 = 17` | PostgreSQL type OID for `bytea`. |
+| `OID_CHAR:` | const | `pub const OID_CHAR: u32 = 18` | PostgreSQL type OID for `"char"`. |
+| `OID_NAME:` | const | `pub const OID_NAME: u32 = 19` | PostgreSQL type OID for `name`. |
+| `OID_INT8:` | const | `pub const OID_INT8: u32 = 20` | PostgreSQL type OID for `int8`. |
+| `OID_INT2:` | const | `pub const OID_INT2: u32 = 21` | PostgreSQL type OID for `int2`. |
+| `OID_INT4:` | const | `pub const OID_INT4: u32 = 23` | PostgreSQL type OID for `int4`. |
+| `OID_TEXT:` | const | `pub const OID_TEXT: u32 = 25` | PostgreSQL type OID for `text`. |
+| `OID_OID:` | const | `pub const OID_OID: u32 = 26` | PostgreSQL type OID for `oid`. |
+| `OID_JSON:` | const | `pub const OID_JSON: u32 = 114` | PostgreSQL type OID for `json`. |
+| `OID_XML:` | const | `pub const OID_XML: u32 = 142` | PostgreSQL type OID for `xml`. |
+| `OID_FLOAT4:` | const | `pub const OID_FLOAT4: u32 = 700` | PostgreSQL type OID for `float4`. |
+| `OID_FLOAT8:` | const | `pub const OID_FLOAT8: u32 = 701` | PostgreSQL type OID for `float8`. |
+| `OID_BPCHAR:` | const | `pub const OID_BPCHAR: u32 = 1042` | PostgreSQL type OID for `bpchar`. |
+| `OID_VARCHAR:` | const | `pub const OID_VARCHAR: u32 = 1043` | PostgreSQL type OID for `varchar`. |
+| `OID_DATE:` | const | `pub const OID_DATE: u32 = 1082` | PostgreSQL type OID for `date`. |
+| `OID_TIME:` | const | `pub const OID_TIME: u32 = 1083` | PostgreSQL type OID for `time`. |
+| `OID_TIMESTAMP:` | const | `pub const OID_TIMESTAMP: u32 = 1114` | PostgreSQL type OID for `timestamp`. |
+| `OID_TIMESTAMPTZ:` | const | `pub const OID_TIMESTAMPTZ: u32 = 1184` | PostgreSQL type OID for `timestamptz`. |
+| `OID_INTERVAL:` | const | `pub const OID_INTERVAL: u32 = 1186` | PostgreSQL type OID for `interval`. |
+| `OID_TIMETZ:` | const | `pub const OID_TIMETZ: u32 = 1266` | PostgreSQL type OID for `timetz`. |
+| `OID_NUMERIC:` | const | `pub const OID_NUMERIC: u32 = 1700` | PostgreSQL type OID for `numeric`. |
+| `OID_UUID:` | const | `pub const OID_UUID: u32 = 2950` | PostgreSQL type OID for `uuid`. |
+| `OID_JSONB:` | const | `pub const OID_JSONB: u32 = 3802` | PostgreSQL type OID for `jsonb`. |
+| `OID_BOOL_ARRAY:` | const | `pub const OID_BOOL_ARRAY: u32 = 1000` | PostgreSQL type OID for `bool[]`. |
+| `OID_BYTEA_ARRAY:` | const | `pub const OID_BYTEA_ARRAY: u32 = 1001` | PostgreSQL type OID for `bytea[]`. |
+| `OID_NAME_ARRAY:` | const | `pub const OID_NAME_ARRAY: u32 = 1003` | PostgreSQL type OID for `name[]`. |
+| `OID_INT2_ARRAY:` | const | `pub const OID_INT2_ARRAY: u32 = 1005` | PostgreSQL type OID for `int2[]`. |
+| `OID_INT4_ARRAY:` | const | `pub const OID_INT4_ARRAY: u32 = 1007` | PostgreSQL type OID for `int4[]`. |
+| `OID_TEXT_ARRAY:` | const | `pub const OID_TEXT_ARRAY: u32 = 1009` | PostgreSQL type OID for `text[]`. |
+| `OID_OID_ARRAY:` | const | `pub const OID_OID_ARRAY: u32 = 1028` | PostgreSQL type OID for `oid[]`. |
+| `OID_JSON_ARRAY:` | const | `pub const OID_JSON_ARRAY: u32 = 199` | PostgreSQL type OID for `json[]`. |
+| `OID_XML_ARRAY:` | const | `pub const OID_XML_ARRAY: u32 = 143` | PostgreSQL type OID for `xml[]`. |
+| `OID_FLOAT4_ARRAY:` | const | `pub const OID_FLOAT4_ARRAY: u32 = 1021` | PostgreSQL type OID for `float4[]`. |
+| `OID_FLOAT8_ARRAY:` | const | `pub const OID_FLOAT8_ARRAY: u32 = 1022` | PostgreSQL type OID for `float8[]`. |
+| `OID_BPCHAR_ARRAY:` | const | `pub const OID_BPCHAR_ARRAY: u32 = 1014` | PostgreSQL type OID for `bpchar[]`. |
+| `OID_VARCHAR_ARRAY:` | const | `pub const OID_VARCHAR_ARRAY: u32 = 1015` | PostgreSQL type OID for `varchar[]`. |
+| `OID_INT8_ARRAY:` | const | `pub const OID_INT8_ARRAY: u32 = 1016` | PostgreSQL type OID for `int8[]`. |
+| `OID_DATE_ARRAY:` | const | `pub const OID_DATE_ARRAY: u32 = 1182` | PostgreSQL type OID for `date[]`. |
+| `OID_TIME_ARRAY:` | const | `pub const OID_TIME_ARRAY: u32 = 1183` | PostgreSQL type OID for `time[]`. |
+| `OID_TIMESTAMP_ARRAY:` | const | `pub const OID_TIMESTAMP_ARRAY: u32 = 1115` | PostgreSQL type OID for `timestamp[]`. |
+| `OID_TIMESTAMPTZ_ARRAY:` | const | `pub const OID_TIMESTAMPTZ_ARRAY: u32 = 1185` | PostgreSQL type OID for `timestamptz[]`. |
+| `OID_NUMERIC_ARRAY:` | const | `pub const OID_NUMERIC_ARRAY: u32 = 1231` | PostgreSQL type OID for `numeric[]`. |
+| `OID_UUID_ARRAY:` | const | `pub const OID_UUID_ARRAY: u32 = 2951` | PostgreSQL type OID for `uuid[]`. |
+| `OID_JSONB_ARRAY:` | const | `pub const OID_JSONB_ARRAY: u32 = 3807` | PostgreSQL type OID for `jsonb[]`. |
+| `OID_INT4RANGE:` | const | `pub const OID_INT4RANGE: u32 = 3904` | PostgreSQL type OID for `int4range`. |
+| `OID_NUMRANGE:` | const | `pub const OID_NUMRANGE: u32 = 3906` | PostgreSQL type OID for `numrange`. |
+| `OID_TSRANGE:` | const | `pub const OID_TSRANGE: u32 = 3908` | PostgreSQL type OID for `tsrange`. |
+| `OID_TSTZRANGE:` | const | `pub const OID_TSTZRANGE: u32 = 3910` | PostgreSQL type OID for `tstzrange`. |
+| `OID_DATERANGE:` | const | `pub const OID_DATERANGE: u32 = 3912` | PostgreSQL type OID for `daterange`. |
+| `OID_INT8RANGE:` | const | `pub const OID_INT8RANGE: u32 = 3926` | PostgreSQL type OID for `int8range`. |
 | `MAX_PG_ARRAY_ELEMENTS:` | const | `pub const MAX_PG_ARRAY_ELEMENTS: usize = 4194304` | Maximum 1D array elements accepted when decoding untrusted server bytes. |
 | `PG_RANGE_EMPTY:` | const | `pub const PG_RANGE_EMPTY: u8 = 0x01` | PostgreSQL range wire flags (`range_serialize` / `range_deserialize`). |
-| `PG_RANGE_LB_INC:` | const | `pub const PG_RANGE_LB_INC: u8 = 0x02` |  |
-| `PG_RANGE_UB_INC:` | const | `pub const PG_RANGE_UB_INC: u8 = 0x04` |  |
-| `PG_RANGE_LB_INF:` | const | `pub const PG_RANGE_LB_INF: u8 = 0x08` |  |
-| `PG_RANGE_UB_INF:` | const | `pub const PG_RANGE_UB_INF: u8 = 0x10` |  |
+| `PG_RANGE_LB_INC:` | const | `pub const PG_RANGE_LB_INC: u8 = 0x02` | Binary range flag for an inclusive lower endpoint. |
+| `PG_RANGE_UB_INC:` | const | `pub const PG_RANGE_UB_INC: u8 = 0x04` | Binary range flag for an inclusive upper endpoint. |
+| `PG_RANGE_LB_INF:` | const | `pub const PG_RANGE_LB_INF: u8 = 0x08` | Binary range flag for an unbounded lower endpoint. |
+| `PG_RANGE_UB_INF:` | const | `pub const PG_RANGE_UB_INF: u8 = 0x10` | Binary range flag for an unbounded upper endpoint. |
 | `PG_EPOCH_UNIX_DAYS:` | const | `pub const PG_EPOCH_UNIX_DAYS: i64 = 10957` | Days from Unix epoch (1970-01-01) to PostgreSQL epoch (2000-01-01). |
 | `US_PER_DAY:` | const | `pub const US_PER_DAY: i64 = 86400000000` | Microseconds per day (`86400 * 1_000_000`). |
 | `PG_EPOCH_UNIX_US:` | const | `pub const PG_EPOCH_UNIX_US: i64 = 946684800000000` | PostgreSQL epoch (2000-01-01T00:00:00Z) in Unix microseconds. |
@@ -8094,44 +8094,44 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `range_subtype_oid` | fn | `pub fn range_subtype_oid(oid: u32): u32?` | Returns the subtype OID for a supported PostgreSQL built-in range OID, or `null`. |
 | `is_range_oid` | fn | `pub fn is_range_oid(oid: u32): bool` | True when `oid` is a supported PostgreSQL built-in range OID. |
 | `supports_binary_result` | fn | `pub fn supports_binary_result(oid: u32): bool` | True when `oid` has a verified binary codec for results (otherwise request text format `0`). |
-| `decode_bool_bin` | fn | `pub fn decode_bool_bin(raw: Slice<u8>): bool fails SqlError` |  |
-| `decode_i16_bin` | fn | `pub fn decode_i16_bin(raw: Slice<u8>): i64 fails SqlError` |  |
-| `decode_i32_bin` | fn | `pub fn decode_i32_bin(raw: Slice<u8>): i64 fails SqlError` |  |
-| `decode_oid_bin` | fn | `pub fn decode_oid_bin(raw: Slice<u8>): i64 fails SqlError` |  |
-| `decode_i64_bin` | fn | `pub fn decode_i64_bin(raw: Slice<u8>): i64 fails SqlError` |  |
-| `decode_f32_bin` | fn | `pub fn decode_f32_bin(raw: Slice<u8>): f64 fails SqlError` |  |
-| `decode_f64_bin` | fn | `pub fn decode_f64_bin(raw: Slice<u8>): f64 fails SqlError` |  |
+| `decode_bool_bin` | fn | `pub fn decode_bool_bin(raw: Slice<u8>): bool fails SqlError` | Reads a binary Boolean from one PostgreSQL cell. |
+| `decode_i16_bin` | fn | `pub fn decode_i16_bin(raw: Slice<u8>): i64 fails SqlError` | Reads a binary signed 16-bit integer from one PostgreSQL cell. |
+| `decode_i32_bin` | fn | `pub fn decode_i32_bin(raw: Slice<u8>): i64 fails SqlError` | Reads a binary signed 32-bit integer from one PostgreSQL cell. |
+| `decode_oid_bin` | fn | `pub fn decode_oid_bin(raw: Slice<u8>): i64 fails SqlError` | Reads a binary unsigned 32-bit object identifier from one PostgreSQL cell. |
+| `decode_i64_bin` | fn | `pub fn decode_i64_bin(raw: Slice<u8>): i64 fails SqlError` | Reads a binary signed 64-bit integer from one PostgreSQL cell. |
+| `decode_f32_bin` | fn | `pub fn decode_f32_bin(raw: Slice<u8>): f64 fails SqlError` | Reads a binary single-precision float from one PostgreSQL cell. |
+| `decode_f64_bin` | fn | `pub fn decode_f64_bin(raw: Slice<u8>): f64 fails SqlError` | Reads a binary double-precision float from one PostgreSQL cell. |
 | `DateCell` | enum | `pub enum DateCell` | Decoded binary PostgreSQL `DATE` (`date` when in `1..=9999`, else canonical PG text). |
 | `TimeCell` | enum | `pub enum TimeCell` | Decoded binary PostgreSQL `TIME` (`time` in `0..24h`, or `"24:00:00"` text for exact 24h). |
 | `TimestampCell` | enum | `pub enum TimestampCell` | Decoded binary PostgreSQL `TIMESTAMP` / `TIMESTAMPTZ` (`ts` when naive and in `1..=9999`, else text). |
 | `decode_date_cell` | fn | `pub fn decode_date_cell(raw: Slice<u8>): DateCell fails SqlError` | Decodes binary `DATE` into either a `Date` or canonical PG text (`infinity`, `-infinity`, BC, >9999). |
-| `decode_date_bin` | fn | `pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError` |  |
+| `decode_date_bin` | fn | `pub fn decode_date_bin(raw: Slice<u8>): Date fails SqlError` | Reads a binary date relative to 2000-01-01 from one PostgreSQL cell. |
 | `decode_time_cell` | fn | `pub fn decode_time_cell(raw: Slice<u8>): TimeCell fails SqlError` | Decodes binary `TIME`, mapping exact `24:00:00` to text and rejecting `< 0` or `> 24:00:00` as protocol error. |
-| `decode_time_bin` | fn | `pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError` |  |
+| `decode_time_bin` | fn | `pub fn decode_time_bin(raw: Slice<u8>): Time fails SqlError` | Reads a binary time in microseconds since midnight from one PostgreSQL cell. |
 | `decode_timestamp_cell` | fn | `pub fn decode_timestamp_cell(raw: Slice<u8>, with_tz: bool): TimestampCell fails SqlError` | Decodes binary `TIMESTAMP` / `TIMESTAMPTZ` into either `Timestamp` or canonical PG text. |
 | `normalize_timestamptz_text` | fn | `pub fn normalize_timestamptz_text(sv: StringView): String?` | Normalizes a PostgreSQL text-format `TIMESTAMPTZ` value to canonical UTC `"+00"` text matching `decode_timestamp_cell(raw, true)` (`"YYYY-MM-DD HH:MM:SS[.f]+00"`). |
-| `decode_timestamp_bin` | fn | `pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError` |  |
+| `decode_timestamp_bin` | fn | `pub fn decode_timestamp_bin(raw: Slice<u8>): Timestamp fails SqlError` | Reads a binary timestamp in microseconds from the PostgreSQL epoch from one PostgreSQL cell. |
 | `decode_timestamptz_text` | fn | `pub fn decode_timestamptz_text(raw: Slice<u8>): String fails SqlError` | Decodes binary `timestamptz` (UTC microseconds since 2000-01-01) into canonical zoned text `"YYYY-MM-DD HH:MM:SS[.f]+00"` accepted by `DateTime.from_sql` and rejected by `Timestamp`. |
-| `decode_uuid_bin` | fn | `pub fn decode_uuid_bin(raw: Slice<u8>): Uuid fails SqlError` |  |
-| `decode_jsonb_bin` | fn | `pub fn decode_jsonb_bin(raw: Slice<u8>): StringView fails SqlError from raw` |  |
-| `decode_text_utf8` | fn | `pub fn decode_text_utf8(raw: Slice<u8>): StringView fails SqlError from raw` |  |
+| `decode_uuid_bin` | fn | `pub fn decode_uuid_bin(raw: Slice<u8>): Uuid fails SqlError` | Reads a binary 16-byte UUID from one PostgreSQL cell. |
+| `decode_jsonb_bin` | fn | `pub fn decode_jsonb_bin(raw: Slice<u8>): StringView fails SqlError from raw` | Borrows the UTF-8 payload after the JSONB version byte. |
+| `decode_text_utf8` | fn | `pub fn decode_text_utf8(raw: Slice<u8>): StringView fails SqlError from raw` | Borrows the text of a PostgreSQL cell without copying it. |
 | `NumericValue` | enum | `pub enum NumericValue` | Decoded PostgreSQL binary `NUMERIC`. |
-| `NumericKind` | enum | `pub enum NumericKind` |  |
-| `decode_numeric_bin_into` | fn | `pub fn decode_numeric_bin_into(raw: Slice<u8>, out: &mut ArrayList<u8>): NumericKind fails SqlError` |  |
-| `decode_numeric_bin` | fn | `pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError` |  |
-| `encode_bool_bin` | fn | `pub fn encode_bool_bin(buf: &mut WriteBuf, v: bool) fails SqlError` |  |
-| `encode_i16_bin` | fn | `pub fn encode_i16_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
-| `encode_i32_bin` | fn | `pub fn encode_i32_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
-| `encode_oid_bin` | fn | `pub fn encode_oid_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
-| `encode_i64_bin` | fn | `pub fn encode_i64_bin(buf: &mut WriteBuf, v: i64) fails SqlError` |  |
-| `encode_f32_bin` | fn | `pub fn encode_f32_bin(buf: &mut WriteBuf, v: f64) fails SqlError` |  |
-| `encode_f64_bin` | fn | `pub fn encode_f64_bin(buf: &mut WriteBuf, v: f64) fails SqlError` |  |
-| `encode_date_bin` | fn | `pub fn encode_date_bin(buf: &mut WriteBuf, d: &Date) fails SqlError` |  |
-| `encode_time_bin` | fn | `pub fn encode_time_bin(buf: &mut WriteBuf, t: &Time) fails SqlError` |  |
-| `encode_timestamp_bin` | fn | `pub fn encode_timestamp_bin(buf: &mut WriteBuf, ts: &Timestamp) fails SqlError` |  |
-| `encode_datetime_bin` | fn | `pub fn encode_datetime_bin(buf: &mut WriteBuf, dt: &DateTime) fails SqlError` |  |
-| `encode_uuid_bin` | fn | `pub fn encode_uuid_bin(buf: &mut WriteBuf, u: &Uuid) fails SqlError` |  |
-| `encode_decimal_bin` | fn | `pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError` |  |
+| `NumericKind` | enum | `pub enum NumericKind` | Classification of a binary NUMERIC as finite, NaN or signed infinity. |
+| `decode_numeric_bin_into` | fn | `pub fn decode_numeric_bin_into(raw: Slice<u8>, out: &mut ArrayList<u8>): NumericKind fails SqlError` | Classifies a binary NUMERIC and writes finite decimal digits to `out`. |
+| `decode_numeric_bin` | fn | `pub fn decode_numeric_bin(raw: Slice<u8>): NumericValue fails SqlError` | Returns finite NUMERIC values as decimal text and identifies special values separately. |
+| `encode_bool_bin` | fn | `pub fn encode_bool_bin(buf: &mut WriteBuf, v: bool) fails SqlError` | Appends a binary Boolean to the parameter buffer. |
+| `encode_i16_bin` | fn | `pub fn encode_i16_bin(buf: &mut WriteBuf, v: i64) fails SqlError` | Appends a binary signed 16-bit integer to the parameter buffer. |
+| `encode_i32_bin` | fn | `pub fn encode_i32_bin(buf: &mut WriteBuf, v: i64) fails SqlError` | Appends a binary signed 32-bit integer to the parameter buffer. |
+| `encode_oid_bin` | fn | `pub fn encode_oid_bin(buf: &mut WriteBuf, v: i64) fails SqlError` | Appends a binary unsigned 32-bit object identifier to the parameter buffer. |
+| `encode_i64_bin` | fn | `pub fn encode_i64_bin(buf: &mut WriteBuf, v: i64) fails SqlError` | Appends a binary signed 64-bit integer to the parameter buffer. |
+| `encode_f32_bin` | fn | `pub fn encode_f32_bin(buf: &mut WriteBuf, v: f64) fails SqlError` | Appends a binary single-precision float to the parameter buffer. |
+| `encode_f64_bin` | fn | `pub fn encode_f64_bin(buf: &mut WriteBuf, v: f64) fails SqlError` | Appends a binary double-precision float to the parameter buffer. |
+| `encode_date_bin` | fn | `pub fn encode_date_bin(buf: &mut WriteBuf, d: &Date) fails SqlError` | Appends a binary date relative to 2000-01-01 to the parameter buffer. |
+| `encode_time_bin` | fn | `pub fn encode_time_bin(buf: &mut WriteBuf, t: &Time) fails SqlError` | Appends a binary time in microseconds since midnight to the parameter buffer. |
+| `encode_timestamp_bin` | fn | `pub fn encode_timestamp_bin(buf: &mut WriteBuf, ts: &Timestamp) fails SqlError` | Appends a binary timestamp in microseconds from the PostgreSQL epoch to the parameter buffer. |
+| `encode_datetime_bin` | fn | `pub fn encode_datetime_bin(buf: &mut WriteBuf, dt: &DateTime) fails SqlError` | Writes a TIMESTAMPTZ instant in microseconds from the PostgreSQL epoch. |
+| `encode_uuid_bin` | fn | `pub fn encode_uuid_bin(buf: &mut WriteBuf, u: &Uuid) fails SqlError` | Appends a binary 16-byte UUID to the parameter buffer. |
+| `encode_decimal_bin` | fn | `pub fn encode_decimal_bin(buf: &mut WriteBuf, dec: &Decimal) fails SqlError` | Writes a decimal as a binary NUMERIC with base-10000 digits. |
 | `format_pg_array_text` | fn | `pub fn format_pg_array_text(items: Slice<String?>, lbound: i32): String` | Formats 1D array element strings (with `null` for SQL NULL) into canonical PostgreSQL array text. |
 | `parse_pg_array_text` | fn | `pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails SqlError` | Parses PostgreSQL 1D array text (`{...}` or `[lo:hi]={...}`), rejecting multi-dimensional arrays (`dims > 1`) and malformed syntax. |
 | `validate_1d_array_text` | fn | `pub fn validate_1d_array_text(text: StringView) fails SqlError` | Validates that `text` is a well-formed 1D PostgreSQL array literal (`dims <= 1`). |
@@ -8207,24 +8207,24 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PgConn.is_tls` | fn | `pub fn PgConn.is_tls(self: &Self): bool` | Returns true when TLS is active on this connection. |
 | `PgConn.server_param` | fn | `pub fn PgConn.server_param(self: &Self, name: StringView): StringView? from self` | Looks up a server `ParameterStatus` value (e.g. |
 | `PgConn.connect` | fn | `pub fn PgConn.connect(cfg: &PgConfig): PgConn fails SqlError` | Opens a new `PgConn` from `cfg`. |
-| `PgConn.driver_tag` | fn | `pub fn PgConn.driver_tag(self: &Self): u32` |  |
-| `PgConn.dialect` | fn | `pub fn PgConn.dialect(self: &Self): Dialect` |  |
-| `PgConn.prepare` | fn | `pub fn PgConn.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` |  |
-| `PgConn.close_stmt` | fn | `pub fn PgConn.close_stmt(self: &mut Self, id: u32)` |  |
-| `PgConn.execute` | fn | `pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` |  |
-| `PgConn.open_cursor` | fn | `pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` |  |
-| `PgConn.header` | fn | `pub fn PgConn.header(self: &Self): &RowHeader from self` |  |
-| `PgConn.fetch` | fn | `pub fn PgConn.fetch(self: &mut Self): bool fails SqlError` |  |
-| `PgConn.row` | fn | `pub fn PgConn.row(self: &Self): &ColReader from self` |  |
-| `PgConn.close_cursor` | fn | `pub fn PgConn.close_cursor(self: &mut Self)` |  |
-| `PgConn.begin` | fn | `pub fn PgConn.begin(self: &mut Self, opts: &TxOptions) fails SqlError` |  |
-| `PgConn.commit` | fn | `pub fn PgConn.commit(self: &mut Self) fails SqlError` |  |
-| `PgConn.rollback` | fn | `pub fn PgConn.rollback(self: &mut Self) fails SqlError` |  |
-| `PgConn.in_transaction` | fn | `pub fn PgConn.in_transaction(self: &Self): bool` |  |
-| `PgConn.is_broken` | fn | `pub fn PgConn.is_broken(self: &Self): bool` |  |
-| `PgConn.set_query_timeout` | fn | `pub fn PgConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` |  |
-| `PgConn.cancel_handle` | fn | `pub fn PgConn.cancel_handle(self: &mut Self): SqlCancel` |  |
-| `PgConn.reset_controls` | fn | `pub fn PgConn.reset_controls(self: &mut Self)` |  |
+| `PgConn.driver_tag` | fn | `pub fn PgConn.driver_tag(self: &Self): u32` | Returns the driver tag for PostgreSQL. |
+| `PgConn.dialect` | fn | `pub fn PgConn.dialect(self: &Self): Dialect` | Returns the SQL dialect used by the server. |
+| `PgConn.prepare` | fn | `pub fn PgConn.prepare(self: &mut Self, sql: StringView): u32 fails SqlError` | Prepares SQL with `?` placeholders and returns a statement ID. |
+| `PgConn.close_stmt` | fn | `pub fn PgConn.close_stmt(self: &mut Self, id: u32)` | Releases the prepared statement identified by `id`. |
+| `PgConn.execute` | fn | `pub fn PgConn.execute(self: &mut Self, id: u32, args: &WireArgs): u64 fails SqlError` | Runs the prepared statement with `args` and returns the affected row count. |
+| `PgConn.open_cursor` | fn | `pub fn PgConn.open_cursor(self: &mut Self, id: u32, args: &WireArgs) fails SqlError` | Runs the prepared statement and positions the cursor before its first row. |
+| `PgConn.header` | fn | `pub fn PgConn.header(self: &Self): &RowHeader from self` | Borrows the column names of the open cursor. |
+| `PgConn.fetch` | fn | `pub fn PgConn.fetch(self: &mut Self): bool fails SqlError` | Advances the cursor and returns false at the end of the result. |
+| `PgConn.row` | fn | `pub fn PgConn.row(self: &Self): &ColReader from self` | Borrows the current row until the cursor advances or closes. |
+| `PgConn.close_cursor` | fn | `pub fn PgConn.close_cursor(self: &mut Self)` | Closes the cursor and handles any unread results. |
+| `PgConn.begin` | fn | `pub fn PgConn.begin(self: &mut Self, opts: &TxOptions) fails SqlError` | Starts a transaction with the requested options. |
+| `PgConn.commit` | fn | `pub fn PgConn.commit(self: &mut Self) fails SqlError` | Commits the open transaction. |
+| `PgConn.rollback` | fn | `pub fn PgConn.rollback(self: &mut Self) fails SqlError` | Rolls back the open transaction. |
+| `PgConn.in_transaction` | fn | `pub fn PgConn.in_transaction(self: &Self): bool` | Reports whether a transaction is open on this connection. |
+| `PgConn.is_broken` | fn | `pub fn PgConn.is_broken(self: &Self): bool` | Reports whether the driver can no longer safely reuse this connection. |
+| `PgConn.set_query_timeout` | fn | `pub fn PgConn.set_query_timeout(self: &mut Self, timeout: Duration?) fails SqlError` | Sets a time limit for subsequent queries. |
+| `PgConn.cancel_handle` | fn | `pub fn PgConn.cancel_handle(self: &mut Self): SqlCancel` | Returns a handle for cancelling the active operation from another thread. |
+| `PgConn.reset_controls` | fn | `pub fn PgConn.reset_controls(self: &mut Self)` | Clears the query timeout and detaches previously issued cancellation handles. |
 | `PgConn.execute_batch` | fn | `pub fn PgConn.execute_batch(self: &mut Self, ops: Slice<BatchOp>): ArrayList<BatchResult> fails SqlError` | Executes `ops` atomically using PostgreSQL extended-query pipelining. |
 | `PgCopyIn` | ref struct | `pub ref struct PgCopyIn` | Active PostgreSQL `COPY ... |
 | `PgCopyIn.format_code` | fn | `pub fn PgCopyIn.format_code(self: &Self): u8` | Overall COPY format (`0` = text/csv, `1` = binary). |
@@ -8240,7 +8240,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `PgCopyOut.next_chunk` | fn | `pub fn PgCopyOut.next_chunk(self: &mut Self): ArrayList<u8>? fails SqlError` | Reads the next `CopyData` payload chunk (`null` once `CopyDone` + `ReadyForQuery` arrive). |
 | `PgCopyOut.finish` | fn | `pub fn PgCopyOut.finish(self: &mut Self): u64 fails SqlError` | Drains any remaining COPY OUT frames to `ReadyForQuery` and returns the row count. |
 | `PgConn.copy_out` | fn | `pub fn PgConn.copy_out<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyOut fails SqlError from self` | Starts a streaming `COPY ... |
-| `PgConn.supports_bulk_copy` | fn | `pub fn PgConn.supports_bulk_copy(self: &Self): bool` |  |
+| `PgConn.supports_bulk_copy` | fn | `pub fn PgConn.supports_bulk_copy(self: &Self): bool` | Reports whether the driver implements native streaming bulk copy. |
 | `PgConn.bulk_copy_begin` | fn | `pub fn PgConn.bulk_copy_begin(self: &mut Self, quoted_table: StringView, cols: Slice<String> ) fails SqlError` | Begins a streaming PostgreSQL binary COPY session for `WireDriver.bulk_copy_begin`. |
 | `PgConn.bulk_copy_row` | fn | `pub fn PgConn.bulk_copy_row(self: &mut Self, row_args: &WireArgs) fails SqlError` | Encodes one row (`row_args`) into the active binary COPY staging buffer and flushes every 64 KiB. |
 | `PgConn.bulk_copy_finish` | fn | `pub fn PgConn.bulk_copy_finish(self: &mut Self): u64 fails SqlError` | Writes the binary COPY trailer, sends `CopyDone`, and drains to `ReadyForQuery`. |
@@ -8317,7 +8317,7 @@ allocation; `std::io`). Methods on built-in types need their module imported: `i
 | `ProtoState.begin_extended_query` | fn | `pub fn ProtoState.begin_extended_query(self: &mut Self) fails SqlError` | Transitions into extended-query mode after sending `Parse`/`Bind`/`Execute`/`Sync`. |
 | `ProtoState.begin_extended_query_with_desc` | fn | `pub fn ProtoState.begin_extended_query_with_desc(self: &mut Self, has_row_desc: bool) fails SqlError` | Transitions into extended-query mode when `RowDescription` is already known from `Describe`. |
 | `ProtoState.on_data_row` | fn | `pub fn ProtoState.on_data_row(self: &mut Self) fails SqlError` | Validates and applies one decoded `BackendMsg` to the sans-IO state machine. |
-| `ProtoState.on_msg` | fn | `pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError` |  |
+| `ProtoState.on_msg` | fn | `pub fn ProtoState.on_msg(self: &mut Self, msg: &BackendMsg) fails SqlError` | Checks a backend message and advances the protocol state. |
 
 ## `std::sql::pool`
 

@@ -977,15 +977,25 @@ pub interface SqlDecode {
 /// Storage class of a backend cell (`ColReader.col_type`): SQLite's codes (1-5), then the typed
 /// cells only native wire drivers yield (they read them from the binary row, no text round trip).
 pub(std) const COL_INTEGER: i32 = 1;
+/// Column storage tag for floating-point numbers.
 pub(std) const COL_FLOAT: i32 = 2;
+/// Column storage tag for UTF-8 text.
 pub(std) const COL_TEXT: i32 = 3;
+/// Column storage tag for binary data.
 pub(std) const COL_BLOB: i32 = 4;
+/// Column storage tag for SQL NULL.
 pub(std) const COL_NULL: i32 = 5;
+/// Column storage tag for Booleans.
 pub(std) const COL_BOOL: i32 = 6;
+/// Column storage tag for calendar dates.
 pub(std) const COL_DATE: i32 = 7;
+/// Column storage tag for times of day.
 pub(std) const COL_TIME: i32 = 8;
+/// Column storage tag for timestamps without a time zone.
 pub(std) const COL_TIMESTAMP: i32 = 9;
+/// Column storage tag for exact decimal numbers.
 pub(std) const COL_DECIMAL: i32 = 10;
+/// Column storage tag for UUIDs.
 pub(std) const COL_UUID: i32 = 11;
 
 /// A backend result row read in place (SQLite statement on a row). Kept as an interface so this

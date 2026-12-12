@@ -83,8 +83,11 @@ pub(std) fn WireArgs.bind_all(self: &Self, sink: &mut ParamSink) fails SqlError 
 
 /// One queued operation in a `WireDriver.execute_batch` call.
 pub(std) struct BatchOp {
+    /// Statement text for this operation.
     pub sql: String;
+    /// Owned parameters in placeholder order.
     pub params: ArrayList<SqlParam>;
+    /// Whether to collect result rows instead of an affected row count.
     pub is_query: bool;
 }
 
