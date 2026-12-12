@@ -72556,11 +72556,22 @@ fn main(): i32 {
                         finally:
                             k32.CloseHandle(h)
             else:
-                time.sleep(2.15)
+                # POSIX utime refreshes ctime. A monotonic sleep can outlast the
+                # compiler's two-second guard while the guest wall clock steps back.
+                deadline = time.monotonic() + 10 * SCALE
+                while True:
+                    newest = max(max(st.st_mtime_ns, st.st_ctime_ns)
+                                 for st in (p.stat() for p in paths))
+                    remaining = (newest + 2_000_000_000 - time.time_ns()) / 1e9
+                    if remaining <= 0:
+                        break
+                    budget = deadline - time.monotonic()
+                    self.assertGreater(budget, 0, f"stat-index files still {remaining:.3f}s inside guard")
+                    time.sleep(min(remaining, budget))
 
         build()
         self.assertEqual(subprocess.run([str(exe)], timeout=10 * SCALE).returncode, 11)
-        # Backdate both mtime and ctime by 30s so files pass the 2s max(mtime, ctime) guard.
+        # Ensure both timestamps pass the 2s max(mtime, ctime) guard.
         backdate_clean([source, source.parent / "lib.cx", exe, *list((cache / "objects").glob("*.o"))])
         t2 = build()
         self.assertTrue(t2["cache_hit"])
