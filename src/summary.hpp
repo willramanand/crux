@@ -190,7 +190,7 @@ using SummaryReadHook = std::optional<SummaryFile> (*)(std::string_view payload,
 using SummaryWriteHook = bool (*)(const SummaryFile& file, std::string& body_out);
 void set_summary_hooks(SummaryReadHook read, SummaryWriteHook write);
 bool summary_dump_active();
-void dump_summaries(Program& program, bool crux_frontend);
+void dump_summaries(Program& program);
 
 // P3.6: Crux typed-table rehydration hooks (frontend_cx/check.cpp installs under --frontend=crux).
 using PrepareTablesHook = bool (*)(const Program& program, std::string& error);

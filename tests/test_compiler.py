@@ -2844,64 +2844,6 @@ class CompilerTests(unittest.TestCase):
         self.assertEqual(res["checks"]["code_generation"], "passed", res)
         self.assertEqual(subprocess.run([exe], timeout=10 * SCALE).returncode, 0)
 
-    def test_force_cx_tables_overlay_parity(self):
-        # Perf P1a M1: non-standalone `--frontend=crux` builds skip the redundant `cx.check` +
-        # `cx.import` round-trip by default, while `CRUX_INTERNAL_FORCE_CX_TABLES=1` still exercises
-        # the overlay path with identical behavior and CGU object digests.
-        src = self.fixture(
-            "module overlay_parity;\n"
-            "import std::string::String;\n"
-            "import std::collection::ArrayList;\n"
-            "import std::json;\n"
-            "import std::json::typed;\n"
-            "interface Measure { fn score(self: &Self): i64; }\n"
-            "struct Item impl Measure, typed::Encode, typed::Decode {\n"
-            "    pub id: i64;\n"
-            "    pub name: String;\n"
-            "}\n"
-            "fn Item.score(self: &Item): i64 { return self.id * 2; }\n"
-            "fn total<T: Measure>(x: &T): i64 { return x.score(); }\n"
-            "fn main(): i32 {\n"
-            "    var list = ArrayList<i64>.new();\n"
-            "    list.push(10);\n"
-            "    list.push(20);\n"
-            '    let it = Item { id: 7, name: String.from("crux") };\n'
-            "    let encoded = json::encode(&it, json::Format.compact());\n"
-            "    if (encoded.len() == 0) { return 1; }\n"
-            "    if (total(&it) != 14) { return 2; }\n"
-            "    if (list.len() != 2) { return 3; }\n"
-            "    return 42;\n"
-            "}\n",
-            "overlay_parity",
-        )
-        digests = {}
-        timings = {}
-        for label, force in (("normal", "0"), ("forced", "1")):
-            exe = WORK / f"overlay_{label}{'.exe' if os.name == 'nt' else ''}"
-            cache = WORK / f"overlay_{label}_cache"
-            tfile = WORK / f"overlay_{label}_timings.json"
-            shutil.rmtree(cache, ignore_errors=True)
-            env = {}
-            if force == "1":
-                env["CRUX_INTERNAL_FORCE_CX_TABLES"] = "1"
-            res = self.envelope(self.invoke("build", src, "-o", exe,
-                                            "--cache-root", cache,
-                                            "--timings", tfile,
-                                            "--format", "json", env=env))
-            self.assertEqual(res["diagnostics"], [], (label, res))
-            self.assertEqual(subprocess.run([exe], timeout=10 * SCALE).returncode, 42, label)
-            timings[label] = json.loads(tfile.read_text(encoding="utf-8"))["milliseconds"]
-            meta_files = list(cache.rglob("metadata.json"))
-            self.assertEqual(len(meta_files), 1, meta_files)
-            meta = json.loads(meta_files[0].read_text(encoding="utf-8"))
-            digests[label] = [(c["name"], c["digest"]) for c in meta["cgus"]]
-
-        self.assertNotIn("cx.check", timings["normal"])
-        self.assertNotIn("cx.import", timings["normal"])
-        self.assertIn("cx.check", timings["forced"])
-        self.assertIn("cx.import", timings["forced"])
-        self.assertEqual(digests["normal"], digests["forced"])
-
     # P1b 11c: LLVM's IR parser is reachable only through the ir-text fault hook; normal builds
     # hand LLVM the module the builder made, never text another process could have written.
     def test_ir_parser_only_under_fault_hook(self):
@@ -16537,23 +16479,22 @@ fn main(): i32 {
             "    return 0;\n"
             "}\n"
         )
-        for frontend in ("crux", "cxx"):
-            for mode in ("debug", "release"):
-                with self.subTest(frontend=frontend, mode=mode):
-                    folder = RUN / f"df5a_{frontend}_{mode}"
-                    folder.mkdir(exist_ok=True)
-                    (folder / "cfg.cx").write_text(cfg, encoding="utf-8")
-                    src = folder / "main.cx"
-                    src.write_text(main_src, encoding="utf-8")
-                    exe = folder / ("prog.exe" if os.name == "nt" else "prog")
-                    args = ["build", src, "-o", exe, f"--frontend={frontend}", "--format", "json"]
-                    if mode == "release":
-                        args.append("--release")
-                    res = self.invoke(*args, env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"}, timeout=60)
-                    data = self.envelope(res)
-                    self.assertEqual(res.returncode, 0, data)
-                    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
-                    self.assertEqual(run.returncode, 0, run.stderr)
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                folder = RUN / f"df5a_{mode}"
+                folder.mkdir(exist_ok=True)
+                (folder / "cfg.cx").write_text(cfg, encoding="utf-8")
+                src = folder / "main.cx"
+                src.write_text(main_src, encoding="utf-8")
+                exe = folder / ("prog.exe" if os.name == "nt" else "prog")
+                args = ["build", src, "-o", exe, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                res = self.invoke(*args, env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"}, timeout=60)
+                data = self.envelope(res)
+                self.assertEqual(res.returncode, 0, data)
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, 0, run.stderr)
 
         # K17: `N - 1` at `N = 0` inside a generic body compiles cleanly and traps at runtime.
         k17 = (
@@ -16564,16 +16505,14 @@ fn main(): i32 {
             "    return x as i32;\n"
             "}\n"
         )
-        for frontend in ("crux", "cxx"):
-            with self.subTest(k17=frontend):
-                source = self.fixture(k17)
-                exe = source.parent / ("k17.exe" if os.name == "nt" else "k17")
-                res = self.invoke("build", source, "-o", exe, f"--frontend={frontend}", "--format", "json")
-                data = self.envelope(res)
-                self.assertEqual(res.returncode, 0, data)
-                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
-                self.assertNotEqual(run.returncode, 0)
-                self.assertIn("P0001", run.stderr)
+        source = self.fixture(k17)
+        exe = source.parent / ("k17.exe" if os.name == "nt" else "k17")
+        res = self.invoke("build", source, "-o", exe, "--format", "json")
+        data = self.envelope(res)
+        self.assertEqual(res.returncode, 0, data)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertIn("P0001", run.stderr)
 
     def test_df5b_const_generic_types_methods_and_destructors(self):
         text = (
@@ -21587,16 +21526,15 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"win_svc_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            # Console mode sends itself a Ctrl-C: a console of its own (no window), never ours.
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
-                                 creationflags=subprocess.CREATE_NO_WINDOW)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
-            run2 = subprocess.run([str(exe), "--or-console"], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run2.returncode, 0, (fe, "or-console", run2.returncode, run2.stdout, run2.stderr))
+        exe = RUN / f"win_svc{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        # Console mode sends itself a Ctrl-C: a console of its own (no window), never ours.
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False,
+                             creationflags=subprocess.CREATE_NO_WINDOW)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+        run2 = subprocess.run([str(exe), "--or-console"], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run2.returncode, 0, ("or-console", run2.returncode, run2.stdout, run2.stderr))
 
     def test_std_os_windows_service_closure(self):
         """run_service_with / run_service_or_console_with take a closure that borrows the caller's
@@ -25184,9 +25122,9 @@ fn main(): i32 {
         self.assertEqual(set(json.loads(timing.read_text())["milliseconds"]),{"input_manifest"})
 
     def test_stdlib_vendored_noop_lto_and_verify_incremental(self):
-        """Stdlib vendored apps (std::http + std::json + std::sql + std::validate) skip discarded
-        double-frontend cx.check, hit check_noop at O0, O2, and O2 --lto=thin (even when vendor
-        archives exceed source_size_limit), and pass --verify-incremental at O0 and O2."""
+        """Stdlib vendored apps (std::http + std::json + std::sql + std::validate) hit check_noop
+        at O0, O2, and O2 --lto=thin (even when vendor archives exceed source_size_limit), and pass
+        --verify-incremental at O0 and O2."""
         source=self.fixture(
             "module main;\nimport std::http;\nimport std::json;\nimport std::sql;\n"
             "import std::validate;\nfn main(): i32 { return 0; }\n",
@@ -25211,8 +25149,6 @@ fn main(): i32 {
         out_o0=folder/("app_o0"+exe)
         _,cold_o0,_=run_build(out_o0)
         self.assertFalse(cold_o0["cache_hit"])
-        self.assertNotIn("cx.check",cold_o0["milliseconds"])
-        self.assertNotIn("cx.import",cold_o0["milliseconds"])
 
         _,noop_o0,_=run_build(out_o0)
         self.assertTrue(noop_o0["cache_hit"])
@@ -25222,7 +25158,6 @@ fn main(): i32 {
         out_o2=folder/("app_o2"+exe)
         _,cold_o2,_=run_build(out_o2,"--release")
         self.assertFalse(cold_o2["cache_hit"])
-        self.assertNotIn("cx.check",cold_o2["milliseconds"])
         _,noop_o2,_=run_build(out_o2,"--release")
         self.assertTrue(noop_o2["cache_hit"])
         self.assertFalse(noop_o2["llvm_loaded"])
@@ -27487,9 +27422,7 @@ test "unannotated_always_checked" {{
               '@test::tag("quick")\n'
               'test "failing" panics P0009 { assert(false); }\n'
               'fn main() {}\n')
-        for frontend in ('cxx','crux'):
-            with self.subTest(frontend=frontend):
-                self.accept(good,env={'CRUX_FRONTEND':frontend})
+        self.accept(good)
         for bad,code in [
             ('@test::serial fn f(){}', 'E0801'),
             ('@test::tag("slow") bench "b" (b: &mut test::Bencher){}', 'E0801'),
@@ -28560,17 +28493,16 @@ fn main(): i32 {
 """
         EXE = ".exe" if os.name == "nt" else ""
         source = self.fixture(program, name="cleansing_test.cx")
-        for fe in ("cxx", "clynx"):
-            for mode in ("debug", "release"):
-                with self.subTest(fe=fe, mode=mode):
-                    exe = source.parent / f"cleansing_{fe}_{mode}{EXE}"
-                    args = ["build", source, f"--frontend={fe}", "-o", exe, "--format", "json"]
-                    if mode == "release":
-                        args.append("--release")
-                    r = self.invoke(*args, timeout=60)
-                    self.assertEqual(r.returncode, 0, (fe, mode, self.envelope(r)))
-                    run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE, check=False)
-                    self.assertEqual(run.returncode, 42, (fe, mode, run.returncode, run.stdout, run.stderr))
+        for mode in ("debug", "release"):
+            with self.subTest(mode=mode):
+                exe = source.parent / f"cleansing_{mode}{EXE}"
+                args = ["build", source, "-o", exe, "--format", "json"]
+                if mode == "release":
+                    args.append("--release")
+                r = self.invoke(*args, timeout=60)
+                self.assertEqual(r.returncode, 0, (mode, self.envelope(r)))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE, check=False)
+                self.assertEqual(run.returncode, 42, (mode, run.returncode, run.stdout, run.stderr))
 
         # Layer: core hygiene — minimal binary using std::memory::Cleansing must NOT link AWS-LC.
         minimal = self.fixture(
@@ -53949,37 +53881,34 @@ fn main(): i32 {
             '}\n'
         )
         source = self.fixture(main_src)
-        for frontend in ('cxx', 'crux'):
-            with self.subTest(frontend=frontend):
-                exe = WORK / f'skip_if_null_{frontend}.exe'
-                cache = WORK / f'skip_if_null_cache_{frontend}'
-                if cache.exists():
-                    shutil.rmtree(cache)
-                res = self.invoke(
-                    'build',
-                    source,
-                    f'--frontend={frontend}',
-                    '-o',
-                    exe,
-                    '--cache-root',
-                    cache,
-                    '--format',
-                    'json',
-                    timeout=60,
-                )
-                self.assertEqual(res.returncode, 0, self.envelope(res))
-                run = subprocess.run(
-                    [str(exe)],
-                    capture_output=True,
-                    text=True,
-                    encoding='utf-8',
-                    errors='replace',
-                )
-                self.assertEqual(
-                    run.returncode,
-                    0,
-                    f'skip_if_null {frontend} rc={run.returncode}\n{run.stdout}\n{run.stderr}',
-                )
+        exe = WORK / 'skip_if_null.exe'
+        cache = WORK / 'skip_if_null_cache'
+        if cache.exists():
+            shutil.rmtree(cache)
+        res = self.invoke(
+            'build',
+            source,
+            '-o',
+            exe,
+            '--cache-root',
+            cache,
+            '--format',
+            'json',
+            timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run(
+            [str(exe)],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+        )
+        self.assertEqual(
+            run.returncode,
+            0,
+            f'skip_if_null rc={run.returncode}\n{run.stdout}\n{run.stderr}',
+        )
 
     def test_std_json_maps_patch_and_compact(self):
         main_src = textwrap.dedent(r"""
@@ -54266,37 +54195,34 @@ fn main(): i32 {
             }
         """).lstrip()
         source = self.fixture(main_src)
-        for frontend in ('cxx', 'crux'):
-            with self.subTest(frontend=frontend):
-                exe = WORK / f'json_maps_patch_{frontend}.exe'
-                cache = WORK / f'json_maps_patch_cache_{frontend}'
-                if cache.exists():
-                    shutil.rmtree(cache)
-                res = self.invoke(
-                    'build',
-                    source,
-                    f'--frontend={frontend}',
-                    '-o',
-                    exe,
-                    '--cache-root',
-                    cache,
-                    '--format',
-                    'json',
-                    timeout=60,
-                )
-                self.assertEqual(res.returncode, 0, self.envelope(res))
-                run = subprocess.run(
-                    [str(exe)],
-                    capture_output=True,
-                    text=True,
-                    encoding='utf-8',
-                    errors='replace',
-                )
-                self.assertEqual(
-                    run.returncode,
-                    0,
-                    f'json_maps_patch {frontend} rc={run.returncode}\n{run.stdout}\n{run.stderr}',
-                )
+        exe = WORK / 'json_maps_patch.exe'
+        cache = WORK / 'json_maps_patch_cache'
+        if cache.exists():
+            shutil.rmtree(cache)
+        res = self.invoke(
+            'build',
+            source,
+            '-o',
+            exe,
+            '--cache-root',
+            cache,
+            '--format',
+            'json',
+            timeout=60,
+        )
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run(
+            [str(exe)],
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+        )
+        self.assertEqual(
+            run.returncode,
+            0,
+            f'json_maps_patch rc={run.returncode}\n{run.stdout}\n{run.stderr}',
+        )
 
     def test_r10_ir_attributes_and_cold_panics(self):
         # R10.1 / R10.2: reference, Indirect/sret & split slice parameter attributes, exclusions
@@ -56252,14 +56178,13 @@ fn main(): i32 {
             ),
         }
         for name, (body, code) in cases.items():
-            for frontend in ("cxx", "crux"):
-                with self.subTest(name=name, frontend=frontend):
-                    source = self.fixture("module main;\n" + body)
-                    result = self.invoke("check", source, "--format", "json", f"--frontend={frontend}")
-                    data = self.envelope(result)
-                    self.assertNotEqual(result.returncode, 0)
-                    self.assertEqual(data["status"], "error")
-                    self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
+            with self.subTest(name=name):
+                source = self.fixture("module main;\n" + body)
+                result = self.invoke("check", source, "--format", "json")
+                data = self.envelope(result)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(data["status"], "error")
+                self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
 
     def test_r5d_iter_o2_fusion(self):
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -56900,7 +56825,7 @@ fn main(): i32 {
         ]
         self.assertEqual(got, expected, data)
 
-    def test_struct_const_array_field_layout_both_frontends(self):
+    def test_struct_const_array_field_layout(self):
         source = self.fixture(
             "module t::const_array_field;\n"
             "const N: usize = 4;\n"
@@ -56927,18 +56852,17 @@ fn main(): i32 {
             "    return 0;\n"
             "}\n",
         )
-        for frontend in ("cxx", "clynx"):
-            for release in (False, True):
-                suffix = f"{frontend}_{'rel' if release else 'dev'}"
-                exe = RUN / f"const_array_field_{suffix}.exe"
-                args = ["build", source, "-o", exe, f"--frontend={frontend}", "--no-incremental", "--format", "json"]
-                if release:
-                    args.append("--release")
-                res = self.invoke(*args)
-                data = self.envelope(res)
-                self.assertEqual((res.returncode, data["status"]), (0, "success"), (suffix, data))
-                run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
-                self.assertEqual(run.returncode, 0, f"{suffix}: exit={run.returncode}")
+        for release in (False, True):
+            suffix = f"{'rel' if release else 'dev'}"
+            exe = RUN / f"const_array_field_{suffix}.exe"
+            args = ["build", source, "-o", exe, "--no-incremental", "--format", "json"]
+            if release:
+                args.append("--release")
+            res = self.invoke(*args)
+            data = self.envelope(res)
+            self.assertEqual((res.returncode, data["status"]), (0, "success"), (suffix, data))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+            self.assertEqual(run.returncode, 0, f"{suffix}: exit={run.returncode}")
 
     def test_slice_get_two_mut(self):
         good = self.fixture(
@@ -57023,12 +56947,11 @@ fn main(): i32 {
             "    return if (ctr.n == 20) { 0 } else { 1 };\n"
             "}\n",
         )
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"ref_field_reborrow_{fe}.exe"
-            res = self.invoke("build", good, "-o", exe, f"--frontend={fe}", "--format", "json")
-            self.assertEqual(res.returncode, 0, (fe, self.envelope(res)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode))
+        exe = RUN / "ref_field_reborrow.exe"
+        res = self.invoke("build", good, "-o", exe, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.returncode)
 
         bad_shared = self.fixture(
             "module t::ref_field_reborrow_shared;\n"
@@ -57038,9 +56961,8 @@ fn main(): i32 {
             "fn step(ctx: &Ctx) { ctx.c.inc(ctx.tag); }\n"
             "fn main(): i32 { return 0; }\n",
         )
-        for fe in ("cxx", "clynx"):
-            res = self.envelope(self.invoke("check", bad_shared, f"--frontend={fe}", "--format", "json"))
-            self.assertEqual(res["status"], "error", (fe, res))
+        res = self.envelope(self.invoke("check", bad_shared, "--format", "json"))
+        self.assertEqual(res["status"], "error", (res))
 
     def test_field_scoped_receiver_same_module(self):
         good = self.fixture(
@@ -57065,12 +56987,11 @@ fn main(): i32 {
             "    return 0;\n"
             "}\n",
         )
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"rv_same_{fe}.exe"
-            res = self.invoke("build", good, "-o", exe, f"--frontend={fe}", "--format", "json")
-            self.assertEqual(res.returncode, 0, (fe, self.envelope(res)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode))
+        exe = RUN / "rv_same.exe"
+        res = self.invoke("build", good, "-o", exe, "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.returncode)
 
         conflict = self.fixture(
             "module t::rv_same_conflict;\n"
@@ -57084,9 +57005,8 @@ fn main(): i32 {
             "    return *ra;\n"
             "}\n",
         )
-        for fe in ("cxx", "clynx"):
-            res = self.envelope(self.invoke("check", conflict, f"--frontend={fe}", "--format", "json"))
-            self.assertEqual(res["diagnostics"][0]["code"], "E0202", (fe, res))
+        res = self.envelope(self.invoke("check", conflict, "--format", "json"))
+        self.assertEqual(res["diagnostics"][0]["code"], "E0202", (res))
 
     def test_field_scoped_receiver_cross_module(self):
         root = self.fixture("", "rv_cross").parent
@@ -57132,13 +57052,12 @@ fn main(): i32 {
             f'[[packages]]\nid="p_world"\nroot={json.dumps((root / "p_world").as_posix())}\nsource_root="."\nentry="world.cx"\n',
             encoding="utf-8",
         )
-        for fe in ("cxx", "clynx"):
-            exe = root / f"app_{fe}.exe"
-            res = self.invoke("build", app_path, "--source-plan", plan_path, "-o", exe,
-                              "--cache-root", root / f"cache_{fe}", f"--frontend={fe}", "--format", "json")
-            self.assertEqual(res.returncode, 0, (fe, self.envelope(res)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode))
+        exe = root / "app.exe"
+        res = self.invoke("build", app_path, "--source-plan", plan_path, "-o", exe,
+                          "--cache-root", root / "cache", "--format", "json")
+        self.assertEqual(res.returncode, 0, self.envelope(res))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.returncode)
 
         # Formatter keeps `.{events, &velocities}` and `.{}` tight and idempotent.
         crux_bin = COMPILER.parent / f"crux{COMPILER.suffix}"
@@ -57159,9 +57078,8 @@ fn main(): i32 {
              "pub fn R.read(self: &R.{r}): i32 { return *self.r; }\nfn main() {}\n"),
         ]:
             f = self.fixture(src, name)
-            for fe in ("cxx", "clynx"):
-                env = self.envelope(self.invoke("check", f, f"--frontend={fe}", "--format", "json"))
-                self.assertEqual(env["diagnostics"][0]["code"], code, (name, fe, env))
+            env = self.envelope(self.invoke("check", f, "--format", "json"))
+            self.assertEqual(env["diagnostics"][0]["code"], code, (name, env))
 
         # W0929 triggers when written view is wider than body uses, and is suppressed by comment.
         wide = self.fixture(
@@ -57482,15 +57400,15 @@ fn main(): i32 {
             "    return 0;\n"
             "}\n",
         )
-        for fe, release in [("cxx", False), ("clynx", False), ("cxx", True)]:
-            args = ["build", core, "-o", RUN / f"store_{fe}_{'opt' if release else 'dbg'}.exe", f"--frontend={fe}", "--format", "json"]
+        for release in (False, True):
+            args = ["build", core, "-o", RUN / f"store_{'opt' if release else 'dbg'}.exe", "--format", "json"]
             if release:
                 args.append("--release")
             res = self.invoke(*args)
-            self.assertEqual(res.returncode, 0, (fe, release, self.envelope(res)))
-            run = subprocess.run([str(RUN / f"store_{fe}_{'opt' if release else 'dbg'}.exe")],
+            self.assertEqual(res.returncode, 0, (release, self.envelope(res)))
+            run = subprocess.run([str(RUN / f"store_{'opt' if release else 'dbg'}.exe")],
                                  capture_output=True, text=True, check=False)
-            self.assertEqual(run.returncode, 0, (fe, release, run.returncode))
+            self.assertEqual(run.returncode, 0, (release, run.returncode))
 
         same_panic = self.fixture(
             "module t::store_same_panic;\n"
@@ -57520,9 +57438,8 @@ fn main(): i32 {
             "    return 0;\n"
             "}\n",
         )
-        for fe in ("cxx", "clynx"):
-            bad = self.envelope(self.invoke("check", borrow_reject, f"--frontend={fe}", "--format", "json"))
-            self.assertEqual(bad["diagnostics"][0]["code"], "E0202", (fe, bad))
+        bad = self.envelope(self.invoke("check", borrow_reject, "--format", "json"))
+        self.assertEqual(bad["diagnostics"][0]["code"], "E0202", bad)
 
     def test_std_sql_sqlite_and_table(self):
         EXE = ".exe" if os.name == "nt" else ""
@@ -57791,14 +57708,14 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         try:
-            for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
+            for flag in ("--debug=full", "--release"):
                 if src_path.exists():
                     src_path.unlink()
-                exe = RUN / f"sql_sqlite_{fe}_{'rel' if flag == '--release' else 'dbg'}{EXE}"
-                r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json")
-                self.assertEqual(r.returncode, 0, (fe, flag, self.envelope(r)))
+                exe = RUN / f"sql_sqlite_{'rel' if flag == '--release' else 'dbg'}{EXE}"
+                r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json")
+                self.assertEqual(r.returncode, 0, (flag, self.envelope(r)))
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-                self.assertEqual(run.returncode, 0, (fe, flag, run.returncode, run.stdout, run.stderr))
+                self.assertEqual(run.returncode, 0, (flag, run.returncode, run.stdout, run.stderr))
                 notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
                 self.assertTrue(notices.is_file(), notices)
                 ntxt = notices.read_text(encoding="utf-8")
@@ -57833,14 +57750,13 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_odbc_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json")
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
-            notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
-            self.assertFalse(notices.exists(), f"ODBC-only binary should not link SQLite: {notices}")
+        exe = RUN / f"sql_odbc{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json")
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+        notices = exe.parent / (exe.name + ".THIRD_PARTY_NOTICES.txt")
+        self.assertFalse(notices.exists(), f"ODBC-only binary should not link SQLite: {notices}")
 
     def test_std_sql_prepared_cursor_pool_savepoint(self):
         EXE = ".exe" if os.name == "nt" else ""
@@ -58196,17 +58112,17 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         try:
-            for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
+            for flag in ("--debug=full", "--release"):
                 for base in (pool_path, http_path):
                     for suffix in ("", "-wal", "-shm"):
                         p = Path(str(base) + suffix)
                         if p.exists():
                             p.unlink()
-                exe = RUN / f"sql_m2_{fe}_{'rel' if flag == '--release' else 'dbg'}{EXE}"
-                r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=60)
-                self.assertEqual(r.returncode, 0, (fe, flag, self.envelope(r)))
+                exe = RUN / f"sql_m2_{'rel' if flag == '--release' else 'dbg'}{EXE}"
+                r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json", timeout=60)
+                self.assertEqual(r.returncode, 0, (flag, self.envelope(r)))
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-                self.assertEqual(run.returncode, 0, (fe, flag, run.returncode, run.stdout, run.stderr))
+                self.assertEqual(run.returncode, 0, (flag, run.returncode, run.stdout, run.stderr))
         finally:
             for base in (pool_path, http_path):
                 for suffix in ("", "-wal", "-shm"):
@@ -58299,16 +58215,15 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         try:
-            for fe in ("cxx", "clynx"):
-                for suffix in ("", "-journal"):
-                    p = Path(str(db_path) + suffix)
-                    if p.exists():
-                        p.unlink()
-                exe = RUN / f"sql_txfail_{fe}{EXE}"
-                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+            for suffix in ("", "-journal"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+            exe = RUN / f"sql_txfail{EXE}"
+            r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
         finally:
             for suffix in ("", "-journal"):
                 p = Path(str(db_path) + suffix)
@@ -58425,14 +58340,13 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_localdb_tx_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_localdb_tx{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
-    _SQL_CONFORMANCE_EXES = {}
+    _SQL_CONFORMANCE_EXE = None
 
     def sql_conformance(self, backend):
         # ODBC proof (docs/architecture/odbc-proof.md): one program, tests/fixtures/sql_conformance/
@@ -58460,20 +58374,19 @@ fn main(): i32 {
         env["CRUX_SQL_CONN"] = conn_str
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
-        for fe in ("cxx", "clynx"):
-            exe = CompilerTests._SQL_CONFORMANCE_EXES.get(fe)
-            if exe is None:
-                exe = RUN / f"sql_conformance_{fe}{EXE}"
-                r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
-                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-                CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
-            if backend == "sqlite":
-                for suffix in ("", "-wal", "-shm", "-journal"):
-                    Path(conn_str + suffix).unlink(missing_ok=True)
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                 timeout=240 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (backend, fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("PASS cursor_and_typed", run.stdout, (backend, fe))
+        exe = CompilerTests._SQL_CONFORMANCE_EXE
+        if exe is None:
+            exe = RUN / f"sql_conformance{EXE}"
+            r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=120)
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            CompilerTests._SQL_CONFORMANCE_EXE = exe
+        if backend == "sqlite":
+            for suffix in ("", "-wal", "-shm", "-journal"):
+                Path(conn_str + suffix).unlink(missing_ok=True)
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                             timeout=240 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (backend, run.stdout, run.stderr[-2000:]))
+        self.assertIn("PASS cursor_and_typed", run.stdout, (backend))
 
     def test_std_sql_conformance_sqlite(self):
         self.sql_conformance("sqlite")
@@ -58516,7 +58429,7 @@ fn main(): i32 {
     def test_std_sql_conformance_tds_native(self):
         self.sql_conformance("tds_native")
 
-    _SQL_DIFF_EXES = {}
+    _SQL_DIFF_EXE = None
 
     def sql_diff(self, dialect, odbc_backend, native_backend):
         odbc_str, odbc_reason = sql_backends.conn_str(odbc_backend)
@@ -58529,19 +58442,18 @@ fn main(): i32 {
             nat_url += f"?ssl-ca={sql_backends.CA_CERT}"
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "diff.cx"
-        for fe in ("cxx", "clynx"):
-            with self.subTest(fe=fe, dialect=dialect):
-                exe = CompilerTests._SQL_DIFF_EXES.get(fe)
-                if exe is None:
-                    exe = RUN / f"sql_diff_{fe}{EXE}"
-                    r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
-                    self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-                    CompilerTests._SQL_DIFF_EXES[fe] = exe
-                env = dict(os.environ, CRUX_DIFF_DIALECT=dialect, CRUX_DIFF_ODBC=odbc_str, CRUX_DIFF_NATIVE=nat_url)
-                run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                     timeout=120 * SCALE, check=False)
-                self.assertEqual(run.returncode, 0, (dialect, fe, run.stdout, run.stderr[-2000:]))
-                self.assertIn("DIFF PASS", run.stdout, (dialect, fe))
+        with self.subTest(dialect=dialect):
+            exe = CompilerTests._SQL_DIFF_EXE
+            if exe is None:
+                exe = RUN / f"sql_diff{EXE}"
+                r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=120)
+                self.assertEqual(r.returncode, 0, self.envelope(r))
+                CompilerTests._SQL_DIFF_EXE = exe
+            env = dict(os.environ, CRUX_DIFF_DIALECT=dialect, CRUX_DIFF_ODBC=odbc_str, CRUX_DIFF_NATIVE=nat_url)
+            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                 timeout=120 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (dialect, run.stdout, run.stderr[-2000:]))
+            self.assertIn("DIFF PASS", run.stdout, (dialect))
 
     def test_std_sql_diff_postgres(self):
         self.sql_diff("postgres", "postgres", "pg_native")
@@ -58558,46 +58470,43 @@ fn main(): i32 {
         # without reporting driver_unavailable.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "conformance.cx"
-        for fe in ("cxx", "clynx"):
-            exe = CompilerTests._SQL_CONFORMANCE_EXES.get(fe)
-            if exe is None:
-                exe = RUN / f"sql_conformance_{fe}{EXE}"
-                r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
-                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-                CompilerTests._SQL_CONFORMANCE_EXES[fe] = exe
-            for backend, url in (
-                ("tds_native", "sqlserver://sa:Crux_test_pw_1@127.0.0.1:1/tempdb?connect-timeout=1"),
-            ):
-                with self.subTest(fe=fe, backend=backend):
-                    env = dict(os.environ, CRUX_SQL_BACKEND=backend, CRUX_SQL_CONN=url, CRUX_SQL_CASE="connect")
-                    run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                         timeout=60 * SCALE, check=False)
-                    self.assertNotEqual(run.returncode, 0, (fe, backend, run.stdout, run.stderr))
-                    self.assertNotIn("driver_unavailable", run.stdout, (fe, backend))
+        exe = CompilerTests._SQL_CONFORMANCE_EXE
+        if exe is None:
+            exe = RUN / f"sql_conformance{EXE}"
+            r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=120)
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            CompilerTests._SQL_CONFORMANCE_EXE = exe
+        for backend, url in (
+            ("tds_native", "sqlserver://sa:Crux_test_pw_1@127.0.0.1:1/tempdb?connect-timeout=1"),
+        ):
+            with self.subTest(backend=backend):
+                env = dict(os.environ, CRUX_SQL_BACKEND=backend, CRUX_SQL_CONN=url, CRUX_SQL_CASE="connect")
+                run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                                     timeout=60 * SCALE, check=False)
+                self.assertNotEqual(run.returncode, 0, (backend, run.stdout, run.stderr))
+                self.assertNotIn("driver_unavailable", run.stdout, (backend))
 
     def test_std_sql_types_parse(self):
         # Date / Time / Timestamp / DateTime offsets / Decimal / Uuid text parsing, canonical text
         # and SqlDecode cell edges (tests/fixtures/sql_conformance/types_unit.cx); exit = failed check.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_conformance" / "types_unit.cx"
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_types_unit_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+        exe = RUN / f"sql_types_unit{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
 
     def sql_wire_fixture(self, name):
         # N0.7 wire utilities (std::sql::wire::*): a pure fixture whose exit code is the index of
-        # the first failed check (tests/fixtures/sql_wire/<name>.cx); built with both frontends.
+        # the first failed check (tests/fixtures/sql_wire/<name>.cx).
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / f"{name}.cx"
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_wire_{name}_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
+        exe = RUN / f"sql_wire_{name}{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
 
     def test_std_sql_wire_sqltext(self):
         # `?` -> `$n` / `@Pn` / count lexer: every quote and comment form, `??`, native `$n`,
@@ -58635,15 +58544,14 @@ fn main(): i32 {
         source = ROOT / "tests" / "fuzz" / "sql_pg" / "main.cx"
         seeds = sorted((ROOT / "tests" / "fuzz" / "sql_pg" / "seeds").glob("*.pg"))
         self.assertGreaterEqual(len(seeds), 8)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_wire_pg_fuzz_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            for seed in seeds:
-                with self.subTest(fe=fe, seed=seed.name):
-                    run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
-                                         timeout=30 * SCALE, check=False)
-                    self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr))
+        exe = RUN / f"sql_wire_pg_fuzz{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        for seed in seeds:
+            with self.subTest(seed=seed.name):
+                run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
+                                     timeout=30 * SCALE, check=False)
+                self.assertEqual(run.returncode, 0, (seed.name, run.stdout, run.stderr))
 
     def test_std_sql_pg_live_auth_and_tls(self):
         # Live PG HBA auth (trust, password TLS-only, md5, scram-sha-256, scram-sha-256-plus) +
@@ -58654,16 +58562,15 @@ fn main(): i32 {
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "pg_auth_tls_live.cx"
         env = dict(os.environ, CRUX_PG_CA_CERT=str(ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"))
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_pg_auth_tls_live_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                 timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            if "PG_AUTH_TLS_SKIP" in run.stdout:
-                self.skipTest("PG container lacks HBA test roles (crux_trust/crux_pw/crux_md5/crux_scram)")
-            self.assertIn("PG_AUTH_TLS_LIVE=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_pg_auth_tls_live{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                             timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        if "PG_AUTH_TLS_SKIP" in run.stdout:
+            self.skipTest("PG container lacks HBA test roles (crux_trust/crux_pw/crux_md5/crux_scram)")
+        self.assertIn("PG_AUTH_TLS_LIVE=0", run.stdout, (run.stdout))
 
     def test_std_sql_pg_live_driver(self):
         # Live PG driver extras: connect_pg, as_pg, NoticeResponse, LRU statement cache eviction,
@@ -58674,27 +58581,25 @@ fn main(): i32 {
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "pg_driver_live.cx"
         env = dict(os.environ, CRUX_SQL_CONN=conn_str)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_pg_driver_live_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                 timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("PG_DRIVER_LIVE=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_pg_driver_live{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                             timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("PG_DRIVER_LIVE=0", run.stdout, (run.stdout))
 
     def test_std_sql_batch_unit(self):
         # Scripted PG pipelined batch tests: single-write guarantee, mid-batch error recovery, timeout & SqlCancel.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "batch_unit.cx"
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_batch_unit_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True,
-                                 timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("BATCH_UNIT=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_batch_unit{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True,
+                             timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("BATCH_UNIT=0", run.stdout, (run.stdout))
 
     def test_std_sql_batch_live(self):
         # Cross-backend SqlBatch tests (SQLite + live PG + live MySQL).
@@ -58707,27 +58612,25 @@ fn main(): i32 {
             env["CRUX_PG_CONN"] = pg_conn
         if my_conn is not None:
             env["CRUX_MYSQL_CONN"] = my_conn
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_batch_live_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                 timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("BATCH_LIVE=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_batch_live{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                             timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("BATCH_LIVE=0", run.stdout, (run.stdout))
 
     def test_std_sql_pg_copy_notify_unit(self):
         # Scripted PG COPY IN/OUT abort/drop/broken + LISTEN/NOTIFY 1024 / 1 MiB overflow cap tests.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "pg_copy_notify_unit.cx"
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_pg_copy_notify_unit_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True,
-                                 timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("PG_COPY_NOTIFY_UNIT=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_pg_copy_notify_unit{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True,
+                             timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("PG_COPY_NOTIFY_UNIT=0", run.stdout, (run.stdout))
 
     def test_std_sql_bulk_notify_live(self):
         # Live P3.4 + M2.5 + P3.5: 100k PG binary COPY + copy_out, 100k MySQL multi-row bulk_insert,
@@ -58741,14 +58644,13 @@ fn main(): i32 {
             env["CRUX_PG_CONN"] = pg_conn
         if my_conn is not None:
             env["CRUX_MYSQL_CONN"] = my_conn
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_bulk_notify_live_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "--release", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                 timeout=120 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("BULK_NOTIFY_LIVE=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_bulk_notify_live{EXE}"
+        r = self.invoke("build", source, "--release", "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                             timeout=120 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("BULK_NOTIFY_LIVE=0", run.stdout, (run.stdout))
 
     def test_std_sql_pg_link_size(self):
         # A6 pay-for-what-you-use: release SQLite-only and ODBC-only Connection binaries must NOT
@@ -58826,13 +58728,12 @@ fn main(): i32 {
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "mysql_live_auth.cx"
         ca_path = ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"
         env = dict(os.environ, CRUX_MYSQL_PORT=str(port), CRUX_MYSQL_CA=str(ca_path))
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_mysql_live_auth_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("mysql_live_auth PASS", run.stdout, fe)
+        exe = RUN / f"sql_mysql_live_auth{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("mysql_live_auth PASS", run.stdout)
 
     def test_std_sql_mysql_fuzz_seeds(self):
         # M1.1: Build tests/fuzz/sql_mysql/main.cx and replay committed fuzz seeds without crash/panic.
@@ -58841,14 +58742,13 @@ fn main(): i32 {
         source = fuzz_dir / "main.cx"
         seeds = sorted((fuzz_dir / "seeds").iterdir())
         self.assertGreater(len(seeds), 0)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_mysql_fuzz_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            for seed in seeds:
-                run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
-                                     timeout=30 * SCALE, check=False)
-                self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr[-2000:]))
+        exe = RUN / f"sql_mysql_fuzz{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        for seed in seeds:
+            run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
+                                 timeout=30 * SCALE, check=False)
+            self.assertEqual(run.returncode, 0, (seed.name, run.stdout, run.stderr[-2000:]))
 
     def test_std_sql_mysql_link_size(self):
         # A6 pay-for-what-you-use: SQLite-only and ODBC-only release builds must link zero TLS
@@ -58905,13 +58805,12 @@ fn main(): i32 {
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "mysql_compress_live.cx"
         env = dict(os.environ, CRUX_MYSQL_PORT=str(port))
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_mysql_compress_live_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("mysql_compress_live PASS", run.stdout, fe)
+        exe = RUN / f"sql_mysql_compress_live{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("mysql_compress_live PASS", run.stdout)
 
     def test_std_sql_mysql_compress_link_size(self):
         # M2.5 A6 pay-for-what-you-use: SQLite, ODBC, PG, and plain MySQL builds (including
@@ -59037,13 +58936,12 @@ fn main(): i32 {
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "tds_live.cx"
         ca_path = ROOT / "tests" / "sql_servers" / "certs" / "ca.crt"
         env = dict(os.environ, CRUX_TDS_PORT=str(port), CRUX_TDS_CA=str(ca_path) if ca_path.is_file() else "")
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_tds_live_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("tds_live PASS", run.stdout, fe)
+        exe = RUN / f"sql_tds_live{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("tds_live PASS", run.stdout)
 
     def test_std_sql_tds_fuzz_seeds(self):
         # T1/T2: Build tests/fuzz/sql_tds/main.cx and replay committed fuzz seeds without crash/panic.
@@ -59052,15 +58950,14 @@ fn main(): i32 {
         source = fuzz_dir / "main.cx"
         seeds = sorted((fuzz_dir / "seeds").glob("*.tds"))
         self.assertGreaterEqual(len(seeds), 8)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_tds_fuzz_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            for seed in seeds:
-                with self.subTest(fe=fe, seed=seed.name):
-                    run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
-                                         timeout=30 * SCALE, check=False)
-                    self.assertEqual(run.returncode, 0, (fe, seed.name, run.stdout, run.stderr[-2000:]))
+        exe = RUN / f"sql_tds_fuzz{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        for seed in seeds:
+            with self.subTest(seed=seed.name):
+                run = subprocess.run([str(exe), str(seed)], capture_output=True, text=True,
+                                     timeout=30 * SCALE, check=False)
+                self.assertEqual(run.returncode, 0, (seed.name, run.stdout, run.stderr[-2000:]))
 
     def test_std_sql_t3_pg_arrays_ranges(self):
         # T3: PG 1D arrays (incl. NULLs, empty, multi-dim dims>1 rejection) & built-in ranges live PG 17.
@@ -59070,14 +58967,13 @@ fn main(): i32 {
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "t3_pg_arrays_ranges.cx"
         env = dict(os.environ, CRUX_PG_CONN=conn_str)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_t3_pg_arrays_ranges_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                 timeout=60 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("T3_PG_ARRAYS_RANGES=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_t3_pg_arrays_ranges{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                             timeout=60 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("T3_PG_ARRAYS_RANGES=0", run.stdout, (run.stdout))
 
     def test_std_sql_t3_tds_ntlm_fedauth_browser(self):
         # T3: RFC 1320 MD4, [MS-NLMP] NTLMv2 + mock SSPI TDS, FEDAUTH over TLS + cleartext refusal, UDP Browser.
@@ -59091,14 +58987,13 @@ fn main(): i32 {
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_wire" / "t3_mysql_batch_live.cx"
         env = dict(os.environ, CRUX_MYSQL_CONN=my_conn)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_t3_mysql_batch_live_{fe}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=180)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
-                                 timeout=90 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stdout, run.stderr[-2000:]))
-            self.assertIn("T3_MYSQL_BATCH_LIVE=0", run.stdout, (fe, run.stdout))
+        exe = RUN / f"sql_t3_mysql_batch_live{EXE}"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=180)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], env=env, capture_output=True, text=True,
+                             timeout=90 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.stdout, run.stderr[-2000:]))
+        self.assertIn("T3_MYSQL_BATCH_LIVE=0", run.stdout, (run.stdout))
 
     def test_std_sql_link_size(self):
         # Combined A6 pay-for-what-you-use check with positive controls:
@@ -59355,12 +59250,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_odbc_wide_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stderr))
+        exe = RUN / f"sql_odbc_wide{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stderr))
 
     def test_std_sql_odbc_localdb_unicode_cache(self):
         # R6 (sql-design-review M2, M3): live LocalDB. Non-ASCII text survives params, SQL text,
@@ -59531,12 +59425,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_localdb_unicode_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_localdb_unicode{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_error_model(self):
         # R4 (sql-design-review M4): SQLite extended codes + portable causes, ODBC SQLSTATE
@@ -59682,16 +59575,15 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         try:
-            for fe in ("cxx", "clynx"):
-                for suffix in ("", "-journal"):
-                    p = Path(str(db_path) + suffix)
-                    if p.exists():
-                        p.unlink()
-                exe = RUN / f"sql_errmodel_{fe}{EXE}"
-                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+            for suffix in ("", "-journal"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+            exe = RUN / f"sql_errmodel{EXE}"
+            r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+            self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
         finally:
             for suffix in ("", "-journal"):
                 p = Path(str(db_path) + suffix)
@@ -59794,12 +59686,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_localdb_errmodel_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_localdb_errmodel{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_encode_decode_ranges(self):
         # R8 (sql-design-review M8, M9 part): u64 above i64::MAX is refused instead of stored
@@ -59862,12 +59753,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_ranges_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_ranges{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_row_header_shared(self):
         # sql-perf S1: rows of one result set share a column-name header. Row.push copies on
@@ -59949,12 +59839,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_rowhdr_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_rowhdr{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_stmt_reuse_schema_change(self):
         # sql-perf S2: cached statements are rebound without clear_bindings and reset once per
@@ -60027,12 +59916,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_reuse_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_reuse{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_stmt_cache_slots(self):
         # sql-perf S3: fixed statement-cache slots (hash + LRU) shared by one-shot calls and
@@ -60120,12 +60008,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_slots_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_slots{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_decode_take_columns(self):
         # sql-perf S4: owned-row decode moves String / SqlBytes cells instead of copying and
@@ -60219,12 +60106,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_take_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_take{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_row_ref_borrowed_reads(self):
         # sql-perf S8: Rows.next_ref() yields a RowRef borrowing the current SQLite row; text() /
@@ -60329,12 +60215,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(good)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_rowref_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_rowref{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_direct_typed_decode(self):
         # sql-perf2: typed reads decode straight from SQLite's row buffer (SqlDecode.from_col +
@@ -60538,12 +60423,11 @@ fn main(): i32 {
             '}\n'
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_direct_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_direct{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_exec_args(self):
         # sql-perf2: exec_args binds typed arguments in place (SqlEncode.bind_to through the
@@ -60681,12 +60565,11 @@ fn main(): i32 {
             '}\n'
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_args_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_args{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_wire_fake(self):
         # N0.6: the native-driver seam end to end through std::sql::testing.FakeServer, an in-memory
@@ -61034,12 +60917,11 @@ fn main(): i32 {
 }
 '''
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_wire_fake_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=120)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_wire_fake{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=120)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_open_options(self):
         # sql-perf2: SqliteOptions apply at open (busy timeout, foreign keys off, WAL, synchronous,
@@ -61143,16 +61025,15 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         try:
-            for fe in ("cxx", "clynx"):
-                for suffix in ("", "-wal", "-shm"):
-                    p = Path(str(db_path) + suffix)
-                    if p.exists():
-                        p.unlink()
-                exe = RUN / f"sql_opts_{fe}{EXE}"
-                r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-                self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-                self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+            for suffix in ("", "-wal", "-shm"):
+                p = Path(str(db_path) + suffix)
+                if p.exists():
+                    p.unlink()
+            exe = RUN / f"sql_opts{EXE}"
+            r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+            self.assertEqual(r.returncode, 0, self.envelope(r))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+            self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
         finally:
             for suffix in ("", "-wal", "-shm"):
                 p = Path(str(db_path) + suffix)
@@ -61258,12 +61139,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(good)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_threads_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_threads{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_pool_waiter_wakes(self):
         # sql-perf S9: a release only wakes the pool condvar when a thread is waiting (waiter
@@ -61318,12 +61198,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(good)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_pool_wake_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_pool_wake{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_pool_lifecycle_and_recovery(self):
         EXE = ".exe" if os.name == "nt" else ""
@@ -61520,12 +61399,11 @@ fn main(): i32 {
             "}\n"
         ).replace("__DB__", db_str).replace("__BAD__", bad_str)
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_pool_lifecycle_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_pool_lifecycle{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_query_args_and_transaction_closure(self):
         EXE = ".exe" if os.name == "nt" else ""
@@ -61698,12 +61576,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_ergo_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_ergo{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_odbc_localdb_row_ref(self):
         # sql-perf S10: ODBC result sets share one column-name header per query and
@@ -61806,12 +61683,11 @@ fn main(): i32 {
             "}\n"
         ).replace("__CS__", cs)
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_odbc_rowref_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_odbc_rowref{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_sql_static_binds_sound(self):
         # sql-perf S5: exec / query_rows bind TEXT / BLOB with SQLITE_STATIC (no copy) because they
@@ -61928,12 +61804,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_static_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_static{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
         asan = RUN / f"sql_static_asan{EXE}"
         data = self.envelope(self.invoke("build", fixture, "-o", asan, "--sanitize=address", "--format", "json",
                                          timeout=600))
@@ -61951,13 +61826,12 @@ fn main(): i32 {
         fixture_dir = ROOT / "tests/fixtures/sql_dialect"
         expected = (fixture_dir / "expected.txt").read_text(encoding="utf-8").replace("\r\n", "\n")
         fixture = self.fixture((fixture_dir / "main.cx").read_text(encoding="utf-8"))
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_dialect_golden_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.stderr))
-            self.assertEqual(run.stdout.replace("\r\n", "\n"), expected, fe)
+        exe = RUN / f"sql_dialect_golden{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual(run.stdout.replace("\r\n", "\n"), expected)
 
     def test_std_sql_ergonomics_batch2(self):
         EXE = ".exe" if os.name == "nt" else ""
@@ -62215,12 +62089,11 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe in ("cxx", "clynx"):
-            exe = RUN / f"sql_ergo_batch2_{fe}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", "-o", exe, "--format", "json", timeout=60)
-            self.assertEqual(r.returncode, 0, (fe, self.envelope(r)))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        exe = RUN / f"sql_ergo_batch2{EXE}"
+        r = self.invoke("build", fixture, "-o", exe, "--format", "json", timeout=60)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
     def test_std_net_tcp(self):
         EXE = ".exe" if os.name == "nt" else ""
@@ -62429,10 +62302,10 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"net_tcp_{tag}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json")
+            r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json")
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -62660,10 +62533,10 @@ fn main(): i32 {
             "}\n"
         )
         fixture = self.fixture(code)
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"net_tls_{tag}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json")
+            r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json")
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -62764,11 +62637,11 @@ fn main(): i32 {
         )
         fixture = self.fixture(code, name="net_unix.cx")
         try:
-            for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-                tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+            for flag in ("--debug=full", "--release"):
+                tag = f"{'rel' if flag == '--release' else 'dbg'}"
                 sock_path.unlink(missing_ok=True)
                 exe = RUN / f"net_unix_{tag}{EXE}"
-                r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json")
+                r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json")
                 self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
                 run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
                 self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -62782,10 +62655,10 @@ fn main(): i32 {
         # >63 simultaneous socket registrations, cancellation cleanup, and async TCP connect/I/O.
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_async" / "tcp_1000_echo.cx"
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"async_tcp_1000_{tag}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=180)
+            r = self.invoke("build", source, flag, "-o", exe, "--format", "json", timeout=180)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -62810,10 +62683,10 @@ fn main(): i32 {
         # pipes (fragmentation, WANT_READ/WANT_WRITE, >256 KiB echo, shutdown, and errors).
         EXE = ".exe" if os.name == "nt" else ""
         source = ROOT / "tests" / "fixtures" / "sql_async" / "tls_async.cx"
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"async_tls_{tag}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=180)
+            r = self.invoke("build", source, flag, "-o", exe, "--format", "json", timeout=180)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=60 * SCALE, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -62844,15 +62717,10 @@ fn main(): i32 {
             CRUX_PG_CA=str(ca_path),
             CRUX_MYSQL_CA=str(ca_path),
         )
-        for fe, flag in (
-            ("cxx", "--debug=full"),
-            ("cxx", "--release"),
-            ("clynx", "--debug=full"),
-            ("clynx", "--release"),
-        ):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"sql_async_pg_mysql_{tag}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=180)
+            r = self.invoke("build", source, flag, "-o", exe, "--format", "json", timeout=180)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=60 * SCALE, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr[-2000:]))
@@ -62879,15 +62747,10 @@ fn main(): i32 {
             if alt_ca.exists():
                 ca_path = alt_ca
         env = dict(os.environ, CRUX_TDS_PORT=str(port), CRUX_TDS_CA=str(ca_path) if ca_path.is_file() else "")
-        for fe, flag in (
-            ("cxx", "--debug=full"),
-            ("cxx", "--release"),
-            ("clynx", "--debug=full"),
-            ("clynx", "--release"),
-        ):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"sql_async_tds_live_{tag}{EXE}"
-            r = self.invoke("build", source, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=180)
+            r = self.invoke("build", source, flag, "-o", exe, "--format", "json", timeout=180)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], env=env, capture_output=True, text=True, timeout=120 * SCALE, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr[-2000:]))
@@ -63219,10 +63082,10 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         exe_ext = ".exe" if os.name == "nt" else ""
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"validate_{tag}{exe_ext}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json")
+            r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json")
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -64222,10 +64085,10 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         exe_ext = ".exe" if os.name == "nt" else ""
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"http_client_{tag}{exe_ext}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=60)
+            r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json", timeout=60)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -64419,10 +64282,10 @@ fn main(): i32 {
         self.assertIn("w32778", positive_code)
         fixture = self.fixture(positive_code)
         exe_ext = ".exe" if os.name == "nt" else ""
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"backed_enums_{tag}{exe_ext}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=60)
+            r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json", timeout=60)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -64446,16 +64309,15 @@ fn main(): i32 {
             "}\n"
         )
         gated_src = self.fixture(gated_code)
-        for fe in ("cxx", "clynx"):
-            for with_extra, expected_rc in ((False, 20), (True, 10)):
-                exe = RUN / f"gated_{fe}_{'on' if with_extra else 'off'}{exe_ext}"
-                args = ["build", gated_src, f"--frontend={fe}", "-o", exe, "--format", "json"]
-                if with_extra:
-                    args.append("--feature=extra")
-                r = self.invoke(*args, timeout=30)
-                self.assertEqual(r.returncode, 0, (fe, with_extra, self.envelope(r)))
-                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
-                self.assertEqual(run.returncode, expected_rc, (fe, with_extra, run.returncode, run.stderr))
+        for with_extra, expected_rc in ((False, 20), (True, 10)):
+            exe = RUN / f"gated_{'on' if with_extra else 'off'}{exe_ext}"
+            args = ["build", gated_src, "-o", exe, "--format", "json"]
+            if with_extra:
+                args.append("--feature=extra")
+            r = self.invoke(*args, timeout=30)
+            self.assertEqual(r.returncode, 0, (with_extra, self.envelope(r)))
+            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
+            self.assertEqual(run.returncode, expected_rc, (with_extra, run.returncode, run.stderr))
 
         # 3. Formatter round-trip & idempotency check
         fmt_src = (
@@ -64492,7 +64354,7 @@ fn main(): i32 {
         self.assertEqual(fmt2.returncode, 0, fmt2.stderr)
         self.assertEqual(fmt2.stdout, fmt1.stdout)
 
-        # 4. Negative compile-error matrix under both --frontend=cxx and --frontend=clynx
+        # 4. Negative compile-error matrix
         neg_cases = [
             # Invalid backing types
             ("enum Bad: bool { a = 0 } fn main() {}", "E0102"),
@@ -64536,15 +64398,14 @@ fn main(): i32 {
         ]
         for body, expected_code in neg_cases:
             src = self.fixture("module backed_neg;\n" + body)
-            for fe in ("cxx", "clynx"):
-                with self.subTest(fe=fe, body=body):
-                    res = self.invoke("check", src, f"--frontend={fe}", "--format", "json")
-                    data = self.envelope(res)
-                    self.assertNotEqual(res.returncode, 0, (fe, body, data))
-                    expected_status = "unsupported" if expected_code == "E0901" else "error"
-                    self.assertEqual(data["status"], expected_status, (fe, body, data))
-                    if expected_code is not None:
-                        self.assertIn(expected_code, [d["code"] for d in data["diagnostics"]], (fe, body, data))
+            with self.subTest(body=body):
+                res = self.invoke("check", src, "--format", "json")
+                data = self.envelope(res)
+                self.assertNotEqual(res.returncode, 0, (body, data))
+                expected_status = "unsupported" if expected_code == "E0901" else "error"
+                self.assertEqual(data["status"], expected_status, (body, data))
+                if expected_code is not None:
+                    self.assertIn(expected_code, [d["code"] for d in data["diagnostics"]], (body, data))
 
     def test_meta_methods_reflection(self):
         helper_src = (
@@ -64673,10 +64534,10 @@ fn main(): i32 {
         src = pkg_dir / "main.cx"
         src.write_text(main_src, encoding="utf-8")
         exe_ext = ".exe" if os.name == "nt" else ""
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"meta_methods_{tag}{exe_ext}"
-            r = self.invoke("build", src, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=30)
+            r = self.invoke("build", src, flag, "-o", exe, "--format", "json", timeout=30)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -65177,10 +65038,10 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         exe_ext = ".exe" if os.name == "nt" else ""
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"http2_tls_{tag}{exe_ext}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=60)
+            r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json", timeout=60)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -65774,10 +65635,10 @@ fn main(): i32 {
         )
         fixture = self.fixture(code)
         exe_ext = ".exe" if os.name == "nt" else ""
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             exe = RUN / f"http3_quic_{tag}{exe_ext}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", flag, "-o", exe, "--format", "json", timeout=90)
+            r = self.invoke("build", fixture, flag, "-o", exe, "--format", "json", timeout=90)
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -66029,7 +65890,7 @@ fn main(): i32 {
         self.assertEqual(ws_errors, [], ws_errors)
 
     def test_std_compress_gzip_deflate(self):
-        """std::compress::gzip: gzip & deflate round-trips, max_out bomb cap, corrupt/trailing errors on cxx & clynx."""
+        """std::compress::gzip: gzip & deflate round-trips, max_out bomb cap, corrupt/trailing errors."""
         EXE = ".exe" if os.name == "nt" else ""
         code = (
             "module main;\n"
@@ -66145,10 +66006,10 @@ fn main(): i32 {
             "}\n"
         )
         src = self.fixture(code)
-        for fe, flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if flag == '--release' else 'dbg'}"
+        for flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if flag == '--release' else 'dbg'}"
             out_exe = src.with_name(f"gzip_{tag}{EXE}")
-            r = self.invoke("build", src, f"--frontend={fe}", flag, "-o", out_exe, "--format", "json")
+            r = self.invoke("build", src, flag, "-o", out_exe, "--format", "json")
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(out_exe)], capture_output=True, text=True, timeout=30, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))
@@ -66191,7 +66052,7 @@ fn main(): i32 {
         self.run_std_os_http_program("compress.cx")
 
     def test_embed_dir_basic(self):
-        """@build::embed_dir across cxx and clynx frontends: nested, binary NUL, sorted order,
+        """@build::embed_dir: nested, binary NUL, sorted order,
         fn return, module const, empty dir, and fmt-cx."""
         EXE = ".exe" if os.name == "nt" else ""
         src_cx = (
@@ -66252,32 +66113,29 @@ fn main(): i32 {
             "}\n"
         )
         fmt_bin = COMPILER.parent / ("fmt-cx" + EXE)
-        for frontend in ("cxx", "crux"):
-            with self.subTest(frontend=frontend):
-                source = self.fixture(src_cx)
-                pkg = source.parent
-                (pkg / "empty").mkdir(exist_ok=True)
-                (pkg / "dist/a").mkdir(parents=True, exist_ok=True)
-                (pkg / "dist/assets").mkdir(parents=True, exist_ok=True)
-                (pkg / "dist/a.txt").write_text("A", encoding="utf-8")
-                (pkg / "dist/a/b.txt").write_text("B", encoding="utf-8")
-                (pkg / "dist/index.html").write_text("<h1>hi</h1>", encoding="utf-8")
-                (pkg / "dist/assets/app-abc.js").write_text("console.log(1)", encoding="utf-8")
-                (pkg / "dist/assets/logo.bin").write_bytes(bytes([0, 255, 0, 42]))
-                exe = pkg / ("app_" + frontend + EXE)
-                r = self.invoke("build", source, "-o", exe, "--format", "json",
-                                env={"CRUX_FRONTEND": frontend}, timeout=90)
-                self.assertEqual(r.returncode, 0, self.envelope(r))
-                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
-                self.assertEqual(run.returncode, 0, (frontend, run.returncode, run.stdout, run.stderr))
-                if frontend == "cxx" and fmt_bin.exists():
-                    fmt_apply = subprocess.run([str(fmt_bin), str(source)],
-                                               capture_output=True, text=True, timeout=20)
-                    self.assertEqual(fmt_apply.returncode, 0, fmt_apply.stdout + fmt_apply.stderr)
-                    self.assertIn('@build::embed_dir("dist")', source.read_text(encoding="utf-8"))
-                    fmt = subprocess.run([str(fmt_bin), "--check", str(source)],
-                                         capture_output=True, text=True, timeout=20)
-                    self.assertEqual(fmt.returncode, 0, fmt.stdout + fmt.stderr)
+        source = self.fixture(src_cx)
+        pkg = source.parent
+        (pkg / "empty").mkdir(exist_ok=True)
+        (pkg / "dist/a").mkdir(parents=True, exist_ok=True)
+        (pkg / "dist/assets").mkdir(parents=True, exist_ok=True)
+        (pkg / "dist/a.txt").write_text("A", encoding="utf-8")
+        (pkg / "dist/a/b.txt").write_text("B", encoding="utf-8")
+        (pkg / "dist/index.html").write_text("<h1>hi</h1>", encoding="utf-8")
+        (pkg / "dist/assets/app-abc.js").write_text("console.log(1)", encoding="utf-8")
+        (pkg / "dist/assets/logo.bin").write_bytes(bytes([0, 255, 0, 42]))
+        exe = pkg / ("app" + EXE)
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=90)
+        self.assertEqual(r.returncode, 0, self.envelope(r))
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
+        if fmt_bin.exists():
+            fmt_apply = subprocess.run([str(fmt_bin), str(source)],
+                                       capture_output=True, text=True, timeout=20)
+            self.assertEqual(fmt_apply.returncode, 0, fmt_apply.stdout + fmt_apply.stderr)
+            self.assertIn('@build::embed_dir("dist")', source.read_text(encoding="utf-8"))
+            fmt = subprocess.run([str(fmt_bin), "--check", str(source)],
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual(fmt.returncode, 0, fmt.stdout + fmt.stderr)
 
     def test_embed_dir_security_and_limits(self):
         """@build::embed_dir rejects escapes/bad paths (E0890), missing/non-dir (E0891),
@@ -66599,14 +66457,13 @@ fn main(): i32 {
     return 0;
 }
 """
-        for fe in ("cxx", "clynx"):
-            source = self.fixture(source_text, name=f"ergonomics_{fe}.cx")
-            exe = source.parent / f"ergonomics_{fe}.exe"
-            r = self.invoke("build", source, "-o", exe, f"--frontend={fe}", "--format", "json", timeout=60)
-            data = self.envelope(r)
-            self.assertEqual(r.returncode, 0, (fe, data))
-            run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15 * SCALE, check=False)
-            self.assertEqual(run.returncode, 0, (fe, run.returncode, run.stdout, run.stderr))
+        source = self.fixture(source_text, name="ergonomics.cx")
+        exe = source.parent / "ergonomics.exe"
+        r = self.invoke("build", source, "-o", exe, "--format", "json", timeout=60)
+        data = self.envelope(r)
+        self.assertEqual(r.returncode, 0, data)
+        run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=15 * SCALE, check=False)
+        self.assertEqual(run.returncode, 0, (run.returncode, run.stdout, run.stderr))
 
         bad_source_text = """\
 module main;
@@ -66627,14 +66484,13 @@ fn main(): i32 {
     return 0;
 }
 """
-        for fe in ("cxx", "clynx"):
-            bad_src = self.fixture(bad_source_text, name=f"bad_field_move_{fe}.cx")
-            r = self.invoke("check", bad_src, f"--frontend={fe}", "--format", "json")
-            data = self.envelope(r)
-            self.assertNotEqual(r.returncode, 0, (fe, data))
-            e0205 = [d for d in data["diagnostics"] if d["code"] == "E0205"]
-            self.assertTrue(e0205, (fe, data))
-            self.assertIn("noncopyable field requires explicit", e0205[0]["message"], (fe, e0205))
+        bad_src = self.fixture(bad_source_text, name="bad_field_move.cx")
+        r = self.invoke("check", bad_src, "--format", "json")
+        data = self.envelope(r)
+        self.assertNotEqual(r.returncode, 0, data)
+        e0205 = [d for d in data["diagnostics"] if d["code"] == "E0205"]
+        self.assertTrue(e0205, data)
+        self.assertIn("noncopyable field requires explicit", e0205[0]["message"], (e0205))
 
     def test_std_encoding_base64(self):
         import base64
@@ -72421,8 +72277,8 @@ fn main(): i32 {
         c_after = json.loads(tim_after.read_text())["counters"]
         self.assertGreater(c_after["cgus_reused"], 0, c_after)
 
-    def test_phase3a_stdlib_cache_frontend_isolation_and_verify_fast_caches(self):
-        """Phase 3A audit: cxx vs crux frontends isolate stdlib summaries, and CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1 validates fast caches against clean builds."""
+    def test_phase3a_stdlib_cache_reuse_and_verify_fast_caches(self):
+        """Phase 3A audit: a second project reuses the global stdlib cache, and CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1 validates fast caches against clean builds."""
         exe_ext = ".exe" if os.name == "nt" else ""
         std_cache_dir = Path(tempfile.mkdtemp(prefix="crux-std-fe-test-"))
         self.addCleanup(shutil.rmtree, std_cache_dir, True)
@@ -72449,36 +72305,24 @@ fn main(): i32 {
                 ),
             })
 
-        # 1. Warm global stdlib cache under --frontend=cxx.
-        src_cxx = make_app("fe_cxx", 1)
-        exe_cxx = src_cxx.parent / f"cxx{exe_ext}"
-        res_cxx = self.invoke("build", src_cxx, "--frontend=cxx", "-o", exe_cxx,
+        # 1. Warm the global stdlib cache.
+        src_cxx = make_app("warm", 1)
+        exe_cxx = src_cxx.parent / f"warm{exe_ext}"
+        res_cxx = self.invoke("build", src_cxx, "-o", exe_cxx,
                               "--cache-root", src_cxx.parent / "c", env=env_on)
         self.assertEqual(res_cxx.returncode, 0, res_cxx.stdout + res_cxx.stderr)
         self.assertEqual(subprocess.run([str(exe_cxx)], timeout=10 * SCALE).returncode, 0)
 
-        # 2. Switch to --frontend=crux against the SAME CLYNX_STD_CACHE: must miss (no cross-frontend sharing).
-        src_cx1 = make_app("fe_cx1", 2)
-        exe_cx1 = src_cx1.parent / f"cx1{exe_ext}"
-        tim_cx1 = src_cx1.parent / "t1.json"
-        res_cx1 = self.invoke("build", src_cx1, "--frontend=crux", "-o", exe_cx1,
-                              "--cache-root", src_cx1.parent / "c", "--timings", tim_cx1, env=env_on)
-        self.assertEqual(res_cx1.returncode, 0, res_cx1.stdout + res_cx1.stderr)
-        self.assertEqual(subprocess.run([str(exe_cx1)], timeout=10 * SCALE).returncode, 0)
-        c_cx1 = json.loads(tim_cx1.read_text())["counters"]
-        self.assertEqual(c_cx1["units_summarized"], 0, c_cx1)
-        self.assertEqual(c_cx1["cgus_reused"], 0, c_cx1)
-
-        # Second --frontend=crux project reuses the crux-frontend stdlib cache entries cleanly.
+        # 2. A second project reuses the stdlib cache entries cleanly.
         src_cx2 = make_app("fe_cx2", 3)
         exe_cx2 = src_cx2.parent / f"cx2{exe_ext}"
         tim_cx2 = src_cx2.parent / "t2.json"
-        res_cx2 = self.invoke("build", src_cx2, "--frontend=crux", "-o", exe_cx2,
+        res_cx2 = self.invoke("build", src_cx2, "-o", exe_cx2,
                               "--cache-root", src_cx2.parent / "c", "--timings", tim_cx2, env=env_on)
         self.assertEqual(res_cx2.returncode, 0, res_cx2.stdout + res_cx2.stderr)
         self.assertEqual(subprocess.run([str(exe_cx2)], timeout=10 * SCALE).returncode, 0)
         c_cx2 = json.loads(tim_cx2.read_text())["counters"]
-        self.assertGreater(c_cx2["units_summarized"], 0, c_cx2)
+        self.assertEqual(c_cx2["std_snapshot_hit"], 1, c_cx2)
         self.assertGreater(c_cx2["cgus_reused"], 0, c_cx2)
 
         # 3. CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES=1 keeps StdlibCache + StatIndex active during
@@ -72487,14 +72331,14 @@ fn main(): i32 {
         exe_vf = src_vf.parent / f"vf{exe_ext}"
         tim_vf = src_vf.parent / "tvf.json"
         env_vf = {**env_on, "CRUX_INTERNAL_VERIFY_WITH_FAST_CACHES": "1"}
-        res_vf = self.invoke("build", src_vf, "--frontend=cxx", "-o", exe_vf,
+        res_vf = self.invoke("build", src_vf, "-o", exe_vf,
                              "--cache-root", src_vf.parent / "c", "--timings", tim_vf,
                              "--verify-incremental", env=env_vf)
         self.assertEqual(res_vf.returncode, 0, res_vf.stdout + res_vf.stderr)
         self.assertIn("matches a clean build", res_vf.stderr)
         self.assertEqual(subprocess.run([str(exe_vf)], timeout=10 * SCALE).returncode, 0)
         c_vf = json.loads(tim_vf.read_text())["counters"]
-        self.assertGreater(c_vf["units_summarized"], 0, c_vf)
+        self.assertEqual(c_vf["std_snapshot_hit"], 1, c_vf)
         self.assertGreater(c_vf["cgus_reused"], 0, c_vf)
 
     def test_resident_daemon_lifecycle_and_bypass(self):
@@ -74869,9 +74713,9 @@ fn main(): i32 {
         self.assertEqual(run_std.returncode, 0, run_std.stderr)
         self.assertIn("zero-llvm", run_std.stdout)
 
-    def test_phase5b_standalone_primitive_alias_and_generic_skip(self):
-        """Phase 5B: standalone cxfront rehydrates primitive type aliases cleanly and skips
-        double-frontend cx.check on generic programs without interfaces."""
+    def test_phase5b_primitive_alias_and_generic_build(self):
+        """Phase 5B: primitive type aliases (local, re-exported, static) and a generic program
+        without interfaces build and run; bad alias const initializers reject."""
         exe_ext = ".exe" if os.name == "nt" else ""
         alias_src = self.fixture(
             "module p5b_alias;\n"
@@ -74889,15 +74733,11 @@ fn main(): i32 {
             "p5b_alias",
         )
         alias_exe = WORK / f"p5b_alias{exe_ext}"
-        alias_tim = WORK / "p5b_alias_timings.json"
         alias_cache = WORK / "p5b_alias_cache"
         shutil.rmtree(alias_cache, ignore_errors=True)
         res = self.invoke("build", alias_src, "-o", alias_exe, "--cache-root", alias_cache,
-                          "--timings", alias_tim, "--verify-incremental")
+                          "--verify-incremental")
         self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-        ms = json.loads(alias_tim.read_text())["milliseconds"]
-        self.assertIn("cx.check", ms, ms)
-        self.assertIn("cx.import", ms, ms)
         self.assertEqual(subprocess.run([alias_exe], timeout=10 * SCALE).returncode, 0)
 
         gen_src = self.fixture(
@@ -74911,15 +74751,10 @@ fn main(): i32 {
             "p5b_gen",
         )
         gen_exe = WORK / f"p5b_gen{exe_ext}"
-        gen_tim = WORK / "p5b_gen_timings.json"
         gen_cache = WORK / "p5b_gen_cache"
         shutil.rmtree(gen_cache, ignore_errors=True)
-        res_gen = self.invoke("build", gen_src, "-o", gen_exe, "--cache-root", gen_cache,
-                              "--timings", gen_tim)
+        res_gen = self.invoke("build", gen_src, "-o", gen_exe, "--cache-root", gen_cache)
         self.assertEqual(res_gen.returncode, 0, res_gen.stdout + res_gen.stderr)
-        ms_gen = json.loads(gen_tim.read_text())["milliseconds"]
-        self.assertNotIn("cx.check", ms_gen, ms_gen)
-        self.assertNotIn("cx.import", ms_gen, ms_gen)
         self.assertEqual(subprocess.run([gen_exe], timeout=10 * SCALE).returncode, 0)
 
         # 3. Re-exported cross-unit primitive alias (`pub import a::UserId;` + `const BASE: b::UserId = 42;`).
@@ -74963,19 +74798,15 @@ fn main(): i32 {
         self.assertEqual(res_stat.returncode, 0, res_stat.stdout + res_stat.stderr)
         self.assertEqual(subprocess.run([stat_exe], timeout=10 * SCALE).returncode, 0)
 
-        # 5. Out-of-range and type-mismatched const initializers behind primitive aliases must reject
-        # with exact --frontend=cxx parity (E0501 for out-of-range integer, E0102 for type mismatch).
+        # 5. Out-of-range and type-mismatched const initializers behind primitive aliases reject
+        # (E0501 for out-of-range integer, E0102 for type mismatch).
         for label, expected_code, bad_body in [
             ("tiny_range", "E0501", "type Tiny = i8;\nconst BAD: Tiny = 999;\nfn main(): i32 { return 0; }\n"),
             ("flag_mismatch", "E0102", "type Flag = bool;\nconst BAD: Flag = 999;\nfn main(): i32 { return 0; }\n"),
         ]:
             bad_src = self.fixture(f"module p5b_{label};\n" + bad_body, f"p5b_{label}")
-            bad_crux = self.envelope(self.invoke("check", bad_src, "--format", "json"))
-            bad_cxx = self.envelope(self.invoke("check", "--frontend=cxx", bad_src, "--format", "json"))
-            crux_codes = [d["code"] for d in bad_crux["diagnostics"]]
-            cxx_codes = [d["code"] for d in bad_cxx["diagnostics"]]
-            self.assertIn(expected_code, crux_codes, (label, bad_crux["diagnostics"]))
-            self.assertEqual(crux_codes, cxx_codes, (label, bad_crux["diagnostics"], bad_cxx["diagnostics"]))
+            bad = self.envelope(self.invoke("check", bad_src, "--format", "json"))
+            self.assertIn(expected_code, [d["code"] for d in bad["diagnostics"]], (label, bad["diagnostics"]))
 
     def test_phase5b_scalar_static_skips_synthesized_methods(self):
         """Phase 5B: CheckIndex lookup in scalar_static must ignore synthesized_methods."""
@@ -76994,32 +76825,30 @@ fn main(): i32 {
             "fn main(): i32 { return ok_clamps(10, 20) + bad_clamps(10, 20.0); }\n"
         )
         text = src.read_text(encoding="utf-8")
-        for frontend in ("crux", "cxx"):
-            with self.subTest(frontend=frontend):
-                warn_res = self.invoke("check", src, "--lint", f"--frontend={frontend}", "--format", "json")
-                warn_data = self.envelope(warn_res)
-                self.assertEqual((warn_res.returncode, warn_data["status"]), (0, "success"), warn_data)
-                got = [
-                    (
-                        d["code"],
-                        d["primary_span"]["start_line"],
-                        text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]],
-                    )
-                    for d in warn_data["diagnostics"]
-                ]
-                expected = [
-                    ("W0925", 11, "x.clamp(-1, 255) as u8"),
-                    ("W0925", 12, "x.clamp(0, 300) as u8"),
-                    ("W0925", 13, "f.clamp(0.0, 255.0) as u8"),
-                ]
-                self.assertEqual(got, expected, warn_data)
+        warn_res = self.invoke("check", src, "--lint", "--format", "json")
+        warn_data = self.envelope(warn_res)
+        self.assertEqual((warn_res.returncode, warn_data["status"]), (0, "success"), warn_data)
+        got = [
+            (
+                d["code"],
+                d["primary_span"]["start_line"],
+                text[d["primary_span"]["start_byte"]:d["primary_span"]["end_byte"]],
+            )
+            for d in warn_data["diagnostics"]
+        ]
+        expected = [
+            ("W0925", 11, "x.clamp(-1, 255) as u8"),
+            ("W0925", 12, "x.clamp(0, 300) as u8"),
+            ("W0925", 13, "f.clamp(0.0, 255.0) as u8"),
+        ]
+        self.assertEqual(got, expected, warn_data)
 
-                deny_res = self.invoke(
-                    "check", src, "--lint", "--deny-warnings", f"--frontend={frontend}", "--format", "json"
-                )
-                deny_data = self.envelope(deny_res)
-                self.assertEqual((deny_res.returncode, deny_data["status"]), (1, "error"), deny_data)
-                self.assertEqual(len(deny_data["diagnostics"]), 3, deny_data)
+        deny_res = self.invoke(
+            "check", src, "--lint", "--deny-warnings", "--format", "json"
+        )
+        deny_data = self.envelope(deny_res)
+        self.assertEqual((deny_res.returncode, deny_data["status"]), (1, "error"), deny_data)
+        self.assertEqual(len(deny_data["diagnostics"]), 3, deny_data)
 
         human_deny = self.invoke("check", src, "--lint", "--deny-warnings")
         self.assertEqual(human_deny.returncode, 1, human_deny.stderr)
@@ -80845,10 +80674,10 @@ fn main(): i32 {
 }
 """
         fixture = self.fixture(code, name="x509_verify_security.cx")
-        for fe, mode_flag in (("cxx", "--debug=full"), ("clynx", "--debug=full"), ("cxx", "--release")):
-            tag = f"{fe}_{'rel' if mode_flag == '--release' else 'dbg'}"
+        for mode_flag in ("--debug=full", "--release"):
+            tag = f"{'rel' if mode_flag == '--release' else 'dbg'}"
             exe = RUN / f"x509_verify_{tag}{EXE}"
-            r = self.invoke("build", fixture, f"--frontend={fe}", mode_flag, "-o", exe, "--format", "json")
+            r = self.invoke("build", fixture, mode_flag, "-o", exe, "--format", "json")
             self.assertEqual(r.returncode, 0, (tag, self.envelope(r)))
             run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=30 * SCALE, check=False)
             self.assertEqual(run.returncode, 0, (tag, run.returncode, run.stdout, run.stderr))

@@ -18,7 +18,7 @@ Steps, in order, each continuing past failures (ids for -Only in brackets):
   [G10]                 gates.ps1 G10 Linux TSan build + ctest, alone (D132)
   [G11]                 gates.ps1 G11 external-debugger cases
   [release]             build.ps1 -Configuration Release -BuildDirectory <wt>\build-release -SkipTests
-  [fuzz-frontend]       frontend_fuzz.py --stage parse on the Debug cruxc, chunks of -FrontendChunkRuns runs, a new seed
+  [fuzz-frontend]       frontend_fuzz.py (cruxc check crash / ICE) on the Debug cruxc, chunks of -FrontendChunkRuns runs, a new seed
                         per chunk (date-based: replayable), until 40 % of -FuzzMin is spent
   [fuzz-incremental]    incremental_fuzz.py on the Release crux, --time-limit = 30 % of -FuzzMin
   [libfuzzer-build]     build-linux.sh --fuzz in the mirror (not counted in -FuzzMin)
@@ -269,7 +269,7 @@ if ($DryRun) {
         $needs = if ($step.Needs) { " needs=$($step.Needs)" } else { '' }
         Write-Output ("  {0,-18} timeout {1,5} min{2}" -f $step.Id, [Math]::Round($step.Timeout, 1), $needs)
         if ($step.Kind -eq 'multi') { foreach ($part in $step.Parts) { Write-Output "      $($part.Exe) $($part.Args -join ' ')" } }
-        elseif ($step.Kind -eq 'chunks') { Write-Output "      python -I $(Join-Path $wtScripts 'frontend_fuzz.py') $(Join-Path $build 'cruxc.exe') --stage parse --runs $FrontendChunkRuns --seed $($daySeed * 1000)+i --scratch $(Join-Path $dayDir 'fuzz-frontend')\chunk-i (loop)" }
+        elseif ($step.Kind -eq 'chunks') { Write-Output "      python -I $(Join-Path $wtScripts 'frontend_fuzz.py') $(Join-Path $build 'cruxc.exe') --runs $FrontendChunkRuns --seed $($daySeed * 1000)+i --scratch $(Join-Path $dayDir 'fuzz-frontend')\chunk-i (loop)" }
         else { $command = Get-StepCommand $step $step.Timeout; Write-Output "      $($command.Exe) $($command.Args -join ' ')" }
     }
     Write-Output "sum of step timeouts: $([Math]::Round($total)) min (wall cap $WallCapMin min cuts the tail)"
@@ -366,7 +366,7 @@ function Invoke-ChunksStep($Step, [double]$Timeout) {
         if ($left -lt 0.5) { break }
         $seed = $daySeed * 1000 + $chunks
         $scratch = Join-Path $scratchRoot "chunk-$chunks"
-        $run = Invoke-Child 'python' @('-I', (Join-Path $wtScripts 'frontend_fuzz.py'), (Join-Path $build 'cruxc.exe'), '--stage', 'parse',
+        $run = Invoke-Child 'python' @('-I', (Join-Path $wtScripts 'frontend_fuzz.py'), (Join-Path $build 'cruxc.exe'),
             '--runs', "$FrontendChunkRuns", '--seed', "$seed", '--scratch', $scratch) $log $left
         if ($run.TimedOut) { break }   # the budget ran out mid-chunk: not a finding
         if ($run.Rc -ne 0) {

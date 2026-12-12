@@ -1,4 +1,0 @@
-# Known `--frontend=cxx` vs `--frontend=crux` diffs (scripts/frontend_diff.py). One per line:
-#   <mode> <corpus id> <port-queue feature>
-# Each entry is tied to a docs/architecture/frontend-crux.md "Port queue" row. The gate fails on
-# any diff not listed here and on any entry that no longer differs (stale): remove it with the fix.

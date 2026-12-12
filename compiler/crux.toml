@@ -1,4 +1,0 @@
-[package]
-name = "cxfront"
-version = "0.1.0"
-entry = "src/lib.cx"

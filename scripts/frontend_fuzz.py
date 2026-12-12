@@ -1,30 +1,24 @@
-"""Differential mutation fuzz of the Crux frontend stages vs the C++ ones (P3,
-docs/architecture/frontend-crux.md "Differential harness": fuzz stage per ported stage).
+"""Mutation fuzz of the compiler frontend through `cruxc check` (crash / ICE finder).
 
-  frontend_fuzz.py CRUXC --stage parse [--runs N] [--seed S] [--jobs N] [--scratch DIR]
+  frontend_fuzz.py CRUXC [--runs N] [--seed S] [--jobs N] [--scratch DIR]
                    [--max-bytes N] [--seeds DIR ...]
 
-The libFuzzer harnesses (tests/fuzz/fuzz_frontend.cpp) link the C++ frontend only; the Crux
-stages live in cxfront inside cruxc, so this driver mutates seed sources and runs `cruxc check`
-under both frontends, the way scripts/frontend_diff.py does for the fixed corpus.
+The libFuzzer harnesses (tests/fuzz/fuzz_frontend.cpp) drive the parser in process; this driver
+covers the whole `cruxc check` pipeline (lex, parse, resolve, check, borrow) on mutated seed
+sources. Each input = a seed with 1..4 seeded mutations (span delete / duplicate, a token from
+the dictionary inserted, two lines swapped, a span spliced in from another seed), at most
+--max-bytes (16 KiB, the libFuzzer frontend cap D151). A finding = a run that crashed (exit not
+0 / 1, or a timeout) or reported an internal compiler error (E9000). Run COUNT, not time (D96):
+the same --seed and --runs replay the same inputs.
 
-Stage `parse` (P3.2b): each input = a seed with 1..4 seeded mutations (span delete / duplicate,
-a token from the dictionary inserted, two lines swapped, a span spliced in from another seed),
-at most --max-bytes (16 KiB, the libFuzzer frontend cap D151). Both sides run with
-CRUX_INTERNAL_DUMP=ast; a finding = a side that crashed (exit not 0 / 1, or a timeout) or any
-difference in exit status, stdout (the JSON diagnostics) or the sorted AST dump blocks. A
-mutant the Crux parser does not take falls back to the C++ parse (D-P3.31), so it must match
-too; the summary counts the mutants the Crux parser took whole (CRUX_INTERNAL_PARSE_STATS:
-fallback 0). Run COUNT, not time (D96): the same --seed and --runs replay the same inputs.
-
-Seeds (default): tests/fuzz/regressions, tests/fuzz/text, tests/fuzz/fmt, tests/fuzz/r4 and
-examples/ (*.cx), plus every *.cx under each --seeds DIR. Findings are written to
-<scratch>/findings/<n>.cx with a <n>.txt note; exit 0 = no finding, 1 = findings, 2 = usage.
+Seeds (default): tests/fuzz/regressions, tests/fuzz/text, tests/fuzz/fmt, tests/fuzz/r4,
+tests/syntax_fixtures and examples/ (*.cx), plus every *.cx under each --seeds DIR. Findings are
+written to <scratch>/findings/<n>.cx with a <n>.txt note; exit 0 = no finding, 1 = findings,
+2 = usage.
 """
 import argparse
 import os
 import random
-import re
 import shutil
 import subprocess
 import sys
@@ -33,14 +27,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from frontend_diff import dump_blocks, first_difference  # noqa: E402
 
 SEED_DIRS = ["tests/fuzz/regressions", "tests/fuzz/text", "tests/fuzz/fmt", "tests/fuzz/r4",
-             "examples"]
-STAGES = ("parse",)
-FALLBACK = re.compile(r"parse fallback (\d+) of (\d+)")
-# Fragments the parser branches on: the ported P3.2b forms first, then plain punctuation.
+             "tests/syntax_fixtures", "examples"]
+# Fragments the parser branches on, then plain punctuation.
 DICTIONARY = [
     b"fn", b"let", b"var", b"return", b"match", b"if", b"else", b"while", b"for", b"in",
     b"struct", b"enum", b"type", b"interface", b"impl", b"pub", b"extern C", b"export C",
@@ -51,6 +41,7 @@ DICTIONARY = [
     b"@codegen::target_feature(\"avx2\")", b"@runtime::builtin",
     b"fn(x: i32): i32 => x", b"fn [move k](x: i32) { }", b"new fn() { }",
     b"<T: Copy>", b"<linear T>", b"H<u8>.G<i32>", b"Self", b".0", b"(a, b)", b"(i32, bool)",
+    b".{a}", b"&mut self.{a, b}", b"&mut self", b"&self",
     b"{", b"}", b"(", b")", b"[", b"]", b"<", b">", b",", b";", b":", b"::", b".", b"..",
     b"=>", b"=", b"&", b"&mut", b"*", b"?", b"!", b"|", b"+", b"-", b"0x1_0", b"'a'", b"\"s\"",
 ]
@@ -97,22 +88,19 @@ def mutate(rng, data, seeds, max_bytes):
     return bytes(out[:max_bytes])
 
 
-def run(cruxc, path, frontend, work, dump):
-    dump.unlink(missing_ok=True)
-    env = dict(os.environ, CRUX_INTERNAL_DUMP=f"ast:{dump}", CRUX_INTERNAL_PARSE_STATS="1")
+def run(cruxc, path, work):
     try:
         r = subprocess.run([cruxc, "check", str(path), "--format", "json",
-                            f"--frontend={frontend}", "--cache-root", str(work / f"cache-{frontend}")],
-                           cwd=path.parent, capture_output=True, timeout=120, env=env)
+                            "--cache-root", str(work / "cache")],
+                           cwd=path.parent, capture_output=True, timeout=120)
     except subprocess.TimeoutExpired:
-        return None, b"", [], b"timeout"
-    return r.returncode, r.stdout, dump_blocks(dump, frontend), r.stderr
+        return None, b"", b"timeout"
+    return r.returncode, r.stdout, r.stderr
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("cruxc")
-    parser.add_argument("--stage", required=True, choices=STAGES)
     parser.add_argument("--runs", type=int, default=200)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--jobs", type=int, default=max(1, (os.cpu_count() or 2) // 2))
@@ -143,38 +131,26 @@ def main():
         work.mkdir(parents=True, exist_ok=True)
         src = work / "main.cx"
         src.write_bytes(data)
-        cxx = run(args.cruxc, src, "cxx", work, work / "ast.cxx")
-        crux = run(args.cruxc, src, "crux", work, work / "ast.crux")
+        code, out, err = run(args.cruxc, src, work)
         note = ""
-        for side, r in (("cxx", cxx), ("crux", crux)):
-            if r[0] not in (0, 1):
-                tail = r[3].decode("utf-8", "replace").strip().splitlines()[-1:]
-                note += f"{side} crashed: exit {r[0]} {' '.join(tail)}\n"
-        if not note and cxx[:3] != crux[:3]:
-            note = f"differ: exit {cxx[0]} vs {crux[0]}, stdout same {cxx[1] == crux[1]}"
-            for a, b in zip(cxx[2], crux[2]):
-                if a != b:
-                    note += ", block " + a.split(b"\n", 1)[0].decode("utf-8", "replace")
-                    note += first_difference(a, b)
-                    break
-            else:
-                note += f", blocks {len(cxx[2])} vs {len(crux[2])}"
-            note += "\n"
+        if code not in (0, 1):
+            tail = err.decode("utf-8", "replace").strip().splitlines()[-1:]
+            note = f"crashed: exit {code} {' '.join(tail)}\n"
+        elif b"E9000" in out or b"E9000" in err:
+            note = "internal compiler error (E9000)\n"
         if note:
             (findings / f"{n}.cx").write_bytes(data)
             (findings / f"{n}.txt").write_text(note, encoding="utf-8")
         shutil.rmtree(work, ignore_errors=True)
-        stats = FALLBACK.search(crux[3].decode("utf-8", "replace"))
-        return n, note, bool(stats and stats.group(1) == "0")
+        return n, note
 
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         results = list(pool.map(one, range(args.runs)))
-    found = [(n, note) for n, note, _ in results if note]
-    taken = sum(1 for _, _, whole in results if whole)
+    found = [(n, note) for n, note in results if note]
     for n, note in found[:20]:
         print(f"FINDING {n}: {note.strip()}")
-    print(f"frontend_fuzz: {args.stage} {args.runs} runs (seed {args.seed}, {len(seeds)} seeds), "
-          f"{taken} parsed whole by the Crux parser, {len(found)} findings" + (f" in {findings}" if found else ""))
+    print(f"frontend_fuzz: {args.runs} runs (seed {args.seed}, {len(seeds)} seeds), "
+          f"{len(found)} findings" + (f" in {findings}" if found else ""))
     if own and not found:
         shutil.rmtree(scratch, ignore_errors=True)
     return 1 if found else 0

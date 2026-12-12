@@ -24,7 +24,6 @@
 #include "doc/check.hpp"
 #include "doc/html.hpp"
 #include "doc/model.hpp"
-#include "frontend_cx/bridge.hpp"
 #include "natvis.hpp"
 #include "noop.hpp"
 #include "process_tuning.hpp"
@@ -196,8 +195,6 @@ void help() {
                  "CLYNX_NO_INCREMENTAL=1), --verify-incremental (build: then a clean shadow "
                  "build in a temp dir, objects + executable compared; CLYNX_VERIFY_INCREMENTAL=1), "
                  "--explain-cache (build/run: print cache hit/miss reasons to stderr), "
-                 "--frontend=cxx|crux|clynx (default crux/clynx for check/build/run, cxx in doc; "
-                 "CLYNX_FRONTEND), "
                  "--progress=auto|always|never (stage progress on stderr; default auto = a "
                  "terminal only; CLYNX_PROGRESS), "
                  "--color=auto|always|never (ANSI colors on stderr; default auto; CLYNX_COLOR, "
@@ -609,19 +606,6 @@ static int run_compiler(int argc, char** argv) {
     // no-op, module summaries, CGU manifest), so every CGU is built and linked as a clean build
     // would; the records are still written.
     bool no_incremental = incremental_disabled_by_environment();
-    // P3.7 (D-P3.17, D-P3.14): `--frontend=cxx|crux|clynx`, else CLYNX_FRONTEND / CRUX_FRONTEND,
-    // else `crux` for check/build/run (`doc` and `cruxc0` stay on `cxx`).
-    auto default_frontend = [&]() -> std::string {
-        if (const auto env = clynx_env("FRONTEND"); env && !env->empty()) {
-            std::string normalized = *env == "clynx" ? std::string("crux") : *env;
-            if (!frontend_cx::linked() && normalized == "crux") {
-                return "cxx";
-            }
-            return normalized;
-        }
-        return frontend_cx::linked() && command != "doc" ? "crux" : "cxx";
-    };
-    std::string frontend = default_frontend();
     // `--test-modules FILE`: root-package modules (one logical name per line) the entry may
     // never import, loaded anyway so their tests run.
     std::string test_modules_path;
@@ -815,8 +799,6 @@ static int run_compiler(int argc, char** argv) {
                                 "at most " + std::to_string(max_build_features) + " --feature",
                                 {0, 0});
                 }
-            } else if (arg.starts_with("--frontend=")) {
-                frontend = arg.substr(11);
             } else if (arg.starts_with("--opt-level=")) {
                 const auto level = arg.substr(12);
                 if (level != "0" && level != "1" && level != "2" && level != "3") {
@@ -1081,18 +1063,6 @@ static int run_compiler(int argc, char** argv) {
             source.fail("E0005", "--lib reloadable is dev-only and cannot be used with --release",
                         {0, 0});
         }
-        if (frontend == "clynx") {
-            frontend = "crux";
-        }
-        if (frontend != "cxx" && frontend != "crux") {
-            source.fail("E0005", "--frontend / CLYNX_FRONTEND must be cxx, clynx, or crux", {0, 0});
-        }
-        if (frontend == "crux" && !frontend_cx::linked()) {
-            source.fail("E0005",
-                        "--frontend=crux needs a cruxc built with the Crux frontend "
-                        "(CRUX_FRONTEND_CX=ON)",
-                        {0, 0});
-        }
         if (emit_obj && (emit_llvm || !sanitize.empty() || test_build || bench_build)) {
             source.fail(
                 "E0005",
@@ -1309,9 +1279,7 @@ static int run_compiler(int argc, char** argv) {
         }
         const auto fault = ir_fault(environment_value("CRUX_INTERNAL_IR_FAULT"));
         std::string llvm_identity, toolchain, runtime_fp, int128_fp, runtime_context, link_identity;
-        // D-P3.7: the frontend joins the compiler identity (summary context, CGU keys, link
-        // identity), so cxx and crux builds never share cache entries.
-        const std::string compiler_identity = CRUX_BUILD_ID "\nfrontend=" + frontend;
+        const std::string compiler_identity = CRUX_BUILD_ID;
         // The build environment as crux reads it before spawning this compiler (D70 / D71).
         NoopRequest request;
         request.toolchain = noop_toolchain(executable_path());
@@ -1404,7 +1372,6 @@ static int run_compiler(int argc, char** argv) {
         request.debug = debug_name;
         request.remap = remap_text;
         request.sanitize = sanitize_key;
-        request.frontend = frontend;
         request.unsafe_checks = unsafe_checks_key;
         if (!source_plan) {
             request.conditions = build_conditions_key(build); // with a plan: in its identity
@@ -1505,29 +1472,6 @@ static int run_compiler(int argc, char** argv) {
         }
         source.text = std::move(entry.text);
         active = "syntax";
-        if (frontend == "crux") {
-            // P3.0: the ABI handshake + selftest, then P3.1's lexer hook (every later file lex,
-            // the entry's first, runs the Crux lexer; the rest of the frontend is still C++). A
-            // Crux panic inside the handshake ends the process with this E9000 report (D-P3.18).
-            timings.measure("cx.start", [&] {
-                auto failed = checks;
-                failed[active] = "failed";
-                source.diagnostics.push_back(
-                    {"E9000",
-                     "internal compiler error: the Crux frontend panicked; please report",
-                     {0, 0},
-                     std::nullopt});
-                std::ostringstream text;
-                source.report(json, failed, command, target, text, text);
-                source.diagnostics.pop_back();
-                frontend_cx::start(source, text.str(), json);
-                frontend_cx::install_lexer();
-                frontend_cx::install_parser();
-                frontend_cx::install_resolver();
-                frontend_cx::install_checker();
-                frontend_cx::install_borrow_checker();
-            });
-        }
         auto tokens = timings.measure("lex", [&] {
             source.validate();
             return lex(source);
@@ -1557,7 +1501,7 @@ static int run_compiler(int argc, char** argv) {
         };
         auto make_std_summary_context = [&]() {
             std::string ctx =
-                "crux-std-summary-ctx-5\n" + compiler_identity + "\nfrontend=" + frontend +
+                "crux-std-summary-ctx-6\n" + compiler_identity +
                 "\nbackend=" + backend_key + "\nllvm=" + std::to_string(llvm_identity.size()) +
                 ':' + llvm_identity + "\n" + target_description_json(*selected) +
                 "\ncpu=" + build.resolved_cpu + "\nfeatures=" + build.resolved_features +
@@ -1588,8 +1532,6 @@ static int run_compiler(int argc, char** argv) {
             return ctx;
         };
         const bool dump_active = !environment_value("CRUX_INTERNAL_DUMP").value_or("").empty();
-        const bool force_cx_tables =
-            environment_value("CRUX_INTERNAL_FORCE_CX_TABLES") == std::optional<std::string>("1");
         const bool root_has_async = std::any_of(module.functions.begin(), module.functions.end(),
                                                 [](const Function& f) { return f.async_function; });
         const bool root_has_conds =
@@ -1600,13 +1542,12 @@ static int run_compiler(int argc, char** argv) {
         const bool warm_program_eligible =
             daemon_is_server_process() && (command == "build" || command == "check") &&
             !syntax_failed && !no_incremental && !summaries_retry() && fault == IrFault::None &&
-            !dump_active && !force_cx_tables && !library && !test_build && !bench_build &&
+            !dump_active && !library && !test_build && !bench_build &&
             !emit_llvm && !emit_obj && layout_path.empty() && !lint_check && !doc_check &&
             !doc_command && !fuzzer && panic_gate.entries.empty() &&
             panic_gate.allowlist_path.empty() && test_modules_path.empty() &&
             !environment_value("CRUX_INTERNAL_BORROW_FACTS") && module.embeds.empty() &&
             !root_has_async && !root_has_conds;
-        daemon_set_active_frontend(frontend);
         std::string warm_program_key;
         if (warm_program_eligible) {
             Hasher kh;
@@ -1631,7 +1572,6 @@ static int run_compiler(int argc, char** argv) {
             add_field(build.resolved_features);
             add_field(source_plan ? source_plan->identity : std::string());
             add_field(command);
-            add_field(frontend);
             add_field(std::to_string(request.borrow_work_scale));
             add_field(std::to_string(error_limit()));
             add_field(option);
@@ -1996,7 +1936,7 @@ static int run_compiler(int argc, char** argv) {
         // cold and direct non-daemon builds).
         const bool std_snapshot_want =
             !used_warm_program && std_snapshot_enabled() && !no_incremental && !summaries_retry() &&
-            !syntax_failed && fault == IrFault::None && !dump_active && !force_cx_tables &&
+            !syntax_failed && fault == IrFault::None && !dump_active &&
             layout_path.empty() && !lint_check && !doc_check && !doc_command &&
             !environment_value("CRUX_INTERNAL_BORROW_FACTS");
         fs::path std_root_canon;
@@ -2273,102 +2213,11 @@ static int run_compiler(int argc, char** argv) {
         if (!used_warm_program) {
             active = "types";
             program.library_build = library;
-            bool has_entry_main = !is_exec;
-            if (is_exec && !program.units.empty()) {
-                for (const auto& f : program.units[0]->module.functions) {
-                    if (f.name == "main") {
-                        has_entry_main = f.generics.empty() && f.parameters.empty() &&
-                                         (f.result.name.empty() || f.result.name == "void" ||
-                                          f.result.name == "i32");
-                        break;
-                    }
-                }
-            }
-            // Explicit overlay policy:
-            // - Standalone-eligible `--frontend=crux` builds run `cx.check` + `cx.import` to let
-            //   Crux rehydrate declarations and bodies directly without running C++ `check()`.
-            // - Non-standalone programs (anything using interfaces, conformances, type aliases,
-            //   associated definitions, async/const fns, etc. — including almost all `std`
-            //   programs) fall back to C++ `check()` anyway because `can_rehydrate_standalone()`
-            //   rejects them and leaves `Program` unmutated. By default we skip that redundant
-            //   `cx.check` + `cx.import` round-trip so C++ `check()` runs directly without wasted
-            //   work.
-            // - Setting `CRUX_INTERNAL_FORCE_CX_TABLES=1` forces both `cx.check` and the post-check
-            //   `cx.import` overlay path (tested for differential parity so the overlay stays
-            //   green).
-            const bool standalone_eligible =
-                std_hydrated_units == 0 && !dump_active && !syntax_failed && !library &&
-                !test_build && !bench_build && has_entry_main && layout_path.empty() &&
-                !lint_check && !doc_check && !doc_command && panic_gate.entries.empty() &&
-                panic_gate.allowlist_path.empty() &&
-                !environment_value("CRUX_INTERNAL_BORROW_FACTS") &&
-                (force_cx_tables || frontend_cx::can_potentially_rehydrate_standalone(program));
-            const bool want_crux_tables = frontend == "crux" && command != "check" &&
-                                          command != "doc" &&
-                                          (force_cx_tables || standalone_eligible);
-            const bool crux_standalone = want_crux_tables && standalone_eligible;
-            bool rehydrated = false;
-            if (crux_standalone) {
-                const progress::Scope check_stage(progress::Stage::check, program.units.size());
-                timings.measure("resolve_and_typecheck", [&] {
-                    {
-                        StageScope decl_scope("resolve_and_typecheck.declare");
-                        timings.measure("cx.check", [&] {
-                            std::string error;
-                            if (!prepare_program_tables(program, error)) {
-                                source.fail("E9000",
-                                            "internal compiler error: Crux frontend checker " +
-                                                error + "; please report",
-                                            {0, 0});
-                            }
-                        });
-                    }
-                    {
-                        StageScope body_scope("resolve_and_typecheck.bodies");
-                        timings.measure("cx.import", [&] {
-                            std::string error;
-                            if (!rehydrate_program_from_crux(program, error)) {
-                                source.fail("E9000",
-                                            "internal compiler error: Crux program import " +
-                                                error + "; please report",
-                                            {0, 0});
-                            }
-                        });
-                    }
-                    rehydrated = program.phases_complete;
-                    if (rehydrated) {
-                        for (size_t i = 0; i < program.units.size(); ++i) {
-                            progress::advance();
-                        }
-                    }
-                });
-                if (!rehydrated) {
-                    try {
-                        timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
-                    } catch (const Stop&) {
-                        if (!(std_hydrated_units > 0 && program.snapshot_reclaim_failed)) {
-                            throw;
-                        }
-                    }
-                }
-            } else {
-                if (want_crux_tables) {
-                    timings.measure("cx.check", [&] {
-                        std::string error;
-                        if (!prepare_program_tables(program, error)) {
-                            source.fail("E9000",
-                                        "internal compiler error: Crux frontend checker " + error +
-                                            "; please report",
-                                        {0, 0});
-                        }
-                    });
-                }
-                try {
-                    timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
-                } catch (const Stop&) {
-                    if (!(std_hydrated_units > 0 && program.snapshot_reclaim_failed)) {
-                        throw;
-                    }
+            try {
+                timings.measure("resolve_and_typecheck", [&] { check(program, is_exec); });
+            } catch (const Stop&) {
+                if (!(std_hydrated_units > 0 && program.snapshot_reclaim_failed)) {
+                    throw;
                 }
             }
             // Phase 8A: if a non-hydrated unit triggered a parametric trait mismatch against a
@@ -2429,17 +2278,6 @@ static int run_compiler(int argc, char** argv) {
                 active.clear();
                 throw Stop{};
             }
-            if (want_crux_tables && !rehydrated && (!crux_standalone || force_cx_tables)) {
-                timings.measure("cx.import", [&] {
-                    std::string error;
-                    if (!rehydrate_program_from_crux(program, error)) {
-                        source.fail("E9000",
-                                    "internal compiler error: Crux program import " + error +
-                                        "; please report",
-                                    {0, 0});
-                    }
-                });
-            }
             checks[active] = "passed";
             active = "ownership";
             timings.measure("reference_loans", [&] {
@@ -2482,7 +2320,7 @@ static int run_compiler(int argc, char** argv) {
                 }
             }
             // P3.3c: CRUX_INTERNAL_DUMP=summaries:<path> (frontend_diff.py --mode summaries).
-            dump_summaries(program, frontend == "crux");
+            dump_summaries(program);
             checks[active] = "passed";
             active.clear();
         }
@@ -5198,7 +5036,6 @@ void reset_compiler_globals() {
     set_recheck_hook(nullptr);
     set_diagnostic_color(false);
     set_diagnostic_style(false);
-    daemon_set_active_frontend("cxx");
 }
 
 std::string canonical_env_key(std::string_view key) {
@@ -5331,8 +5168,6 @@ int run_daemon_serve_cli(int argc, char** argv) {
             }
         }
     }
-
-    frontend_cx::install_ast_cache_codec();
 
     DaemonServeOptions opts;
     opts.idle_timeout_secs = idle_override

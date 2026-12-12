@@ -402,69 +402,18 @@ target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/
 target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
 target_link_libraries(crux_codegen PUBLIC crux_frontend crux_noop ${CMAKE_DL_LIBS})
 target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-# The driver objects, shared by cruxc0 and cruxc (P3.0, frontend-crux.md "Bootstrap build").
-add_library(cruxc_driver OBJECT src/main.cpp src/verify_incremental.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
-target_link_libraries(cruxc_driver PUBLIC crux_frontend crux_codegen crux_runtime)
-target_compile_options(cruxc_driver PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-# P3 (S2): the frontend in Crux (compiler/). ON: cruxc0 (the driver, C++ frontend only) builds
-# the cxfront static library + cxf_abi.h (D-P3.4, D-P3.5), linked into cruxc. OFF = C++-only fast
-# loop: cruxc is cruxc0 and `--frontend=crux` is E0005.
-option(CRUX_FRONTEND_CX "Link the Crux frontend (compiler/) into cruxc" ON)
-if(CRUX_FRONTEND_CX)
-  add_executable(cruxc0 src/frontend_cx/absent.cpp)
-  target_link_libraries(cruxc0 PRIVATE cruxc_driver)
-  target_compile_options(cruxc0 PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-  file(GLOB_RECURSE CRUX_CXFRONT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/compiler/*.cx")
-  file(GLOB_RECURSE CRUX_CXFRONT_STD CONFIGURE_DEPENDS "${CRUX_STDLIB_DIR}/*.cx")
-  if(WIN32)
-    set(CRUX_CXFRONT_LIB "${CMAKE_CURRENT_BINARY_DIR}/cxfront.lib")
-  else()
-    set(CRUX_CXFRONT_LIB "${CMAKE_CURRENT_BINARY_DIR}/libcxfront.a")
-  endif()
-  set(CRUX_CXF_ABI_H "${CMAKE_CURRENT_BINARY_DIR}/generated/cxf_abi.h")
-  # D-P3.6: rebuilt on any cruxc0 change (each C++ edit changes the build id, so cold).
-  add_custom_command(OUTPUT "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}"
-    COMMAND cruxc0 build "${CMAKE_CURRENT_SOURCE_DIR}/compiler/src/lib.cx" --lib static
-      "$<$<NOT:$<CONFIG:Debug>>:--release>" -o "${CRUX_CXFRONT_LIB}" --emit-header "${CRUX_CXF_ABI_H}"
-      --cache-root "${CMAKE_CURRENT_BINARY_DIR}/.crux/cxfront"
-    DEPENDS cruxc0 ${CRUX_CXFRONT_SOURCES} ${CRUX_CXFRONT_STD}
-    COMMENT "Building cxfront (Crux frontend library) with cruxc0" VERBATIM COMMAND_EXPAND_LISTS)
-  add_custom_target(cxfront-lib DEPENDS "${CRUX_CXFRONT_LIB}" "${CRUX_CXF_ABI_H}")
-  add_executable(cruxc src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp
-    src/frontend_cx/ast_export.cpp src/frontend_cx/ast_import.cpp src/frontend_cx/resolve.cpp src/frontend_cx/check.cpp
-    src/frontend_cx/program_import.cpp src/frontend_cx/borrow.cpp
-    "${CRUX_CXF_ABI_H}")
-  add_dependencies(cruxc cxfront-lib)
-  target_link_libraries(cruxc PRIVATE cruxc_driver "${CRUX_CXFRONT_LIB}")
-else()
-  add_executable(cruxc src/frontend_cx/absent.cpp)
-  target_link_libraries(cruxc PRIVATE cruxc_driver)
-endif()
+add_executable(cruxc src/main.cpp src/verify_incremental.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
+target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The crux tool minus its main(): the project driver, formatter and language server, shared
 # with the LSP fuzz harness (tests/fuzz/fuzz_lsp.cpp).
-if(CRUX_FRONTEND_CX)
-  add_library(crux_tool STATIC src/project.cpp src/c_source.cpp src/git_source.cpp src/format_main.cpp
-    src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
-    src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_systems.cpp src/lsp/features_structure.cpp src/lsp/features_builtins.cpp
-    src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
-    src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp src/lsp/features_tokens.cpp src/lsp/features_hints.cpp src/lsp/features_actions.cpp src/lsp/features_hierarchy.cpp
-    src/lsp/workspace.cpp
-    src/frontend_cx/host.cpp src/frontend_cx/tokens.cpp src/frontend_cx/ast_export.cpp
-    src/frontend_cx/ast_import.cpp src/frontend_cx/resolve.cpp src/frontend_cx/check.cpp
-    src/frontend_cx/program_import.cpp src/frontend_cx/borrow.cpp "${CRUX_CXF_ABI_H}")
-  add_dependencies(crux_tool cxfront-lib)
-  target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop "${CRUX_CXFRONT_LIB}")
-  target_compile_definitions(crux_tool PRIVATE CRUX_FRONTEND_NO_CODEGEN)
-else()
-  add_library(crux_tool STATIC src/project.cpp src/c_source.cpp src/git_source.cpp src/format_main.cpp
-    src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
-    src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_systems.cpp src/lsp/features_structure.cpp src/lsp/features_builtins.cpp
-    src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
-    src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp src/lsp/features_tokens.cpp src/lsp/features_hints.cpp src/lsp/features_actions.cpp src/lsp/features_hierarchy.cpp
-    src/lsp/workspace.cpp src/frontend_cx/absent.cpp)
-  target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
-endif()
+add_library(crux_tool STATIC src/project.cpp src/c_source.cpp src/git_source.cpp src/format_main.cpp
+  src/lsp/diagnostics.cpp src/lsp/docs.cpp src/lsp/documents.cpp src/lsp/features_completion.cpp src/lsp/features_format.cpp
+  src/lsp/features_navigation.cpp src/lsp/features_signature.cpp src/lsp/features_systems.cpp src/lsp/features_structure.cpp src/lsp/features_builtins.cpp
+  src/lsp/features_symbols.cpp src/lsp/interval_index.cpp src/lsp/positions.cpp src/lsp/protocol.cpp src/lsp/server.cpp
+  src/lsp/text_scan.cpp src/lsp/transport.cpp src/lsp/worker.cpp src/lsp/features_workspace.cpp src/lsp/features_rename.cpp src/lsp/features_tokens.cpp src/lsp/features_hints.cpp src/lsp/features_actions.cpp src/lsp/features_hierarchy.cpp
+  src/lsp/workspace.cpp)
+target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
 target_include_directories(crux_tool SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_tool PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp src/bind_c/manifest.cpp src/bind_c/overlay.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
@@ -521,18 +470,13 @@ if(WIN32)
   # 8 MiB; the Windows default is 1 MiB): the depth guards of a thread not started by
   # run_on_frontend_stack (test drivers, fuzz harnesses, the thread-start fallback) assume it.
   target_link_options(crux_frontend INTERFACE "LINKER:/STACK:8388608")
-  # P2 a2 / V-007: SegmentHeap on cruxc, plus longPathAware manifest on cruxc, cruxc0, and crux.
+  # P2 a2 / V-007: SegmentHeap on cruxc, plus longPathAware manifest on cruxc and crux.
   target_link_options(cruxc PRIVATE "LINKER:/MANIFEST:EMBED"
     "LINKER:/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
   set_property(TARGET cruxc APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
   target_link_options(crux PRIVATE "LINKER:/MANIFEST:EMBED"
     "LINKER:/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
   set_property(TARGET crux APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
-  if(TARGET cruxc0)
-    target_link_options(cruxc0 PRIVATE "LINKER:/MANIFEST:EMBED"
-      "LINKER:/MANIFESTINPUT:${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
-    set_property(TARGET cruxc0 APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/cruxc.manifest")
-  endif()
   execute_process(COMMAND "${CRUX_CLANG}" --print-runtime-dir OUTPUT_VARIABLE CLANG_RUNTIME_DIR OUTPUT_STRIP_TRAILING_WHITESPACE)
   find_library(CRUX_BUILTINS NAMES clang_rt.builtins-x86_64 HINTS "${CLANG_RUNTIME_DIR}" "${CLANG_RUNTIME_DIR}/../windows" REQUIRED NO_DEFAULT_PATH)
   target_link_libraries(crux_frontend PUBLIC "${CRUX_BUILTINS}")
@@ -1170,42 +1114,6 @@ if(BUILD_TESTING)
   # AX (D-C250): docs/std-index.md (every `pub` std item) in sync with stdlib/.
   add_test(NAME std-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_std_index.py" --check)
   set_tests_properties(std-index PROPERTIES LABELS fast)
-  if(CRUX_FRONTEND_CX)
-    # P3.0 (frontend-crux.md): the Crux frontend seam (handshake, 8 pool threads, panic -> E9000,
-    # ABI mismatch, forged handles, identity) + the differential harness (version mode until the
-    # stage modes land; frontend-diff-full = diags over the whole corpus). P3.1: frontend-cx also
-    # covers the Crux lexer hook.
-    add_test(NAME frontend-cx COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_frontend_cx.py"
-      "$<TARGET_FILE:cruxc>" "$<TARGET_FILE:crux>" "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-cx")
-    set_tests_properties(frontend-cx PROPERTIES LABELS fast TIMEOUT 300)
-    add_test(NAME frontend-diff COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
-      "$<TARGET_FILE:cruxc>" --mode version --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff")
-    set_tests_properties(frontend-diff PROPERTIES LABELS fast TIMEOUT 300)
-    # T2 (D-T2.2): frontend-diff-full / -tokens / -ast / -resolve run their own cpu/2 pool -> PROCESSORS 4 = ctest -j weight.
-    add_test(NAME frontend-diff-full COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
-      "$<TARGET_FILE:cruxc>" --mode diags --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-full")
-    set_tests_properties(frontend-diff-full PROPERTIES TIMEOUT 900 PROCESSORS 4)
-    # P3.1: diags + every lex's token dump (C++ vs Crux lexer) over the same corpus.
-    add_test(NAME frontend-diff-tokens COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
-      "$<TARGET_FILE:cruxc>" --mode tokens --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-tokens")
-    set_tests_properties(frontend-diff-tokens PROPERTIES TIMEOUT 900 PROCESSORS 4)
-    # P3.2: diags + every parse's AST dump (C++ parser vs the Crux parser) over the same corpus.
-    add_test(NAME frontend-diff-ast COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
-      "$<TARGET_FILE:cruxc>" --mode ast --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-ast")
-    set_tests_properties(frontend-diff-ast PROPERTIES TIMEOUT 900 PROCESSORS 4)
-    # P3.3: diags + every loaded program's module resolution (C++ loader vs the Crux resolver).
-    add_test(NAME frontend-diff-resolve COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
-      "$<TARGET_FILE:cruxc>" --mode resolve --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-resolve")
-    set_tests_properties(frontend-diff-resolve PROPERTIES TIMEOUT 900 PROCESSORS 4)
-    # P3.4a: the C++ checker's declare pass vs the Crux one (the `types` dump).
-    add_test(NAME frontend-diff-types COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
-      "$<TARGET_FILE:cruxc>" --mode types --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-types")
-    set_tests_properties(frontend-diff-types PROPERTIES TIMEOUT 900 PROCESSORS 4)
-    # P3.5: the C++ borrow checker vs the Crux one (the `borrow` dump, per checked fn).
-    add_test(NAME frontend-diff-borrow COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/frontend_diff.py"
-      "$<TARGET_FILE:cruxc>" --mode borrow --scratch "${CMAKE_CURRENT_BINARY_DIR}/test-frontend-diff-borrow")
-    set_tests_properties(frontend-diff-borrow PROPERTIES TIMEOUT 900 PROCESSORS 4)
-  endif()
   # H1 debug-info unit checks: remap_path (D294).
   add_executable(crux-debug-unit-tests tests/debug_unit.cpp)
   target_link_libraries(crux-debug-unit-tests PRIVATE crux_frontend)

@@ -717,7 +717,7 @@ bool summary_dump_active() {
     return !summary_dump_path().empty();
 }
 
-void dump_summaries(Program& program, bool crux_frontend) {
+void dump_summaries(Program& program) {
     const auto& path = summary_dump_path();
     if (path.empty() || program.units.empty()) {
         return;
@@ -749,16 +749,7 @@ void dump_summaries(Program& program, bool crux_frontend) {
     const auto inputs = unit_input_digests(program, 1);
     const auto file = collect_summaries(program, inputs);
     const auto text = format_summaries(dump_sum.secret, file);
-    if (crux_frontend) {
-        const auto parsed = parse_summaries(dump_sum.secret, text, text.size());
-        if (!parsed || format_summaries(dump_sum.secret, *parsed) != text) {
-            program.units[0]->source->fail(
-                "E9000", "internal compiler error: Crux summary round-trip mismatch; please report",
-                {0, 0});
-        }
-    }
-    const auto block = "file " + program.units[0]->source->path + " summaries " +
-                       (crux_frontend ? "crux" : "cxx") + '\n' + text;
+    const auto block = "file " + program.units[0]->source->path + " summaries cxx\n" + text;
     static std::mutex lock;
     const std::lock_guard<std::mutex> held(lock);
     std::ofstream out(path, std::ios::binary | std::ios::app);
