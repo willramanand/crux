@@ -2,6 +2,7 @@
 #include "arena.hpp"
 #include "build_cache.hpp"
 #include "interner.hpp"
+#include "lang_items.hpp"
 #include "target.hpp"
 
 #include <algorithm>
@@ -1092,7 +1093,7 @@ struct Type {
     // `@runtime::lang_item("StringView")`. The compiler names it as a text literal's type; its
     // loans follow the generic ref struct rules. `string_view_path` is the spelling users import
     // (`std::string::StringView`).
-    static constexpr const char* string_view_name = "std.string.view.StringView";
+    static constexpr const char* string_view_name = lang_item_spec(LangItem::StringView).path;
     static constexpr const char* string_view_path = "std.string.StringView";
     bool string_view() const {
         return form == Named && name == string_view_name;
@@ -1102,8 +1103,8 @@ struct Type {
     // u16*`). SA.5 (D785): lang item ref structs `{ data: Slice<u8> / Slice<u16> }` (len
     // without the NUL) in the leaf std::ffi::cstr, like StringView; their accessors are std
     // source. `*_path` is the spelling users import (`std::ffi::CStr`).
-    static constexpr const char* cstr_name = "std.ffi.cstr.CStr";
-    static constexpr const char* wstr_name = "std.ffi.cstr.WStr";
+    static constexpr const char* cstr_name = lang_item_spec(LangItem::CStr).path;
+    static constexpr const char* wstr_name = lang_item_spec(LangItem::WStr).path;
     static constexpr const char* cstr_path = "std.ffi.CStr";
     static constexpr const char* wstr_path = "std.ffi.WStr";
     bool c_string() const {
@@ -2879,6 +2880,13 @@ struct Program {
     std::vector<size_t> order;
     std::unique_ptr<StringUnorderedMap<Structure*>> structures;
     std::unique_ptr<StringUnorderedMap<Enumeration*>> enumerations;
+    // Rebound from declarations on each check, including hydrated std units.
+    std::array<const Structure*, lang_item_specs.size()> lang_items{};
+    bool is_lang_item(LangItem id, const Structure* declaration) const {
+        return declaration &&
+               lang_items[static_cast<size_t>(id)] ==
+                   (declaration->instance_of ? declaration->instance_of : declaration);
+    }
     std::vector<std::unique_ptr<Enumeration>> result_shapes;
     // R4c c5 (D471): generic struct / enum instances (`Pair<u8, u64>`), one per name; each is
     // an ordinary nominal type in `structures` / `enumerations` under its instance name.

@@ -27954,7 +27954,7 @@ test "unannotated_always_checked" {{
                                     'codegen::target_feature',  # H7.4
                                     'task::local','task::no_share',
                                     'test::tag','test::serial'})
-        self.assertEqual(rows['runtime::lang_item']['choices'],['StringView','CStr','WStr'])  # D785
+        self.assertEqual(rows['runtime::lang_item']['choices'], list(self.LANG_ITEM_TWINS))
         self.assertEqual(rows['layout::gpu']['choices'],['std140','std430','scalar','hlsl_cbuffer'])
         self.assertEqual(rows['meta::annotation']['choices'],['struct','enum','field','variant','fn'])
         self.assertEqual({name for name,row in rows.items() if row['effective']},
@@ -31248,6 +31248,58 @@ fn main(): i32 {
         for name in ("CStr", "WStr"):
             self.reject("module m; import std::ffi::" + name + "; fn " + name + ".m(self: " + name +
                         "): i32 { return 1; }", "E0111")
+
+    # Every advertised struct role needs an ordinary local twin. Keep this matrix
+    # in capability order so adding a role requires its negative case too.
+    LANG_ITEM_TWINS = {
+        'StringView': 'pub ref struct StringView { data: Slice<u8>; }',
+        'CStr': 'pub ref struct CStr { data: Slice<u8>; }',
+        'WStr': 'pub ref struct WStr { data: Slice<u16>; }',
+        'Uninit': 'pub struct Uninit<linear T> { value: T; }',
+        'InteriorMut': 'pub struct InteriorMut<linear T> { value: T; }',
+        'Atomic': 'pub struct Atomic<T> { value: T; }',
+    }
+
+    def test_struct_lang_items_require_shipped_declaration(self):
+        for name, twin in self.LANG_ITEM_TWINS.items():
+            with self.subTest(name=name):
+                self.accept(f'module twins; {twin} fn main() {{}}')
+                rejected = self.reject(f'module twins; @runtime::lang_item("{name}") {twin}', 'E0801')
+                self.assertIn('shipped std', rejected['diagnostics'][0]['message'])
+
+    def test_struct_lang_items_cold_warm_off(self):
+        # Both declarations are in scope. The user Uninit must drop its field,
+        # InteriorMut stays Share and Atomic.load must run the user's method.
+        # The real declarations must keep their roles across snapshot hydration.
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix='snap_lang_items_'))
+        env = {'CLYNX_STD_CACHE': str(root / 'std_cache'), 'CLYNX_STD_SNAPSHOT': 'on',
+               'CLYNX_DAEMON': '0', 'CRUX_DAEMON': '0', 'CRUX_INTERNAL_STD_SNAPSHOT_STRICT': '1'}
+        program = """
+module main;
+import std::memory;
+import std::atomic;
+struct Guard { count: i32*; }
+drop fn Guard(self: &mut Guard) { unsafe { *self.count = *self.count + 1; } }
+struct Uninit<T> { value: T; }
+fn local_slot(count: i32*) { let v = Uninit<Guard> { value: Guard { count: count } }; }
+struct InteriorMut<T> { value: T; }
+fn require_share<T: Share>(x: &T) {}
+struct Atomic<T> { value: T; }
+fn Atomic.load(self: &Self): i32 { return 17; }
+fn main(): i32 {
+    var count: i32 = 0;
+    local_slot(&raw mut count);
+    if (count != 1) { return 1; }
+    let cell = InteriorMut<i32> { value: 0 };
+    require_share(&cell);
+    let fake = Atomic<f64> { value: 0.0 };
+    let real = atomic::Atomic<i32>.new(25);
+    var slot = memory::Uninit<i32>.new();
+    slot.write(real.load());
+    unsafe { return fake.load() + slot.assume_init(); }
+}
+"""
+        self.snapshot_cold_warm_off(root, env, program, warm_hit=1)
 
     def test_string_view_lang_item(self):
         # D780 / sv-std2d: StringView is the leaf's `ref struct`, marked `@runtime::lang_item`.

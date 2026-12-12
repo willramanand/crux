@@ -22,6 +22,7 @@ pub enum MemoryOrder {
 
 /// Every access goes through one LLVM atomic instruction, so concurrent use from several
 /// threads is race-free (spec section 12 Atomics rule 7).
+@runtime::lang_item("Atomic")
 pub struct Atomic<T> impl unsafe Share, unsafe Transfer {
     value: InteriorMut<T>;
 }

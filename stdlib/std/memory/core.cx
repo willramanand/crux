@@ -134,6 +134,7 @@ pub fn replace<linear ref T>(dest: &mut T, value: T): T from dest {
 /// Raw memory rule 8). It is never dropped, so a written value leaks unless `assume_init`
 /// takes it out. Its contents are private: write them with `write` or through
 /// `as_mut_ptr()`, read them only with `assume_init`.
+@runtime::lang_item("Uninit")
 pub struct Uninit<linear T> {
     value: T;
 }
@@ -172,6 +173,7 @@ pub unsafe fn Uninit.assume_init(self: &mut Self): T {
 /// contains an `InteriorMut` is never given LLVM `noalias` / `readonly` (by-value parameter
 /// slots included), so a write through `get_ptr()` behind a shared `&` is defined. Single-thread
 /// core: it is not `Share` (H4.1). Safe wrappers (`std::cell::Cell<T>`) build on it.
+@runtime::lang_item("InteriorMut")
 pub struct InteriorMut<linear T> {
     value: T;
 }

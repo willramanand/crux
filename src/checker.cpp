@@ -571,11 +571,68 @@ static void refuse_std_internal(const Program& program, const Unit& from, const 
     }
     refuse_package_internal(program, from, target, member, shown, span);
 }
+// A recovered source overlay and a hydrated snapshot take the same path here. A
+// declaration must match both the sealed annotation and its shipped home.
+static void bind_lang_item(Program& program, const Unit& unit, const Structure& structure) {
+    const BuiltinAnnotation* marker = nullptr;
+    for (const auto& a : structure.annotations) {
+        if (a.space == "runtime" && a.name == "lang_item") {
+            marker = &a;
+            break;
+        }
+    }
+    if (!unit.shipped_std) {
+        if (marker) {
+            unit.source->fail("E0801",
+                              "@runtime::lang_item attaches to struct declarations in shipped std",
+                              marker->span);
+        }
+        return;
+    }
+    for (const auto& spec : lang_item_specs) {
+        const bool home = unit.module.name == spec.module() && structure.name == spec.name();
+        if (!marker || marker->text != spec.name()) {
+            if (home && !marker) {
+                unit.source->fail("E0801", "missing @runtime::lang_item on " + structure.name,
+                                  structure.span);
+            }
+            continue;
+        }
+        const std::string name(spec.name());
+        if (!home || structure.ref_struct != spec.ref_struct ||
+            structure.generics.size() != spec.arity || !structure.public_symbol) {
+            std::string module(spec.module());
+            for (auto dot = module.find('.'); dot != std::string::npos; dot = module.find('.')) {
+                module.replace(dot, 1, "::");
+            }
+            unit.source->fail("E0801",
+                              "lang item '" + name + "' is the `" +
+                                  (spec.ref_struct ? "ref struct " : "struct ") + name + "` of " +
+                                  module,
+                              marker->span);
+        }
+        auto& slot = program.lang_items[static_cast<size_t>(spec.id)];
+        if (slot && slot != &structure) {
+            unit.source->fail("E0801", "duplicate lang item '" + name + "'", marker->span);
+        }
+        slot = &structure;
+        return;
+    }
+    if (marker) {
+        unit.source->fail("E0801", "unknown struct lang item", marker->span);
+    }
+}
+
 // D780: a lang item's type (its struct's, traits included) once its leaf module is declared; the
 // bare name before (signature passes never run without the leaf loaded). SA.5: CStr / WStr too.
 static Type lang_item_type(const Program& program, std::string_view name) {
-    if (const auto found = program.structures->find(name); found != program.structures->end()) {
-        return found->second->type;
+    for (const auto& spec : lang_item_specs) {
+        if (name == spec.path) {
+            if (const auto* declaration = program.lang_items[static_cast<size_t>(spec.id)]) {
+                return declaration->type;
+            }
+            break;
+        }
     }
     return canonical_type(std::string(name));
 }
@@ -4062,8 +4119,7 @@ Type instantiate_type(Program& program, Unit& unit, const Type& type, Span span,
                                   "' takes a type, not a constant",
                               written[i].span);
         }
-        const bool uninit_arg =
-            structure && is_memory_module(structure->module_name) && structure->name == "Uninit";
+        const bool uninit_arg = program.is_lang_item(LangItem::Uninit, structure);
         const UninitLinearArrayScope uninit_scope(uninit_arg);
         auto arg = written[i].resolved
                        ? written[i].type
@@ -4650,8 +4706,8 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         defer_bounds = bounded && concrete && !program.instance_bounds_ready;
     }
     // H4.2: `Atomic<T>` with a T that has no lock-free atomic is E0860 where it is formed.
-    if (use && !program.navigating && structure && structure->name == "Atomic" &&
-        is_atomic_module(structure->module_name) && args.size() == 1) {
+    if (use && !program.navigating && program.is_lang_item(LangItem::Atomic, structure) &&
+        args.size() == 1) {
         if (const auto why = atomic_lock_free(program, args[0]); !why.empty()) {
             use->source->fail("E0860", why, use_span);
         }
@@ -4860,10 +4916,9 @@ Type make_instance(Program& program, const Structure* structure, const Enumerati
         instance.type = Type{name};
         instance.type.traits = std::make_shared<TypeTraits>();
         instance.type.traits->parametric = parametric;
-        instance.type.traits->never_drops =
-            is_memory_module(structure->module_name) && structure->name == "Uninit";
+        instance.type.traits->never_drops = program.is_lang_item(LangItem::Uninit, structure);
         instance.type.traits->interior_root =
-            is_memory_module(structure->module_name) && structure->name == "InteriorMut";
+            program.is_lang_item(LangItem::InteriorMut, structure);
         instance.type.traits->destructor = structure->destructor != nullptr;
         instance.type.traits->borrows = structure->ref_struct;
         instance.ref_struct = structure->ref_struct;
@@ -5927,8 +5982,7 @@ std::string atomic_instance_lock_free(const Program& program, const Type& type) 
         return {};
     }
     const Structure* atomic = found->second;
-    if (!atomic->instance_of || !is_atomic_module(atomic->module_name) ||
-        atomic->name != "Atomic" || atomic->instance_args.size() != 1) {
+    if (!program.is_lang_item(LangItem::Atomic, atomic) || atomic->instance_args.size() != 1) {
         return {};
     }
     return atomic_lock_free(program, atomic->instance_args[0]);
@@ -14441,8 +14495,7 @@ class Checker {
             return nullptr;
         }
         const Structure* atomic = found->second;
-        if (!atomic->instance_of || !is_atomic_module(atomic->module_name) ||
-            atomic->name != "Atomic" || atomic->instance_args.size() != 1) {
+        if (!program.is_lang_item(LangItem::Atomic, atomic) || atomic->instance_args.size() != 1) {
             return nullptr;
         }
         return atomic;
@@ -23942,9 +23995,8 @@ class Checker {
             if (found != program.structures->end() && !found->second->instance_args.empty()) {
                 const auto* own =
                     found->second->instance_of ? found->second->instance_of : found->second;
-                const bool known =
-                    (own->module_name == "std.atomic" && own->name == "Atomic") ||
-                    (is_memory_module(own->module_name) && own->name == "InteriorMut");
+                const bool known = program.is_lang_item(LangItem::Atomic, own) ||
+                                   program.is_lang_item(LangItem::InteriorMut, own);
                 const auto dot = init->text.rfind('.');
                 const auto head =
                     dot == std::string::npos ? std::string{} : init->text.substr(0, dot);
@@ -26028,9 +26080,18 @@ class Phases {
     }
     void declare() {
         size_t struct_count = 0, enum_count = 0;
+        program.lang_items.fill(nullptr);
         for (const auto& unit : program.units) {
             struct_count += unit->module.structures.size();
             enum_count += unit->module.enumerations.size();
+            // Rebind before skipping hydrated or unchanged units. Snapshots store
+            // the annotation and generic template, never an address into a Program.
+            for (auto& structure : unit->module.structures) {
+                if (unit->shipped_std || !structure.annotations.empty()) {
+                    each(*unit->source, structure,
+                         [&] { bind_lang_item(program, *unit, structure); });
+                }
+            }
         }
         program.structures->reserve(program.structures->size() + struct_count);
         program.enumerations->reserve(program.enumerations->size() + enum_count);
@@ -26099,38 +26160,6 @@ class Phases {
                     structure.type.traits->linear_root = structure.linear;
                     structure.type.traits->linear = structure.linear;
                     structure.type.traits->copyable = !structure.linear;
-                    for (const auto& a : structure.annotations) {
-                        // D780: the compiler-named std structs; only shipped std declares them,
-                        // at the one path the compiler names (SA.5: CStr / WStr too).
-                        if (a.space != "runtime" || a.name != "lang_item") {
-                            continue;
-                        }
-                        if (!unit->shipped_std) {
-                            source.fail("E0801",
-                                        "@runtime::lang_item attaches to struct declarations in "
-                                        "shipped std",
-                                        a.span);
-                        }
-                        const std::string item = a.text.value_or("");
-                        const char* expected = item == "CStr"   ? Type::cstr_name
-                                               : item == "WStr" ? Type::wstr_name
-                                                                : Type::string_view_name;
-                        if (structure.type.name != expected || !structure.ref_struct) {
-                            std::string home(expected);
-                            home.resize(home.rfind('.'));
-                            for (auto dot = home.find('.'); dot != std::string::npos;
-                                 dot = home.find('.')) {
-                                home.replace(dot, 1, "::");
-                            }
-                            std::string message = "lang item '";
-                            message += item;
-                            message += "' is the `ref struct ";
-                            message += item;
-                            message += "` of ";
-                            message += home;
-                            source.fail("E0801", message, a.span);
-                        }
-                    }
                     (*program.structures)[structure.type.name] = &structure;
                     if (declare_type_generics(*unit, structure.generics)) {
                         structure.generic_unit = unit.get();
@@ -30510,8 +30539,7 @@ class Phases {
                     bool cleanup = structure.type.traits->destructor;
                     bool results = false;
                     bool linear = structure.linear, released_linear = false;
-                    bool interior =
-                        is_memory_module(structure.module_name) && structure.name == "InteriorMut";
+                    bool interior = program.is_lang_item(LangItem::InteriorMut, &structure);
                     bool mutable_borrows = false, loan_drop = false;
                     for (const auto& field : structure.fields) {
                         copyable = copyable && field.type.copyable();

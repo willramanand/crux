@@ -1007,8 +1007,12 @@ The compiler reserves the entire `target`, `build`, `link`, `codegen`, `layout`,
 namespaces for built-in annotations. It also reserves two exact paths, `@task::local` and `@task::no_share`,
 for async functions. All other paths outside the reserved namespaces follow user annotation resolution
 (see User annotations below), including `@task::Trace` and `@task::local::Trace`. Each built-in declares its
-attachment targets and typed compile-time arguments. `@runtime::lang_item("StringView")` marks the std struct the
-compiler uses for a compiler-known type (section 10); outside shipped std, or on another struct, it is E0801. Order within a stack never matters. Unknown name or wrong
+attachment targets and typed compile-time arguments. `@runtime::lang_item("StringView")` marks the shipped
+declaration used for text literals (section 10). The compiler also identifies `CStr`, `WStr`, `Uninit`,
+`InteriorMut` and `Atomic` by their annotated declarations. Generic instances use the identity of their
+template. Using a marker outside shipped std, placing it on another declaration or omitting it from
+the designated declaration gives E0801. A local struct with the same name follows ordinary rules.
+Order within a stack never matters. Unknown name or wrong
 attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Directives that affect
 ABI or layout enter the module interface hash. `capabilities` lists all built-ins.
 [T7: one mechanism instead of a dozen keywords; T2; T4; T9]

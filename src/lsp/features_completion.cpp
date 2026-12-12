@@ -791,8 +791,7 @@ class Collector {
                 function(*owner, item, item.name.substr(prefix.size()), item.receiver);
             }
         }
-        if (!static_only && structure.name == "Atomic" &&
-            crux::is_atomic_module(structure.module_name)) {
+        if (!static_only && program.is_lang_item(crux::LangItem::Atomic, &structure)) {
             atomic_members(structure.instance_args.size() == 1 ? &structure.instance_args[0]
                                                                : nullptr);
         }

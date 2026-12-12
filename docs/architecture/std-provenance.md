@@ -51,5 +51,26 @@ that flag.
 Both ownership probes now stop with E0116. The ordinary control still reports
 E0208 for its unconsumed linear value. Tests cover imported and entry modules,
 an identical copy of a shipped file, source plans, editor and daemon edits,
-and a warm standard library snapshot. The declaration registry is a separate
-change.
+and a warm standard library snapshot.
+
+## Struct roles
+
+`src/lang_items.hpp` lists each role, its defining path, the declaration kind
+and the number of generic parameters. The same rows supply the parser's choices
+and the list returned by `capabilities`. The declaration pass checks the marker
+and origin before binding the role to the declaration in the current program.
+It repeats the binding on root rechecks. A verified snapshot already contains
+the annotations and the links from instances to templates, so the reader can
+rebuild the same table without serializing pointers.
+
+The literal types are `StringView`, `CStr` and `WStr`. The compiler consults the
+template for `Uninit` when deciding which values need cleanup, for `InteriorMut`
+when deriving sharing rules and for `Atomic` when selecting atomic operations.
+The editor uses the same identity when offering atomic methods.
+
+The `lang-item-inventory` test compares the registry with shipped declarations
+and rejects name comparisons for those roles. It counts the remaining module
+checks for other families by source file. Remove the corresponding inventory
+entries as those families migrate. The compiler tests require a local twin for
+each advertised role and exercise real and local declarations in one program
+with a cold cache, a warm snapshot and snapshots disabled.
