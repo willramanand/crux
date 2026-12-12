@@ -513,15 +513,10 @@ pub fn Scope.start<linear R: Transfer, ref F: FnOnce(): R + Transfer>(self: &Sel
     // rules keep every loan `f` holds alive and exclusive until `scope` has waited for this
     // child, and S3 (`Transfer`) lets them cross threads.
     let cell = block_of(memory::size_of<F?>(), memory::align_of<F?>());
-    var held: F? = move f;
+    let held: F? = move f;
     unsafe {
-        memory::copy_nonoverlapping(
-            &raw held,
-            memory::transmute<SlotPtr<F>>(cell),
-            1
-        );
+        memory::transmute<SlotPtr<F>>(cell).write(move held);
     }
-    memory::forget(move held);
     let counter: ScopePtr = &raw *self;
     let run: own FnOnce(): void = new fn [move cell, move packet, move counter]() {
         var taken: F? = null;

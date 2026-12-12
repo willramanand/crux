@@ -595,7 +595,6 @@ pub(std) unsafe fn erase_borrowed_once<ref F: FnOnce(&Context): i32 + Transfer>(
                 1
             );
         }
-        memory::forget(move empty);
         if let f = move taken {
             return f(scope);
         }

@@ -21870,6 +21870,7 @@ fn main(): i32 {
             "import std::atomic::Atomic;\n"
             "import std::context::Context;\n"
             "import std::os::windows::service as svc;\n"
+            "import std::task;\n"
             "import std::thread;\n"
             "import std::time::Duration;\n"
             "\n"
@@ -21886,6 +21887,7 @@ fn main(): i32 {
             "    discard self.bonus;\n"
             "    discard DROPS.fetch_add_wrapping_explicit(1, .acq_rel);\n"
             "}\n"
+            "async fn bonus(token: Tok): i32 { return token.bonus; }\n"
             "\n"
             "struct State {\n"
             "    runs: i32;\n"
@@ -21908,8 +21910,8 @@ fn main(): i32 {
             "fn main(): i32 {\n"
             "    unsafe { discard SetConsoleCtrlHandler(null, 0); }\n"
             "    var st = State { runs: 0, log: 0 };\n"
-            "    let t1 = Tok { bonus: 7 };\n"
-            '    match svc::run_service_with("CruxTestService", fn [move t1](ctx: &Context): i32 => st.step(t1.bonus, ctx)) {\n'
+            "    let t1 = bonus(Tok { bonus: 7 });\n"
+            '    match svc::run_service_with("CruxTestService", fn [move t1](ctx: &Context): i32 => st.step(task::block_on(move t1), ctx)) {\n'
             "        ok(_) => { return 1; },\n"
             "        err(e) => { if (e.kind != .not_in_service_context) { return 2; } },\n"
             "    }\n"
@@ -22502,6 +22504,25 @@ fn main() { let op = id(Ticket { id: 1 });
 """
                 self.reject(start + "memory::forget(move op); }", "E0102")
                 self.reject(start + "var u = slot(&op); u.write(move op); }", "E0830")
+
+    def test_async_cancellation_scoped_handoff(self):
+        for worker in ("thread", "jobs"):
+            with self.subTest(worker=worker):
+                code = """module main;
+import std::WORKER;
+import std::task;
+import std::io;
+struct Token {}
+drop fn Token(self: &mut Token) { discard io::println("drop"); }
+async fn one(token: Token): u32 { return 1; }
+fn main(): i32 {
+    return WORKER::scope(fn(s: &WORKER::Scope): i32 {
+        let op = one(Token {});
+        let h = s.start(fn [move op](): u32 => task::block_on(move op));
+        return (move h).join() as i32;
+    });
+}""".replace("WORKER", worker)
+                self.assertEqual(self.native(code, 1).stdout.splitlines(), ["drop"])
 
     def test_async_cancellation_opaque_frames(self):
         head = self.CANCEL_LINEAR.replace("import std::task;", "import std::task; import std::memory;")
