@@ -286,7 +286,8 @@ favor of `Uuid.to_string()` (and SQL/test callers were updated accordingly), whi
 
 ## 5. Benchmarks (Release `-O2`)
 
-Measured on Windows x64 (`cruxc build --opt-level=2 --frontend=clynx`, `--target=windows-x64`):
+These historical Windows x64 measurements used `cruxc build --opt-level=2 --frontend=clynx`
+with `--target=windows-x64`. Omit the retired `--frontend` option for new measurements.
 
 | Operation | Iterations | Total Time (us) | Latency (ns/op) | Notes |
 |---|---:|---:|---:|---|

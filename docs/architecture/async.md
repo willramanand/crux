@@ -69,8 +69,8 @@ on the heap (hidden allocation, rule 11a). Go: movable stacks with a runtime + p
 `@Frame`): manual no-move contract, unsafe; Zig dropped async. Self-relative offsets in frames: pointers escape
 into sync callees that store them in ref structs → unsound. Keeping E0209: measured cost (§4).
 
-**Compiler.** Parser `pin` modifier: `src/parser.cpp`, `compiler/src/syntax/grammar.cx` (both frontends,
-`main.cpp:617-622`). `Parameter::pinning` + `TypeTraits::fixed` in `src/crux.hpp`. Requirement inheritance in the
+**Compiler.** Parse the `pin` modifier in `src/parser.cpp`. Add `Parameter::pinning` and `TypeTraits::fixed`
+to `src/crux.hpp`. Requirement inheritance in the
 checker (spec:681 "receiver capability" match). Pin facts beside `Local::moved_fields` (`borrowing.cpp:930-940`)
 with prefix lookup as in `moved_at`; checks at the move site (`borrowing.cpp:6074-6085`) and the `&mut` borrow /
 call-argument sites. `frame_loans` runs only for `f.generator` (`async_transform.cpp:815-817`). Snapshot
@@ -256,7 +256,7 @@ hot `Task` + `WhenAll` (unstructured, leaks easy). Kotlin `coroutineScope` first
 (`Group.fail_fast()` later if wanted). Rust `FuturesUnordered`: no independent progress → degraded mode only. Zig:
 no scopes.
 
-**Compiler.** `.Op` type path (parser ×2, checker resolution to `async_op` / instance). Rest = library.
+**Compiler.** `.Op` type path (parser, checker resolution to `async_op` / instance). Rest = library.
 **Tests.** join / select borrow matrix (E0202); Group: children borrow parent local and param, void auto-free,
 `next` order, spawn backpressure, cancel → children see `cancelled`, error exit joins, frame drop aborts; E0208 on
 forgotten `close`; TSan cross-thread wake of a child; bench vs `spawn_in` (§4).
@@ -360,9 +360,8 @@ Benches (paired A/B in the quiet window):
 
 | File | Change |
 | --- | --- |
-| `src/parser.cpp`, `compiler/src/syntax/grammar.cx` | `pin` param; `async drop fn`; `.Op` type path; async closure literal; `async gen fn`; `for await`; `async fn main` |
+| `src/parser.cpp` | `pin` param; `async drop fn`; `.Op` type path; async closure literal; `async gen fn`; `for await`; `async fn main` |
 | `src/crux.hpp` | `Parameter::pinning`, `TypeTraits::fixed`, async-drop links on `Structure` / `Function` |
-| `src/frontend_cx/ast_schema.hpp`, `compiler/src/abi.cx:10` | schema tags; `CxfAbiVersion` bumps (§8) |
 | `src/checker.cpp:17543-17665` | op `fixed` trait; `Cx` lookup; `pin` inheritance; `.Op`; interface async requirements; `AsyncFn*`; async drop registration + glue; `Stream` conformance |
 | `src/borrowing.cpp:930-940, 6074-6085` + borrow / call sites | pin facts, pin refs, E0210 |
 | `src/async_transform.cpp:720-817, 899-930` | E0209 → gen only; `defer` slots; exit-edge cleanup awaits; recursion hint `task::boxed` |
@@ -402,8 +401,8 @@ release); phase end = full async suite + `test_manual.py` + Linux ASan / TSan + 
    migration row.
 2. `[O]` Split `std::task::waker`; move `Done` → `task::done(&ctx)`; `std::context` drops its `task` /
    `task::timer` imports. Check: std builds; `tests/std_os/context/async_done.cx`, `cancel_wait.cx`; migration row.
-3. `[O]` `pin` param modifier (both parsers, AST, formatter, signature-match + requirement inheritance;
-   `Operation.poll` = `pin self`). Bump `CxfAbiVersion` 13→14. Check: parse / format round-trip; impl-without-`pin`
+3. `[O]` `pin` param modifier (parser, AST, formatter, signature-match + requirement inheritance;
+   `Operation.poll` = `pin self`). Check: parse / format round-trip; impl-without-`pin`
    accepted; `pin` on a non-reference param = E0102.
 4. `[O]` `fixed` trait + pin facts + pin refs + E0210 in `borrowing.cpp`. Check: new `test_async_pin` matrix
    (≥ 14 cases); full std build clean (list leaves it flags in impl notes).
@@ -429,9 +428,9 @@ release); phase end = full async suite + `test_manual.py` + Linux ASan / TSan + 
    Check: table-driven cancel test per leaf; bench 1 (≤ 1 %); migration rows.
 4. `[O]` `LocalExecutor` ready queue + `running` state + `Spawner`; reactor / `block_on` executors implement
    `Spawner`. Check: bench 2; TSan cross-thread wake; frame-loop alloc flat.
-5. `[S]` `join` / `join3` / `select` / `Either` + `.Op` type path (parser ×2, checker). Check: borrow matrix;
-   `f.Op` / `run<T>.Op` resolve; E0202 on double `&mut`; CxfAbi bump.
-6. `[O]` `async drop fn` (parser ×2, checker, glue, exit-edge awaits, grace); `AsyncTlsStream` adopts it. Check:
+5. `[S]` `join` / `join3` / `select` / `Either` + `.Op` type path (parser, checker). Check: borrow matrix;
+   `f.Op` / `run<T>.Op` resolve; E0202 on double `&mut`.
+6. `[O]` `async drop fn` (parser, checker, glue, exit-edge awaits, grace); `AsyncTlsStream` adopts it. Check:
    §2.3 tests; ASan; E0922 cases; TLS close_notify seen by peer on graceful cancel, not on abort.
 7. `[O]` `Group` (linear, async drop, void auto-free, `next` / `spawn` / `try_spawn` / `cancel` / `close`). Check:
    §2.4 tests; bench 3; TSan.
@@ -456,8 +455,7 @@ release); phase end = full async suite + `test_manual.py` + Linux ASan / TSan + 
    handler-shaped sample.
 3. `[O]` `ErasedOp` / `OpVtable` (caller storage) + `task::boxed`; recursive async sample. Check: slab placement
    zero-alloc; recursion depth 1000 runs; ASan.
-4. `[O]` `Stream`, `async gen fn`, `for await`. Check: generator awaits + yields; drop mid-stream drops live locals;
-   CxfAbi bump.
+4. `[O]` `Stream`, `async gen fn`, `for await`. Check: generator awaits + yields; drop mid-stream drops live locals.
 5. `[O]` `async fn main` + `task::rt`. Check: exit code; Ctrl-C cancels the root (`GenerateConsoleCtrlEvent` /
    `kill -INT`); sync program links no `task::rt`.
 6. `[S]` Docs close-out: manual 26 rewrite, spec §12 task-scope gate (`:806-807`) recorded, `std-index` regen,
@@ -477,8 +475,6 @@ release); phase end = full async suite + `test_manual.py` + Linux ASan / TSan + 
 
 ## 8. Format-bump plan
 
-- `CxfAbiVersion` (`compiler/src/abi.cx:10`, currently 13): +1 per merged step that adds AST tags (A1.3, A2.5 /
-  A2.6, A4.1 / A4.2 / A4.4 / A4.5). Host check `frontend_cx/host.cpp:305` refuses mismatch.
 - `std_snapshot_version` (`src/std_snapshot.hpp:37`, currently 3): +1 at A1.5 (`fixed` / `pinning` bits) and A2.6
   (async-drop links). Coordinate with G5.0 (snapshot accepts async units, `std_snapshot.cpp:1447,1677,5759-5777`):
   whichever lands second rebases and takes the next number; reader rejects mismatch (`std_snapshot.cpp:5028-5030`).
