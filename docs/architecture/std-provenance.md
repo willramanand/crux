@@ -71,9 +71,15 @@ The editor uses the same identity when offering atomic methods or suggesting a
 async function uses the task module's `Context` and `Poll`. Atomic operations
 use `MemoryOrder` and fallible allocation uses `AllocError`.
 
-Snapshot format 6 stores enum annotations alongside user annotations. The reader
-rejects older versions and rebuilds from source. The cache and public interface
-hashes include the enum directives.
+The declaration pass assigns a literal role to the shared type traits of the
+bound `StringView`, `CStr` and `WStr` declarations. Borrow checking and lowering
+consult those traits. A bare type path carries no role. An incomplete editor
+overlay that removes a required declaration reports E0801 at the use site.
+
+Snapshot format 6 introduced enum annotations alongside user annotations.
+Format 7 adds the literal role to the encoded traits and the key used to share
+traits across hydrated uses. The reader rejects older versions and rebuilds
+from source. The cache and public interface hashes include the enum directives.
 
 The `lang-item-inventory` test compares the registry with shipped declarations
 and rejects name comparisons for those roles. It counts the remaining module

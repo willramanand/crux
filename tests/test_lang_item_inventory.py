@@ -46,10 +46,23 @@ class LangItemInventory(unittest.TestCase):
         name = r'\bname(?:\.str\(\))?'
         compare = r'\s*(?:==|!=)\s*'
         owner = r'(?:\w+(?:\.|->))*'
-        pattern = re.compile('|'.join([name + compare + role, role + compare + owner + name, path]))
+        bare_alias = r'\b(?:string_view|cstr|wstr)_name\b'
+        pattern = re.compile('|'.join([name + compare + role, role + compare + owner + name,
+                                       path, bare_alias]))
         for source, text in sources():
             for match in pattern.finditer(text):
                 self.fail(f'{source} uses a sealed role by spelling: {match[0]}')
+
+    def test_literal_predicates_require_traits(self):
+        header = (SOURCE / 'crux.hpp').read_text(encoding='utf-8')
+        for predicate in ('string_view', 'c_string'):
+            body = re.search(r'bool ' + predicate + r'\(\) const \{([^{}]*)\}', header)
+            self.assertIsNotNone(body)
+            self.assertNotRegex(body[1], r'\bname\b|_path\b')
+        checker = (SOURCE / 'checker.cpp').read_text(encoding='utf-8')
+        resolver = re.search(r'static Type lang_item_type\(.*?\n\}', checker, re.S)
+        self.assertIsNotNone(resolver)
+        self.assertNotRegex(resolver[0], r'\bcanonical_type\(|\bType\s*\{')
 
     def test_remaining_module_dispatch(self):
         # These uses still serve other roles. Remove each entry with its caller

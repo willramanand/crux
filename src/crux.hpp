@@ -527,6 +527,9 @@ struct TypeTraits {
     // so stays non-linear (`linear` false); `released_linear` marks it (and what holds it) so a
     // no-drop sink (`memory::forget`, a safe `Uninit.write`) refuses it like a linear value.
     bool released_linear = false;
+    // Set only by the declaration pass for a bound literal role, and preserved
+    // across verified std snapshot hydration for every resolved use.
+    LiteralRole literal = LiteralRole::None;
 };
 struct Expr;
 // Hybrid 8-byte immutable spelling of a type.
@@ -1093,22 +1096,22 @@ struct Type {
     // `@runtime::lang_item("StringView")`. The compiler names it as a text literal's type; its
     // loans follow the generic ref struct rules. `string_view_path` is the spelling users import
     // (`std::string::StringView`).
-    static constexpr const char* string_view_name = lang_item_spec(LangItem::StringView).path;
     static constexpr const char* string_view_path = "std.string.StringView";
+    LiteralRole literal_role() const {
+        return form == Named && traits ? traits->literal : LiteralRole::None;
+    }
     bool string_view() const {
-        return form == Named && name == string_view_name;
+        return literal_role() == LiteralRole::Text;
     }
     // R6a.9f (D-C262): `c"..."` is a `std::ffi::CStr` (NUL-terminated bytes, `.ptr(): const
     // c_char*`) and `w"..."` a `std::ffi::WStr` (NUL-terminated UTF-16 units, `.ptr(): const
     // u16*`). SA.5 (D785): lang item ref structs `{ data: Slice<u8> / Slice<u16> }` (len
     // without the NUL) in the leaf std::ffi::cstr, like StringView; their accessors are std
     // source. `*_path` is the spelling users import (`std::ffi::CStr`).
-    static constexpr const char* cstr_name = lang_item_spec(LangItem::CStr).path;
-    static constexpr const char* wstr_name = lang_item_spec(LangItem::WStr).path;
     static constexpr const char* cstr_path = "std.ffi.CStr";
     static constexpr const char* wstr_path = "std.ffi.WStr";
     bool c_string() const {
-        return form == Named && (name == cstr_name || name == wstr_name);
+        return literal_role() == LiteralRole::CText || literal_role() == LiteralRole::WText;
     }
     bool integer() const {
         return bits() != 0 && name != "bool" && !floating() && !character();
@@ -2707,9 +2710,8 @@ struct Unit {
     };
     std::map<std::string, ImportedSymbol> imported_symbols;
     std::map<std::string, ImportedSymbol> symbol_paths;
-    // Aliases of compiler-known std types imported before `std` ships as source
-    // (`import std::string::StringView;`, R2 step 3): alias -> internal type name.
-    std::map<std::string, std::string> builtin_types;
+    // Public aliases bind to the role whose declaration lives in the hidden leaf.
+    std::map<std::string, LangItem> builtin_types;
     std::string package_id;
     // Loaded from the shipped stdlib/ (D554): only these units reach std-internal primitives
     // such as the unchecked StringView retype (D556).

@@ -1533,6 +1533,16 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
+    def test_literal_leaf_without_declaration_has_no_fallback(self):
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'string' / 'view.cx'
+        client = self.client(folders=[stdlib])
+        client.open(path, 'module std::string::view; pub fn f() { let text = "abc"; }')
+        diagnostics = errors(client.diagnostics(path))
+        self.assertTrue(any(d['code'] == 'E0801' and "missing shipped lang item 'StringView'" in d['message']
+                            for d in diagnostics), diagnostics)
+        self.assertEqual(client.stop(), 0)
+
     def test_enum_lang_item_disallows_struct_role(self):
         stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
         path = stdlib / 'std' / 'atomic.cx'

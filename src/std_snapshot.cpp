@@ -74,8 +74,8 @@ uint32_t read_u32_le_raw(const char* p) {
            (static_cast<uint32_t>(static_cast<unsigned char>(p[3])) << 24u);
 }
 
-uint16_t pack_traits(const TypeTraits& t) {
-    uint16_t bits = 0;
+uint32_t pack_traits(const TypeTraits& t) {
+    uint32_t bits = static_cast<uint32_t>(t.literal) << 15;
     if (t.copyable) {
         bits |= (1u << 0);
     }
@@ -124,8 +124,9 @@ uint16_t pack_traits(const TypeTraits& t) {
     return bits;
 }
 
-TypeTraits unpack_traits(uint16_t bits) {
+TypeTraits unpack_traits(uint32_t bits) {
     TypeTraits t;
+    t.literal = static_cast<LiteralRole>(bits >> 15);
     t.copyable = (bits & (1u << 0)) != 0;
     t.cleanup = (bits & (1u << 1)) != 0;
     t.destructor = (bits & (1u << 2)) != 0;
@@ -263,7 +264,7 @@ class BinReader {
     size_t depth = 0;
     std::vector<std::string> strings;
     std::vector<std::optional<TypeName>> type_names;
-    std::unordered_map<uint16_t, std::shared_ptr<TypeTraits>> shared_traits;
+    std::unordered_map<uint32_t, std::shared_ptr<TypeTraits>> shared_traits;
 
     BinReader(const char* data, size_t size)
         : ptr(reinterpret_cast<const uint8_t*>(data)),
@@ -438,7 +439,7 @@ class BinReader {
         }
         return *type_names[idx];
     }
-    std::shared_ptr<TypeTraits> intern_traits(uint16_t bits) {
+    std::shared_ptr<TypeTraits> intern_traits(uint32_t bits) {
         auto [it, fresh] = shared_traits.try_emplace(bits);
         if (fresh) {
             it->second = std::make_shared<TypeTraits>(unpack_traits(bits));
@@ -835,7 +836,7 @@ struct AstWriter {
             write_type(*t.error);
         }
         if (t.traits) {
-            w.u16(pack_traits(*t.traits));
+            w.varu(pack_traits(*t.traits));
         }
         if (t.args) {
             write_type_args(*t.args);
@@ -2573,7 +2574,12 @@ struct AstReader {
             t.error = std::move(er);
         }
         if (flags & (1u << 11)) {
-            const uint16_t tbits = r.u16();
+            const auto packed = r.varu();
+            if ((packed >> 15) > static_cast<uint64_t>(LiteralRole::WText)) {
+                r.fail();
+                return;
+            }
+            const auto tbits = static_cast<uint32_t>(packed);
             if (own_traits) {
                 t.traits = std::make_shared<TypeTraits>(unpack_traits(tbits));
             } else {

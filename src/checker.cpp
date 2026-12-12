@@ -344,7 +344,7 @@ std::optional<std::pair<Module*, std::string>> module_member(Program& program, U
     const auto root = name.find('.');
     if (const auto builtin = unit.builtin_types.find(name.substr(0, root));
         root != std::string::npos && builtin != unit.builtin_types.end()) {
-        const std::string_view internal = builtin->second;
+        const std::string_view internal = lang_item_spec(builtin->second).path;
         const auto dot = internal.rfind('.');
         const std::string_view mod_name = internal.substr(0, dot);
         if (program.check_index) {
@@ -628,22 +628,18 @@ static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind
     }
 }
 
-// D780: a lang item's type (its struct's, traits included) once its leaf module is declared; the
-// bare name before (signature passes never run without the leaf loaded). SA.5: CStr / WStr too.
-static Type lang_item_type(const Program& program, std::string_view name) {
-    for (const auto& spec : lang_item_specs) {
-        if (name == spec.path) {
-            if (const auto* declaration = program.lang_struct(spec.id);
-                declaration && declaration->type.traits) {
-                return declaration->type;
-            }
-            break;
-        }
+// The parser loads the literal leaf before signatures. An incomplete editor
+// overlay can still leave a required declaration missing.
+static Type lang_item_type(const Program& program, LangItem id, Source& source, Span span) {
+    const auto* declaration = program.lang_struct(id);
+    const auto& spec = lang_item_spec(id);
+    if (!declaration || declaration->type.literal_role() != spec.literal) {
+        source.fail("E0801", "missing shipped lang item '" + std::string(spec.name()) + "'", span);
     }
-    return canonical_type(std::string(name));
+    return declaration->type;
 }
-static Type string_view_type(const Program& program) {
-    return lang_item_type(program, Type::string_view_name);
+static Type string_view_type(const Program& program, Source& source, Span span) {
+    return lang_item_type(program, LangItem::StringView, source, span);
 }
 static void validate_caller_parameters(const Program& program, Source& source,
                                        const std::vector<Parameter>& parameters, bool is_c_abi) {
@@ -3424,7 +3420,7 @@ Type embed_bytes_type() {
 }
 // L4: the type of `@build::embed_dir(...)`: `Slice<(StringView, Slice<u8>)>`.
 Type embed_dir_type(Program& program, Unit& unit, Span span) {
-    const Type sv = string_view_type(program);
+    const Type sv = string_view_type(program, *unit.source, span);
     const Type bytes = embed_bytes_type();
     const Type pair = program.navigating ? Type::tuple({sv, bytes})
                                          : make_tuple(program, &unit, {sv, bytes}, span);
@@ -5452,20 +5448,20 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
     if (type.form == Type::Named && type.name == "never") {
         unit.source->fail("E0102", "`never` is valid only as a function result type", span);
     }
-    if (type.name == Type::cstr_path || type.name == Type::cstr_name) {
-        return lang_item_type(program, Type::cstr_name); // SA.5: `std::ffi::CStr` by path
-    }
-    if (type.name == Type::wstr_path || type.name == Type::wstr_name) {
-        return lang_item_type(program, Type::wstr_name);
-    }
     if (const auto builtin = unit.builtin_types.find(type.name.str());
         builtin != unit.builtin_types.end()) {
         // D780 / SA.5: an imported lang item is its struct (traits included).
-        return lang_item_type(program, builtin->second);
+        return lang_item_type(program, builtin->second, *unit.source, span);
     }
-    if (type.name == Type::string_view_path || type.name == Type::string_view_name) {
-        // `std::string::StringView` by qualified path or explicit import (spec section 5).
-        return string_view_type(program);
+    if (type.name.find('.') != std::string::npos) {
+        // Written public paths and resolved leaf paths select the same role.
+        for (const auto& [path, id] : {std::pair{Type::string_view_path, LangItem::StringView},
+                                       std::pair{Type::cstr_path, LangItem::CStr},
+                                       std::pair{Type::wstr_path, LangItem::WStr}}) {
+            if (type.name == path || type.name == lang_item_spec(id).path) {
+                return lang_item_type(program, id, *unit.source, span);
+            }
+        }
     }
     if (program.type_parameters && type.name.find('.') == std::string::npos) {
         for (const auto& parameter : *program.type_parameters) {
@@ -7099,23 +7095,22 @@ static bool impl_target(const Program& program, const Type& t) {
 // `SliceMut`) take one element param `T`; scalar owners (ints, floats, `StringView`) none.
 // RF1.l (F-022): `Optional` owner `Option` = `T?` (`fn Option.ok_or`), element param `T` too.
 enum class SealedOwner : uint8_t { None, Scalar, View, Optional };
-static SealedOwner sealed_owner(const std::string& owner) {
+static SealedOwner sealed_owner(const Program& program, const Unit& unit,
+                                const std::string& owner) {
     if (owner == "Slice" || owner == "SliceMut") {
         return SealedOwner::View;
     }
     if (owner == "Option") {
         return SealedOwner::Optional;
     }
+    const auto builtin = unit.builtin_types.find(owner);
+    if (builtin != unit.builtin_types.end() && builtin->second == LangItem::StringView &&
+        program.lang_struct(builtin->second)) {
+        return SealedOwner::Scalar;
+    }
     const Type named{owner};
-    return named.numeric() || named.name == "bool" || named.character() || named.string_view()
-               ? SealedOwner::Scalar
-               : SealedOwner::None;
-}
-// The internal name of an owner the unit spells through a built-in type import (`fn
-// StringView.m` in std after `import std::string::StringView;`), else the owner as written.
-static std::string builtin_owner(const Unit& unit, const std::string& owner) {
-    const auto alias = unit.builtin_types.find(owner);
-    return alias == unit.builtin_types.end() ? owner : alias->second;
+    return named.numeric() || named.name == "bool" || named.character() ? SealedOwner::Scalar
+                                                                        : SealedOwner::None;
 }
 static const std::vector<GenericParam>& sealed_view_params() {
     static const std::vector<GenericParam> params = [] {
@@ -8187,7 +8182,7 @@ class Checker {
                        "; note: enable it in the profile's `cpu` / `features` instead",
                    e->args[0]->span);
         }
-        expression(e->args[0], string_view_type(program));
+        expression(e->args[0], string_view_type(program, s, e->span));
         e->kind = Expr::PointerMethod;
         e->text = "arch.has_feature";
         e->type = Type{"bool"};
@@ -9817,9 +9812,10 @@ class Checker {
         }
         const auto root = e.text.substr(0, e.text.size() - member.size());
         if (const auto found = unit.builtin_types.find(root); found != unit.builtin_types.end()) {
-            return found->second == Type::string_view_name;
+            return found->second == LangItem::StringView && program.lang_struct(found->second);
         }
-        return unit.shipped_std && root == "StringView";
+        const auto* view = program.lang_struct(LangItem::StringView);
+        return unit.shipped_std && view && root == view->name;
     }
     // H2.2c (D573): `Slice.from_raw_parts(..)` / `SliceMut.from_raw_parts_mut(..)`; DF.3c
     // (D772): the split anchor `SliceMut.from_raw_parts_split(anchor, ..)`.
@@ -16562,7 +16558,7 @@ class Checker {
             e->kind = Expr::Integer;
             e->literal = Expr::Literal::Text;
             e->text = meta_short_type_name(program, target);
-            e->type = string_view_type(program);
+            e->type = string_view_type(program, s, e->span);
             e->args.clear();
             e->instance_call.reset();
             e->type_args.reset();
@@ -16697,7 +16693,7 @@ class Checker {
             }
             e->type = std::move(tid);
         } else {
-            e->type = name == "reflect_kind" ? Type{"u32"} : string_view_type(program);
+            e->type = name == "reflect_kind" ? Type{"u32"} : string_view_type(program, s, e->span);
         }
         e->cast_type = t;
         e->type_args.reset();
@@ -18865,7 +18861,7 @@ class Checker {
                 query && (*query == "size_of" || *query == "align_of" || *query == "offset_of")) {
                 return Type{"usize"};
             } else if (query && *query == "type_name") {
-                return string_view_type(program);
+                return string_view_type(program, s, e->span);
             } else if (query && *query == "type_id") {
                 if (const auto found = program.structures->find("std.reflect.TypeId");
                     found != program.structures->end()) {
@@ -18881,10 +18877,10 @@ class Checker {
             }
         }
         if (retype_primitive(*e)) {
-            return string_view_type(program);
+            return string_view_type(program, s, e->span);
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Text) {
-            return string_view_type(program);
+            return string_view_type(program, s, e->span);
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::Bytes) {
             return embed_bytes_type();
@@ -18893,10 +18889,10 @@ class Checker {
             return embed_dir_type(program, unit, e->span);
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::CText) {
-            return lang_item_type(program, Type::cstr_name);
+            return lang_item_type(program, LangItem::CStr, s, e->span);
         }
         if (e->kind == Expr::Integer && e->literal == Expr::Literal::WText) {
-            return lang_item_type(program, Type::wstr_name);
+            return lang_item_type(program, LangItem::WStr, s, e->span);
         }
         if (e->kind == Expr::Integer && e->literal != Expr::Literal::Number) {
             return Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
@@ -19324,7 +19320,7 @@ class Checker {
     // literal when every operand is constant text. Runtime text has no allocation-free value:
     // `+` refuses it for good (D601); interpolation waits for R5 handlers (D600, D562).
     void concatenate_text(E& e) {
-        const Type view = string_view_type(program);
+        const Type view = string_view_type(program, s, e->span);
         if (e->interpolation && !e->link_name.empty()) {
             s.fail("E0901",
                    "interpolation alignment and format need a handler target such as "
@@ -20250,13 +20246,13 @@ class Checker {
                 e->type = embed_dir_type(program, unit, e->span);
             } else if (e->literal == Expr::Literal::Text) {
                 // A string literal is a static view: typed without importing StringView.
-                e->type = string_view_type(program);
+                e->type = string_view_type(program, s, e->span);
             } else if (e->literal == Expr::Literal::CText || e->literal == Expr::Literal::WText) {
                 // R6a.9f: a C string literal is a static CStr / WStr, no import needed
                 // (SA.5: the lang item struct, its leaf auto-loaded by the parser).
-                e->type =
-                    lang_item_type(program, e->literal == Expr::Literal::CText ? Type::cstr_name
-                                                                               : Type::wstr_name);
+                e->type = lang_item_type(
+                    program, e->literal == Expr::Literal::CText ? LangItem::CStr : LangItem::WStr,
+                    s, e->span);
             } else if (e->literal != Expr::Literal::Number) {
                 // The lexer already checked the scalar (E0008 / E0009); `text` is its value.
                 e->type = Type{e->literal == Expr::Literal::Char ? "char" : "u8"};
@@ -20570,7 +20566,7 @@ class Checker {
                                                      Type::array(Type{"u8"}, Type::unsized)));
                 e->kind = Expr::Cast;
                 e->text.clear();
-                e->type = string_view_type(program);
+                e->type = string_view_type(program, s, e->span);
                 e->cast_type = e->type;
                 // D776: the view keeps the slice's bytes and its loans (borrowing.cpp Cast).
                 break;
@@ -25695,7 +25691,7 @@ class Phases {
             }
         }
     }
-    static void adopt_owner_generics(Unit& unit, Function& f, Source* source = nullptr) {
+    void adopt_owner_generics(Unit& unit, Function& f, Source* source = nullptr) {
         Module& module = unit.module;
         const auto dot = f.conformance_statement ? f.name.rfind('.') : f.name.find('.');
         // c5 slice 5: `drop fn Holder(self: &mut Self)` on a generic struct takes its params too.
@@ -25725,7 +25721,7 @@ class Phases {
         const SealedOwner sealed = local_owner || !f.destructor_target.empty() ||
                                            f.conformance_statement || f.conformance_qualifier
                                        ? SealedOwner::None
-                                       : sealed_owner(builtin_owner(unit, owner));
+                                       : sealed_owner(program, unit, owner);
         if (sealed == SealedOwner::View || sealed == SealedOwner::Optional) {
             owner_params = &sealed_view_params();
         }
@@ -26287,6 +26283,11 @@ class Phases {
                     structure.module_name = unit->module.name;
                     structure.type = Type{unit->module.name + "." + structure.name};
                     structure.type.traits = std::make_shared<TypeTraits>();
+                    for (const auto id : {LangItem::StringView, LangItem::CStr, LangItem::WStr}) {
+                        if (program.is_lang_item(id, &structure)) {
+                            structure.type.traits->literal = lang_item_spec(id).literal;
+                        }
+                    }
                     structure.type.traits->borrows = structure.ref_struct;
                     structure.type.traits->linear_root = structure.linear;
                     structure.type.traits->linear = structure.linear;
@@ -27031,7 +27032,7 @@ class Phases {
                             f.conformance_statement || f.conformance_qualifier || structure ||
                                     enumeration || method.find('.') != std::string::npos
                                 ? SealedOwner::None
-                                : sealed_owner(builtin_owner(*unit, owner));
+                                : sealed_owner(program, *unit, owner);
                         if (sealed != SealedOwner::None) {
                             // R5c.1 (D-R5c.10): sealed std methods on built-in types, only
                             // from shipped std; the built-in accessors are not redefinable.
@@ -27053,12 +27054,12 @@ class Phases {
                             while (receiver.reference()) {
                                 receiver = *receiver.element;
                             }
-                            const bool fits = sealed == SealedOwner::View
-                                                  ? receiver.form == Type::Array &&
-                                                        receiver.length == Type::unsized
-                                              : sealed == SealedOwner::Optional
-                                                  ? receiver.form == Type::Optional
-                                                  : receiver == Type{builtin_owner(*unit, owner)};
+                            const bool fits =
+                                sealed == SealedOwner::View       ? receiver.form == Type::Array &&
+                                                                        receiver.length == Type::unsized
+                                : sealed == SealedOwner::Optional ? receiver.form == Type::Optional
+                                : unit->builtin_types.contains(owner) ? receiver.string_view()
+                                                                      : receiver == Type{owner};
                             if (!fits) {
                                 std::string message = "a sealed method takes self: Self (the "
                                                       "built-in ";

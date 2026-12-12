@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string_view>
 
 namespace crux {
@@ -24,12 +25,15 @@ enum class LangItem {
     Count
 };
 enum class LangItemKind { Struct, RefStruct, Enum };
+// Stable tags in the verified std snapshot. Ordinary declarations have no role.
+enum class LiteralRole : uint8_t { None, Text, CText, WText };
 
 struct LangItemSpec {
     LangItem id;
     const char* path;
     LangItemKind kind;
     size_t arity;
+    LiteralRole literal = LiteralRole::None;
 
     constexpr std::string_view module() const {
         const std::string_view text(path);
@@ -42,9 +46,10 @@ struct LangItemSpec {
 };
 
 inline constexpr std::array<LangItemSpec, static_cast<size_t>(LangItem::Count)> lang_item_specs = {{
-    {LangItem::StringView, "std.string.view.StringView", LangItemKind::RefStruct, 0},
-    {LangItem::CStr, "std.ffi.cstr.CStr", LangItemKind::RefStruct, 0},
-    {LangItem::WStr, "std.ffi.cstr.WStr", LangItemKind::RefStruct, 0},
+    {LangItem::StringView, "std.string.view.StringView", LangItemKind::RefStruct, 0,
+     LiteralRole::Text},
+    {LangItem::CStr, "std.ffi.cstr.CStr", LangItemKind::RefStruct, 0, LiteralRole::CText},
+    {LangItem::WStr, "std.ffi.cstr.WStr", LangItemKind::RefStruct, 0, LiteralRole::WText},
     {LangItem::Uninit, "std.memory.core.Uninit", LangItemKind::Struct, 1},
     {LangItem::InteriorMut, "std.memory.core.InteriorMut", LangItemKind::Struct, 1},
     {LangItem::Atomic, "std.atomic.Atomic", LangItemKind::Struct, 1},

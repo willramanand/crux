@@ -31784,6 +31784,7 @@ fn main(): i32 {
     require_share(&cell);
     let fake = Atomic<f64> { value: 0.0 };
     let real = atomic::Atomic<i32>.new(25);
+    if ("abc".byte_len() != 3 || c"ab".len() != 2 || w"a".len() != 1) { return 3; }
     var slot = memory::Uninit<i32>.new();
     if (at() == 0) { return 2; }
     slot.write(real.load_explicit(.relaxed));

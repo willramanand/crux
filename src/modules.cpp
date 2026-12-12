@@ -1548,14 +1548,14 @@ class Loader final {
         if (import.path == Type::string_view_path) {
             // D780: `std::string::StringView` names the lang item in the leaf (auto-loaded by
             // the name), without loading std::string itself.
-            unit.builtin_types[import.alias] = Type::string_view_name;
+            unit.builtin_types[import.alias] = LangItem::StringView;
             return false;
         }
         if (import.path == Type::cstr_path || import.path == Type::wstr_path) {
             // SA.5 (D785): `std::ffi::CStr` / `WStr` name the lang items in the leaf
             // std::ffi::cstr (auto-loaded by the name), without loading std::ffi itself.
             unit.builtin_types[import.alias] =
-                import.path == Type::cstr_path ? Type::cstr_name : Type::wstr_name;
+                import.path == Type::cstr_path ? LangItem::CStr : LangItem::WStr;
             return false;
         }
         auto selected = request(unit, import, import.path);

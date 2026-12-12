@@ -3505,6 +3505,8 @@ int std_snapshot_async_tests(const fs::path& scratch) {
     require(!ec && fs::is_directory(std_root), "std-snapshot-async: no stdlib directory");
     const fs::path main_file = scratch / "main.cx";
     const std::string main_text = "module main;\nimport std::task;\nimport std::net::async_tcp;\n"
+                                  "fn literal_lengths(): usize { return \"a\".byte_len() + "
+                                  "c\"ab\".len() + w\"abc\".len(); }\n"
                                   "async fn twice(x: i32): i32 { return x * 2; }\n"
                                   "fn main(): i32 { return task::block_on(twice(21)); }\n";
     write_bytes(main_file, main_text);
@@ -3529,6 +3531,20 @@ int std_snapshot_async_tests(const fs::path& scratch) {
                     p.lang_struct(LangItem::Context) ==
                         p.structures->at(lang_item_spec(LangItem::Context).path),
                 "std-snapshot-async: task roles lost their declaration identity");
+        for (const auto id : {LangItem::StringView, LangItem::CStr, LangItem::WStr}) {
+            const auto& spec = lang_item_spec(id);
+            Type bare{spec.path};
+            require(!bare.string_view() && !bare.c_string(),
+                    "literal roles: unresolved path conferred a role");
+            bare.traits = std::make_shared<TypeTraits>();
+            require(!bare.string_view() && !bare.c_string(),
+                    "literal roles: unrelated traits conferred a role");
+            const auto* declaration = p.lang_struct(id);
+            require(declaration && declaration->type.literal_role() == spec.literal &&
+                        declaration->type.string_view() == (id == LangItem::StringView) &&
+                        declaration->type.c_string() == (id != LangItem::StringView),
+                    "literal roles: declaration lost its role");
+        }
         uint64_t work = 0;
         check_borrows(p, work);
         async_transform(p);
@@ -3850,10 +3866,10 @@ int std_snapshot_async_tests(const fs::path& scratch) {
         require(rejected > 64, "std-snapshot-async: truncation sweep too small");
     }
 
-    // 4. Reject both the pre-async and pre-enum-annotation formats even with a valid MAC.
-    for (const uint32_t v : {3U, 5U}) {
-        require(std_snapshot_version >= 6,
-                "std-snapshot-async: version not bumped for enum annotations");
+    // 4. Reject older formats even with a valid MAC.
+    for (const uint32_t v : {3U, 5U, 6U}) {
+        require(std_snapshot_version >= 7,
+                "std-snapshot-async: version not bumped for literal roles");
         std::string old = *bytes;
         for (size_t i = 0; i < 4; ++i) {
             old[8 + i] = static_cast<char>((v >> (8 * i)) & 0xFFu);

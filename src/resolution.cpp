@@ -115,13 +115,13 @@ std::string render_type(const Type& type, const auto& named) {
             return text;
         }
         // String literals have type StringView without an import: show the short name.
-        if (type.name == Type::string_view_name) {
+        if (type.string_view()) {
             return "StringView";
         }
-        if (type.name == Type::cstr_name) {
+        if (type.literal_role() == LiteralRole::CText) {
             return "CStr"; // SA.5: the lang item's short name, like StringView
         }
-        if (type.name == Type::wstr_name) {
+        if (type.literal_role() == LiteralRole::WText) {
             return "WStr";
         }
         return named(type);
@@ -544,15 +544,11 @@ void index_declarations(const Program& program, size_t unit_index, ResolutionInd
                    builtin != unit.builtin_types.end()) {
             // StringView slice 3: a type import the loader maps to a std lang item struct
             // (`std::string::StringView` -> std.string.view) links to its declaration.
-            const auto& full = builtin->second;
-            const auto dot = full.rfind('.');
-            for (const auto& defining : program.units) {
-                if (dot == std::string::npos || defining->module.name != full.substr(0, dot)) {
-                    continue;
-                }
-                for (const auto& structure : defining->module.structures) {
-                    if (structure.name == full.substr(dot + 1)) {
-                        target = describe(*defining, structure);
+            if (const auto* declaration = program.lang_struct(builtin->second)) {
+                for (const auto& defining : program.units) {
+                    if (defining->module.name == declaration->module_name) {
+                        target = describe(*defining, *declaration);
+                        break;
                     }
                 }
             }
