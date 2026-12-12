@@ -1553,9 +1553,22 @@ void each_named_parameter(const std::vector<GenericParam>* scope, const std::str
         }
     }
 }
-// (type name, MarkerKind) pairs whose parts are being checked (marker_rule's coinductive set).
 enum class MarkerKind : uint8_t { Share = 0, Transfer = 1, ReloadSafe = 2 };
-using MarkerOpen = std::set<std::pair<std::string, uint8_t>>;
+// Each marker query is a conjunction. Visit each resolved nominal instance once per
+// marker, keeping the coinductive assumption on a back edge. The first failure ends
+// the entire walk, so no provisional answer escapes a cycle or a parameter scope.
+struct MarkerWalk {
+    std::unordered_map<const void*, uint8_t> visited;
+    bool first(const void* instance, MarkerKind kind) {
+        auto& seen = visited[instance];
+        const auto bit = static_cast<uint8_t>(1u << static_cast<unsigned>(kind));
+        if ((seen & bit) != 0) {
+            return false;
+        }
+        seen |= bit;
+        return true;
+    }
+};
 std::string_view task_policy(const Function& f) {
     for (const auto& a : f.annotations) {
         if (a.space == "task") {
@@ -1566,7 +1579,7 @@ std::string_view task_policy(const Function& f) {
 }
 // H4.1 (spec 12 rules 6-7) + RO.7 (`ReloadSafe`): whether `t` satisfies `Share`, `Transfer`,
 // or `ReloadSafe`. Unified coinductive structural walk.
-bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerOpen& open,
+bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerWalk& walk,
                  std::string* why) {
     const auto fail = [&](auto&& reason) {
         if (why) {
@@ -1578,7 +1591,6 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
     const char* marker = kind == MarkerKind::Share      ? "Share"
                          : kind == MarkerKind::Transfer ? "Transfer"
                                                         : "ReloadSafe";
-    const uint8_t kind_id = static_cast<uint8_t>(kind);
     switch (t.form) {
     case Type::Parameter:
         if (const auto* p = scope_type_parameter(program, t);
@@ -1612,7 +1624,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
         // `&T`: both need T Share; `&mut T`: the same marker of T.
         const MarkerKind inner_kind = t.form == Type::SharedReference ? MarkerKind::Share : kind;
         std::string inner;
-        if (marker_rule(program, *t.element, inner_kind, open, why ? &inner : nullptr)) {
+        if (marker_rule(program, *t.element, inner_kind, walk, why ? &inner : nullptr)) {
             return true;
         }
         return fail([&] { return "its referent " + inner; });
@@ -1625,17 +1637,17 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
     case Type::Array:
     case Type::Optional: {
         std::string inner;
-        if (marker_rule(program, *t.element, kind, open, why ? &inner : nullptr)) {
+        if (marker_rule(program, *t.element, kind, walk, why ? &inner : nullptr)) {
             return true;
         }
         return fail([&] { return "its element " + inner; });
     }
     case Type::Result: {
         std::string inner;
-        if (!marker_rule(program, *t.element, kind, open, why ? &inner : nullptr)) {
+        if (!marker_rule(program, *t.element, kind, walk, why ? &inner : nullptr)) {
             return fail([&] { return "its value " + inner; });
         }
-        if (!marker_rule(program, *t.error, kind, open, why ? &inner : nullptr)) {
+        if (!marker_rule(program, *t.error, kind, walk, why ? &inner : nullptr)) {
             return fail([&] { return "its error " + inner; });
         }
         return true;
@@ -1644,7 +1656,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
         if (t.params) {
             for (const auto& elem : *t.params) {
                 std::string inner;
-                if (!marker_rule(program, elem, kind, open, why ? &inner : nullptr)) {
+                if (!marker_rule(program, elem, kind, walk, why ? &inner : nullptr)) {
                     return fail([&] { return "its element " + inner; });
                 }
             }
@@ -1657,7 +1669,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
     if (t.traits && t.traits->interior_root && kind != MarkerKind::ReloadSafe) {
         return fail([&] { return shown() + " is InteriorMut (mutable behind `&`)"; });
     }
-    const std::string name = t.name.str();
+    const std::string& name = t.name.str();
     if (kind == MarkerKind::ReloadSafe && ((t.traits && t.traits->borrows) || t.ref_struct() ||
                                            name.find("$closure") != std::string::npos)) {
         return fail([&] { return shown() + " carries borrows or closure state"; });
@@ -1665,7 +1677,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
     const auto fields_hold = [&](const std::vector<Field>& fields, const std::string& owner) {
         for (const auto& field : fields) {
             std::string inner;
-            if (!marker_rule(program, field.type, kind, open, why ? &inner : nullptr)) {
+            if (!marker_rule(program, field.type, kind, walk, why ? &inner : nullptr)) {
                 return fail([&] {
                     std::string text = "`";
                     text += owner;
@@ -1695,7 +1707,7 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                     continue;
                 }
                 std::string inner;
-                if (!marker_rule(program, args[i], req_kind, open, why ? &inner : nullptr)) {
+                if (!marker_rule(program, args[i], req_kind, walk, why ? &inner : nullptr)) {
                     return fail([&] {
                         const char* req_name = req_kind == MarkerKind::Share      ? "Share"
                                                : req_kind == MarkerKind::Transfer ? "Transfer"
@@ -1716,6 +1728,9 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
     };
     if (program.structures) {
         if (auto found = program.structures->find(name); found != program.structures->end()) {
+            if (!walk.first(found->second, kind)) {
+                return true;
+            }
             const auto& s = *found->second;
             const auto* root = s.instance_of ? s.instance_of : &s;
             if (const auto* fn = root->async_fn;
@@ -1731,9 +1746,6 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                         return "operation '" + fn->name + "' is @task::" + std::string(policy);
                     });
                 }
-                if (!open.insert({name, kind_id}).second) {
-                    return true;
-                }
                 for (size_t i = 0; i < fn->parameters.size(); ++i) {
                     const auto& p = fn->parameters[i];
                     const auto* type = &p.type;
@@ -1748,15 +1760,13 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                         type = &s.fields[index].type;
                     }
                     std::string inner;
-                    if (!marker_rule(program, *type, kind, open, why ? &inner : nullptr)) {
-                        open.erase({name, kind_id});
+                    if (!marker_rule(program, *type, kind, walk, why ? &inner : nullptr)) {
                         return fail([&] {
                             return "operation '" + fn->name + "' holds parameter '" + p.name +
                                    "': " + inner;
                         });
                     }
                 }
-                open.erase({name, kind_id});
                 return true;
             }
             const bool opted = kind == MarkerKind::Share      ? root->unsafe_share
@@ -1768,17 +1778,14 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                                                                    : root->reload_safe_needs;
                 return override_holds(root->generics, needs, s.instance_args);
             }
-            if (!open.insert({name, kind_id}).second) {
-                return true;
-            }
-            const bool holds =
-                fields_hold(s.fields, why ? display_diagnostic_type(program, t) : std::string());
-            open.erase({name, kind_id});
-            return holds;
+            return fields_hold(s.fields, why ? display_diagnostic_type(program, t) : std::string());
         }
     }
     if (program.enumerations) {
         if (auto found = program.enumerations->find(name); found != program.enumerations->end()) {
+            if (!walk.first(found->second, kind)) {
+                return true;
+            }
             const auto& e = *found->second;
             const auto* root = e.instance_of ? e.instance_of : &e;
             const bool opted = kind == MarkerKind::Share      ? root->unsafe_share
@@ -1790,36 +1797,30 @@ bool marker_rule(const Program& program, const Type& t, MarkerKind kind, MarkerO
                                                                    : root->reload_safe_needs;
                 return override_holds(root->generics, needs, e.instance_args);
             }
-            if (!open.insert({name, kind_id}).second) {
-                return true;
-            }
-            bool holds = true;
             for (const auto& variant : e.variants) {
                 if (!fields_hold(variant.fields,
                                  display_diagnostic_type(program, t) + "." + variant.name)) {
-                    holds = false;
-                    break;
+                    return false;
                 }
             }
-            open.erase({name, kind_id});
-            return holds;
+            return true;
         }
     }
     // Scalars, bool, char, void and the other builtin leaves.
     return true;
 }
 bool marker_type(const Program& program, const Type& t, MarkerKind kind) {
-    MarkerOpen open;
-    return marker_rule(program, t, kind, open, nullptr);
+    MarkerWalk walk;
+    return marker_rule(program, t, kind, walk, nullptr);
 }
 bool marker_type(const Program& program, const Type& t, bool share) {
     return marker_type(program, t, share ? MarkerKind::Share : MarkerKind::Transfer);
 }
 // The E0863/E0864 tail: ": <path to the failing part>" or nothing.
 std::string marker_failure_tail(const Program& program, const Type& t, MarkerKind kind) {
-    MarkerOpen open;
+    MarkerWalk walk;
     std::string why;
-    marker_rule(program, t, kind, open, &why);
+    marker_rule(program, t, kind, walk, &why);
     return why.empty() ? std::string() : ": " + why;
 }
 std::string marker_failure_tail(const Program& program, const Type& t, bool share) {

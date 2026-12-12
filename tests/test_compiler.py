@@ -20788,6 +20788,34 @@ fn main(): i32 {
                     " atomic::fence(.release); atomic::fence(.acq_rel); }"
                     " fn main() {}")
 
+    def test_marker_shared_graph(self):
+        # Two edges per level, only 25 distinct structs. Both the verdict and
+        # the diagnostic walk must avoid expanding all 2**24 paths.
+        graph = "module main; struct S0 { v: u64; }\n" + "".join(
+            f"struct S{i} {{ a: (own S{i-1})?; b: (own S{i-1})?; }}\n"
+            for i in range(1, 25))
+        graph += "fn need<T: Share>(v: &T) {} fn main() {}\n"
+        self.accept(graph + "fn probe(s: &S24) { need(s); }")
+        self.assertLess(self.last_cpu, 0.3 * CPU_FACTOR)
+        # The back edge is provisional. A later failing variant rejects the root.
+        bad = self.reject(graph + "enum E { link { child: (own E)?, graph: S24 },"
+                          " bad { ptr: u8* } } fn probe(e: &E) { need(e); }", "E0863")
+        self.assertIn("E.bad.ptr", bad["diagnostics"][0]["message"])
+        self.assertLess(self.last_cpu, 0.3 * CPU_FACTOR)
+
+    def test_marker_walk_distinguishes_requirements(self):
+        # Moving a shared reference requires Share even after its referent
+        # has already passed Transfer in the same query.
+        bad = self.reject(
+            "module main;\n/// Invariant: uniquely owned pointer.\n"
+            "struct UniqueHandle impl unsafe Transfer { ptr: u8*; }\n"
+            "ref struct Pair { value: UniqueHandle; view: &UniqueHandle; }\n"
+            "fn need<ref T: Transfer>(v: &T) {} fn probe(v: &Pair) { need(v); } fn main() {}",
+            "E0863")
+        message = bad["diagnostics"][0]["message"]
+        self.assertIn("Pair.view", message)
+        self.assertIn("UniqueHandle.ptr", message)
+
     def test_share_transfer_markers(self):
         # H4.1 (spec 12 rules 6-7, memory-model.md E): structural Share / Transfer bounds.
         prelude = self.MARKER_PRELUDE
