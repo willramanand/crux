@@ -1,6 +1,6 @@
 # Data formats: json / toml / xml / csv as peers (G2.7)
 
-Status: design. Roadmap: clynx-packages `ROADMAP.md` G2.7 (decisions fixed, user-approved). Slot: after G0.10,
+Status: design. Roadmap: `clynx-packages:ROADMAP.md` G2.7 (decisions fixed, user-approved). Slot: after G0.10,
 before warp/loom grow more format users. Caps: doc ≤ ~400 lines; ≤ 10 steps per phase → phase a (10) + phase b.
 Open calls in §12: lead accepted all defaults (2026-12-11).
 
@@ -23,7 +23,7 @@ Open calls in §12: lead accepted all defaults (2026-12-11).
   and `@toml::Skip` on the same field. Forgetting one → the field silently gets serialized.
 - xml: no typed mapping, no DOM (events only), event struct `Attribute` (`xml/event.cx:11`) takes the natural annotation name.
 - `@toml::SkipIfNull` redundant: `Option.should_skip_toml` already skips null (`toml/typed.cx:814-818`).
-- Dangling: json module headers link `docs/architecture/std-json.md` (deleted 76cfb9886).
+- Dangling: json module headers link docs/architecture/std-json.md (deleted 76cfb9886).
 
 ## 2. Decisions (fixed by G2.7)
 
@@ -44,7 +44,7 @@ Derived calls (default taken; user may overrule, see §12):
   `Value` for the node view → `Value` stays the node name, never the root. xml and csv gain `Document`.
 - Errors: per-format `Error` + `ErrorKind` (prefix dropped: `TomlError` → `toml::Error`). Overrides std-vocabulary OC5
   (std-wide error names untouched) only inside these four modules: module path already disambiguates.
-- Ctor = `Options.default()` (std-vocabulary N2, clynx-packages `docs/architecture/std-vocabulary.md:80`).
+- Ctor = `Options.default()` (std-vocabulary N2, `clynx-packages:docs/architecture/std-vocabulary.md:80`).
 
 ## 3. Current → target API
 
@@ -284,11 +284,11 @@ Arena DOM: `Document` owns node arena + string bytes; `Element` / `Node` borrowe
 | edit | std users: `http/client.cx:21,165-166,216-218`, `http/message.cx:29-30,437-440`, `validate.cx:12-14`, `benchmarks/http/crux/server.cx` |
 | edit | `src/checker.cpp:16696`, `src/codegen/instances.cpp:1539` (P1) |
 | rename docs | `docs/architecture/std-encoding-{toml,xml,csv}.md` → `std-{toml,xml,csv}.md`; `std-encoding-g24.md` links updated |
-| new docs | this doc; manual chapter `docs/manual/30-data-formats.md` (number = next free); `docs/std-index.md` regenerated |
-| fix | json module headers → link this doc (was dead `std-json.md`) |
+| new docs | this doc; manual chapter `docs/manual/NN-data-formats.md` (NN = next free); `docs/std-index.md` regenerated |
+| fix | json module headers → link this doc (was dead std-json.md) |
 | new fuzz | `tests/fuzz/{toml_std,xml,xml_typed,csv}/main.cx` (mirror `tests/fuzz/json/main.cx`) |
 | tests | `tests/test_compiler.py` (63 json + 16 toml/xml/csv refs, 43 annotation uses), `test_lsp.py` (5), `test_project.py` (3), `test_formatter.py` (2) |
-| clynx-packages | `packages/weft/src/{advice,auth,binding,config,controller,negotiate,openapi,ops,testkit,ws}.cx`, 14 test files, `samples/todo_api` (2); weft m1/m2/m3 docs; `docs/std-migration.md` §8; `ROADMAP.md` |
+| clynx-packages | `packages/weft/src/{advice,auth,binding,config,controller,negotiate,openapi,ops,testkit,ws}.cx`, 14 test files, `samples/todo_api` (2); weft m1/m2/m3 docs; `clynx-packages:docs/std-migration.md` §8; `clynx-packages:ROADMAP.md` |
 
 Snapshot: std digest covers content → move invalidates automatically. `std_snapshot_version` (`src/std_snapshot.hpp:38`,
 = 4) bumps → 5 only if P1 changes `ProgramStaticAssertReq` layout (default: no change).
@@ -296,7 +296,7 @@ Snapshot: std digest covers content → move invalidates automatically. `std_sna
 ## 8. Migration plan
 
 - No aliases. Each step that renames / removes public std API sweeps both repos in same step and adds rows to
-  clynx-packages `docs/std-migration.md` new section:
+  `clynx-packages:docs/std-migration.md` new section:
 
 ```markdown
 ## 8. Data formats (G2.7, design cairn docs/architecture/data-formats.md)
