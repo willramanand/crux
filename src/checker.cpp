@@ -5310,7 +5310,7 @@ std::optional<std::pair<std::string, uint64_t>> simd_alias(const std::string& na
 // The unqualified SIMD spellings are fallbacks. Look up an existing binding
 // without resolving it, so a private or malformed type keeps its own diagnostic.
 bool shadows_simd(const Program& program, const Unit& unit, const std::string& name) {
-    if (unit.builtin_types.contains(name) || unit.imported_symbols.contains(name) ||
+    if (unit.builtin_types.contains(name) || imported_symbol(unit, name) ||
         unit.imports.contains(name) ||
         (unit.module.alias_index && unit.module.alias_index->contains(name))) {
         return true;
@@ -5327,9 +5327,11 @@ bool shadows_simd(const Program& program, const Unit& unit, const std::string& n
            std::any_of(unit.module.interfaces.begin(), unit.module.interfaces.end(),
                        [&](const auto& i) { return i.name == name; });
 }
-bool simd_template(const Program& program, const Unit& unit, const std::string& name) {
+bool simd_template(Program& program, Unit& unit, const std::string& name) {
     if (name == "simd.Simd") {
-        return !exact_unit(program, unit, "simd") && !shadows_simd(program, unit, "simd");
+        // A symbol-only import also makes its full path available, including
+        // a re-export or an item imported under another name.
+        return !module_member(program, unit, name) && !shadows_simd(program, unit, "simd");
     }
     return name == "std.simd.Simd" || (name == "Simd" && !shadows_simd(program, unit, name));
 }

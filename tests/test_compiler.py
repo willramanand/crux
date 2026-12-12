@@ -39548,6 +39548,31 @@ fn main(): i32 {
                             'fn main() {}')
         self.assertIn('E0101', [d['code'] for d in check()['diagnostics']])
 
+    def test_simd_canonical_symbol_paths(self):
+        declaration = 'pub struct Simd<T, const N: usize> { pub lane: T; }'
+        for home in ['module simd; ' + declaration, 'module simd; pub import storage::Simd;']:
+            for statement, alias in [('import simd as vectors;', 'vectors::Simd'),
+                                     ('import simd::Simd;', 'Simd'),
+                                     ('import simd::Simd as Custom;', 'Custom'),
+                                     ('import simd::{Simd as Custom};', 'Custom')]:
+                with self.subTest(home=home, statement=statement):
+                    files = {
+                        'storage.cx': 'module storage; ' + declaration,
+                        'simd.cx': home,
+                        'main.cx': (f'module main; {statement} '
+                                    f'fn f(v: simd::Simd<bool, 4>): {alias}<bool, 4> {{ return v; }} '
+                                    f'fn g<T: Copy>(v: {alias}<T, 4>): simd::Simd<T, 4> {{ return v; }} '
+                                    'fn main() { let v: simd::Simd<bool, 4> = { lane: true }; '
+                                    'let w = g<bool>(f(v)); discard w.lane; }'),
+                    }
+                    data = self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+                    self.assertEqual(data['diagnostics'], [], data)
+        # Explicit imports do not make unrelated names available.
+        files = {'simd.cx': 'module simd; pub struct Other {}',
+                 'main.cx': 'module main; import simd::Simd as Custom; fn main() {}'}
+        data = self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+        self.assertIn('E0110', [d['code'] for d in data['diagnostics']], data)
+
     def test_simd_type_layout(self):
         # H7.3 (D-H7.1, D-H7.2, D903): `Simd<T, N>` / `TxN` aliases, layout next_pow2(N * size)
         # aligned to it, Plain iff no tail padding (E0832), lane rules E0850.
