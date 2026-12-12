@@ -1833,6 +1833,32 @@ class CompilerTests(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0)
         self.assertIn("destroy_empty on a non-empty list", run.stderr)
 
+    @mock.patch.dict(os.environ, CRUX_INTERNAL_RECHECK_INSTANCES="1")
+    def test_linear_array_list_rollback_recheck(self):
+        # The list owns only the two remaining elements. Rollback must drop them in
+        # order and free the block, while the removed element stays live in the caller.
+        head = self.ARRAYLIST_PRELUDE.replace("struct Tracked", "linear struct Tracked")
+        head += "fn Tracked.finish(self: Tracked) {}\n"
+        program = head + """
+fn rollback(xs: ArrayList<Tracked>) fails i32 { return err(1); }
+fn main(): i32 {
+    let c = AtomicShared.new(Counting.new(Heap {}));
+    let log = Shared.new(Cell.new(0 as i64));
+    var xs = ArrayList<Tracked>.using(AllocRef.shared(c.clone()));
+    xs.push(tracked(1, &log));
+    xs.push(tracked(2, &log));
+    xs.push(tracked(3, &log));
+    let last = xs.remove(2);
+    discard rollback(move xs);
+    let rolled_back = log.get().get() == 12 && c.get().live_blocks() == 0;
+    (move last).finish();
+    if (!rolled_back || log.get().get() != 123) { return 1; }
+    return 0;
+}
+"""
+        self.native(program, 0)
+        self.reject(head + "fn lose(xs: ArrayList<Tracked>) {} fn main() {}", "E0208")
+
     def test_linear_parameter_admission_in_types(self):
         # HX1.4 (L1418, D824): a `<linear U>` parameter written as the argument of a type whose
         # parameter does not admit linear types is E0126 in a `let` annotation and in a

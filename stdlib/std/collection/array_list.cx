@@ -1040,7 +1040,9 @@ fn drop_range_and_free<linear T>(
     var i = start;
     while (i < count) {
         unsafe {
-            let _element = ptr.add(i).read();
+            // The list still owns each initialized slot in this range. Moving a
+            // linear element into a local would create a new obligation during rollback.
+            ptr.add(i).drop_in_place();
         }
         i = i + 1;
     }
