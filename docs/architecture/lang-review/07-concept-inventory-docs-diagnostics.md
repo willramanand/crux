@@ -380,11 +380,11 @@ E0704 (37) categories:
 
 | Layer | Content | Home | Rule |
 |---|---|---|---|
-| 1 Normative | language rules only (no ids, no stages, no perf) | `docs/spec/` split per chapter, "Clynx Language Specification" | change = language decision |
+| 1 Normative | language rules only (no ids, no stages, no perf) | proposed chapter files in docs/spec/, "Clynx Language Specification" | change = language decision |
 | 2 Implemented status | per-feature status / targets / evidence tests | generated from inventory (§5.4) → spec appendix + `capabilities` + README table | never hand-written |
 | 3 Teaching | manual chapters; every "not yet" = `expect-error` block (L6.2) | `docs/manual/` | doc-tested |
 | 4 Proposed / experimental | design docs with `Status: proposed\|accepted\|implemented\|superseded` + analyzed commit | `docs/architecture/` | header mandatory (lint) |
-| 5 Rationale / ledger | D-ids → one line each + link | restore `docs/ledger.md` from git history (pre-`76cfb9886`) or strip ids | ids in code must resolve (lint) |
+| 5 Rationale / ledger | D-ids → one line each + link | restore the deleted docs/ledger.md from git history (pre-`76cfb9886`) or strip ids | ids in code must resolve (lint) |
 | 6 Perf targets vs measured | targets in spec §17; measured in bench output | bench JSON + generated table | — |
 | 7 Limitations | from inventory rows with `status: limited` + diag code | generated | paired negative test |
 
@@ -478,7 +478,7 @@ gains rows, **L6.3** rewritten (8.6), **L7.6** gains LSP list (8.5). New: 8.1, 8
 | 8.4 (L2.3=L6.1) | `features.toml` inventory | new file, `src/main.cpp:242-333`, project_main capabilities, gen spec appendix | schema §5.4; seed from this doc's §1 tables; generate capabilities JSON 2.0 | inventory CTest (evidence exists + passes; negative codes) | capabilities derived only; README table generated | L6.2 | low |
 | 8.5 (L7.6+) | LSP ownership hovers | `src/lsp/features_navigation.cpp`, hints | hover: effective receiver view, result origin, capability set + failing path, captures, async frame live set, allocation marker | LSP tests per hover | user-visible: live editor check | 8.3 facts | medium |
 | 8.6 (L6.3 rewrite) | Std doc gate green on both hosts | `tests/test_doc_examples_std.py`, `src/doc/check.cpp:86-101`, std sources | harness entry gates posix/windows modules by `@target`; fix interface-requirement `@fails` bug; sql/http/toml internals → `pub(pkg)`/private; fix 17 prose/type `@fails`; decide async-op `@fails` | test green Windows + Linux | 0 E0700/E0704; gate pre-merge | — | low |
-| 8.7 (new L6.5) | Docs layering + rationale recovery | spec split, `docs/ledger.md` from git history, arch-doc status header lint | restore ledger lines for ids still cited (or strip ids); fix UTF-8; spec stage table → generated; mark `@codegen::naked` planned | link + id-resolve lint | 0 dangling `.md`, 0 unresolved D-ids | 8.4 | low |
+| 8.7 (new L6.5) | Docs layering + rationale recovery | spec split, historical docs/ledger.md from Git, arch-doc status header lint | restore ledger lines for ids still cited (or strip ids); fix UTF-8; spec stage table → generated; mark `@codegen::naked` planned | link + id-resolve lint | 0 dangling `.md`, 0 unresolved D-ids | 8.4 | low |
 | 8.8 (new L6.6) | Naming sweep | strings, binaries, env, cache dir, schema | §6 plan | grep test on user-visible output | no `crux` in user-visible output | — | low (breaking OK) |
 | 8.9 (new L7.7) | Surface consolidation | parser, std | delete `pub(std)` → `pub(pkg)` (816 sites); `public` unreserved; `inline`/`noinline` → `@codegen::*` (if capability investigator agrees); lang constructs resolve lang items w/o import (`gen fn`, `size_of`); decide receiver-view publication (auto-publish inferred view in module summary vs keep syntax) | per change: old spelling = migration diag | sweeps done in std + consumers | 02/03 reports | medium |
 

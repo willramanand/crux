@@ -52,7 +52,7 @@ restarts it.
 ## 4. Keep unchanged
 
 Four ownership forms + two loan rules; no lifetime parameters; explicit `own`/`move` outside return/scope-end;
-`linear` + `consume`; explicit Fn kinds in signatures; Result + `try`, no exceptions; panic = process termination;
+`linear` with explicit completion obligations; explicit Fn kinds in signatures; Result + `try`, no exceptions; panic = process termination;
 `impl unsafe X` as the single trust point; executor-free async ops; no preprocessor; C ABI + freestanding; HTTP in std
 (user decision).
 

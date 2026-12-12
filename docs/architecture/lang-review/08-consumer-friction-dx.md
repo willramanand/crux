@@ -7,8 +7,8 @@ breaking changes allowed → migration = work item, never reason to keep worse d
 Evidence sources: vortex-crux (651k lines excl `reference/c3`), clynx-packages (p-rhift 185k, p-veyl 87k, weft 59k,
 syn 4.5k), ProjectThoth 55k, cairn `examples/` 1.8k, `stdlib/std` 240k (baseline, not consumer). Standalone
 `C:/repos/rhift` + `C:/repos/veyl` = stale mirrors of `packages/*` → not double-counted.
-Friction logs read: vortex `docs/crux-friction.md` (V-001..V-024), veyl `docs/crux-friction.md` (P-001..P-011),
-rhift `docs/crux-friction.md` (F-001..F-049), Thoth `docs/CLYNX_REQUIREMENTS.md` §6 (G1..G21).
+Friction logs read: `vortex-crux/docs/crux-friction.md` (V-001..V-024), `clynx-packages/packages/veyl/docs/crux-friction.md` (P-001..P-011),
+`clynx-packages/packages/rhift/docs/crux-friction.md` (F-001..F-049), `ProjectThoth/docs/CLYNX_REQUIREMENTS.md` §6 (G1..G21).
 
 Measurement (re-run any time):
 - `python C:/repos/tmp/lang-review/consumers/tools/count.py` → `tools/counts.txt`, `counts_pkgs.txt` (feature regex counts per repo)

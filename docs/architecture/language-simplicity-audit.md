@@ -59,20 +59,20 @@ Counts are from A7 §1 unless marked. "Spellings" = distinct surface forms that 
 | Borrows | `&T`, `&mut T`, `&*x`, `&mut *x` | E0902 path canon bug (L3.1) | vortex `&*` 774; 38 E0902 workarounds (std 31, packages 7) | bug + tax |
 | Borrowed generics | `<ref T>`, `ref type`, `ref struct` | twin types (BufReader vs `Reader<ref R>`) | std `<ref T>` ~590 | opt-in default is backwards |
 | Borrow provenance | `from a`, `from self`, `from a, b` | none | std `from` ~803, bare `from self` 527, elidable 528 (A8) | redundant 2/3 of time |
-| Receiver views | `.{field, …}` on receivers | resolve_call_receiver_view | published `.{` uses: 0 | unused surface |
-| Copy | `copy struct`, `impl Copy`, implicit for scalars, tuple settle | ≥8 implementations (A3 §2) | — | drift risk |
+| Receiver views | `.{field, …}` on receivers | inferred and exported views selected inline (borrowing.cpp:6280–6302) | published `.{` uses: 0 | unused surface |
+| Copy | inferred from structure, queried via the bound `T: Copy` (spec §5). No conformance can grant Copy | ≥8 implementations (A3 §2) | — | drift risk |
 | Transfer/Share/ReloadSafe | `impl unsafe Transfer` etc., auto-derivation, module privilege | `is_memory_module` 13, `is_atomic_module` 9 sites | code `impl unsafe` 173 (Transfer 100, Share 58, ReloadSafe 15) | trust spread thin |
-| Linear | `linear struct`, `<linear T>`, `consume` | none | — | keep |
-| Callables | `Fn/FnMut/FnOnce`, `own Fn`, `&mut FnMut`, `fails`, `move [..]` | `erase_borrowed_once` (service.cx:576) | 681 package closure literals, 504 with written return type, captures 100% `move` (A2 §1) | inference gap |
+| Linear | `linear struct`, `linear enum`, `<linear T>` | none | — | keep |
+| Callables | `Fn/FnMut/FnOnce`, `own Fn`, `&mut FnMut`, `fn [move x]` | `erase_borrowed_once` (service.cx:576) | 681 package closure literals, 504 with written return type, captures 100% `move` (A2 §1) | inference gap |
 | Cleanup | drop, `defer`, linear consume, partial move | `defer` banned in async (E0901) | `defer` statements: 0 in std/packages/vortex, 23 in thoth | eager `defer` unusable (X6) |
-| Errors | `Result`, `try`, `fails`, `ok/err`, `.map_error` vs `map_err` | Result methods via sealed owner (parser.cpp:5556) | 49% of mapping arms drop the cause (A2 §3) | lossy by default |
-| Async | `async fn`, op markers, `tasks{spawn}`, `block_on`, E0209 | hand-written reactor rules | async_sql: 92 `AtomicShared` + 90 `.lock()` to dodge E0209 (A4) | blocked ordinary code |
+| Errors | `Result`, `try`, `fails`, `ok/err`, `wraps` | Only `Slice`, `SliceMut` and `Option` have sealed method owners (parser.cpp:5558). D4.4 proposes adding `Result` | 49% of mapping arms drop the cause (A2 §3) | lossy by default |
+| Async | `async fn`, `await`, `block_on`. `tasks` and `spawn` are reserved (E0901, A7 §1.9) | hand-written reactor rules | async_sql: 92 `AtomicShared` + 90 `.lock()` to dodge E0209 (A4) | blocked ordinary code |
 | Visibility | `pub`, `pub(std)`, `pub(pkg)`, reserved `public` | `pub(std)` 816 sites | — | std-only tier |
 | Keywords | 47 reserved, ≥35 contextual | — | `spawn`, `tasks`, `public` reserved for little or no use | surface noise |
 | Annotations | 23 `@ns::name` | `inline` is a keyword, not an annotation | — | inconsistent rule |
 
 Overloaded words: `new` (keyword and `T.new()` convention), `from` (provenance clause and conversion name),
-`discard` (drop owned value and ignore Result) (A7 §2.1).
+`discard` (ignore a Result or destroy an owned value). A non-Copy binding needs `discard move x` today (A7 p02).
 
 ## 3. Evidence: verified counts
 
@@ -135,11 +135,11 @@ This comparison does not establish identical ASTs for all programs.
 
 ## 5. Weaknesses
 
-### 5.1 Soundness holes (fix before any simplification)
+### 5.1 Correctness, performance and safety risks
 
 | Id | Hole | Evidence | Effect |
 |---|---|---|---|
-| S1 (L10.0) | Async op Transfer is derived from the signature at checker.cpp:17583–17595, but the frame stores body locals (async_transform.cpp:822). A non-Transfer by-value argument held across await can appear transferable. | probe `async/p14b` | possible data race after `thread::start` handoff |
+| S1 (L10.0) | The placeholder operation used for Transfer checks contains only borrowed parameter fields (checker.cpp:17583–17595). The transform adds by-value parameters and live locals later (async_transform.cpp:822). A non-Transfer by-value argument held across await can appear transferable. | probe `async/p14b` | possible data race after `thread::start` handoff |
 | S2 (L3.4) | `make_instance` caches instances by spelled name (checker.cpp:4530, key 4559–4567). Two different `T`s with the same spelling share one verdict. | probes `ownership/p07` min_m, min_n, min_o | false accept; caught only by E9000 at lowering/statements.cpp:235 (an ICE, not a diagnostic) |
 | S3 | Std privileges (InteriorMut, Uninit never-drop) are granted by module name. A user file declaring `module std::memory::core;` gets them. | probes `capabilities/p01`, `p02` (exit 0 vs 7) | user code bypasses capability checks |
 | S4 | Cancel drops linear locals through their destructor (lowering/async.cpp:282). The linear "must consume" obligation is silently waived. | A2 §2.1 X7 | missing policy for cancellation and for values lacking a rollback destructor |
@@ -257,7 +257,7 @@ Full per-change specs live in the design doc; ordering in the roadmap.
 | Four ownership forms + R1/R2 | small, learnable, sound (A1 §0) |
 | No lifetime parameters | the `from` clause plus R2 covers observed code (A1 §10 rejects lifetime params) |
 | Explicit `own` and `move` at ownership-changing call sites (outside the return/scope-end cases) | N4 |
-| `linear` + `consume` | cheap must-use obligation (A2) |
+| `linear` with explicit completion obligations | cheap must-use obligation (A2) |
 | Explicit Fn kinds in signatures | callers see what a callback may do (A2 §1) |
 | Result + `try`; no exceptions; panics terminate | N10 |
 | `impl unsafe X` as the only user trust point | A3 |

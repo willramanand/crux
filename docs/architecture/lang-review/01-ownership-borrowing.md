@@ -181,7 +181,7 @@ Risks: every std `unsafe` generic container must be re-audited for "stores T som
 value" (global caches, thread hand-off) → those get `Owned` (L9.2 extension). One-scope limitation becomes more
 visible (a list of views from two sources keeps both borrowed) → diagnostic must say which push added the loan.
 Migration: delete `ref` from params (fix-it), add `Owned` where the compiler asks (few: thread/task/Shared/global
-APIs); `docs/migration/language.md` entry.
+APIs); add an entry to the planned L11 migration guide.
 
 ---
 
@@ -420,7 +420,7 @@ release + recheck; std snapshot + LSP hover show distinct instances.
 - **L-OWN.5** instance-level borrowedness + optional `ref` (§1 I1+I3). Files: checker `contains_borrow` for Named
   instances, E0207 sites, ref-struct parameter paths in borrowing.cpp. Tests p09 r1-r3 accept for `u32`
   args, reject for `&u32` args; pub struct with literal borrowed field w/o `ref` → error + fix-it. Then merge std
-  twins (BufReader/Reader). Design doc first (`docs/architecture/borrowed-aggregates.md`). Deps: L-OWN.1.
+  twins (BufReader/Reader). First write the design in docs/architecture/borrowed-aggregates.md. Deps: L-OWN.1.
 - **L-OWN.6** flip generic default + `Owned` bound; delete `<ref T>` / `ref type` (§2). Files: checker
   (instantiate_type E0204, bounds), borrowing.cpp generic-body rules, std audit of unsafe generic storage
   (L9.2), manual ch6. Tests: p09 r4-r6 accept; `spawn` of borrowed closure → "needs Owned"; `ArrayList<StringView>`

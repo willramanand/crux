@@ -391,7 +391,7 @@ Objective: one `caps(type_id)` with SCC fixpoint + per-generic formula; replaces
 zero_valid / traits() copy loops / type_facts / program_import tuple settle. Files: new `src/capabilities.{hpp,cpp}`
 + `capabilities.def`, checker.cpp (1244-1748, 3661-3706, 6330, 30416-30573), program_import.cpp 1283/1389,
 std_snapshot.cpp, Clynx `compiler/src/check/declare.cx` / `body.cx` (generated table). Steps: (1) design note
-`docs/architecture/capabilities.md`; (2) C++ impl behind same answers, diff harness over std + tests (verdict
+[structural capabilities](../structural-capabilities.md); (2) C++ impl behind same answers, diff harness over std + tests (verdict
 equality per type); (3) switch C++; (4) generate Clynx table, delete ports; (5) snapshot carries caps.
 Tests: p06 diamond n=24 < 0.3 s (perf gate), tuple-of-ref-struct cross-module, every existing marker test.
 Accept: zero verdict diffs over std + test corpus; p06 linear. Deps: L0. Risk: medium (coinductive semantics

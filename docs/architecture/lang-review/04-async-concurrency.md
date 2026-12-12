@@ -3,7 +3,7 @@
 Scope: async fn / await / `task::Operation` model, executors, reactors, cancellation, `std::context`, cleanup,
 frame stability (E0209, D1058/D1088, draft D1127 pinning), structured concurrency, threads, Transfer/Share of
 operations. Base: cairn main `16a3fbaf5`; prebuilt `build-release/clynxc.exe` (Dec 10, close to main). Async v2
-draft: branch `docs/async-v2`, `C:/repos/cairn/.claude/worktrees/async-v2/docs/architecture/async.md` (cited
+draft: branch `refs/heads/docs/async-v2`, `C:/repos/cairn/.claude/worktrees/async-v2/docs/architecture/async.md` (cited
 "draft §x"). Probes: `C:/repos/tmp/lang-review/async/pNN_*/main.cx`, run via `sh run.sh <dir> run|check|build`
 (same dir; output in `<dir>/out.txt`). User directive 2026-12-11: breaking changes allowed → migration is a work
 item, never a reason to keep a worse design.

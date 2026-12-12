@@ -58,7 +58,7 @@ result. Evaluate each feature against all eight criteria.
 | F3 | Local reasoning: a reader can predict behavior from the body and the signatures it calls | no body-to-caller inference edges outside the package |
 | F4 | Build cost measured | A/B on the L4.1 harness; budget stated in the row (default ≤ 1% vortex edit, ≤ 5% for borrow-heavy work) |
 | F5 | Diagnostics exist before the feature: every new rejection has a code, a rule name and, if mechanical, a fix-it | registry entry (L1.3) |
-| F6 | Migration is mechanical or listed | `docs/migration/language.md` entry + fix-it |
+| F6 | Migration is mechanical or listed | Entry in the planned L11 guide and a fix-it for mechanical changes |
 | F7 | One implementation | C++ only after L0.4; shared tables generated, never hand-ported |
 | F8 | Evidence of demand | consumer counts, scenario corpus (A8), or a soundness need |
 
@@ -207,7 +207,7 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 | Change | Count | Rule | Migration |
 |---|---|---|---|
 | delete `pub(std)` | 816 sites | `pub(pkg)` covers it; std is a package | fix-it rewrite |
-| unreserve `public`, `spawn`, `tasks` | — | unreserve `public` first. Keep contextual parsing for `tasks{spawn}` until the D6.4 migration | none |
+| unreserve `public`, `spawn`, `tasks` | — | these spellings are reserved today. D6.4 proposes `async let` independently of the unimplemented `tasks` and `spawn` | none |
 | `inline` / `noinline` → `@codegen::inline` / `@codegen::noinline` | — | hint → annotation (D1.1) | fix-it |
 | lang constructs resolve lang items without an import | `gen fn` → `std::iter`, `size_of` → `memory` (A7 §7 #8) | lang items are found by id | none |
 | redundant `ref` on Fn bounds | 57 (A2 §4) | lint, then gone with D2.2 | fix-it |
@@ -254,7 +254,7 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 | Diagnostics | error moves to the library body: "`T` needs `Owned` because it is stored by `new` (line …)"; the one-scope limit names which push added the loan |
 | Tooling | fix-it deletes `ref` from params; adds `Owned` where asked |
 | Migration | yes (`<ref T>` removal, `Owned` additions) |
-| Acceptance | p09 r4–r6 accept; `spawn` of a borrowed closure → "needs Owned"; `ArrayList<StringView>` local accepted, stored in an owned struct rejected; std audit list closed; borrow-work gate met |
+| Acceptance | p09 r4–r6 accept; `thread::start` with a borrowed closure → "needs Owned"; `ArrayList<StringView>` local accepted, stored in an owned struct rejected; std audit list closed; borrow-work gate met |
 
 ### D2.3 `from` default and lint (L-OWN.7)
 
@@ -453,7 +453,7 @@ Open (LD-035): linear (forces `finish`) vs drop-flush-ignoring-error. Today `pro
 | export index | full-closure loader (modules.cpp ~1668) | facade pub import → index rows; symbol import loads defining module + signature deps | L5.2 | sqluuid ≤ uuid + 2 modules |
 | declaration-only std loading | — | bodies from snapshot on reach | L5.3 | — |
 | contract card | prose 139 panic mentions, 0 tags | derived card (alloc / panics / blocks / thread) in doc JSON, HTML, hover | L5.4 | derived, never hand tags |
-| naming sweep | A5 §3 | `try_` = fails only; allocator `_in` suffix; Duration everywhere; iterator/error names; `_to` encoders | L5.5 | migration entries in `docs/migration/language.md` |
+| naming sweep | A5 §3 | `try_` = fails only; allocator `_in` suffix; Duration everywhere; iterator/error names; `_to` encoders | L5.5 | migration entries in the planned L11 guide |
 | duplicates | two Contexts, stream interfaces, SqlCancel, hex/base64, `same_sv` ×5 | one of each; `task::Context` → `task::Cx` (D6.8, LD-015; 05's `PollCx` not taken) | L5.6, L7.1 | — |
 | std boundary | sqlite/odbc, QUIC/h3, smtp, validate/jobs in std | **open, user decision** (touches sql-split) | L5.7 | — |
 | HTTP stays in std | user decision | keep | — | — |
@@ -489,7 +489,7 @@ Open: P4 bans the `select(&mut a, &mut b)` loop idiom (LD-036); lending Fn vs `A
 | D7.5 | std doc gate green | §D0.5 | fix visibility + checker bug; gate pre-merge | L6.3 (8.6) |
 | D7.6 | docs layering + rationale | ledger deleted 76cfb9886 | restore cited ids or strip; spec stage table generated; this review's ledger continues as LD-ids | L6.5 (8.7) |
 | D7.7 | naming | `crux` in user-visible output | Crux → Clynx sweep | L6.6 (8.8) |
-| D7.8 | migration + agent pack | user decision | every breaking change: `docs/migration/language.md` entry + fix-it if mechanical + `AGENT-BRIEF.md` | L11 |
+| D7.8 | migration + agent pack | user decision | For each breaking change, add an entry to the planned docs/migration/language.md and a fix-it for mechanical edits. Assemble the agent pack in docs/migration/AGENT-BRIEF.md | L11 |
 
 ## 8. Unified cleanup behavior matrix
 
