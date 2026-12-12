@@ -5,8 +5,10 @@
 
 #include <algorithm>
 #include <deque>
+#include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -322,6 +324,48 @@ class Body : private Storage {
     }
 };
 
+// Calling get directly on a T.Inner, or projecting a wrapper's Item,
+// can produce a single leaf named T.Inner.Item. Each step belongs to
+// a different interface. Carry an open suffix to the next caller.
+inline std::optional<Type> resolve_member(const Program& program, const GenericParam& owner,
+                                          Type actual, std::string_view path,
+                                          void (*charge)(uint64_t)) {
+    const GenericParam* bound = &owner;
+    while (!path.empty()) {
+        if (actual.form == Type::Parameter) {
+            return projection_type(actual, std::string(path));
+        }
+        const auto dot = path.find('.');
+        const std::string member(path.substr(0, dot));
+        actual = project_associated(program, *bound, actual, projection_type(owner.type, member));
+        if (dot == std::string_view::npos) {
+            break;
+        }
+        path.remove_prefix(dot + 1);
+        const GenericParam* next = nullptr;
+        for (const auto& [_, interface] : bound->interfaces) {
+            if (!interface) {
+                continue;
+            }
+            charge(1 + interface->types.size());
+            for (const auto& type : interface->types) {
+                if (type.name == member && !type.bound.empty()) {
+                    next = &type.bound.front();
+                    break;
+                }
+            }
+            if (next) {
+                break;
+            }
+        }
+        if (!next) {
+            return std::nullopt;
+        }
+        bound = next;
+    }
+    return actual;
+}
+
 // A call through T.Inner can turn I.Item into T.Inner.Item. Keep the
 // forwarding edge instead of concatenating an unbounded path for recursive
 // calls. Each concrete use follows that edge once per distinct receiver.
@@ -363,6 +407,7 @@ inline void validate(Program& program, const std::vector<Edges>& units, void (*c
     std::unordered_map<Function*, Storage> bindings;
     std::unordered_map<const Edge*, std::pair<std::string, Type>> failures;
     std::unordered_set<const Edge*> excessive;
+    std::unordered_set<const Edge*> unresolved;
     std::set<std::tuple<const Edge*, const GenericParam*, std::string, std::string>> visited;
     while (!work.empty()) {
         auto [use, requirement] = std::move(work.front());
@@ -390,10 +435,13 @@ inline void validate(Program& program, const std::vector<Edges>& units, void (*c
             continue;
         }
         const auto& owner = use->owner();
-        const auto actual = requirement.name.empty()
-                                ? use->argument
-                                : project_associated(program, owner, use->argument,
-                                                     projection_type(owner.type, requirement.name));
+        const auto resolved =
+            resolve_member(program, owner, use->argument, requirement.name, charge);
+        if (!resolved) {
+            unresolved.insert(edge);
+            continue;
+        }
+        const auto& actual = *resolved;
         const auto path = use->prefix.empty() || requirement.name.empty()
                               ? use->prefix + requirement.name
                               : use->prefix + "." + requirement.name;
@@ -422,11 +470,16 @@ inline void validate(Program& program, const std::vector<Edges>& units, void (*c
         const Expr* last = nullptr;
         for (const auto& edge : units[u]) {
             const auto failure = failures.find(&edge);
-            if (edge.call == last || (failure == failures.end() && !excessive.contains(&edge))) {
+            if (edge.call == last || (failure == failures.end() && !excessive.contains(&edge) &&
+                                      !unresolved.contains(&edge))) {
                 continue;
             }
             last = edge.call;
             recover(source, [&] {
+                if (failure == failures.end() && unresolved.contains(&edge)) {
+                    source.fail("E0301", "cannot resolve the bound of a projected result",
+                                edge.call->span);
+                }
                 if (failure == failures.end()) {
                     source.fail("E0002", "generic result obligations exceed 256 projected calls",
                                 edge.call->span);

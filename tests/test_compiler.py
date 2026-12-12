@@ -1620,6 +1620,61 @@ fn lose<I: Get>(x: &I) { let y = x.get(); }
                 self.assertEqual(diag["primary_span"]["start_line"], prefix.count("\n") + 1)
                 self.assertIn("'" + slot + "'", diag["message"])
 
+    def test_nested_projected_result_obligations(self):
+        # Both a direct bound method and a wrapper's associated type
+        # produce one leaf named T.Inner.Item in the open body.
+        head = """module main;
+interface Get { type Item; fn get(self: &Self): Self.Item; }
+struct S impl Get {}
+type S.Item = Result<i32, i32>;
+fn S.get(self: &Self): Result<i32, i32> { return ok(1); }
+struct N impl Get {}
+type N.Item = i32;
+fn N.get(self: &Self): i32 { return 1; }
+interface Outer { type Inner: Get; }
+struct A impl Outer {}
+type A.Inner = N;
+struct B impl Outer {}
+type B.Inner = S;
+struct Wrap<X: Get> impl Get { inner: X; }
+type Wrap.Item = X.Item;
+fn Wrap.get(self: &Self): X.Item { return self.inner.get(); }
+fn lose<I: Get>(x: &I) { let item = x.get(); }
+fn direct<T: Outer>(x: T.Inner) { let item = x.get(); discard move x; }
+fn wrapped<T: Outer>(x: T.Inner) {
+    let w = Wrap<T.Inner>{inner: move x};
+    lose(&w);
+    discard move w;
+}
+struct Adapter<X: Get> impl Outer {}
+type Adapter.Inner = X;
+fn relay<V: Get>(x: V) { direct<Adapter<V>>(move x); }
+interface Layer { type Middle: Outer; }
+struct LayerA impl Layer {}
+type LayerA.Middle = A;
+struct LayerB impl Layer {}
+type LayerB.Middle = B;
+fn via<T: Outer>(v: T.Inner?) {
+    if let x = move v { let item = x.get(); discard move x; }
+}
+fn deeper<U: Layer>() { via<U.Middle>(null); }
+"""
+        for good, bad, slot in (
+            ("direct<A>(N{});", "direct<B>(S{});", "T.Inner.Item"),
+            ("wrapped<A>(N{});", "wrapped<B>(S{});", "T.Inner.Item"),
+            ("relay(N{});", "relay(S{});", "V.Item"),
+            ("deeper<LayerA>();", "deeper<LayerB>();", "U.Middle.Inner.Item"),
+        ):
+            with self.subTest(bad=bad):
+                prefix = head + "fn main() {\n"
+                self.accept(prefix + good + "\n}")
+                self.accept(prefix.replace("let item = x.get();", "discard x.get();") + bad + "\n}")
+                data = self.reject(prefix + bad + "\n}", "E0301")
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
+                diag = data["diagnostics"][0]
+                self.assertEqual(diag["primary_span"]["start_line"], prefix.count("\n") + 1)
+                self.assertIn("'" + slot + "'", diag["message"])
+
     def test_projected_result_transfers(self):
         # Storage in a receiver, its projections and their signatures are independent.
         self.native("""module main;
