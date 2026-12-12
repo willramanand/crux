@@ -822,10 +822,8 @@ pub fn Pool.acquire(self: &Self): PooledConn fails SqlError {
     return err(SqlError.of(.pool_timeout));
 }
 
-enum AsyncAcquireStep {
-    got_async { raw: u8*, created_at: Instant },
-    open_new,
-}
+// An existing lease carries its owner. A missing value means we reserved a new slot.
+type AsyncAcquireStep = OpaqueAsyncIdle?;
 
 struct AsyncLeaseCookie {
     inner: AtomicShared<PoolInner>;
@@ -1065,11 +1063,6 @@ fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R
                 );
                 if (!st.idle_async.is_empty()) {
                     if let ia = st.idle_async.pop() {
-                        let ptr = ia.ptr;
-                        let created = ia.created_at;
-                        var mut_ia = move ia;
-                        mut_ia.has_ptr = false;
-                        discard move mut_ia;
                         if (self.registered) {
                             self.registered = false;
                             discard remove_async_waiter_locked(st, self.waiter_id);
@@ -1078,9 +1071,7 @@ fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R
                             }
                         }
                         st.in_use += 1;
-                        ready_res = ok(
-                            AsyncAcquireStep.got_async { raw: ptr, created_at: created }
-                        );
+                        ready_res = ok(move ia);
                     }
                 } else if (st.in_use < self.max_connections) {
                     if (st.in_use + st.idle.len() + st.idle_async.len() >= self.max_connections && !st.idle.is_empty()) {
@@ -1096,7 +1087,7 @@ fn PoolAcquireWaitOp.poll(self: &mut Self, cx: &mut task::Context): task::Poll<R
                         }
                     }
                     st.in_use += 1;
-                    ready_res = ok(AsyncAcquireStep.open_new);
+                    ready_res = ok(null);
                 } else {
                     let now = Instant.now();
                     let dl = if let existing_dl = self.deadline {
@@ -1325,49 +1316,50 @@ async fn pool_acquire_async_impl(inner: AtomicShared<PoolInner>, max_connections
             sleep: null,
             done: false,
         });
-        match move step {
-            .got_async { raw, created_at } => {
-                var guard = SlotReservationGuard {
-                    inner: inner.clone(),
-                    armed: true,
-                    count_evict: true,
-                };
-                var c = async_sql::async_conn_from_boxed(raw);
-                let healthy = if (c.is_broken()) {
-                    false
-                } else if (inner.get().cfg.test_on_acquire) {
-                    match await c.query_rows_sv("SELECT 1") {
-                        ok(_) => !c.is_broken(),
-                        err(_) => false,
-                    }
-                } else {
-                    true
-                };
-                if (!healthy) {
-                    discard move c;
-                    discard move guard;
-                    if let dl = deadline {
-                        if (Instant.now() >= dl) {
-                            var sg = inner.get().state.lock();
-                            sg.get_mut().total_timeouts += 1;
-                            return err(SqlError.of(.pool_timeout));
-                        }
-                    }
-                    continue;
+        if let idle = move step {
+            var guard = SlotReservationGuard {
+                inner: inner.clone(),
+                armed: true,
+                count_evict: true,
+            };
+            // Preserve ownership through the handoff. Unboxing consumes the allocation.
+            var held = move idle;
+            let created_at = held.created_at;
+            held.has_ptr = false;
+            var c = async_sql::async_conn_from_boxed(held.ptr);
+            let healthy = if (c.is_broken()) {
+                false
+            } else if (inner.get().cfg.test_on_acquire) {
+                match await c.query_rows_sv("SELECT 1") {
+                    ok(_) => !c.is_broken(),
+                    err(_) => false,
                 }
-                guard.armed = false;
-                return ok(new_async_lease(move inner, move c, created_at));
-            },
-            .open_new => {
-                var guard = SlotReservationGuard {
-                    inner: inner.clone(),
-                    armed: true,
-                    count_evict: false,
-                };
-                let c = try await open_pool_conn_async(inner.clone());
-                guard.armed = false;
-                return ok(new_async_lease(move inner, move c, Instant.now()));
-            },
+            } else {
+                true
+            };
+            if (!healthy) {
+                discard move c;
+                discard move guard;
+                if let dl = deadline {
+                    if (Instant.now() >= dl) {
+                        var sg = inner.get().state.lock();
+                        sg.get_mut().total_timeouts += 1;
+                        return err(SqlError.of(.pool_timeout));
+                    }
+                }
+                continue;
+            }
+            guard.armed = false;
+            return ok(new_async_lease(move inner, move c, created_at));
+        } else {
+            var guard = SlotReservationGuard {
+                inner: inner.clone(),
+                armed: true,
+                count_evict: false,
+            };
+            let c = try await open_pool_conn_async(inner.clone());
+            guard.armed = false;
+            return ok(new_async_lease(move inner, move c, Instant.now()));
         }
     }
 }
