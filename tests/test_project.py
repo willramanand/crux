@@ -39,19 +39,17 @@ class ProjectTests(unittest.TestCase):
     def setUp(self):
         self.root=Path(tempfile.mkdtemp(prefix='packages $ & with spaces-',dir=WORK))
 
-    def require_posix_modes(self):
-        """Skip a POSIX-mode test when WORK sits on a filesystem that ignores chmod (WSL /mnt/c 9p
-        reports 0777 for everything): the behavior under test needs modes the fs cannot hold. Put
-        WORK (the build tree) on a native filesystem to run it."""
+    def keeps_posix_modes(self):
+        """Some mounts ignore chmod and report 0777 for every file."""
         if os.name=='nt':
-            return
+            return False
         probe=self.root/'mode-probe'
         probe.write_bytes(b'')
-        os.chmod(probe,0o600)
-        mode=os.stat(probe).st_mode&0o777
-        probe.unlink()
-        if mode!=0o600:
-            self.skipTest('filesystem under %s does not keep POSIX modes (chmod 600 reads back %o)'%(WORK,mode))
+        try:
+            os.chmod(probe,0o600)
+            return os.stat(probe).st_mode&0o777==0o600
+        finally:
+            probe.unlink()
 
     def invoke(self,*args,expected=0,tool=TOOL,env=None,timeout=45):
         run=subprocess.run([str(tool),*map(str,args),'--format','json'],cwd=self.root,capture_output=True,text=True,timeout=timeout*SLOW,env=env)
@@ -2999,7 +2997,7 @@ class ProjectTests(unittest.TestCase):
     def test_staging_links_are_never_followed(self):
         # A link planted on the staging name must be replaced, never written through: the victim
         # stays unchanged, the manifest stays a regular file, and the lock keeps its permissions.
-        self.require_posix_modes()
+        check_modes=self.keeps_posix_modes()
         for kind in ('symlink','hardlink'):
             with self.subTest(kind=kind):
                 app=self.new('link-%s-app'%kind)
@@ -3011,7 +3009,7 @@ class ProjectTests(unittest.TestCase):
                     (os.symlink if kind=='symlink' else os.link)(victim,staged)
                 except (OSError,NotImplementedError) as error:
                     self.skipTest('cannot create a %s here: %s'%(kind,error))
-                if os.name!='nt':
+                if check_modes:
                     os.chmod(app/'crux.lock',0o600)
                 self.invoke('add','link_%s_lib'%kind,'--path',library,'--manifest-path',app/'crux.toml','--offline')
                 self.assertEqual(victim.read_bytes(),b'victim\n')
@@ -3021,7 +3019,7 @@ class ProjectTests(unittest.TestCase):
                 self.assertEqual(os.stat(manifest).st_nlink,1)
                 self.assertIn('link_%s_lib'%kind,manifest.read_text())
                 self.assertFalse(os.path.lexists(staged))
-                if os.name!='nt':
+                if check_modes:
                     self.assertEqual(os.stat(app/'crux.lock').st_mode&0o777,0o600)
 
     def test_build_tree_links_are_refused(self):
@@ -6198,7 +6196,8 @@ fn main(): i32 {
     def test_test_cooperative_jobserver_throttling(self):
         # The jobserver refuses a lock dir others could write (chmod 0700 must stick), so on a
         # filesystem without modes it is off and nothing throttles.
-        self.require_posix_modes()
+        if os.name!='nt' and not self.keeps_posix_modes():
+            self.skipTest('filesystem under %s does not keep POSIX modes'%WORK)
         app = self.new('jobserver-test-app')
         manifest = app / 'crux.toml'
         (app / 'src/main.cx').write_text(
