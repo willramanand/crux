@@ -23,6 +23,12 @@ def sources():
 
 
 class LangItemInventory(unittest.TestCase):
+    def test_formatter_choices_match_registry(self):
+        layout = (ROOT / 'tools' / 'fmt-cx' / 'layout.cx').read_text(encoding='utf-8')
+        choices = re.search(r'fn lang_item\([^{]*\{\s*let names = "([^"]+)"\.bytes\(\)', layout)
+        self.assertIsNotNone(choices)
+        self.assertEqual(choices[1].split(), [name for name, _, _ in registry()])
+
     def test_registry_matches_shipped_sources(self):
         expected = registry()
         self.assertTrue(expected)

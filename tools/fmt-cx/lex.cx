@@ -312,6 +312,11 @@ fn plain_escapes(src: StringView, start: usize, end: usize): Scan {
 /// compared with `want`; `$"` and `"""` texts never equal (callers refuse them where C++
 /// `decode_text` does).
 pub fn text_equals(src: StringView, t: Token, want: StringView): bool {
+    return text_equals_bytes(src, t, want.bytes());
+}
+
+/// Compares the decoded text token with one entry in a byte table.
+pub fn text_equals_bytes(src: StringView, t: Token, want: Slice<u8>): bool {
     if (t.end - t.start < 2 || src.byte(t.start) != b'"' || starts(src, t.start, "\"\"\"")) {
         return false;
     }
@@ -354,7 +359,7 @@ pub fn text_equals(src: StringView, t: Token, want: StringView): bool {
                 }
                 var j: usize = 0;
                 while (j < width) {
-                    if (k >= want.byte_len() || want.byte(k) != bytes[j]) {
+                    if (k >= want.len() || want[k] != bytes[j]) {
                         return false;
                     }
                     k += 1;
@@ -372,12 +377,12 @@ pub fn text_equals(src: StringView, t: Token, want: StringView): bool {
                 c = 0;
             }
         }
-        if (k >= want.byte_len() || want.byte(k) != c) {
+        if (k >= want.len() || want[k] != c) {
             return false;
         }
         k += 1;
     }
-    return k == want.byte_len();
+    return k == want.len();
 }
 
 // `decode_text`'s `where(i)` end: one past `i`, at most the closing quote.

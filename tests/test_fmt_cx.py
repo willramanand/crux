@@ -331,6 +331,11 @@ fn main(): i32 {{
 
 # Declaration shapes the corpus lacks (layout mode only; all must parse in C++).
 LAYOUT_SNIPPETS = {
+    "ok-lang-items": (b'module m;\n@runtime::lang_item("Atomic") pub struct Atomic<T> { value: T; }\n'
+                      b'@runtime::lang_item("P\\u{6f}ll") pub enum Poll<T> { ready { value: T }, pending }\n'),
+    "reject-lang-item-name": b'module m;\n@runtime::lang_item("AtomicX") struct AtomicX {}\n',
+    "reject-lang-item-target": b'module m;\n@runtime::lang_item("Atomic") fn atomic() {}\n',
+    "reject-enum-struct-directive": b'module m;\n@layout::align(8) enum E { a, b }\n',
     # D1104 grouped imports: nested groups, aliases, trailing commas, `pub`; empty / glob refused.
     "ok-import-groups": b'module m;\nimport a::{b::{X, Y as Z}, c, d::e::F,};\npub import a::{G};\n',
     "reject-import-group-empty": b'module m;\nimport a::{};\n',

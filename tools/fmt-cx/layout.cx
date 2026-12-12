@@ -914,14 +914,16 @@ const to_gpu_field: u32 = 32;
 const to_static: u32 = 64;
 const to_expression: u32 = 128;
 const to_c_function: u32 = 256;
-// A module `let` / `var` that is no `extern C` item: `Static` without `@link::name` (spec 15).
-const to_plain_static: u32 = 512;
+const to_enum: u32 = 512;
 // SA.6 slice 3 (D-C296): a plain `fn` (`@runtime::builtin`).
 const to_function: u32 = 1024;
 // H9.2b (D-C69): a `c struct` field (`@link::name` = its `load_table` symbol).
 const to_c_field: u32 = 2048;
+// Static modifiers sit outside the 12 bits used by each packed target mask.
 // H4.3: a module `static` (`@layout::align` valid, `@link::*` E0901).
 const to_module_static: u32 = 4096;
+// A module `let` / `var` that is no `extern C` item: `Static` without `@link::name` (spec 15).
+const to_plain_static: u32 = 8192;
 // Argument kinds (C++ `annotations::Argument`; `TargetValue` keeps its own path).
 const arg_none: u32 = 0;
 const arg_power_of_two: u32 = 1;
@@ -930,7 +932,7 @@ const arg_bit_width: u32 = 3;
 const arg_choice: u32 = 4;
 const arg_embed_path: u32 = 5;
 const arg_symbol: u32 = 6;
-const arg_lang_item: u32 = 7; // D780 / D785: `@runtime::lang_item("StringView" | "CStr" | "WStr")`
+const arg_lang_item: u32 = 7;
 // SA.6 slice 2 (D-C295): `@runtime::print` stream kind (C++ `Choice` over `print_streams`).
 const arg_stream: u32 = 8;
 const arg_feature_list: u32 = 9;
@@ -985,7 +987,7 @@ fn directive_row(row: u32): u32 {
         6 => to_c_struct | arg_none << 24,
         7 => to_static | to_static << 12 | arg_none << 24,
         8 => (to_c_function | to_static | to_c_field) | (to_c_function | to_static | to_c_field) << 12 | arg_symbol << 24,
-        11 => to_struct | to_struct << 12 | arg_lang_item << 24,
+        11 => (to_struct | to_enum) | (to_struct | to_enum) << 12 | arg_lang_item << 24,
         12 => to_function | to_function << 12 | arg_none << 24,
         13 => to_function | to_function << 12 | arg_stream << 24,
         14 => to_function | to_function << 12 | arg_feature_list << 24,
@@ -1240,21 +1242,30 @@ fn builtin_annotation(src: StringView, p: &mut Layout, space: lex::Token) {
         fail(p); // C++ E0801: `@build::embed` is an expression, not a declaration directive
     } else if (argument == arg_symbol && text == false) {
         fail(p);
-    } else if (argument == arg_lang_item && (text == false || (lex::text_equals(
-        src,
-        arg,
-        "StringView"
-    ) == false && lex::text_equals(src, arg, "CStr") == false && lex::text_equals(
-        src,
-        arg,
-        "WStr"
-    ) == false))) {
-        fail(p); // C++ E0802: the lang items (D780, SA.5 D785)
+    } else if (argument == arg_lang_item && (text == false || !lang_item(src, arg))) {
+        fail(p);
     } else if ((argument == arg_feature_list || argument == arg_target_list || argument == arg_tag_list) && text == false) {
         fail(p);
     } else if (argument == arg_meta_fields && (text == false || lex::text_equals(src, arg, "all") == false)) {
         fail(p);
     }
+}
+
+// The inventory test compares this table with src/lang_items.hpp.
+fn lang_item(src: StringView, arg: lex::Token): bool {
+    let names = "StringView CStr WStr Uninit InteriorMut Atomic Caller PanicInfo Context MemoryOrder AllocError Poll".bytes();
+    var start: usize = 0;
+    var end: usize = 0;
+    while (end <= names.len()) {
+        if (end == names.len() || names[end] == b' ') {
+            if (lex::text_equals_bytes(src, arg, names[start..end])) {
+                return true;
+            }
+            start = end + 1;
+        }
+        end += 1;
+    }
+    return false;
 }
 
 fn row_bit(row: u32): u32 {
@@ -1325,6 +1336,9 @@ fn directive_target(src: StringView, p: &mut Layout): u32 {
     }
     if (spells(src, t, "c") && spells(src, second, "struct")) {
         return to_c_struct;
+    }
+    if (spells(src, t, "enum")) {
+        return to_enum;
     }
     if (spells(src, t, "c") && spells(src, second, "union")) {
         return to_c_union;
