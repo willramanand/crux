@@ -75850,11 +75850,9 @@ fn main(): i32 {
         self.assertEqual(d_t2["counters"]["modules_checked"], 1, d_t2["counters"])
         self.assertEqual(subprocess.run([str(t2 / f"t2{exe_ext}")], timeout=30 * SCALE).returncode, 0)
 
-        # 6. Opus B1 regression (`snapshot_reclaim_failed` reload WITHOUT `-o`):
-        #    User generic fn reuses a hydrated stdlib parametric instance (`ArrayList<T>`) with a
-        #    differently-constrained `T` (`T: Copy`), triggering `snapshot_reclaim_failed` reload.
-        #    Building WITHOUT `-o` exercises default output path (`program.units[0]->module.name`)
-        #    and `interface_text(program.units[0]->module)` after `program` replacement (no UAF!).
+        # 6. The user's T: Copy and ArrayList's own T have different declaration sites.
+        #    A warm build must keep the std snapshot and check only the user's module.
+        #    Omit -o to exercise the default output path on the hydrated program.
         rec_dir = root / "reclaim_no_o"
         rec_dir.mkdir()
         rec_src = rec_dir / "main.cx"
@@ -75882,8 +75880,8 @@ fn main(): i32 {
         )
         self.assertEqual(r_rec.returncode, 0, r_rec.stdout + r_rec.stderr)
         d_rec = json.loads(rec_tim.read_text(encoding="utf-8"))
-        self.assertEqual(d_rec["counters"]["std_snapshot_hit"], 0, d_rec["counters"])
-        self.assertGreater(d_rec["counters"]["modules_checked"], 1, d_rec["counters"])
+        self.assertEqual(d_rec["counters"]["std_snapshot_hit"], 1, d_rec["counters"])
+        self.assertEqual(d_rec["counters"]["modules_checked"], 1, d_rec["counters"])
         default_exe = rec_dir / ".crux" / "build" / f"p8a_reclaim{exe_ext}"
         self.assertTrue(default_exe.is_file(), f"missing default exe {default_exe}")
         self.assertEqual(subprocess.run([str(default_exe)], timeout=30 * SCALE).returncode, 0)
@@ -75956,8 +75954,8 @@ fn main(): i32 {
             self.assertEqual(r_dm3.returncode, 0, r_dm3.stdout + r_dm3.stderr)
             self.assertEqual(subprocess.run([str(dm_exe)], timeout=30 * SCALE).returncode, 30)
 
-            # Warm root edit triggering `snapshot_reclaim_failed` (`T: Copy` over `ArrayList<T>`)
-            # on the `std.cxmod`-hydrated daemon Program (same imports -> enters `recheck_root`!),
+            # Warm root edit adding a distinct `T: Copy` over `ArrayList<T>` to a daemon
+            # program hydrated from `std.cxmod` (same imports enter `recheck_root`),
             # followed by a non-root edit on `helper.cx` calling a `T: Copy` generic over
             # `ArrayList<T>` — both must match `--no-daemon` identically.
             d_main.write_text(

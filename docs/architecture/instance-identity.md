@@ -57,6 +57,14 @@ The first synthetic Vortex run used an intermediate implementation that
 repeated the module name and rebound every method. Its paired CPU ratio
 was 1.0205 over five edits. The harness flagged both rows as contended.
 After removing those costs, before the result and snapshot corrections,
-seven paired O0 one-body edits with a 12%
-idle threshold gave a CPU ratio of 1.0065 and a wall ratio of 0.986.
+seven paired O0 one-body edits with a 12% idle threshold gave a CPU
+ratio of 1.0065 and a wall ratio of 0.986.
 Every edit rebuilt one code generation unit. Both rows were uncontended.
+
+The final Windows Release comparison used `b7fa908a1` and `434da539b`,
+both with the updated build identity. Every one-body edit again rebuilt
+one code generation unit. Across seven pairs the median CPU ratio was
+1.0057, within the 1.01 budget. The wall ratio was 1.0133. The harness
+flagged four pairs for contention, which limits this estimate. The three
+unflagged pairs gave median ratios of 1.0057 for CPU and 1.0098 for wall
+time.
