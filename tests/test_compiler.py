@@ -74835,7 +74835,7 @@ fn main(): i32 {
             "}\n",
             "p5b_static_alias",
         )
-        stat_exe = WORK / f"p5b_static_alias{exe_ext}"
+        stat_exe = WORK / f"p5b_static_alias_app{exe_ext}"
         stat_cache = WORK / "p5b_static_alias_cache"
         shutil.rmtree(stat_cache, ignore_errors=True)
         res_stat = self.invoke("build", stat_src, "-o", stat_exe, "--cache-root", stat_cache)
