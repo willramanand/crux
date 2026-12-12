@@ -41,3 +41,15 @@ source's configuration headers. The build runs no upstream configuration scripts
 `vendor-cxx-check` checks allowed and rejected imports on both platforms. `vendor-c-ares` runs
 a local hosts-file lookup, and `vendor-repro-net` compares two cold builds. `vendor-stage`
 checks offline refusal, dependency order, layout and recovery after failure.
+
+## Rebuilding the std bindings
+
+The Unix zlib-ng recipe enables `Z_HAVE_UNISTD_H`. Its installed `zconf-ng.h` then includes
+`unistd.h` for the POSIX file offset type. The binding generator parses these headers with
+`-nostdinc` and the fixed Linux x64 headers in `third_party/vendor/_bind_sys`. Supply
+`off_t` through the existing `sys/types.h` there. Keep the host SDK outside the search
+path. The `vendor-bindings` test regenerates all ten binding modules and rejects drift.
+
+Keep unpacked sources and scratch builds outside the source tree when preparing an archive
+for Linux tests. Use sibling source and build directories. This keeps upstream Markdown
+away from the repository link checker.
