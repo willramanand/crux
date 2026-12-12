@@ -9904,7 +9904,20 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
             observation.borrow_reports.clear();
         }
     }
-    borrow_results::validate(program, result_calls);
+    {
+        // Result obligations can cross units, so meter the serial graph as
+        // one pass at the normal per-pass ceiling, outside the body meters.
+        const MeterPause saved;
+        borrow_work() = 0;
+        borrow_budget() = work_budget(UINT64_MAX, borrow_work_scale());
+        try {
+            borrow_results::validate(program, result_calls, charge);
+        } catch (const WorkBudgetExceeded&) {
+            program.units.front()->source->fail(
+                "E0002", "generic result obligations exceed the borrow work budget", {});
+        }
+        work = std::min(work, UINT64_MAX - borrow_work()) + borrow_work();
+    }
     struct Caller {
         Function* function;
         size_t parameter;

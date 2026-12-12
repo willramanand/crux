@@ -3439,6 +3439,51 @@ class LspTests(unittest.TestCase):
             self.assertEqual(errors(client.diagnostics(util,version)),[])
             check(4,text==bad)
 
+    def test_projected_result_requirements_follow_edits(self):
+        good="""module util;
+pub interface Get { type Item; fn get(self: &Self): Self.Item; }
+pub struct S impl Get {}
+type S.Item = Result<i32, i32>;
+pub fn S.get(self: &Self): Result<i32, i32> { return ok(1); }
+pub struct N impl Get {}
+type N.Item = i32;
+pub fn N.get(self: &Self): i32 { return 1; }
+pub interface Outer { type Inner: Get; }
+pub struct A impl Outer {}
+type A.Inner = N;
+pub struct B impl Outer {}
+type B.Inner = S;
+pub fn take<I: Get>(x: &I) { discard x.get(); }
+"""
+        bad=good.replace("discard x.get();","let y = x.get();")
+        util=self.write("util.cx",bad)
+        self.write("relay.cx","module relay; import util; "
+                   "pub fn relay<T: util::Outer>(x: &T.Inner) { util::take(x); }\n")
+        plain=("module main; import util; import relay; "
+               "fn main() { let x = util::N{}; relay::relay<util::A>(&x); }\n")
+        result=plain.replace("util::N","util::S").replace("util::A","util::B")
+        main=self.write("main.cx",plain)
+        client=self.client()
+        client.open(util,bad)
+        self.assertEqual(errors(client.diagnostics(util,1)),[])
+        client.open(main,plain)
+        self.assertEqual(errors(client.diagnostics(main,1)),[])
+
+        def check(version,rejected):
+            ds=errors(client.diagnostics(main,version))
+            self.assertEqual([d["code"] for d in ds],["E0301"] if rejected else [],ds)
+            if rejected:
+                self.assertIn("'T.Inner.Item'",ds[0]["message"])
+                self.assertEqual(ds[0]["range"]["start"],position(result,result.index("relay::"),False))
+
+        for version,text in enumerate((result,plain,result),2):
+            self.change(client,main,version,text)
+            check(version,text==result)
+        for version,text in enumerate((good,bad),2):
+            self.change(client,util,version,text)
+            self.assertEqual(errors(client.diagnostics(util,version)),[])
+            check(4,text==bad)
+
     def test_hover_answers_during_a_long_dependent_analysis(self):
         # D212: the worker analyzes; the main thread answers from finished snapshots meanwhile.
         util=self.write('util.cx',self.UTIL_TEXT)

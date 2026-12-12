@@ -4,34 +4,53 @@
 #include "diagnostic_render.hpp"
 
 #include <algorithm>
+#include <deque>
+#include <set>
+#include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace crux::borrow_results {
-// A generic call passes a concrete result (caller == nullptr) or storage
-// containing one of the caller's parameters. Declarations are stable until
-// the workers join. A cached callee already carries its inferred requirements.
+// A call can transfer a duty through storage or a projected type. Keep
+// the declaration, not just its name, until all workers have joined.
 struct Edge {
     const GenericParam* callee;
-    GenericParam* caller;
+    Function* caller;
     const Expr* call;
 };
 using Edges = std::vector<Edge>;
 
-// A single ownership walk infers which parameters would leave a result
-// unhandled. Publish only complete walks, never a partial sparse attempt.
-class Body {
+struct Slot {
+    GenericParam* owner;
+    std::string member;
+
+    bool require(const Function* target = nullptr, size_t parameter = 0) const {
+        if (member.empty()) {
+            return !std::exchange(owner->requires_result_free, true);
+        }
+        auto& members = owner->result_members;
+        ResultMember requirement{member, target, parameter};
+        if (std::ranges::find(members, requirement) != members.end()) {
+            return false;
+        }
+        members.push_back(std::move(requirement));
+        return true;
+    }
+};
+
+// Intern both T and T.Item in a function-local table. Borrow facts
+// refer to these slots by index, including at a nested early exit.
+class Storage {
+  protected:
     const Program& program;
     Function& function;
-    Edges* output;
     void (*charge)(uint64_t);
     using Slots = std::vector<size_t>;
-    mutable std::unordered_map<std::string_view, Slots> cache;
-    std::unordered_set<std::string_view> storage_seen;
-    std::vector<bool> required;
-    std::unordered_set<const Expr*> seen_sites;
-    Edges edges;
+    mutable std::unordered_map<std::string, Slots> cache;
+    mutable std::vector<Slot> declarations;
 
     // Follow only storage. An optional or owner carries its payload. A
     // callback signature and a raw pointer do not. Named types contribute
@@ -63,7 +82,7 @@ class Body {
     }
     const Slots& slots(const Type& type) const {
         static const Slots empty;
-        if (!output || function.generics.empty()) {
+        if (declarations.empty()) {
             return empty;
         }
         const Type& root = payload(type);
@@ -73,14 +92,30 @@ class Body {
         // A name on a parameter is local to its declaration, even when
         // multiple functions use the same spelling.
         if (root.form == Type::Parameter) {
-            const auto found = cache.find(root.name.str());
-            if (found == cache.end() || found->second.size() != 1) {
+            const auto& name = root.name.str();
+            if (const auto found = cache.find(name); found != cache.end()) {
+                if (found->second.size() != 1) {
+                    return empty;
+                }
+                const auto& slot = declarations[found->second.front()];
+                return slot.owner->type.parameter_scope == root.parameter_scope ? found->second
+                                                                                : empty;
+            }
+            const auto parts = projection_parts(root);
+            if (!parts) {
                 return empty;
             }
-            const auto& p = function.generics[found->second.front()];
-            return p.name == root.name && p.type.parameter_scope == root.parameter_scope
-                       ? found->second
-                       : empty;
+            const auto base = cache.find(parts->first);
+            if (base == cache.end() || base->second.size() != 1) {
+                return empty;
+            }
+            auto* owner = declarations[base->second.front()].owner;
+            if (owner->type.parameter_scope != root.parameter_scope) {
+                return empty;
+            }
+            const auto index = declarations.size();
+            declarations.push_back({owner, parts->second});
+            return cache.emplace(name, Slots{index}).first->second;
         }
         auto [entry, added] = cache.try_emplace(root.name.str());
         auto& result = entry->second;
@@ -107,13 +142,33 @@ class Body {
     }
 
   public:
-    Body(const Program& program, Function& function, Edges* output, void (*charge)(uint64_t))
-        : program(program), function(function), output(output), charge(charge),
-          required(output ? function.generics.size() : 0) {
-        for (size_t i = 0; i < required.size(); ++i) {
-            cache.emplace(function.generics[i].name, Slots{i});
+    Storage(const Program& program, Function& function, bool enabled, void (*charge)(uint64_t))
+        : program(program), function(function), charge(charge) {
+        if (enabled) {
+            for (auto& p : function.generics) {
+                cache.emplace(p.name, Slots{declarations.size()});
+                declarations.push_back({&p, {}});
+            }
         }
     }
+    template <typename Visit> void each(const Type& type, Visit visit) const {
+        for (size_t i : slots(type)) {
+            visit(declarations[i]);
+        }
+    }
+};
+
+// Publish only complete ownership walks, never a partial sparse attempt.
+class Body : private Storage {
+    Edges* output;
+    std::unordered_set<std::string_view> storage_seen;
+    std::vector<bool> required;
+    std::unordered_set<const Expr*> seen_sites;
+    Edges edges;
+
+  public:
+    Body(const Program& program, Function& function, Edges* output, void (*charge)(uint64_t))
+        : Storage(program, function, output != nullptr, charge), output(output) {}
     bool tracks(const Type& type) const {
         return type.contains_obligation() || !slots(type).empty();
     }
@@ -154,6 +209,9 @@ class Body {
         }
     }
     void abandon(size_t slot) {
+        if (slot >= required.size()) {
+            required.resize(declarations.size());
+        }
         required[slot] = true;
     }
     void abandon(const Type& type) {
@@ -229,24 +287,21 @@ class Body {
             return;
         }
         const auto& call = *e.instance_call;
-        if (function.generics.empty() && std::ranges::none_of(call.args, &Type::contains_result)) {
-            return;
-        }
-        if (!seen_sites.insert(&e).second) {
+        if (seen_sites.contains(&e)) {
             return;
         }
         const auto& params = call.generic->generics;
         for (size_t i = 0; i < params.size() && i < call.args.size(); ++i) {
             const auto& arg = call.args[i];
             storage(arg);
-            if (arg.contains_result()) {
+            // An empty reader can return a result from I.Item.
+            if (may_store_result(arg) ||
+                std::ranges::any_of(params[i].interfaces, [](const auto& bound) {
+                    return bound.second && !bound.second->types.empty();
+                })) {
+                seen_sites.insert(&e);
                 charge(1);
-                edges.push_back({&params[i], nullptr, &e});
-            } else {
-                for (const size_t slot : slots(arg)) {
-                    charge(1);
-                    edges.push_back({&params[i], &function.generics[slot], &e});
-                }
+                edges.push_back({&params[i], &function, &e});
             }
         }
     }
@@ -254,55 +309,134 @@ class Body {
         if (!output) {
             return;
         }
+        for (auto& p : function.generics) {
+            p.requires_result_free = false;
+            p.result_members.clear();
+        }
         for (size_t i = 0; i < required.size(); ++i) {
-            function.generics[i].requires_result_free = required[i];
+            if (required[i]) {
+                declarations[i].require();
+            }
         }
         output->insert(output->end(), edges.begin(), edges.end());
     }
 };
 
-// Every requirement can change once. A recursive call cycle therefore
-// costs at most one visit per edge, regardless of concrete instantiations.
-inline void validate(Program& program, const std::vector<Edges>& units) {
-    std::unordered_map<const GenericParam*, std::vector<GenericParam*>> callers;
-    std::vector<const GenericParam*> work;
+// A call through T.Inner can turn I.Item into T.Inner.Item. Keep the
+// forwarding edge instead of concatenating an unbounded path for recursive
+// calls. Each concrete use follows that edge once per distinct receiver.
+// Projection may specialize a named type, so run after workers have joined.
+inline void validate(Program& program, const std::vector<Edges>& units, void (*charge)(uint64_t)) {
+    struct Use {
+        const Edge* root;
+        const Function* target;
+        size_t parameter;
+        Type argument;
+        std::string prefix;
+        size_t depth;
+        const GenericParam& owner() const {
+            return target->generics[parameter];
+        }
+    };
+    std::deque<Use> uses;
+    std::unordered_map<const GenericParam*, std::vector<const Use*>> callers;
+    std::deque<std::pair<const Use*, ResultMember>> work;
+    const auto add_use = [&](Use entry) {
+        const auto& use = uses.emplace_back(std::move(entry));
+        const auto& owner = use.owner();
+        charge(1 + owner.result_members.size());
+        callers[&owner].push_back(&use);
+        if (owner.requires_result_free) {
+            work.emplace_back(&use, ResultMember{});
+        }
+        for (const auto& member : owner.result_members) {
+            work.emplace_back(&use, member);
+        }
+    };
     for (const auto& edges : units) {
         for (const auto& edge : edges) {
-            if (edge.caller) {
-                auto& uses = callers[edge.callee];
-                if (uses.empty() && edge.callee->requires_result_free) {
-                    work.push_back(edge.callee);
-                }
-                uses.push_back(edge.caller);
-            }
+            const auto& call = *edge.call->instance_call;
+            const auto index = static_cast<size_t>(edge.callee - call.generic->generics.data());
+            add_use({&edge, call.generic, index, call.args[index], {}, 0});
         }
     }
-    for (size_t i = 0; i < work.size(); ++i) {
-        if (const auto found = callers.find(work[i]); found != callers.end()) {
-            for (auto* p : found->second) {
-                if (!p->requires_result_free) {
-                    p->requires_result_free = true;
-                    work.push_back(p);
-                }
+    std::unordered_map<Function*, Storage> bindings;
+    std::unordered_map<const Edge*, std::pair<std::string, Type>> failures;
+    std::unordered_set<const Edge*> excessive;
+    std::set<std::tuple<const Edge*, const GenericParam*, std::string, std::string>> visited;
+    while (!work.empty()) {
+        auto [use, requirement] = std::move(work.front());
+        work.pop_front();
+        charge(1 + requirement.name.size());
+        const auto* edge = use->root;
+        const auto propagate = [&](const Type& type, const Function* target, size_t parameter) {
+            if (edge->caller->generics.empty()) {
+                return;
             }
+            auto& storage = bindings.try_emplace(edge->caller, program, *edge->caller, true, charge)
+                                .first->second;
+            storage.each(type, [&](const Slot& slot) {
+                charge(1 + slot.owner->result_members.size());
+                if (slot.require(target, parameter)) {
+                    charge(callers[slot.owner].size());
+                    for (const auto* incoming : callers[slot.owner]) {
+                        work.emplace_back(incoming, ResultMember{slot.member, target, parameter});
+                    }
+                }
+            });
+        };
+        if (!requirement.name.empty() && projection_parts(use->argument)) {
+            propagate(use->argument, use->target, use->parameter);
+            continue;
+        }
+        const auto& owner = use->owner();
+        const auto actual = requirement.name.empty()
+                                ? use->argument
+                                : project_associated(program, owner, use->argument,
+                                                     projection_type(owner.type, requirement.name));
+        const auto path = use->prefix.empty() || requirement.name.empty()
+                              ? use->prefix + requirement.name
+                              : use->prefix + "." + requirement.name;
+        if (requirement.target) {
+            const auto* next = &requirement.target->generics[requirement.parameter];
+            charge(actual.name.str().size() + path.size());
+            if (visited.emplace(edge, next, actual.name.str(), actual.parameter_scope.str())
+                    .second) {
+                // As with generic instances, bound a recurrence that grows a
+                // fresh receiver on every step even with work metering off.
+                if (use->depth >= 256) {
+                    excessive.insert(edge);
+                    continue;
+                }
+                add_use({edge, requirement.target, requirement.parameter, actual, path,
+                         use->depth + 1});
+            }
+        } else if (actual.contains_result()) {
+            failures.try_emplace(edge, path, actual);
+        } else {
+            propagate(actual, nullptr, 0);
         }
     }
     for (const size_t u : program.order) {
         auto& source = *program.units[u]->source;
         const Expr* last = nullptr;
         for (const auto& edge : units[u]) {
-            if (edge.caller || !edge.callee->requires_result_free || edge.call == last) {
+            const auto failure = failures.find(&edge);
+            if (edge.call == last || (failure == failures.end() && !excessive.contains(&edge))) {
                 continue;
             }
             last = edge.call;
             recover(source, [&] {
-                const auto& call = *edge.call->instance_call;
-                const auto& fn = *call.generic;
-                const auto index = static_cast<size_t>(edge.callee - fn.generics.data());
+                if (failure == failures.end()) {
+                    source.fail("E0002", "generic result obligations exceed 256 projected calls",
+                                edge.call->span);
+                }
+                const auto& fn = *edge.call->instance_call->generic;
+                const auto& [member, actual] = failure->second;
+                const auto name = edge.callee->name + (member.empty() ? "" : "." + member);
                 source.fail("E0301",
-                            "call to '" + fn.name + "' may leave a result in '" +
-                                edge.callee->name + "' (" +
-                                display_diagnostic_type(program, call.args[index]) +
+                            "call to '" + fn.name + "' may leave a result in '" + name + "' (" +
+                                display_diagnostic_type(program, actual) +
                                 ") unhandled. Handle, return or explicitly discard the result",
                             edge.call->span);
             });

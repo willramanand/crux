@@ -1575,6 +1575,114 @@ fn sink<T>(x: T) {}
                 self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
                 self.assertEqual(data["diagnostics"][0]["primary_span"]["start_line"], 5)
 
+    def test_projected_result_obligations(self):
+        head = """module main;
+interface Get { type Item; fn get(self: &Self): Self.Item; }
+struct S impl Get {}
+type S.Item = Result<i32, i32>;
+fn S.get(self: &Self): Result<i32, i32> { return ok(1); }
+struct N impl Get {}
+type N.Item = i32;
+fn N.get(self: &Self): i32 { return 1; }
+fn lose<I: Get>(x: &I) { let y = x.get(); }
+"""
+        cases = (
+            ("", "lose(&n);", "lose(&s);", "I.Item"),
+            ("", "let f: fn(&N) = lose<N>;", "let f: fn(&S) = lose<S>;", "I.Item"),
+            ("fn relay<T: Get>(x: &T) { lose(x); }", "relay(&n);", "relay(&s);", "T.Item"),
+            ("fn take<V>(v: V) {} fn call<T: Get>(x: &T) { take(x.get()); }",
+             "call(&n);", "call(&s);", "T.Item"),
+            ("fn via<T: Get>(v: T.Item) {}", "via<N>(1);", "via<S>(ok(1));", "T.Item"),
+            ("fn use<A: Get, B: Get>(x: &A, y: &B) { let a = x.get(); discard y.get(); }",
+             "use(&n, &s);", "use(&s, &n);", "A.Item"),
+            ("struct Box<T> { v: T; } fn use<T: Get>(x: &T) { let b = Box<T.Item>{v: x.get()}; }",
+             "use(&n);", "use(&s);", "T.Item"),
+            ("struct Box<T> { v: T; } struct Wrap<T> impl Get {} type Wrap.Item = Box<T>; "
+             "fn Wrap.get(self: &Self): Box<T> { assert(false); while (true) {} }",
+             "let a = Wrap<i32>{}; lose(&a);",
+             "let b = Wrap<Result<i32, i32>>{}; lose(&b);", "I.Item"),
+            ("struct Wrap<T: Get> impl Get {} type Wrap.Item = T.Item; "
+             "fn Wrap.get(self: &Self): T.Item { assert(false); while (true) {} } "
+             "fn relay<T: Get>(x: &T) { let w = Wrap<T>{}; lose(&w); }",
+             "relay(&n);", "relay(&s);", "T.Item"),
+            ("interface Outer { type Inner: Get; } "
+             "struct A impl Outer {} type A.Inner = N; struct B impl Outer {} type B.Inner = S; "
+             "fn relay<T: Outer>(x: &T.Inner) { lose(x); }",
+             "relay<A>(&n);", "relay<B>(&s);", "T.Inner.Item"),
+        )
+        for body, good, bad, slot in cases:
+            with self.subTest(body=body, bad=bad):
+                prefix = head + body + "\nfn main() { let s = S{}; let n = N{};\n"
+                self.accept(prefix + good + "\n}")
+                data = self.reject(prefix + bad + "\n}", "E0301")
+                self.assertEqual([d["code"] for d in data["diagnostics"]], ["E0301"])
+                diag = data["diagnostics"][0]
+                self.assertEqual(diag["primary_span"]["start_line"], prefix.count("\n") + 1)
+                self.assertIn("'" + slot + "'", diag["message"])
+
+    def test_projected_result_transfers(self):
+        # Storage in a receiver, its projections and their signatures are independent.
+        self.native("""module main;
+interface Get { type Item; fn get(self: &Self): Self.Item; }
+struct S impl Get {}
+type S.Item = Result<i32, i32>;
+fn S.get(self: &Self): Result<i32, i32> { return ok(1); }
+struct N impl Get { r: Result<i32, i32>; }
+type N.Item = i32;
+fn N.get(self: &Self): i32 { return 1; }
+interface Split { type Left; type Right; }
+struct C impl Split {}
+type C.Left = i32;
+type C.Right = Result<i32, i32>;
+fn split<T: Split>(x: T.Left, y: T.Right) { discard move y; }
+fn pass<T: Get>(x: &T): T.Item { return x.get(); }
+fn lose<T: Get>(x: &T) { let y = x.get(); }
+fn finish<T: Get>(x: T, f: fn(): T.Item, p: const T.Item*) { discard x.get(); }
+fn read(): Result<i32, i32> { return ok(1); }
+fn main() {
+    let s = S{};
+    let n = N{r: read()};
+    lose(&n);
+    discard move n;
+    split<C>(1, read());
+    let r = pass(&s);
+    finish(move s, read, &raw r);
+    discard move r;
+}
+""", 0)
+
+    def test_recursive_projected_result_obligations(self):
+        # The same declaration is reached twice with distinct receivers.
+        # Stop on a repeated type, without skipping B.Item on the second step.
+        source = """module main;
+interface Get {
+    type Item;
+    type Inner: Get;
+    fn next(self: &Self): Self.Inner;
+    fn get(self: &Self): Self.Item;
+}
+struct A impl Get {}
+type A.Item = i32;
+type A.Inner = B;
+fn A.get(self: &Self): i32 { return 1; }
+fn A.next(self: &Self): B { return B{}; }
+struct B impl Get {}
+type B.Item = i32;
+type B.Inner = A;
+fn B.get(self: &Self): i32 { return 2; }
+fn B.next(self: &Self): A { return A{}; }
+fn lose<I: Get>(x: &I, b: bool) {
+    let item = x.get();
+    if (b) { let inner = x.next(); lose(&inner, false); }
+}
+fn main() { let x = A{}; lose(&x, true); }
+"""
+        self.native(source, 0)
+        bad = source.replace("B.Item = i32", "B.Item = Result<i32, i32>").replace(
+            "i32 { return 2;", "Result<i32, i32> { return ok(2);")
+        data = self.reject(bad, "E0301")
+        self.assertIn("'I.Inner.Item'", data["diagnostics"][0]["message"])
+
     def test_result_arguments_across_early_match_returns(self):
         head = ("module main; fn read(): i32 fails i32 { return ok(1); } "
                 "fn take<T>(x: T, n: i32) { discard move x; }\n")
@@ -78268,6 +78376,10 @@ fn main(): i32 {
                 self.accept(head + "discard " + item + "; }", env=env)
                 data = self.reject(head + "discard iter::count(" + item + "); }", "E0301", env=env)
                 self.assertIn("count", data["diagnostics"][0]["message"])
+                # Empty has no storage. Only its projected Item carries the duty.
+                empty = "iter::empty<Result<i32, i32>>()"
+                data = self.reject(head + "discard iter::count(" + empty + "); }", "E0301", env=env)
+                self.assertIn("'I.Item'", data["diagnostics"][0]["message"])
 
     def test_std_snapshot_excludes_user_parameter_scopes(self):
         # Non-root user modules can instantiate tuples and std templates. Their declaration
