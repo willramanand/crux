@@ -116,7 +116,7 @@ static constexpr DiagnosticChapter links_E0204[] = {
     {"06-borrowing.md", "Borrowing and `from`", "A reference may not outlive its source", "a-reference-may-not-outlive-its-source"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0205[] = {
-    {"05-ownership.md", "Ownership and moves", "Moves are explicit", "moves-are-explicit"},
+    {"05-ownership.md", "Ownership and moves", "Moves at calls and returns", "moves-at-calls-and-returns"},
     {"18-closures.md", "Functions as values: `fn(A): R` and closures", "Move captures", "move-captures"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0206[] = {

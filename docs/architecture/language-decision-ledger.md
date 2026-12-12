@@ -97,7 +97,8 @@ after discussing their alternatives. Adoption of these choices leaves the specif
 Return position determines where the keyword can be omitted. The ordinary move rules determine
 what can transfer. A by-value receiver follows the same rule as a by-value parameter, so
 `return self.field;` can replace `return move self.field;` whenever the move is legal.
-Other fields keep their cleanup obligations. See D2.5 for the exact return positions.
+Other fields keep their cleanup obligations. See [D2.5](language-simplification-design.md#d25-implicit-moves-at-return-l-dx2)
+and the [migration guide](../migration/language.md#l-dx2--optional-moves-at-return).
 
 **Original decision on 2026-12-12 (superseded).** Option A allowed whole bindings and required
 explicit field moves because partial cleanup, destructors and deferred reads need special care.

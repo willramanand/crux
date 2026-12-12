@@ -1,14 +1,14 @@
 # Ownership and moves
 
-Crux has no garbage collector and no hidden reference counting. Every value has one owner; the owner's scope
-ends -> the value is cleaned up. Values that hold no resources are copied freely; values that own something
-move, and a move is always written down.
+Crux has no garbage collector and no hidden reference counting. An owner cleans up its value at scope
+exit unless it transfers ownership first. Write `move` to pass an existing owner to a function.
+When returning the owner itself, you can omit `move`.
 
 ## Copy types and move types
 
-A type is *copyable* when copying its bytes is all a copy needs: integers, floats, `bool`, references, fixed
-arrays of copyable elements and structs whose fields are all copyable (chapter 4). Assignment and argument
-passing copy them, and the original stays usable.
+A type is *copyable* when copying its bytes is enough. Examples include integers, floats, `bool`, shared
+references, fixed arrays of copyable elements and structs with copyable fields and no destructor (chapter 4).
+Assignment and argument passing copy them, and the original stays usable.
 
 A type that owns a resource is a *move type*. The basic owner is `own T`: a heap-allocated `T` made with
 `new`, freed when its owner goes away. A struct with an `own` field, or with a destructor (chapter 7), is a
@@ -44,10 +44,10 @@ fn main(): i32 {
 - `move counter` hands ownership to `transferred`. The heap value is freed once, when `transferred` goes out of
   scope at the end of `main`.
 
-## Moves are explicit
+## Moves at calls and returns
 
-A move type is never moved silently. Passing or assigning it without `move` is an error, so every transfer of
-ownership is visible at the call site:
+Use `move` to assign an existing noncopyable value or pass it by value. In `return consume(move buffer);`,
+the function returns the result of `consume`. The ordinary call still needs an explicit transfer of `buffer`.
 
 ```crux run expect-exit=7
 module ownership::explicit;
@@ -66,7 +66,7 @@ fn main(): i32 {
 }
 ```
 
-Leaving out `move` is `E0205` ("an existing noncopyable value requires explicit move"):
+Leaving out `move` on that call argument gives `E0205`.
 
 ```crux expect-error=E0205
 module ownership::implicit;
@@ -85,7 +85,45 @@ fn main(): i32 {
 }
 ```
 
-A fresh value needs no `move`: `consume(new Buffer { size: 7 })` passes a temporary nobody else owns.
+A fresh value needs no `move`. For example, `consume(new Buffer { size: 7 })` passes a temporary.
+
+When you return a noncopyable local, a by-value parameter or a field you own, the return can transfer it
+directly. In this example, `take_left` owns its receiver. The caller gets `left`, and `right` is cleaned up
+when the method returns. Writing `return move self.left;` has the same effect.
+
+```crux run expect-exit=7
+module ownership::return_field;
+
+struct Buffer {
+    size: i32;
+}
+
+struct Pair {
+    left: own Buffer;
+    right: own Buffer;
+}
+
+fn Pair.take_left(self: Pair): own Buffer {
+    return self.left;
+}
+
+fn main(): i32 {
+    let pair = Pair { left: new Buffer { size: 7 }, right: new Buffer { size: 9 } };
+    let buffer = (move pair).take_left();
+    return buffer.size;
+}
+```
+
+The same rule applies to the result of a function or closure written with `=>`, to the selected value
+of a returned `if` or `match`, and to built-in result payloads such as `return ok(buffer);` and
+`return err(problem);`. Parentheses and an implicit conversion to an optional preserve the rule.
+An ordinary block still needs `return` to deliver a value. If a closure returns an owner captured
+from outside its body, transfer it into the closure explicitly with `[move name]`.
+
+Omit `move` only where the explicit move would be legal. A borrowed receiver cannot give away its
+owned field. A pending `defer` that reads the field can also prevent the move. Rules for statics,
+indexed elements and types with destructors still apply. Returning a value keeps the usual rules for
+copying, borrowing and cleanup. The last use of a value elsewhere never implies a move.
 
 ## Use after move
 

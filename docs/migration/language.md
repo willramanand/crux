@@ -153,6 +153,32 @@ Both waits should finish without a polling loop. With `OsReactor`, `len()` now
 counts pending timers, and cancellation alone takes no socket registration.
 See [the design](../architecture/reactor-deadlines.md).
 
+## L-DX.2 — Optional moves at return
+
+No source changes are required. Revised LD-031 (2026-12-12) makes the return itself a visible
+transfer of an owned noncopyable binding or field. Explicit `move` remains valid, including when
+supporting earlier compilers that report `E0205` for an omitted return move.
+
+To find candidates, run `rg -n -g '*.cx' 'return\s+(?:(?:ok|err)\(\s*)?move\s+'`. Review each
+match in context. For example, a by-value receiver can return an owned field directly.
+
+| Existing spelling | Optional spelling |
+|---|---|
+| `return move item;` | `return item;` |
+| `return move self.field;` | `return self.field;` |
+| `return ok(move item);` | `return ok(item);` |
+| `return err(move failure);` | `return err(failure);` |
+
+The same choice applies to a function or closure expression body and to the selected value of a
+returned `if` or `match`. It stops at ordinary calls. Keep `return consume(move item);` when the
+callee takes ownership. Only built-in `ok` and `err` pass return position to their payloads.
+Leave moves in assignments, aggregate construction and ownership captures alone. The rules for
+`discard`, conditions, scrutinees and block endings are unchanged.
+
+Run `cruxc check` on the entry point and test each exit path. A conflicting loan or deferred read
+still prevents a move. When returning one field, check that the remaining fields are dropped once
+in the original order. See [Moves at calls and returns](../manual/05-ownership.md#moves-at-calls-and-returns).
+
 ## L3.7 — Expression closure results
 
 A closure such as `fn(x: i32) => x * 2` now returns the expression's value.

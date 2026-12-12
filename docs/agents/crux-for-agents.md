@@ -23,7 +23,7 @@ topic; `docs/std-index.md` lists every public std item.
 | `fn f<'a>(a: &'a T, b: &T) -> &'a U` | `fn f(a: &T, b: &T): &U from a` (`from a, b` for both) | spec 6, manual 06 |
 | struct holding `&'a T` | `ref struct S { r: &T; }` | spec 6, manual 06 |
 | `Box<T>` / `Box::new(v)` | `own T` / `new T { .. }` | manual 05 |
-| `drop(x)` implicit / `Drop` | moves are explicit: `move x`; destructor `drop fn T(self: &mut T) { }` | manual 05, 07 |
+| `drop(x)` implicit / `Drop` | `move x` for consuming calls, optional for a legal return transfer. Destructor `drop fn T(self: &mut T) { }` | manual 05, 07 |
 | `\|x\| x + 1`, `move \|\| ..` | `fn(x: i32): i32 => x + 1`, `fn [move x]() { .. }` | spec 11, manual 18 |
 | `impl Fn(i32) -> i32`, `&dyn Fn` | bound `F: Fn(i32): i32`, reference `&Fn(i32): i32` | manual 18 |
 | `Box<dyn FnMut()>` | `own FnMut()` made with `new fn [move x]() { .. }` | manual 18 |
@@ -487,7 +487,9 @@ fn main(): i32 {
   (manual ch 13).
 - Forgetting `move`: passing or assigning a move type (`own T`, a struct with a destructor, `String`,
   `ArrayList`) without `move` is `E0205`; a fresh value (`new T { .. }`) needs none.
-- Returning a local `&mut` binding: `return move found;` (friction log GE.0).
+- Return an owned binding or field directly when `move` would be legal. For example, `return self.field;`
+  works for a movable field of by-value `self`. A returned reference must still satisfy the origin rules.
+  Use `return ok(x);` for a built-in result payload and `return consume(move x);` for a consuming call.
 - A fallible body returns `ok(v)` / `err(e)`, never a bare `v` (`E0102`); every result is used or
   `discard`ed.
 - `match` on optionals is not implemented: use `if let` / `??`.
