@@ -4326,7 +4326,11 @@ class Parser {
         m.target_conditions = target_annotations();
         refuse_unattached();
         need("module");
+        const auto root = peek().span;
         m.name = path();
+        if (m.name == "std" || m.name.starts_with("std.")) {
+            m.declared_std_root = root;
+        }
         if (at(".")) {
             s.fail("E0003", "module paths use '::'; migrate dotted module declarations",
                    peek().span);

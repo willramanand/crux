@@ -32,8 +32,15 @@ std::string import_spelling(const std::string& path) {
 }
 } // namespace
 
-// SO.2 D939: `pub(std)` is the shipped std's own visibility.
+// Check the written declaration even when the caller has already prefixed a package ID.
+// Shipped imports are resolved under std_root(). Entry files use shipped_std_entry().
 void refuse_std_only(const Unit& unit) {
+    if (!unit.shipped_std && unit.module.declared_std_root.end != 0) {
+        unit.source->fail("E0116",
+                          "only the shipped standard library can declare modules under the "
+                          "reserved root 'std'; rename the first module component",
+                          unit.module.declared_std_root);
+    }
     if (!unit.shipped_std && !unit.module.std_only.empty()) {
         unit.source->fail("E0111", "pub(std) is reserved for the shipped std; use pub",
                           unit.module.std_only.begin()->second);
@@ -966,6 +973,7 @@ class Loader final {
         std::string package_id, logical_name, key;
         fs::path module_root, path, allowed_root;
         bool package_entry = false;
+        bool shipped_std = false;
     };
     Request request(Unit& unit, const Import& import, const std::string& name) {
         Request result;
@@ -1045,6 +1053,7 @@ class Loader final {
             result.path = result.module_root / (relative + ".cx");
             result.logical_name = name;
             result.key = "std#" + name;
+            result.shipped_std = true;
         }
         return result;
     }
@@ -1339,8 +1348,8 @@ class Loader final {
         }
         std::error_code error;
         size_t dependency = 0;
-        switch (open_unit(path, requested.allowed_root, requested.key.starts_with("std#"),
-                          requested.package_id, dependency, error)) {
+        switch (open_unit(path, requested.allowed_root, requested.shipped_std, requested.package_id,
+                          dependency, error)) {
         case Opened::Ok:
             break;
         case Opened::Missing:

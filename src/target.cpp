@@ -908,6 +908,7 @@ void select_target(Source& source, Module& module, const BuildConfig& build,
             // no imports opened, no embeds read).
             Module gated;
             gated.name = std::move(module.name);
+            gated.declared_std_root = module.declared_std_root;
             gated.doc = module.doc;
             gated.target_conditions = std::move(module.target_conditions);
             gated.inactive = true;

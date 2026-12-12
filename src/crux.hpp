@@ -2591,6 +2591,9 @@ struct Module {
     std::shared_ptr<AstArena> arena;
     std::vector<std::shared_ptr<AstArena>> retained_arenas;
     std::string name;
+    // Set on a written `module std[::...];` before package qualification. Snapshots
+    // only hydrate shipped std, which never needs this diagnostic location.
+    Span declared_std_root;
     std::vector<Function> functions;
     // UA.4: per-conformance forwarding methods synthesized for inherited interface default bodies
     // (heap-allocated so Function* never invalidates after creation).

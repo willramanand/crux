@@ -251,10 +251,16 @@ fn main(): i32 {
 }
 ```
 
-Related module errors: `E0113` (a dependency alias clashes with a local module), `E0114` (a module resolves
-outside the declared root), `E0116` (a local module under the
-reserved root `std`: `std::...` always names the shipped standard library). The full
-list is in chapter 13.
+The first module component `std` belongs to the shipped standard library. Declaring
+`module std;` or `module std::tools;` in a local file produces `E0116`, even in a
+standalone entry file. Use a project root such as `module app::tools;` and keep
+imports aligned with the file layout. A path such as `app::std` is valid.
+The `--std-root` option chooses documentation checks only. Explicit source plans
+must also avoid `std` as a package ID or dependency alias (`E0005`).
+
+The compiler reports `E0113` for a dependency alias that clashes with a local
+module and `E0114` when a module resolves outside the declared root. See chapter 13
+for the full list.
 
 ## Packages
 

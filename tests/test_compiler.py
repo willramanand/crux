@@ -2110,6 +2110,8 @@ class CompilerTests(unittest.TestCase):
             self.assertEqual(plan.read_text(),original)
             self.assertEqual(source.read_bytes(),before)
         for invalid in (original.replace("schema_version=2","schema_version=99"),
+                        original.replace('"p_main"','"std"'),
+                        original+'\n[packages.dependencies]\nstd="p_main"\n',
                         original.replace('source_root="."','source_root=".."'),
                         original+'\nunknown_field=true\n',
                         original+'\n[packages.dependencies]\nmissing="unknown"\n',
@@ -26422,6 +26424,62 @@ fn main(): i32 {
                 data = self.envelope(self.invoke('check', source.parent / module, '--format', 'json'))
                 self.assertIn('E0110', [d['code'] for d in data['diagnostics']], data)
 
+    def test_std_declaration_reserved(self):
+        # The entry file has no import edge on which to detect shadowing.
+        for text in (
+            'module std; fn main() {}',
+            '@target::os("windows") module std::tools; fn main() {}',
+            '@target::os("linux") module std::tools; fn main() {}',
+            'module std::atomic; pub struct Atomic<T> { inner: T; } fn main() {}',
+            'module std::memory::core; pub struct InteriorMut<T> { value: T; }'
+            ' fn takes_share<T: Share>(v: &T) {}'
+            ' fn main() { let m = InteriorMut<i32> { value: 1 }; takes_share(&m); }',
+            'module std::memory::core; struct Guard {} drop fn Guard(self: &mut Guard) {}'
+            ' pub struct Uninit<T> { v: T; } fn main() { let u = Uninit<Guard> { v: Guard {} }; }',
+        ):
+            with self.subTest(text=text):
+                data = self.reject(text, 'E0116')
+                self.assertIn("reserved root 'std'", data['diagnostics'][0]['message'])
+                loc = data['diagnostics'][0]['primary_span']
+                self.assertEqual(text[loc['start_byte']:loc['end_byte']], 'std')
+        self.accept('module stdlib::tools; fn main() {}')
+        self.accept('module app::std; fn main() {}')
+        source = self.module_fixture({'main.cx': 'module app; import lib; fn main() {}',
+                                      'lib.cx': 'module std::atomic;'})
+        data = self.envelope(self.invoke('check', source, '--format', 'json'))
+        self.assertEqual([d['code'] for d in data['diagnostics']], ['E0116'], data)
+        # Documentation lint policy cannot supply compiler provenance. A package
+        # prefix must not hide a forbidden declaration.
+        source = self.fixture('module std::memory::core; fn main() {}')
+        plan = source.parent / 'inputs.toml'
+        plan.write_text('schema_version=2\nentry_package="p_main"\n[[packages]]\n'
+                        'id="p_main"\nroot=' + json.dumps(source.parent.as_posix()) +
+                        '\nsource_root="."\nentry="main.cx"\n')
+        for options in (('--doc-check', '--std-root', source.parent), ('--source-plan', plan)):
+            with self.subTest(options=options):
+                data = self.envelope(self.invoke('check', source, '--format', 'json', *options))
+                self.assertEqual([d['code'] for d in data['diagnostics']], ['E0116'], data)
+
+    def test_std_entry_provenance(self):
+        shipped = ROOT / 'stdlib/std/atomic.cx'
+        trusted = self.envelope(self.invoke('check', shipped, '--format', 'json'))
+        self.assertEqual(trusted['status'], 'success', trusted)
+        # The same bytes outside the configured library have no provenance.
+        copied = self.fixture(shipped.read_bytes())
+        def check_entry(path, expected):
+            data = self.envelope(self.invoke('check', path, '--format', 'json'))
+            self.assertEqual([d['code'] for d in data['diagnostics']], expected, data)
+        check_entry(copied, ['E0116'])
+        link = copied.with_name('link.cx')
+        try:
+            link.symlink_to(shipped)
+        except OSError:
+            return  # Windows without symbolic link creation privileges
+        check_entry(link, [])
+        link.unlink()
+        link.symlink_to(copied)
+        check_entry(link, ['E0116'])
+
     def test_std_root_reserved(self):
         # D554 (D549 lead override): a local module under `std` never shadows the shipped std.
         for module in ('std/option.cx', 'std/string/utf8.cx'):
@@ -37102,11 +37160,12 @@ fn main(): i32 {
         for mode in ('debug', 'release'):
             with self.subTest(mode=mode):
                 self.native(program, 38, mode=mode)
-        # The seal: a user fn of the same shape stays E0204, and so does a non-shipped std::memory::arena.
-        user = ('module std::memory::arena; pub struct Arena { n: i32; }'
+        # A user function with the same shape cannot create an exclusive loan.
+        user = ('module app::memory::arena; pub struct Arena { n: i32; }'
                 ' pub fn Arena.create(self: &Arena, v: i32): &mut i32 { return &mut self.n; }'
                 ' fn main() {}')
         self.assertIn("exclusive input", self.reject(user, "E0204")["diagnostics"][0]["message"])
+        self.reject(user.replace("app::memory", "std::memory"), "E0116")
 
     ARENA_PRELUDE = (
         "module main; import std::memory::arena::Arena; import std::memory; import std::memory::AllocRef;"
@@ -73455,6 +73514,15 @@ fn main(): i32 {
             self.assertEqual(rd4.returncode, rc4.returncode)
             self.assertIn("E0111", rd4.stderr)
             self.assertIn("E0111", rc4.stderr)
+            # A resident worker must enforce the same namespace boundary after a rename.
+            src.write_text("module std::atomic; import dep; fn main(): i32 { return dep::base(); }",
+                           encoding="utf-8")
+            for flag, env, exe, cache in (("--daemon", env_d, exe_d, "cd"),
+                                          ("--no-daemon", env_c, exe_c, "cc")):
+                denied = self.invoke("build", src, "-o", exe, "--cache-root", work / cache,
+                                     "--declare-feature=extra", "--feature=extra", flag, env=env)
+                self.assertNotEqual(denied.returncode, 0)
+                self.assertIn("E0116", denied.stderr)
         finally:
             subprocess.run([str(COMPILER), "--daemon-stop"], env=env_d,
                            capture_output=True, text=True, timeout=15)

@@ -1451,6 +1451,19 @@ class LspTests(unittest.TestCase):
         app_keeps_dependency_prefix('after the dependency module edit')
         self.assertEqual(client.stop(),0)
 
+    def test_reserved_std_root_overlay(self):
+        path = self.root / 'main.cx'
+        client = self.client()
+        client.open(path, 'module app; fn main() {}')
+        self.assertEqual(errors(client.diagnostics(path)), [])
+        for version, body in ((2, '{}'), (3, '{ let x = 1; }')):
+            self.change(client, path, version, 'module std::memory::core; fn main() ' + body)
+            published = errors(client.diagnostics(path, version))
+            self.assertEqual([d['code'] for d in published], ['E0116'], published)
+        self.change(client, path, 4, 'module app; fn main() {}')
+        self.assertEqual(errors(client.diagnostics(path, 4)), [])
+        self.assertEqual(client.stop(), 0)
+
     def test_shipped_std_source_as_root(self):
         # An editor open on stdlib/ analyzes a shipped std file as the root unit with its std
         # privileges: StringView.from_utf8_unchecked (D556) once failed E0110 there, leaving the

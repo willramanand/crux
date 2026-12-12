@@ -36,6 +36,23 @@ From the compiler checkout, put the new compiler on your path and run
 `cruxc check examples/arithmetic.cx`. Expect exit code zero. Then rerun your project's normal
 build and tests using the updated command or wrapper.
 
+## LC2 — Rename local modules under std
+
+The compiler reserves `std` for the shipped library. This keeps ordinary user
+types from acquiring special ownership or layout rules by naming a module
+after a library module. The first release containing the change reports
+`E0116` even on the entry file. Find the change with
+`git log -S declared_std_root -- src/parser.cpp`.
+
+Search your source tree with `rg -n 'module\s+std\s*(::|;)' -g '*.cx'`.
+Rename the first component of a local declaration, for example from
+`module std::widgets;` to `module app::widgets;`. Move imported sources to
+match the new path and change their local imports. Leave imports of the
+shipped library alone. A hand-written source plan that uses `std` as a
+package ID or dependency alias reports `E0005`. Update the ID and its
+references or choose a different alias. Check the entry file with
+`cruxc check` and rerun the package tests.
+
 ## L10.0 — Check async operation handoffs
 
 Find the introducing revision with

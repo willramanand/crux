@@ -1,0 +1,52 @@
+# Standard library declaration provenance
+
+## Problem
+
+A local source file could declare `module std::memory::core;` and introduce its
+own `Uninit`. The compiler recognized the name and suppressed cleanup. Resolving
+imports under the shipped standard library root prevented shadowing through
+an import but left entry files and package identity construction exposed.
+
+## Design
+
+Reserve the first module component `std` at the loader boundary. Check the
+declared name before qualifying it with a package ID. Exclude `std` as an
+internal source plan ID so qualification cannot create a privileged name.
+Accept shipped modules only when the canonical file is under the configured
+standard library and its declared module is in that namespace. Apply the
+same checks to editor overlays and incremental builds.
+
+Bind compiler roles to declarations. A sealed built-in annotation marks the
+declaration in standard library source. The registry validates its origin,
+kind and identity. Generic instances refer to their defining templates.
+Reconstruct the same bindings when hydrating checked declarations from the
+verified standard library snapshot. No pointer value crosses process boundaries.
+Ordinary user declarations with matching names and signatures keep the usual
+ownership, layout and call rules.
+
+## File map and checks
+
+The parser records the module root location. The loader and source plan
+reader enforce the namespace boundary. The annotation registry and checker
+handle sealed declarations. The language server and lowering must agree with
+the checker. Keep the migration guide, manual and specification in sync.
+
+Use the two ownership probes, direct entry and import tests, and package and
+editor cases. Check a real standard library entry and similarly named user
+modules. Test positive and negative declarations for each role. Compare cold,
+warm and snapshot results. Check the compiler source for name-only shortcuts.
+
+## Implementation notes
+
+The first change reserves the module root. A parsed module keeps the location
+of a written `std` root even when target selection empties the module or a
+package prefix changes its name. A loader request carries a separate origin
+flag set only by resolution under the configured library. Package identifiers
+and dependency aliases cannot claim `std`. Documentation checks have their
+own root and never set that flag.
+
+Both ownership probes now stop with E0116. The ordinary control still reports
+E0208 for its unconsumed linear value. Tests cover imported and entry modules,
+an identical copy of a shipped file, source plans, editor and daemon edits,
+and a warm standard library snapshot. The declaration registry is a separate
+change.

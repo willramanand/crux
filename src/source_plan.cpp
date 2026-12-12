@@ -166,6 +166,9 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
                 }
             }
             const auto id = (*table)["id"].value_or(std::string{});
+            if (id == "std") {
+                throw std::runtime_error("compiler package identity 'std' is reserved");
+            }
             if (!identifier(id) || result->packages.contains(id)) {
                 throw std::runtime_error("duplicate or invalid compiler package identity: " + id);
             }
@@ -204,6 +207,9 @@ std::unique_ptr<SourcePlan> read_source_plan(Source& diagnostics, const fs::path
             }
             if (const auto* dependencies = (*table)["dependencies"].as_table()) {
                 for (const auto& [alias, target] : *dependencies) {
+                    if (alias.str() == "std") {
+                        throw std::runtime_error("dependency alias 'std' is reserved");
+                    }
                     auto selected = target.value<std::string>();
                     if (!identifier(std::string{alias.str()}) || !selected) {
                         throw std::runtime_error(
