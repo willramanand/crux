@@ -417,6 +417,13 @@ class CompilerTests(unittest.TestCase):
         self.assertIn(code, [d["code"] for d in data["diagnostics"]], data)
         return data
 
+    def _reject_one_at(self, text, code, fragment, message):
+        diagnostics = self.reject(text, code)["diagnostics"]
+        self.assertEqual([d["code"] for d in diagnostics], [code], diagnostics)
+        span = diagnostics[0]["primary_span"]
+        self.assertEqual(text.encode()[span["start_byte"]:span["end_byte"]], fragment.encode())
+        self.assertIn(message, diagnostics[0]["message"])
+
     def accept(self, text, env=None):
         source = self.fixture(text)
         result = self.invoke("check", source, "--format", "json", env=env)
@@ -32926,11 +32933,19 @@ fn main(): i32 {
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, exit_code=42, mode=mode)
-        for owner, text in (("u32", "fn u32.double(self: u32): u32 { return self * 2; }"),
-                            ("Slice", "fn Slice.second(self: Self): bool { return self.len() > 1; }")):
-            data = self.reject("module m; " + text, "E0415")
-            self.assertIn("methods on the built-in type " + owner + " are sealed (only std defines them)",
-                          data["diagnostics"][0]["message"])
+        # The closure sees the owner's T even though only std can define the method.
+        # Reject the declaration itself without a second error for an unknown T.
+        for owner, method in (
+            ("u32", "fn u32.double(self: u32): u32 { return self * 2; }"),
+            ("bool", "fn bool.extra(self: Self) {}"),
+            ("char", "fn char.extra(self: Self) {}"),
+            ("Slice", "fn Slice.second(self: Self): bool { return self.len() > 1; }"),
+            ("SliceMut", "fn SliceMut.extra(self: Self) { discard fn(v: T): T => v; }"),
+            ("Option", "fn Option.extra(self: Self) { discard fn(v: T): T => v; }"),
+        ):
+            with self.subTest(owner=owner):
+                self._reject_one_at("module m; " + method, "E0415", method,
+                                    f"methods on the built-in type {owner} are sealed (only std defines them)")
         # An interface-qualified member on a built-in is no sealed method: it goes through the
         # conformance checks (no impl statement -> E0413, never E0415).
         data = self.reject("module m; interface Mul<R> { fn mul(self: Self, r: R): i32; }\n"
@@ -58048,6 +58063,8 @@ fn main(): i32 {
             "fn take_u64(v: &u64): u64 { return *v + 1; }\n"
             "fn take_i32(v: &i32): i32 { return *v; }\n"
             "fn take_pair(v: &Pair): i32 { return v.x + v.y; }\n"
+            "fn second(v: &u8[2]): u8 => v[1];\n"
+            "fn fallback(v: &(i32?)): i32 => *v ?? 12;\n"
             "fn mk_arr(): i32[2] { return [4, 5]; }\n"
             "fn sum_slice(s: Slice<i32>): i32 { return s[0] + s[1]; }\n"
             "fn main(): i32 {\n"
@@ -58065,25 +58082,26 @@ fn main(): i32 {
             "    if (got != 3 || trace != 193) { return 7; }\n"
             "    unsafe { trace = (trace * 10) + 5; }\n"
             "    if (trace != 1935) { return 8; }\n"
+            "    if (second(&[1, 2]) != 2 || second(&[7; 2]) != 7) { return 9; }\n"
+            "    if (fallback(&null) != 12) { return 10; }\n"
             "    return 0;\n"
             "}\n"
         )
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 0, mode=mode, build_timeout=60)
-        for bad, code, needle in (
-            ("fn main(): i32 { let r = &20; return *r; }", "E0204", "temporary"),
+        for bad, code, fragment, needle in (
+            ("fn main(): i32 { let r = &20; return *r; }", "E0204", "let r = &20;", "temporary"),
             ("struct P { x: i32; } fn mk(): P { return P { x: 1 }; } fn main(): i32 { let r = &mk().x; return *r; }",
-             "E0204", "temporary"),
-            ("fn esc(): &i32 { return &20; } fn main(): i32 { return 0; }", "E0204", "borrowed input"),
-            ("fn main() { let r = &mut 20; }", "E0106", "addressable place"),
+             "E0204", "let r = &mk().x;", "temporary"),
+            ("fn esc(): &i32 { return &20; } fn main(): i32 { return 0; }", "E0204", "return &20;", "borrowed input"),
+            ("fn main() { let r = &mut 20; }", "E0106", "&mut 20", "addressable place"),
             ("struct P { x: i32; } fn mk(): P { return P { x: 1 }; } fn main() { let r = &mut mk().x; }",
-             "E0106", "addressable place"),
-            ("fn nope() {} fn main() { let r = &nope(); }", "E0106", "addressable place"),
+             "E0106", "&mut mk().x", "addressable place"),
+            ("fn nope() {} fn main() { let r = &nope(); }", "E0106", "&nope()", "addressable place"),
         ):
             with self.subTest(bad=bad):
-                data = self.reject(f"module main;\n{bad}\n", code)
-                self.assertIn(needle, str(data["diagnostics"]), data)
+                self._reject_one_at(f"module main;\n{bad}\n", code, fragment, needle)
 
     def test_r5d_ergonomics_option_and_math(self):
         program = (
@@ -58198,12 +58216,27 @@ fn main(): i32 {
             "    let chars: char[3] = ['a', 'm', 'z'];\n"
             "    let bad: i32[3] = [3, 1, 2];\n"
             "    if (!ints.is_sorted() || !chars.is_sorted() || bad.is_sorted()) { return 7; }\n"
+            # Unicode scalar order differs from UTF-16 code unit order at this boundary.
+            "    let lo = '\\u{E000}'; let hi = '\\u{10000}';\n"
+            "    if (!(lo < hi) || !gen_cmp(&lo, &hi).is_lt() || !gen_eq(&hi, &hi)) { return 8; }\n"
+            "    let descending: char[2] = [hi, lo];\n"
+            "    if (descending.is_sorted()) { return 9; }\n"
             "    return 0;\n"
             "}\n"
         )
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.native(program, 0, mode=mode, build_timeout=60)
+
+        for method in ("eq", "compare"):
+            with self.subTest(method=method):
+                self._reject_one_at(f"module main; import std::ops; fn main() {{ discard 'a'.{method}(&b'a'); }}",
+                                    "E0102", "b'a'", "expected char, found u8")
+        self._reject_one_at(
+            "module main; import std::ops;\n"
+            "fn cmp<T: ops::Eq + ops::Order>(a: &T, b: &T): ops::Ordering => a.compare(b);\n"
+            "fn main() { discard cmp(&true, &false); }",
+            "E0414", "cmp(&true, &false)", "type bool does not implement Order")
 
     def test_r5d_ordered_map_and_set(self):
         program = (

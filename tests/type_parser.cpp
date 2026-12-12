@@ -93,8 +93,40 @@ void declaration_capture_scopes() {
             "bench closure should see only the benchmark parameter");
 }
 
+void sealed_method_closure_scopes() {
+    crux::Source source{"sealed.cx",
+                        R"(module sealed;
+                           fn Slice<T: ops::Eq + ops::Order>.bounded(self: Self) {
+                               discard fn(v: T): T => v;
+                           }
+                           fn SliceMut.generic<U>(self: Self) {
+                               discard fn(v: T, other: U): U => other;
+                           }
+                           fn Option.plain(self: Self) {
+                               discard fn(v: T): T => v;
+                               discard fn(v: i32): i32 => v;
+                           }
+                           fn unrelated() { discard fn(v: T): T => v; })",
+                        {}};
+    auto module = crux::parse(source, crux::lex(source));
+    require(source.diagnostics.empty(), "unexpected sealed method parse error");
+    const auto& bounded = module.functions.at(4).generics;
+    require(bounded.size() == 1 && bounded[0].name == "T" &&
+                bounded[0].bounds == std::vector<std::string>{"ops.Eq", "ops.Order"},
+            "Slice closure lost the owner's bounds");
+    const auto& generic = module.functions.at(5).generics;
+    require(generic.size() == 2 && generic[0].name == "T" && generic[1].name == "U",
+            "SliceMut closure needs the owner parameter before the method parameter");
+    const auto& plain = module.functions.at(6).generics;
+    require(plain.size() == 1 && plain[0].name == "T" && plain[0].bounds.empty(),
+            "Option closure should inherit only the unbounded element type");
+    require(module.functions.at(7).generics.empty() && module.functions.at(8).generics.empty(),
+            "owner parameter leaked into a concrete closure or the next declaration");
+}
+
 void run() {
     declaration_capture_scopes();
+    sealed_method_closure_scopes();
     source_positions();
     crux::Source preserved{
         "syntax-layout.cx",
