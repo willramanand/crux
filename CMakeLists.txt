@@ -670,6 +670,13 @@ if(BUILD_TESTING)
   add_test(NAME ergonomics-corpus COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_ergonomics.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-ergonomics-work" "${CRUX_CLANG}")
   set_tests_properties(ergonomics-corpus PROPERTIES LABELS fast)
+  # L-DX.10 checks the language review scenarios without executing their programs.
+  add_test(NAME ergonomics-scenarios COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scenarios.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-scenarios-work")
+  set_tests_properties(ergonomics-scenarios PROPERTIES LABELS fast)
+  add_test(NAME ergonomics-s09-lowering COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_scenarios.py"
+    "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-s09-work" --lower-s09)
+  set_tests_properties(ergonomics-s09-lowering PROPERTIES LABELS fast SKIP_RETURN_CODE 77)
   # R4d d5 dogfood (docs/architecture/r4-foundations.md d5): generics-borrowing.md paper code
   # as programs, each built O0 + O2, run, stdout checked against tests/r4_paper/<name>.expected.
   add_test(NAME r4-paper COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_r4_paper.py"

@@ -1,0 +1,59 @@
+module s16::db;
+
+import std::sql::conn::Connection;
+import std::sql::conn::Tx;
+import std::sql::error::SqlError;
+import std::sql::value::SqlParam;
+import std::meta;
+import std::string::String;
+
+// Scenario 16: db transaction: open sqlite, transfer between accounts atomically, query rows
+// into records. Uses both the guard form (`begin` + drop-rollback) and the closure form.
+struct Account {   // `impl meta::Record` is E0102: inferred for every struct
+    pub id: i64;
+    pub balance: i64;
+}
+
+fn transfer(db: &mut Connection, from_id: i64, to_id: i64, amount: i64) fails SqlError {
+    var tx = try db.begin();
+    let p1: SqlParam[2] = [SqlParam.of_i64(amount), SqlParam.of_i64(from_id)];
+    discard try tx.exec("UPDATE acct SET balance = balance - ?1 WHERE id = ?2", &p1);
+    let p2: SqlParam[2] = [SqlParam.of_i64(amount), SqlParam.of_i64(to_id)];
+    discard try tx.exec("UPDATE acct SET balance = balance + ?1 WHERE id = ?2", &p2);
+    try tx.commit();   // an early `try` return drops `tx` -> rollback
+    return ok();
+}
+
+fn main(): i32 {
+    var db = match Connection.open_sqlite_memory() {
+        ok(c) => move c,
+        err(e) => {
+            return 1;
+        },
+    };
+    let none: SqlParam[0] = [];
+    discard db.exec("CREATE TABLE acct (id INTEGER PRIMARY KEY, balance INTEGER)", &none);
+    discard db.exec("INSERT INTO acct VALUES (1, 100), (2, 0)", &none);
+    match transfer(&mut db, 1, 2, 30) {
+        ok() => {},
+        err(e) => {
+            return 2;
+        },
+    }
+    // Closure form: the body cannot use `try` unless the closure itself is fallible.
+    discard db.transaction(fn(tx: &mut Tx): Result<i64, SqlError> {
+        let none2: SqlParam[0] = [];
+        // No Result combinators (`.map`): match, or call a named `fails` fn.
+        return match tx.exec("UPDATE acct SET balance = balance + 1 WHERE id = 2", &none2) {
+            ok(n) => ok(n as i64),
+            err(e) => err(move e),
+        };
+    });
+    let rows = match db.query<Account>("SELECT id, balance FROM acct ORDER BY id", &none) {
+        ok(v) => move v,
+        err(e) => {
+            return 3;
+        },
+    };
+    return rows[1].balance as i32;
+}

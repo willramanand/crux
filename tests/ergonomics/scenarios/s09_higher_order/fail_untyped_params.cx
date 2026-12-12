@@ -1,0 +1,17 @@
+module s09::probe_untyped;
+
+import std::collection::ArrayList;
+import std::iter;
+
+fn apply<F: Fn(i32): i32>(f: F, x: i32): i32 {
+    return f(x);
+}
+
+fn main(): i32 {
+    var xs = ArrayList<i32>.new();
+    xs.push(4);
+    xs.push(5);
+    let a = apply(fn(x) => x + 1, 1);                                     // untyped param + no ret
+    let n = iter::count(iter::filter(xs.as_slice().iter(), fn(x) => **x % 2 == 0));
+    return a + (n as i32);
+}

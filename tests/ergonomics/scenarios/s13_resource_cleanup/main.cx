@@ -1,0 +1,49 @@
+module s13::cleanup;
+
+// Scenario 13: resource cleanup: destructors (drop fn), defer, early return, linear
+// must-consume types, explicit early drop.
+struct Counter {
+    live: i32;
+}
+
+ref struct Guard {
+    count: &mut i32;
+}
+
+drop fn Guard(self: &mut Guard) {
+    *self.count -= 1;
+}
+
+fn Guard.acquire(count: &mut i32): Guard {
+    *count += 1;
+    return Guard { count: move count };   // `count: count` is E0205: a `&mut` param must be moved
+}
+
+// Must be consumed explicitly: forgetting `commit`/`abort` is a compile error (E0208).
+linear struct Txn {
+    id: i32;
+}
+
+fn Txn.commit(self: Txn): i32 => self.id;
+
+fn note(c: &mut Counter) {
+    c.live += 1;
+}
+
+fn work(fail: bool, live: &mut i32): i32 {
+    let g = Guard.acquire(live);
+    var log = Counter { live: 0 };
+    defer note(&mut log);   // `defer` takes one call only (no block form)
+    if (fail) {
+        return -1;       // g dropped here
+    }
+    let t = Txn { id: 5 };
+    return (move t).commit();
+}
+
+fn main(): i32 {
+    var live = 0;
+    let a = work(true, &mut live);
+    let b = work(false, &mut live);
+    return live + a + b;
+}

@@ -1,0 +1,59 @@
+module s19::async_io;
+
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+import std::task::timer;
+import std::time::Duration;
+
+// Scenario 19: async: sequential awaits with error propagation, then two operations
+// running concurrently on one thread.
+enum LoadError { missing }
+
+async fn fetch(id: u32): u32 fails LoadError {
+    discard await timer::sleep(Duration.from_millis(1));
+    if (id == 0) {
+        return err(.missing);
+    }
+    return ok(id * 10);
+}
+
+async fn fetch_pair(a: u32, b: u32): u32 fails LoadError {
+    let x = try await fetch(a);
+    let y = try await fetch(b);
+    return ok(x + y);
+}
+
+// Spawning a fallible op: `spawn_in(&mut ta)` with ta: Task<fetch op> -> E0301 "a result may be
+// overwritten by the callee before it is handled or discarded" (fail_spawn_fallible.cx).
+// Workaround: an infallible wrapper task.
+async fn fetch_or_zero(id: u32): u32 {
+    return match await fetch(id) {
+        ok(v) => v,
+        err(e) => 0,
+    };
+}
+
+fn main(): i32 {
+    // Sequential: block_on the composed op.
+    let seq = match task::block_on(fetch_pair(1, 2)) {
+        ok(v) => v,
+        err(e) => { return 100; },
+    };
+    // Concurrent: no join(a, b) combinator; spawn two tasks into caller-owned slots (unsafe).
+    var exec = LocalExecutor.new(2);
+    var ta = Task.new(fetch_or_zero(3));
+    var tb = Task.new(fetch_or_zero(4));
+    unsafe {
+        // SAFETY: exec, ta, tb don't move until both finish.
+        discard exec.spawn_in(&mut ta);
+        discard exec.spawn_in(&mut tb);
+    }
+    exec.run();
+    var conc: u32 = 0;
+    // (with fallible tasks, `r ?? 0` on a Result is E0102 "null-default left operand must be
+    // optional": no Result.ok()/unwrap_or -> match per task)
+    conc += ta.take() ?? 0;
+    conc += tb.take() ?? 0;
+    return (seq + conc) as i32;
+}

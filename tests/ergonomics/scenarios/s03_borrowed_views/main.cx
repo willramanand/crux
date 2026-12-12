@@ -1,0 +1,59 @@
+module s03::views;
+
+import std::collection::ArrayList;
+import std::string::String;
+import std::string::StringView;
+
+// Scenario 3: borrowed views: Slice, StringView, returned borrows (`from`).
+struct Inventory {
+    names: ArrayList<String>;
+    counts: ArrayList<u32>;
+}
+
+fn longest(words: Slice<StringView>): StringView? {
+    var best: StringView? = null;
+    for (w in words) {
+        if let b = best {
+            if (w.byte_len() > b.byte_len()) {
+                best = *w;
+            }
+        } else {
+            best = *w;
+        }
+    }
+    return best;
+}
+
+// One borrowed input: result borrows from it by default (no `from`).
+fn first_word(text: StringView): StringView {
+    if let pair = text.split_once(" ") {
+        return pair.0;
+    }
+    return text;
+}
+
+// Two borrowed inputs: `from` required.
+fn pick_longer(a: StringView, b: StringView): StringView from a, b {
+    return if a.byte_len() >= b.byte_len() { a } else { b };
+}
+
+fn Inventory.name_at(self: &Inventory, i: usize): StringView {
+    return self.names[i].view();
+}
+
+fn Inventory.count_mut(self: &mut Inventory, i: usize): &mut u32 {
+    return &mut self.counts[i];
+}
+
+fn main(): i32 {
+    let words: StringView[3] = ["a", "bbb", "cc"];
+    let l = longest(&words) ?? "";
+    let f = first_word("hello world");
+    let p = pick_longer(l, f);
+    var inv = Inventory { names: ArrayList<String>.new(), counts: ArrayList<u32>.new() };
+    inv.names.push(String.from("sword"));
+    inv.counts.push(1);
+    *inv.count_mut(0) += 2;
+    let n = inv.name_at(0);
+    return (p.byte_len() + n.byte_len()) as i32 + inv.counts[0] as i32;
+}

@@ -1,0 +1,57 @@
+module s14::files;
+
+import std::fs;
+import std::fs::File;
+import std::io;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+
+// Scenario 14: files: write, read whole, stream lines, error mapping into an app error,
+// best-effort cleanup.
+enum ToolError {
+    io wraps io::Error,
+    bad_line { n: usize },
+}
+
+fn count_fields(path: StringView): usize fails ToolError {
+    let text = try fs::read_to_string(path);
+    var total: usize = 0;
+    var n: usize = 0;
+    for (line in text.view().lines()) {
+        n += 1;
+        if (line.byte_len() == 0) {
+            return err(.bad_line { n: n });
+        }
+        for (f in line.split(",")) {
+            total += 1;
+        }
+    }
+    return ok(total);
+}
+
+fn write_sample(path: StringView) fails ToolError {
+    var f = try File.create(path);
+    discard try f.write("a,b,c\n".bytes());
+    discard try f.write("d,e\n".bytes());
+    try f.sync_all();
+    return ok();
+}
+
+fn main(): i32 {
+    let path = "s14_sample.csv";
+    match write_sample(path) {
+        ok() => {},
+        err(e) => {
+            return 10;
+        },
+    }
+    let n = match count_fields(path) {
+        ok(v) => v,
+        err(e) => {
+            return 11;
+        },
+    };
+    discard fs::remove_file(path);   // best effort: result ignored explicitly
+    return n as i32;
+}

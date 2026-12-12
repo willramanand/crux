@@ -1,0 +1,44 @@
+module s09::higher_order;
+
+import std::collection::ArrayList;
+
+// Scenario 9: higher-order fns: pass fns / closures, generic `F: Fn..` bound vs erased `&Fn`,
+// return a closure (needs `own Fn` + `new` + capture list).
+fn map_in_place<F: Fn(i32): i32>(xs: &mut ArrayList<i32>, f: F) {
+    for (x in &mut *xs) {
+        *x = f(*x);
+    }
+}
+
+fn sum_by(xs: Slice<i32>, key: &Fn(i32): i32): i32 {
+    var t = 0;
+    for (x in xs) {
+        t += key(*x);
+    }
+    return t;
+}
+
+fn make_scaler(k: i32): own Fn(i32): i32 {
+    return new fn [move k](x: i32): i32 => x * k;
+}
+
+fn compose<F: Fn(i32): i32, G: Fn(i32): i32>(f: F, g: G, x: i32): i32 {
+    return g(f(x));
+}
+
+fn neg(x: i32): i32 => -x;
+
+fn main(): i32 {
+    var xs = ArrayList<i32>.new();
+    xs.push(1);
+    xs.push(2);
+    xs.push(3);
+    let off = 10;
+    map_in_place(&mut xs, fn(x: i32): i32 => x + off);
+    let triple = make_scaler(3);
+    // `sum_by(.., &triple)` passes check but ICEs at build (ice_own_fn_as_ref.cx): wrap it.
+    let via = fn(x: i32): i32 => triple(x);
+    let s = sum_by(xs.as_slice(), &via);
+    let c = compose(neg, fn(x: i32): i32 => x * 2, 5);
+    return s + c;
+}

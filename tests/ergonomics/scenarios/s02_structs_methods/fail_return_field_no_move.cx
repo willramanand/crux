@@ -1,0 +1,46 @@
+module s02::structs;
+import std::string::StringView;
+import std::string::String;
+
+// Scenario 2: structs + methods (value, &, &mut, consuming receivers), destructuring, defaults.
+struct Vec2 {
+    x: f32 = 0.0;
+    y: f32 = 0.0;
+}
+
+fn Vec2.len_sq(self: Vec2): f32 => self.x * self.x + self.y * self.y;
+
+fn Vec2.add(self: Vec2, o: Vec2): Vec2 => Vec2 { x: self.x + o.x, y: self.y + o.y };
+
+struct Body {
+    pos: Vec2;
+    vel: Vec2;
+    name: String;
+}
+
+fn Body.new(name: StringView): Body {
+    return Body { pos: Vec2 {}, vel: Vec2 { x: 1.0, y: 2.0 }, name: String.from(name) };
+}
+
+fn Body.step(self: &mut Body, dt: f32) {
+    self.pos = self.pos.add(Vec2 { x: self.vel.x * dt, y: self.vel.y * dt });
+}
+
+fn Body.speed_sq(self: &Body): f32 => self.vel.len_sq();
+
+// Consuming receiver: caller must write `(move b).into_name()`.
+fn Body.into_name(self: Body): String {
+    return self.name;
+}
+
+fn main(): i32 {
+    var b = Body.new("ship");
+    b.step(0.5);
+    b.step(0.5);
+    let s = b.speed_sq();
+    let name = (move b).into_name();
+    if (name.len() != 4) {
+        return 1;
+    }
+    return s as i32;
+}

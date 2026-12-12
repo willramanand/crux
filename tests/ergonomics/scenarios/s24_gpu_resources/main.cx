@@ -1,0 +1,71 @@
+module s24::gpu;
+
+import std::collection::ArrayList;
+
+// Scenario 24: GPU resource management: resources need their device to be destroyed, so drop
+// can't release them -> linear handles the compiler forces you to hand back; a frame-deferred
+// deletion queue for resources still in flight.
+struct Device {
+    live: u32;
+    next_id: u32;
+    graveyard: ArrayList<Retired>;
+}
+
+linear struct Buffer {
+    id: u32;
+    size: u64;
+}
+
+struct Retired {
+    id: u32;
+    frame: u64;
+}
+
+fn Device.create_buffer(self: &mut Device, size: u64): Buffer {
+    self.live += 1;
+    self.next_id += 1;
+    return Buffer { id: self.next_id, size: size };
+}
+
+// Consume the linear handle: the only way to end a Buffer.
+fn Device.destroy_later(self: &mut Device, b: Buffer, frame: u64) {
+    let Buffer { id, size } = move b;
+    self.graveyard.push(Retired { id: id, frame: frame });
+}
+
+fn Device.end_frame(self: &mut Device, completed: u64) {
+    var i: usize = 0;
+    while (i < self.graveyard.len()) {
+        if (self.graveyard[i].frame <= completed) {
+            discard self.graveyard.swap_remove(i);
+            self.live -= 1;
+        } else {
+            i += 1;
+        }
+    }
+}
+
+struct Mesh {
+    vbo: Buffer;
+    ibo: Buffer;
+}
+
+fn Device.destroy_mesh(self: &mut Device, m: Mesh, frame: u64) {
+    let Mesh { vbo, ibo } = move m;
+    self.destroy_later(move vbo, frame);
+    self.destroy_later(move ibo, frame);
+}
+
+fn main(): i32 {
+    var dev = Device { live: 0, next_id: 0, graveyard: ArrayList<Retired>.new() };
+    let mesh = Mesh { vbo: dev.create_buffer(1024), ibo: dev.create_buffer(256) };
+    let staging = dev.create_buffer(4096);
+    dev.destroy_later(move staging, 0);
+    dev.end_frame(0);
+    let after_staging = dev.live;            // 2
+    dev.destroy_mesh(move mesh, 1);
+    dev.end_frame(0);
+    let still = dev.live;                    // 2 (frame 1 not complete)
+    dev.end_frame(1);
+    return (after_staging * 100 + still * 10 + dev.live) as i32;   // 220
+}

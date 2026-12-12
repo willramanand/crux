@@ -1,0 +1,41 @@
+module s01::basics;
+import std::string::StringView;
+import std::string::String;
+
+// Scenario 1: basic functions + control flow.
+fn clamp(v: i32, lo: i32, hi: i32): i32 {
+    return if v < lo { lo } else if v > hi { hi } else { v };
+}
+
+fn collatz_steps(start: u64): u32 {
+    var n = start;
+    var steps: u32 = 0;
+    while (n != 1) {
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+        steps += 1;
+    }
+    return steps;
+}
+
+fn classify(n: i32): StringView {
+    return match n {
+        0 => "zero",
+        1 | 2 | 3 => "small",
+        _ => "big",
+    };
+}
+
+fn main(): i32 {
+    var acc = 0;
+    for (var i = 0; i < 10; i += 1) {
+        if (i % 3 == 0) {
+            continue;
+        }
+        acc += clamp(i, 2, 7);
+    }
+    let steps = collatz_steps(27) as i32;
+    if (classify(2) != "small") {
+        return 1;
+    }
+    return acc + steps - 138;
+}

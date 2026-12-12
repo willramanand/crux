@@ -1,0 +1,49 @@
+module s08::iteration;
+
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::iter;
+
+// Scenario 8: iteration: for-in over slices / lists / maps / ranges, mutation in place,
+// index + value, adapter chains, a user iterator.
+struct Countdown impl iter::Iterator {
+    n: u32;
+}
+
+type Countdown.Item = u32;
+
+fn Countdown.next(self: &mut Self): u32? {
+    if (self.n == 0) {
+        return null;
+    }
+    self.n -= 1;
+    return self.n + 1;
+}
+
+fn main(): i32 {
+    var xs = ArrayList<i32>.new();
+    for (i in 0..5) {
+        xs.push(i);
+    }
+    for (x in xs.as_mut_slice()) {
+        *x *= 2;
+    }
+    var sum = 0;
+    for (x in xs.as_slice()) {
+        sum += *x;
+    }
+    var idx_sum: usize = 0;
+    for ((i, x) in xs.as_slice().enumerate()) {
+        idx_sum += i;
+    }
+    var m = Map<u32, u32>.new();
+    for (c in Countdown { n: 3 }) {
+        discard m.insert(c, c * c);
+    }
+    var sq: u32 = 0;
+    for (kv in m) {
+        sq += kv.value;
+    }
+    let evens = xs.as_slice().iter().filter(fn(x: &i32): bool => *x % 4 == 0).count();
+    return sum + (idx_sum as i32) + (sq as i32) + (evens as i32);
+}

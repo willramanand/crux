@@ -1,0 +1,64 @@
+module s07::interfaces;
+
+import std::collection::ArrayList;
+
+// Scenario 7: interfaces: static dispatch (bound), dynamic dispatch (&I), owned heterogeneous
+// collection (own I).
+interface Shape {
+    fn area(self: &Self): f32;
+    fn scale(self: &mut Self, k: f32);
+}
+
+struct Circle impl Shape {
+    r: f32;
+}
+
+fn Circle.area(self: &Circle): f32 => 3.0 * self.r * self.r;
+
+fn Circle.scale(self: &mut Circle, k: f32) {
+    self.r *= k;
+}
+
+struct Square impl Shape {
+    s: f32;
+}
+
+fn Square.area(self: &Square): f32 => self.s * self.s;
+
+fn Square.scale(self: &mut Square, k: f32) {
+    self.s *= k;
+}
+
+fn total_static<T: Shape>(xs: Slice<T>): f32 {
+    var t: f32 = 0.0;
+    for (x in xs) {
+        t += x.area();
+    }
+    return t;
+}
+
+fn total_dyn(xs: Slice<&Shape>): f32 {
+    var t: f32 = 0.0;
+    for (x in xs) {
+        t += x.area();
+    }
+    return t;
+}
+
+fn main(): i32 {
+    let cs: Circle[2] = [Circle { r: 1.0 }, Circle { r: 2.0 }];
+    let a = total_static(&cs);
+    var sq = Square { s: 2.0 };
+    sq.scale(2.0);
+    let mixed: (&Shape)[2] = [&cs[0], &sq];
+    let b = total_dyn(&mixed);
+    // Owned heterogeneous list: is `own Shape` (boxed interface) available?
+    var owned = ArrayList<own Shape>.new();
+    owned.push(new Circle { r: 1.0 });
+    owned.push(new Square { s: 1.0 });
+    var c: f32 = 0.0;
+    for (s in owned.as_slice()) {
+        c += s.area();
+    }
+    return (a + b + c) as i32;
+}

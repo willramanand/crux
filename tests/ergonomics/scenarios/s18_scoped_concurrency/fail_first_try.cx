@@ -1,0 +1,35 @@
+module s18::scoped;
+
+import std::jobs;
+import std::thread;
+
+// Scenario 18: scoped concurrency: parallel map over disjoint mutable chunks of one buffer,
+// borrowing locals directly (no Shared / no move).
+fn shade(px: SliceMut<u32>, tint: u32) {
+    for (p in px) {
+        *p = *p ^ tint;
+    }
+}
+
+fn main(): i32 {
+    var image: u32[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    let tint: u32 = 0;
+    {
+        let (left, right) = image[0..8].split_at_mut(4);
+        thread::scope(fn(s: &thread::Scope) {
+            let a = s.start(fn() { shade(move left, tint); });
+            let b = s.start(fn() { shade(move right, tint); });
+        });
+    }
+    var sum: u32 = 0;
+    for (p in image) {
+        sum += p;
+    }
+    // Same work on the job pool (no thread per task).
+    let total = jobs::scope(fn(s: &jobs::Scope): u32 {
+        let a = s.start(fn(): u32 => image[0] + image[1]);
+        let b = s.start(fn(): u32 => image[2] + image[3]);
+        return (move a).join() + (move b).join();
+    });
+    return (sum + total) as i32;
+}

@@ -1,0 +1,76 @@
+module s05::containers;
+
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::memory;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+
+// Scenario 5: generic containers: a user generic ring buffer + std ArrayList / Map of owned values.
+struct Ring<T> {
+    items: ArrayList<T?>;
+    head: usize;
+    len: usize;
+}
+
+fn Ring.with_capacity(n: usize): Self {
+    var items = ArrayList<T?>.new();
+    var i: usize = 0;
+    while (i < n) {
+        items.push(null);
+        i += 1;
+    }
+    return Self { items: move items, head: 0, len: 0 };
+}
+
+fn Ring.push(self: &mut Self, v: T): T? {
+    let cap = self.items.len();
+    let slot = (self.head + self.len) % cap;
+    let old = std::memory::replace(&mut self.items[slot], move v);
+    if (self.len == cap) {
+        self.head = (self.head + 1) % cap;
+    } else {
+        self.len += 1;
+    }
+    return old;
+}
+
+fn Ring.get(self: &Self, i: usize): &T? {
+    if (i >= self.len) {
+        return null;
+    }
+    let slot = (self.head + i) % self.items.len();
+    if let v = &self.items[slot] {
+        return v;
+    }
+    return null;
+}
+
+struct Item {
+    name: String;
+    weight: u32;
+}
+
+fn main(): i32 {
+    var r = Ring<Item>.with_capacity(2);
+    discard r.push(Item { name: String.from("a"), weight: 1 });
+    discard r.push(Item { name: String.from("b"), weight: 2 });
+    let evicted = r.push(Item { name: String.from("c"), weight: 3 });
+    var by_name = Map<String, u32>.new();
+    var i: usize = 0;
+    while (i < 2) {
+        if let it = r.get(i) {
+            discard by_name.insert(String.from(it.name.view()), it.weight); // no String.clone
+        }
+        i += 1;
+    }
+    let key = String.from("c");
+    // `by_name.get(&key) ?? &0` is E0204 (temporary `0` not promoted); bind a default first.
+    let zero: u32 = 0;
+    let w = by_name.get(&key) ?? &zero;
+    if (evicted == null) {
+        return 1;
+    }
+    return *w as i32;
+}

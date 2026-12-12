@@ -1,0 +1,69 @@
+module s12::errors;
+
+import std::string::StringView;
+import std::string;
+
+// Scenario 12: error propagation across layers: `fails`, `try`, `wraps` for one-step
+// wrapping, explicit mapping where two layers differ, `??`/ok_or for optionals.
+enum ParseError {
+    empty,
+    bad_digit { at: usize },
+}
+
+enum ConfigError {
+    missing_key,
+    parse wraps ParseError,
+}
+
+enum AppError {
+    config wraps ConfigError,
+    out_of_range { value: i32 },
+}
+
+fn parse_int(s: StringView): i32 fails ParseError {
+    if (s.byte_len() == 0) {
+        return err(.empty);
+    }
+    var v = 0;
+    var i: usize = 0;
+    for (b in s.bytes()) {
+        if (*b < b'0' || *b > b'9') {
+            return err(.bad_digit { at: i });
+        }
+        v = v * 10 + (*b - b'0') as i32;
+        i += 1;
+    }
+    return ok(v);
+}
+
+fn lookup(key: StringView): StringView? {
+    return if key == "port" { "8080" } else { null };
+}
+
+fn read_port(): i32 fails ConfigError {
+    // No `?? return ..` / let-else: unwrap-or-leave is an `if let` expression.
+    let raw = if let r = lookup("port") { r } else { return err(.missing_key); };
+    return ok(try parse_int(raw));      // ParseError -> ConfigError.parse via `wraps`
+}
+
+fn start(): i32 fails AppError {
+    let p = try read_port();            // ConfigError -> AppError.config
+    if (p > 65535) {
+        return err(.out_of_range { value: p });
+    }
+    // Two-step wrap (ParseError straight into AppError) is E0305: map explicitly.
+    let extra = match parse_int("12") {
+        ok(v) => v,
+        err(e) => {
+            return err(.config { cause: .parse { cause: move e } });
+        },
+    };
+    return ok(p + extra);
+}
+
+fn main(): i32 {
+    return match start() {
+        ok(v) => if v == 8092 { 0 } else { 1 },
+        err(e) => 2,
+    };
+}

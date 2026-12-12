@@ -1,0 +1,14 @@
+module s09::ice;
+
+// Minimal repro: `check` passes, `build` = E9000 "unsupported type reached LLVM lowering".
+// `&own_closure` passed where `&Fn(i32): i32` is expected.
+fn call(f: &Fn(i32): i32): i32 => f(1);
+
+fn make(k: i32): own Fn(i32): i32 {
+    return new fn [move k](x: i32): i32 => x * k;
+}
+
+fn main(): i32 {
+    let f = make(3);
+    return call(&f);
+}

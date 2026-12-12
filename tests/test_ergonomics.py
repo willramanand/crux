@@ -112,7 +112,8 @@ def main():
     clang = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else shutil.which("clang")
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir(parents=True)
-    patterns = sorted(p for p in CORPUS.iterdir() if p.is_dir())
+    # The language review scenarios have their own compile-only runner in test_scenarios.py.
+    patterns = sorted(p for p in CORPUS.iterdir() if p.is_dir() and p.name != "scenarios")
     failed = 0
     naturals = 0
     for pattern in patterns:

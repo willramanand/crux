@@ -1,0 +1,46 @@
+module s15::net;
+
+import std::context::Context;
+import std::http::client::Client;
+import std::http::client::ClientRequest;
+import std::http::types::HttpError;   // client signatures name it, client does not re-export it
+import std::json;
+import std::string::String;
+import std::time::Duration;
+
+// Scenario 15: network request: HTTPS GET with timeout + JSON decode into a record.
+// (check-only: no network in the probe run)
+struct Release impl json::Decode {
+    pub tag_name: String;   // derived Decode needs pub fields (static_assert E0835)
+    pub draft: bool;
+}
+
+enum FetchError {
+    http wraps HttpError,
+    decode wraps json::Error,
+    status { code: u16 },
+}
+
+fn latest(client: &Client): Release fails FetchError {
+    let ctx = Context.timeout(Duration.from_secs(10));
+    let req = try ClientRequest.get("https://api.example.com/repos/x/releases/latest")
+        .header("accept", "application/json");
+    let resp = try client.send(&ctx, move req);
+    if (resp.status.code != 200) {
+        return err(.status { code: resp.status.code });
+    }
+    return ok(try resp.json<Release>());
+}
+
+fn main(): i32 {
+    let client = match Client.new() {
+        ok(c) => move c,
+        err(e) => {
+            return 1;
+        },
+    };
+    return match latest(&client) {
+        ok(r) => 0,
+        err(e) => 2,
+    };
+}

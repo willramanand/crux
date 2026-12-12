@@ -1,0 +1,42 @@
+module s18::scoped;
+
+import std::jobs;
+import std::slice;
+import std::thread;
+
+// Scenario 18: scoped concurrency: parallel map over disjoint mutable chunks of one buffer,
+// borrowing locals directly (no Shared / no move).
+fn shade(px: SliceMut<u32>, tint: u32) {
+    for (p in px.iter_mut()) {          // `for (p in px)` yields immutable refs (E0104)
+        *p = *p ^ tint;
+    }
+}
+
+fn main(): i32 {
+    var image: u32[8] = [1, 2, 3, 4, 5, 6, 7, 8];
+    let tint: u32 = 0;
+    {
+        let halves = slice::split_at_mut<u32>(&mut image, 4);   // free fn, ref struct, no tuple destructure
+        // E0901: closure can't borrow a noncopyable ref struct -> explicit move chain
+        thread::scope(fn [move halves](s: &thread::Scope) {
+            let left = move halves.left;
+            let right = move halves.right;
+            // void task -> E0102 "type argument must be a value type" reported inside std/thread.cx:142
+            let a = s.start(fn [move left](): u32 { shade(move left, tint); return 0; });
+            let b = s.start(fn [move right](): u32 { shade(move right, tint); return 0; });
+            discard (move a).join();
+            discard (move b).join();
+        });
+    }
+    var sum: u32 = 0;
+    for (p in image) {
+        sum += *p;
+    }
+    // Same work on the job pool (no thread per task).
+    let total = jobs::scope(fn(s: &jobs::Scope): u32 {
+        let a = s.start(fn(): u32 => image[0] + image[1]);
+        let b = s.start(fn(): u32 => image[2] + image[3]);
+        return (move a).join() + (move b).join();
+    });
+    return (sum + total) as i32;
+}

@@ -1,0 +1,47 @@
+module s11::callbacks;
+
+import std::collection::ArrayList;
+import std::string::String;
+import std::string::StringView;
+
+// Scenario 11: stored callbacks: a button/event registry that owns its handlers
+// (own FnMut in a struct field / list) and handlers that need app state.
+struct App {
+    clicks: i32;
+    log: ArrayList<String>;
+}
+
+// Handlers cannot borrow App (stored past the registering call): app state is passed in at
+// call time instead (context-parameter pattern), and captures must all be `move`d.
+type Handler = own FnMut(&mut App, i32);
+
+struct Button {
+    label: String;
+    on_click: ArrayList<Handler>;
+}
+
+fn Button.new(label: StringView): Button {
+    return Button { label: String.from(label), on_click: ArrayList<Handler>.new() };
+}
+
+fn Button.subscribe(self: &mut Button, h: Handler) {
+    self.on_click.push(move h);
+}
+
+fn Button.click(self: &mut Button, app: &mut App, x: i32) {
+    for (h in &mut self.on_click) {
+        h(app, x);
+    }
+}
+
+fn main(): i32 {
+    var app = App { clicks: 0, log: ArrayList<String>.new() };
+    var b = Button.new("ok");
+    let weight = 2;
+    b.subscribe(new fn [move weight](a: &mut App, x: i32) { a.clicks += x * weight; });
+    // `new fn(..)` without captures is E0423 ("needs no box"); the bare literal must coerce.
+    b.subscribe(new fn [](a: &mut App, x: i32) { a.log.push(String.from("clicked")); });
+    b.click(&mut app, 3);
+    b.click(&mut app, 4);
+    return app.clicks + app.log.len() as i32;
+}

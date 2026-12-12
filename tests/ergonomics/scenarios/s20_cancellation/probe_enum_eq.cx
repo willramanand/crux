@@ -1,0 +1,12 @@
+module s20::probe_enum_eq;
+
+import std::ops;
+
+// Does a fieldless enum get ==, or can `impl ops::Eq` be declared without a body?
+enum Color impl ops::Eq { red, green }
+
+fn main(): i32 {
+    let a = Color.red;
+    let b = Color.green;
+    return if (a == b) { 1 } else { 0 };
+}

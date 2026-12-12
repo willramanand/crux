@@ -1,0 +1,78 @@
+module s22::events;
+
+import std::collection::ArrayList;
+
+// Scenario 22: event bus: listeners subscribe per event kind; dispatch hands each listener the
+// event plus the mutable app state (listeners cannot borrow the app themselves).
+enum EventKind { key, click }
+
+enum Event {
+    key { code: u32 },
+    click { x: i32, y: i32 },
+}
+
+fn kind_of(e: &Event): EventKind {
+    return match *e {
+        .key => .key,
+        .click => .click,
+    };
+}
+
+struct App {
+    keys: u32;
+    clicks: i32;
+}
+
+// `ArrayList<own FnMut(..)>.new()` in expression position: E0003 "expected identifier" at `own`
+// (fail_first_try.cx) -> alias.
+type Handler = own FnMut(&mut App, &Event);
+
+struct Bus {
+    key_handlers: ArrayList<Handler>;
+    click_handlers: ArrayList<Handler>;
+}
+
+fn Bus.on(self: &mut Bus, k: EventKind, h: Handler) {
+    match k {
+        .key => self.key_handlers.push(move h),
+        .click => self.click_handlers.push(move h),
+    }
+}
+
+fn Bus.emit(self: &mut Bus, app: &mut App, e: &Event) {
+    var list = match kind_of(e) {
+        .key => &mut self.key_handlers,
+        .click => &mut self.click_handlers,
+    };
+    // `for (h in list)` with list: &mut ArrayList yields shared refs -> calling FnMut E0104
+    for (h in &mut *list) {
+        h(app, e);
+    }
+}
+
+fn main(): i32 {
+    var bus = Bus {
+        key_handlers: ArrayList<Handler>.new(),
+        click_handlers: ArrayList<Handler>.new(),
+    };
+    var app = App { keys: 0, clicks: 0 };
+    let weight: i32 = 2;
+    // `new fn [](..)` -> E0003; capture-free handler needs a dummy capture (E0423 otherwise).
+    let unused: u8 = 0;
+    bus.on(.key, new fn [move unused](a: &mut App, e: &Event) {
+        match *e {
+            .key { code } => { a.keys += code; },
+            _ => {},
+        }
+    });
+    bus.on(.click, new fn [move weight](a: &mut App, e: &Event) {
+        match *e {
+            .click { x, y } => { a.clicks += (x + y) * weight; },
+            _ => {},
+        }
+    });
+    bus.emit(&mut app, &Event.key { code: 3 });
+    bus.emit(&mut app, &Event.click { x: 1, y: 2 });
+    bus.emit(&mut app, &Event.key { code: 4 });
+    return (app.keys as i32) + app.clicks;   // 7 + 6 = 13
+}

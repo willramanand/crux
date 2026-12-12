@@ -1,0 +1,87 @@
+module s23::assets;
+
+import std::collection::ArrayList;
+import std::collection::Map;
+import std::collection::store::Handle;
+import std::collection::store::Store;
+import std::fs;
+import std::io;
+import std::string;
+import std::string::String;
+import std::string::StringView;
+
+// Scenario 23: asset loading: path-keyed cache over a generational store; load parses a tiny
+// binary format; errors wrap io + parse failures; handles stay valid across reloads.
+struct Mesh {
+    vertex_count: u32;
+    bytes: ArrayList<u8>;
+}
+
+enum ParseError { too_short, bad_magic }
+
+enum AssetError {
+    io wraps io::Error,
+    parse wraps ParseError,
+}
+
+struct Assets {
+    meshes: Store<Mesh>;
+    by_path: Map<String, Handle<Mesh>>;
+}
+
+fn parse_mesh(data: ArrayList<u8>): Mesh fails ParseError {
+    if (data.len() < 5) {
+        return err(.too_short);
+    }
+    if (data[0] != 77) {   // 'M'
+        return err(.bad_magic);
+    }
+    let count = (data[1] as u32) | ((data[2] as u32) << 8) | ((data[3] as u32) << 16) | ((data[4] as u32) << 24);
+    return ok(Mesh { vertex_count: count, bytes: move data });
+}
+
+fn Assets.load(self: &mut Assets, path: StringView): Handle<Mesh> fails AssetError {
+    let key = String.from(path);
+    if let h = self.by_path.get(&key) {
+        return ok(*h);
+    }
+    let data = try fs::read_bytes(path);
+    let mesh = try parse_mesh(move data);
+    let h = self.meshes.insert(move mesh);
+    discard self.by_path.insert(move key, h);
+    return ok(h);
+}
+
+fn main(): i32 {
+    let bytes: u8[5] = [77, 3, 0, 0, 0];
+    // naming: read_bytes / read_to_string / read_file(alloc) vs write_file (no fs::write: E0100)
+    match fs::write_file("s23_mesh.bin", &bytes) {
+        ok() => {},
+        err(e) => { return 100; },
+    }
+    var assets = Assets { meshes: Store<Mesh>.new(), by_path: Map<String, Handle<Mesh>>.new() };
+    var score: i32 = 0;
+    match assets.load("s23_mesh.bin") {
+        ok(h) => {
+            if let m = assets.meshes.get(h) {
+                score += m.vertex_count as i32;               // +3
+            }
+            match assets.load("s23_mesh.bin") {
+                ok(h2) => { if (h2 == h) { score += 10; } },   // cache hit +10
+                err(e) => {},
+            }
+        },
+        err(e) => { return 101; },
+    }
+    match assets.load("missing.bin") {
+        ok(h) => {},
+        err(e) => {
+            match e {
+                .io => { score += 100; },                    // +100
+                .parse => {},
+            }
+        },
+    }
+    discard fs::remove_file("s23_mesh.bin");
+    return score;   // 113
+}

@@ -1,0 +1,70 @@
+module s27::cffi;
+
+import std::ffi::CString;
+import std::memory;
+import std::string::StringView;
+
+// Scenario 27: C interop: call libc with a runtime string, a C-layout struct array sorted by
+// C's qsort with a comparator callback, and user data threaded through a void* callback.
+c struct Pt {
+    x: c_int;
+    y: c_int;
+}
+
+extern C fn strlen(s: const c_char*): usize;
+extern C fn qsort(base: void*, n: usize, size: usize, cmp: extern C fn(const void*, const void*): c_int);
+
+export C fn by_x(a: const void*, b: const void*): c_int {
+    var r: c_int = 0;
+    unsafe {
+        let pa = a.cast<Pt>();
+        let pb = b.cast<Pt>();
+        r = pa.read().x - pb.read().x;
+    }
+    return r;
+}
+
+fn c_len(text: StringView): usize {
+    let owned = match CString.from(text) {
+        ok(s) => move s,
+        err(e) => { return 0; },
+    };
+    var n: usize = 0;
+    unsafe {
+        // SAFETY: owned is NUL-terminated and lives across the call.
+        n = strlen(owned.ptr());
+    }
+    return n;
+}
+
+struct Totals {
+    sum: i32;
+}
+
+export C fn visit(ctx: void*, value: c_int) {
+    unsafe {
+        let t = ctx.cast<Totals>();
+        var cur = t.read();
+        cur.sum += value;
+        t.write(cur);
+    }
+}
+
+fn for_each(xs: Slice<c_int>, cb: extern C fn(void*, c_int), ctx: void*) {
+    for (x in xs) {
+        unsafe { cb(ctx, *x); }
+    }
+}
+
+fn main(): i32 {
+    var pts: Pt[3] = [Pt { x: 9, y: 0 }, Pt { x: 1, y: 0 }, Pt { x: 5, y: 0 }];
+    unsafe {
+        // SAFETY: pts is 3 contiguous Pt; by_x reads two valid Pt.
+        qsort((&raw mut pts).cast<void>(), 3, memory::size_of<Pt>(), by_x);
+    }
+    let vals: c_int[3] = [1, 2, 3];
+    var t = Totals { sum: 0 };
+    for_each(&vals, visit, (&raw mut t).cast<void>());
+    // sorted first x = 1, strlen("clynx") = 5, sum = 6 -> 1*100 + 5*10 + 6 = 156
+    return (pts[0].x as i32) * 100 + (c_len("clynx") as i32) * 10 + t.sum;
+}

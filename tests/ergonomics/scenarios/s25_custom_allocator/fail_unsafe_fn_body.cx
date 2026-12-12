@@ -1,0 +1,61 @@
+module s25::alloc;
+
+import std::atomic::Atomic;
+import std::collection::ArrayList;
+import std::memory::AllocError;
+import std::memory::AllocRef;
+import std::memory::Allocator;
+import std::memory::Heap;
+import std::memory::Layout;
+import std::sync::AtomicShared;
+
+// Scenario 25: custom allocator: a counting allocator over the heap, plugged into a container,
+// stats read back through a second handle.
+struct Counting impl unsafe Allocator {
+    inner: Heap;
+    allocs: Atomic<u64>;
+    live_bytes: Atomic<u64>;
+}
+
+fn Counting.alloc(self: &Self, layout: Layout): u8* fails AllocError {
+    let p = try self.inner.alloc(layout);
+    discard self.allocs.fetch_add_wrapping(1);
+    discard self.live_bytes.fetch_add_wrapping(layout.size() as u64);
+    return ok(p);
+}
+
+unsafe fn Counting.free(self: &Self, block: u8*, layout: Layout) {
+    discard self.live_bytes.fetch_sub_wrapping(layout.size() as u64);
+    self.inner.free(block, layout);
+}
+
+// Required even when it is "alloc + copy + free" (interface comment: default body waits for L7).
+unsafe fn Counting.realloc(self: &Self, block: u8*, old: Layout, new_size: usize): u8* fails AllocError {
+    // `let p = unsafe { .. };` -> E0003 (unsafe is statement-only) -> whole tail inside the block.
+    // Also: body of an `unsafe fn` is not an unsafe context; needs its own `unsafe {}`.
+    unsafe {
+        let p = try self.inner.realloc(block, old, new_size);
+        discard self.allocs.fetch_add_wrapping(1);
+        discard self.live_bytes.fetch_sub_wrapping(old.size() as u64);
+        discard self.live_bytes.fetch_add_wrapping(new_size as u64);
+        return ok(p);
+    }
+}
+
+fn main(): i32 {
+    let counter = AtomicShared.new(Counting {
+        inner: Heap {},
+        allocs: Atomic<u64>.new(0),
+        live_bytes: Atomic<u64>.new(0),
+    });
+    {
+        var xs = ArrayList<u64>.using(AllocRef.shared(counter.clone()));
+        for (i in 0..100) {
+            xs.push(i as u64);
+        }
+    }
+    let stats = counter.get();
+    let leaked = stats.live_bytes.load();
+    let n = stats.allocs.load();
+    return if (leaked == 0 && n > 0) { 0 } else { 1 };
+}

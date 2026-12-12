@@ -1,0 +1,60 @@
+module s17::workers;
+
+import std::collection::ArrayList;
+import std::sync;
+import std::sync::AtomicShared;
+import std::sync::Mutex;
+import std::thread;
+import std::thread::JoinHandle;
+
+// Scenario 17: long-lived worker threads: a job channel, shared results behind
+// AtomicShared<Mutex<..>>, join all.
+struct Job {
+    id: u32;
+    n: u64;
+}
+
+fn main(): i32 {
+    let ch = sync::channel<Job>(16);
+    let rx = AtomicShared.new(Mutex.new(move ch.receiver));
+    let tx = move ch.sender;
+    let results = AtomicShared.new(Mutex<ArrayList<u64>>.new(ArrayList<u64>.new()));
+    var workers = ArrayList<JoinHandle<u32>>.new();
+    var w: u32 = 0;
+    while (w < 3) {
+        let my_rx = rx.clone();
+        let my_res = results.clone();
+        workers.push(thread::start(fn [move my_rx, move my_res](): u32 {
+            var done: u32 = 0;
+            while (true) {
+                let job = my_rx.get().lock().get().recv();   // .get() chain: Shared -> guard -> value
+                if let j = move job {
+                    var sum: u64 = 0;
+                    for (i in 0..j.n) {
+                        sum += i as u64;
+                    }
+                    my_res.get().lock().get_mut().push(sum);
+                    done += 1;
+                } else {
+                    break;
+                }
+            }
+            return done;
+        }));
+        w += 1;
+    }
+    for (i in 0..10) {
+        discard tx.send(Job { id: i as u32, n: 10 });
+    }
+    discard move tx;   // close the channel so workers exit
+    var jobs_done: u32 = 0;
+    while (true) {
+        if let h = workers.pop() {
+            jobs_done += (move h).join();
+        } else {
+            break;
+        }
+    }
+    let total = results.get().lock().get().len();
+    return (jobs_done as i32) + (total as i32);
+}

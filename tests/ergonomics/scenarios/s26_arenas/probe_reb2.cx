@@ -1,0 +1,13 @@
+module s26::probe_coerce_plain;
+
+struct P { v: i32; }
+
+fn read(p: &P): i32 {
+    return p.v;
+}
+
+fn main(): i32 {
+    var x = P { v: 3 };
+    let m = &mut x;
+    return read(&*m) + read(&*m);
+}

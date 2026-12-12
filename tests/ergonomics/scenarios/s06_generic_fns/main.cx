@@ -1,0 +1,43 @@
+module s06::generic_fns;
+
+import std::ops;
+import std::string::StringView;
+
+// Scenario 6: generic fns with bounds, inference at call sites, borrowed type args (`<ref T>`).
+fn max_of<T: ops::Eq + ops::Order + Copy>(xs: Slice<T>): T? {
+    if (xs.len() == 0) {
+        return null;
+    }
+    var best = xs[0];
+    for (x in xs) {
+        if (*x > best) {
+            best = *x;
+        }
+    }
+    return best;
+}
+
+fn swap_pair<A, B>(a: A, b: B): (B, A) {
+    return (move b, move a);
+}
+
+// A generic that must accept a view type (StringView) needs `ref`.
+fn count_matching<ref T: ops::Eq>(xs: Slice<T>, needle: &T): usize {
+    var n: usize = 0;
+    for (x in xs) {
+        if (x == needle) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn main(): i32 {
+    let nums: i32[4] = [3, 9, 2, 7];
+    let m = max_of(&nums) ?? 0;
+    let (x, y) = swap_pair(1 as u8, 2 as i32);
+    let words: StringView[3] = ["a", "b", "a"];
+    let needle: StringView = "a";
+    let c = count_matching(&words, &needle);
+    return m + x + (y as i32) + (c as i32);
+}

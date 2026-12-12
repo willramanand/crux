@@ -1,0 +1,53 @@
+module s04::aggregates;
+
+import std::string;
+import std::string::StringView;
+
+// Scenario 4: borrowed aggregates: a parser/cursor that holds a view (ref struct),
+// a method returning a borrow of what the struct borrows (`from self.field`), and an
+// aggregate of two borrows.
+ref struct Cursor {
+    src: StringView;
+    at: usize;
+}
+
+fn Cursor.new(src: StringView): Cursor => Cursor { src: src, at: 0 };
+
+// Token borrows the source text, not the cursor: `from self.src` lets the cursor advance
+// while earlier tokens stay alive.
+fn Cursor.next_word(self: &mut Cursor): StringView? from self.src {
+    let bytes = self.src.bytes();
+    while (self.at < bytes.len() && bytes[self.at] == b' ') {
+        self.at += 1;
+    }
+    if (self.at >= bytes.len()) {
+        return null;
+    }
+    let start = self.at;
+    while (self.at < bytes.len() && bytes[self.at] != b' ') {
+        self.at += 1;
+    }
+    return self.src.slice(start, self.at);
+}
+
+ref struct Pair {
+    key: StringView;
+    value: &mut i32;
+}
+
+fn bump(p: Pair) {
+    *p.value += p.key.byte_len() as i32;
+}
+
+fn main(): i32 {
+    let text = "alpha beta  gamma";
+    var c = Cursor.new(text);
+    let a = c.next_word() ?? "";
+    let b = c.next_word() ?? "";
+    let g = c.next_word() ?? "";
+    var total = 0;
+    bump(Pair { key: a, value: &mut total });
+    bump(Pair { key: b, value: &mut total });
+    bump(Pair { key: g, value: &mut total });
+    return total;
+}

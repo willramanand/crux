@@ -1,0 +1,46 @@
+module s10::closures;
+
+import std::collection::ArrayList;
+import std::cell::Cell;
+
+// Scenario 10: closures: borrow captures (Fn / FnMut inferred from body), move captures,
+// FnOnce, two closures sharing one mutable slot (needs Cell), nested closures.
+struct Job {
+    id: i32;
+}
+
+drop fn Job(self: &mut Job) {}
+
+fn run_twice<F: FnMut()>(var f: F) {
+    f();
+    f();
+}
+
+fn run_once<F: FnOnce(): i32>(f: F): i32 => f();
+
+fn main(): i32 {
+    var count = 0;
+    let base = 5;
+    var tick = fn() { count += base; };   // FnMut: needs `var`
+    run_twice(move tick);                  // FnMut bound by value: `move` the closure
+    let j = Job { id: 7 };
+    let finish = fn [move j](): i32 => j.id;   // all-moved capture: ordinary struct
+    let got = run_once(move finish);
+
+    // Two sibling closures sharing one non-Copy slot: Cell gives shared mutation.
+    let slot = Cell<ArrayList<i32>?>.new(null);
+    let produce = fn() {
+        var l = ArrayList<i32>.new();
+        l.push(4);
+        discard slot.replace(move l);
+    };
+    let consume = fn(): i32 {
+        if let l = slot.replace(null) {
+            return l[0];
+        }
+        return -1;
+    };
+    produce();
+    let taken = consume();
+    return count + got + taken;
+}

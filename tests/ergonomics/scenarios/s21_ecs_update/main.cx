@@ -1,0 +1,80 @@
+module s21::ecs;
+
+import std::collection::ArrayList;
+
+// Scenario 21: ECS-style update: struct-of-arrays world, systems borrow disjoint columns
+// (positions mutably, velocities shared) and one system touches two rows at once.
+struct Vec2 {
+    x: f32;
+    y: f32;
+}
+
+struct World {
+    pos: ArrayList<Vec2>;
+    vel: ArrayList<Vec2>;
+    alive: ArrayList<bool>;
+    frame: u32;
+}
+
+// `spawn` is a reserved (unimplemented) keyword -> E0003 "expected identifier" (fail_spawn_keyword.cx)
+fn World.add(self: &mut World, p: Vec2, v: Vec2): usize {
+    self.pos.push(p);
+    self.vel.push(v);
+    self.alive.push(true);
+    return self.pos.len() - 1;
+}
+
+// System: integrate. Disjoint field borrows inside one method body.
+fn integrate(w: &mut World, dt: f32) {
+    let vel = w.vel.as_slice();
+    var i: usize = 0;
+    for (p in &mut w.pos) {
+        p.x += vel[i].x * dt;
+        p.y += vel[i].y * dt;
+        i += 1;
+    }
+    w.frame += 1;
+}
+
+// System: kill entities that left the arena.
+fn cull(w: &mut World) {
+    var i: usize = 0;
+    while (i < w.pos.len()) {
+        if (w.pos[i].x > 100.0) {
+            w.alive[i] = false;
+        }
+        i += 1;
+    }
+}
+
+// System touching two rows of one column at once (pairwise).
+fn swap_velocities(w: &mut World, a: usize, b: usize) {
+    let tmp = Vec2 { x: w.vel[a].x, y: w.vel[a].y };
+    w.vel[a] = Vec2 { x: w.vel[b].x, y: w.vel[b].y };
+    w.vel[b] = tmp;
+}
+
+fn main(): i32 {
+    var w = World {
+        pos: ArrayList<Vec2>.new(),
+        vel: ArrayList<Vec2>.new(),
+        alive: ArrayList<bool>.new(),
+        frame: 0,
+    };
+    discard w.add(Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 60.0, y: 0.0 });
+    discard w.add(Vec2 { x: 0.0, y: 0.0 }, Vec2 { x: 1.0, y: 1.0 });
+    var f: u32 = 0;
+    while (f < 2) {
+        integrate(&mut w, 1.0);
+        cull(&mut w);
+        f += 1;
+    }
+    swap_velocities(&mut w, 0, 1);
+    var alive: i32 = 0;
+    for (a in &w.alive) {
+        if (*a) {
+            alive += 1;
+        }
+    }
+    return alive * 10 + (w.frame as i32);   // 1 alive, 2 frames -> 12
+}

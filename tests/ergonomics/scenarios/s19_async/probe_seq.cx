@@ -1,0 +1,49 @@
+module s19::probe_seq;
+
+import std::task;
+import std::task::timer;
+import std::time::Duration;
+
+enum LoadError { missing }
+
+async fn fetch(id: u32): u32 fails LoadError {
+    if (id == 0) {
+        return err(.missing);
+    }
+    return ok(id * 10);
+}
+
+async fn fetch_slept(id: u32): u32 fails LoadError {
+    discard await timer::sleep(Duration.from_millis(1));
+    if (id == 0) {
+        return err(.missing);
+    }
+    return ok(id * 10);
+}
+
+async fn fetch_pair(a: u32, b: u32): u32 fails LoadError {
+    let x = try await fetch(a);
+    let y = try await fetch(b);
+    return ok(x + y);
+}
+
+fn main(): i32 {
+    var code: i32 = 0;
+    match task::block_on(fetch(1)) {
+        ok(v) => { code += v as i32; },       // +10
+        err(e) => { code += 100; },
+    }
+    match task::block_on(fetch_slept(2)) {
+        ok(v) => { code += v as i32; },       // +20
+        err(e) => { code += 200; },
+    }
+    match task::block_on(fetch_pair(0, 1)) {
+        ok(v) => { code += 50; },
+        err(e) => { code += 1; },             // +1 expected
+    }
+    match task::block_on(fetch_pair(1, 2)) {
+        ok(v) => { code += v as i32; },       // +30
+        err(e) => { code += 3; },
+    }
+    return code;                              // expect 61
+}

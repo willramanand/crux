@@ -1,0 +1,56 @@
+module s26::arenas;
+
+import std::memory::AllocRef;
+import std::memory::Arena;
+import std::memory::arena::ArenaList;
+
+// Scenario 26: arenas: a parse tree of arena references (no Box, no indices), evaluated, then a
+// per-frame arena of recorded passes reset each frame.
+ref enum Expr {
+    num { v: i64 },
+    add { l: &Expr, r: &Expr },
+    mul { l: &Expr, r: &Expr },
+}
+
+fn eval(e: &Expr): i64 {
+    return match *e {
+        .num { v } => v,
+        .add { l, r } => eval(l) + eval(r),
+        .mul { l, r } => eval(l) * eval(r),
+    };
+}
+
+// Builder returns arena references: `from a` ties the result to the arena.
+fn build(a: &Arena): &Expr from a {
+    let two = a.create(Expr.num { v: 2 });
+    let three = a.create(Expr.num { v: 3 });
+    let four = a.create(Expr.num { v: 4 });
+    let sum = a.create(Expr.add { l: two, r: three });
+    return a.create(Expr.mul { l: sum, r: four });   // (2 + 3) * 4
+}
+
+fn main(): i32 {
+    let tree_arena = Arena.new(AllocRef.heap());
+    let root = build(&tree_arena);
+    var total = eval(root);                // 20
+
+    var frame_arena = Arena.new(AllocRef.heap());
+    var frame: i64 = 0;
+    while (frame < 3) {
+        {
+            var passes = ArenaList<i64>.new(&frame_arena);
+            passes.push(frame);
+            passes.push(frame * 10);
+            while (true) {
+                if let p = passes.pop_front() {
+                    total += p;            // frames 0,1,2: 0+0 + 1+10 + 2+20 = 33
+                } else {
+                    break;
+                }
+            }
+        }
+        frame_arena.reset();               // E0202 if `passes` were still live
+        frame += 1;
+    }
+    return total as i32;                   // 53
+}
