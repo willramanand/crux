@@ -116,13 +116,13 @@ std::shared_ptr<const CachedGraph> resolved_graph(const fs::path& root) {
 // so the cancellation tests need no build-speed-dependent fixture. Without <poll> the hold is at
 // the start of every analysis; with it, once per process at the <poll>th cancellation poll of the
 // first root recheck after the new root is installed (1 = its first declaration), which puts a
-// cancel inside a recheck. CRUX_INTERNAL_PROBE_STALL="<file name>:<ms>:<poll>" is the same hold for
-// the first probe recheck only (the edits' own rechecks never take it). Unset in normal use.
+// cancel inside a recheck. CRUX_INTERNAL_PROBE_STALL uses the same forms for probes, including
+// prewarms. Its optional poll applies only to the first probe recheck. Unset in normal use.
 struct StallSpec {
     long millis = 0;
     long poll = 0; // 0: at the start
 };
-std::optional<StallSpec> stall_spec(const fs::path& path, bool probing = false) {
+std::optional<StallSpec> stall_spec(const fs::path& path, bool probing) {
     static const std::string analysis =
         environment_value("CRUX_INTERNAL_ANALYSIS_STALL").value_or(std::string());
     static const std::string probe =
@@ -168,8 +168,8 @@ std::unique_ptr<SourcePlan> plan_for(const cp::Graph& graph, const cp::Package& 
     return plan;
 }
 } // namespace
-void stall_for_tests(const fs::path& path) {
-    if (const auto spec = stall_spec(path); spec && spec->poll == 0) {
+void stall_for_tests(const fs::path& path, bool probing) {
+    if (const auto spec = stall_spec(path, probing); spec && spec->poll == 0) {
         hold_for(spec->millis);
     }
 }
@@ -599,9 +599,7 @@ std::shared_ptr<Analysis> analyze(const fs::path& path, const std::string& text,
                                   bool probing, const std::shared_ptr<Analysis>& base,
                                   std::optional<size_t> focus, bool trust_disk, bool test_build) {
     poll_cancellation(); // superseded before it started
-    if (!probing) {
-        stall_for_tests(path);
-    }
+    stall_for_tests(path, probing);
     std::string rerun;
     auto result = analyze_once(path, text, version, overlays, target, probing, base.get(), focus,
                                trust_disk, test_build, rerun);

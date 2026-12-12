@@ -165,8 +165,8 @@ struct WorkspacePackage {
 };
 std::vector<WorkspacePackage> workspace_packages(const fs::path& manifest_root,
                                                  const std::string& entry_name, std::string& note);
-// The CRUX_INTERNAL_ANALYSIS_STALL test hold at the start of an analysis of `path` (LSP.md).
-void stall_for_tests(const fs::path& path);
+// Cancellable test hold at the start of an analysis or probe of `path`.
+void stall_for_tests(const fs::path& path, bool probing = false);
 int64_t project_resolutions(); // cp::resolve calls so far (crux/stats)
 int64_t analysis_holds();      // test holds begun inside a root recheck so far (crux/stats)
 // `name` spells a builtin type (i32, bool, void, ...). Uses the checker's own builtin list: the

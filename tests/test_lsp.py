@@ -2055,20 +2055,22 @@ class LspTests(unittest.TestCase):
         # build waits too, and a request cancelling a background build backs the next one off the
         # same way. Old: a build started in each idle gap of a request stream, each cancelled by
         # the next request (7 of 12 here). The index is held 1.5 s per build so every start in
-        # the stream is cancelled and counted.
+        # the stream is cancelled and counted. Hold main's probes too so a fast prewarm
+        # cannot finish before the first request for geometry.cx can cancel it.
         client,path=self.completion_client(prewarm=True,folders=True,
-                                           env={'CRUX_INTERNAL_ANALYSIS_STALL':'__crux_workspace__.cx:1500'})
+                                           env={'CRUX_INTERNAL_ANALYSIS_STALL':'__crux_workspace__.cx:1500',
+                                                'CRUX_INTERNAL_PROBE_STALL':'main.cx:1500'})
         kept=self.prewarm_kept(client,0,'main.cx never prewarmed')['prewarms_kept']
         lib=self.root/'shapes'/'geometry.cx'
         client.open(lib,self.COMPLETION_LIBRARY)
         client.diagnostics(lib)
         kept=self.prewarm_kept(client,kept,'geometry.cx never prewarmed')['prewarms_kept']
-        self.wait_stats(client,lambda s: s['workspace_fresh'])
+        ready=self.wait_stats(client,lambda s: s['workspace_fresh'])
         client.version+=1
         client.notify('textDocument/didChange',{'textDocument':{'uri':uri(path),'version':client.version},
                                                 'contentChanges':[{'text':self.COMPLETION_MAIN}]})
         client.diagnostics(path,client.version)
-        before=client.result('crux/stats',{})
+        before=self.wait_stats(client,lambda s: s['prewarms']>ready['prewarms'])
         at=position(self.COMPLETION_LIBRARY,self.COMPLETION_LIBRARY.index('b.width')+2,False)
         start=time.monotonic()
         for _ in range(12): # idle gaps; the stream outlasts workspace_debounce (200 ms)
@@ -2083,6 +2085,7 @@ class LspTests(unittest.TestCase):
         allowed=1+int(math.log2(1+stream_ms/250))
         self.assertLessEqual(mid['cancelled_workspace_builds']-before['cancelled_workspace_builds'],allowed,
                              {'stream_ms':round(stream_ms),'allowed':allowed,**mid})
+        self.assertGreater(mid['prewarms_cancelled'],before['prewarms_cancelled'],mid)
         self.assertGreater(mid['workspace_holds'],before['workspace_holds'],mid)
         self.prewarm_kept(client,kept,'main.cx never prewarmed after the requests')
         self.wait_stats(client,lambda s: s['workspace_fresh'])
