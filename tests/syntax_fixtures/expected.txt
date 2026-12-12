@@ -1,0 +1,81 @@
+lex/block_comment.cx error E0006@36..42
+lex/byte_ascii.cx error E0009@34..39
+lex/byte_empty.cx error E0008@34..37
+lex/byte_escape_unknown.cx error E0008@34..39
+lex/byte_hex.cx error E0007@36..40
+lex/byte_more.cx error E0008@34..38
+lex/byte_raw.cx error E0007@34..38
+lex/byte_unterminated.cx error E0008@34..36
+lex/bytes_ascii.cx error E0009@36..37
+lex/bytes_escape_unknown.cx error E0007@36..38
+lex/bytes_unicode.cx error E0007@36..38
+lex/c_nul.cx error E0010@34..41
+lex/c_raw.cx error E0007@34..38
+lex/char_byte_hex.cx error E0008@34..39
+lex/char_empty.cx error E0008@34..36
+lex/char_escape_unknown.cx error E0008@34..38
+lex/char_lifetime.cx error E0008@40..43
+lex/char_more.cx error E0008@34..37
+lex/char_unicode_brace.cx error E0008@34..38
+lex/char_unicode_digits.cx error E0008@34..39
+lex/char_unicode_open.cx error E0008@34..41
+lex/char_unicode_scalar.cx error E0008@34..44
+lex/char_unterminated.cx error E0008@34..35
+lex/escape_unicode_brace.cx error E0007@35..38
+lex/escape_unicode_invalid.cx error E0007@35..39
+lex/escape_unicode_scalar.cx error E0007@35..43
+lex/escape_unknown.cx error E0007@35..37
+lex/format_unterminated.cx error E0007@36..40
+lex/hole_unterminated.cx error E0007@36..38
+lex/interp_brace.cx error E0007@37..38
+lex/interp_unterminated.cx error E0007@34..39
+lex/lexes_clean.cx unsupported E0901@39..44
+lex/raw_close_run.cx error E0007@39..43
+lex/raw_closing_line.cx error E0007@38..41
+lex/raw_first_line.cx error E0007@37..40
+lex/raw_indent.cx error E0007@38..40
+lex/raw_lone_cr.cx error E0007@40..41
+lex/raw_no_content.cx error E0007@34..41
+lex/raw_unterminated.cx error E0007@34..40
+lex/text_escape_newline.cx error E0007@34..38
+lex/text_newline.cx error E0007@34..37
+lex/text_unterminated.cx error E0007@34..38
+lex/unexpected.cx error E0100@36..37
+parse/if_expr.cx success
+parse/import_group_err_dup.cx error E0101@157..166
+parse/import_group_err_empty.cx error E0003@146..148
+parse/import_group_err_glob.cx error E0003@149..150
+parse/import_groups.cx success
+parse/nested_parens.cx success
+parse/pub_pkg.cx success
+parse/tuple_destructure.cx success
+parse/tuple_err_assign.cx error E0106@159..165
+parse/tuple_err_for_one.cx error E0003@152..155
+parse/tuple_err_for_two.cx error E0003@146..147
+parse/tuple_err_index.cx error E0003@150..153
+parse/tuple_err_let_empty.cx error E0003@136..138
+parse/tuple_err_let_expr.cx error E0003@136..139 E0003@170..171
+parse/tuple_err_let_one.cx error E0003@134..137
+parse/tuple_err_let_rest.cx error E0003@140..141
+parse/tuple_err_let_struct_rest.cx error E0003@186..187 E0003@190..191
+parse/tuple_err_let_var_field.cx error E0003@172..173 E0003@179..180
+parse/tuple_err_let_var_wild.cx error E0003@143..146
+parse/tuple_err_let_wildcard.cx error E0003@139..140
+parse/tuple_err_match_empty.cx error E0003@172..174 E0003@186..187
+parse/tuple_err_match_one.cx error E0003@170..173 E0003@185..186
+parse/tuple_err_match_rest.cx error E0003@176..177 E0003@190..191
+parse/tuple_err_match_rest_only.cx error E0003@176..180 E0003@192..193
+parse/tuple_err_match_struct_rest.cx error E0003@213..214 E0003@217..219 E0003@228..229
+parse/tuple_err_match_struct_var.cx error E0003@196..199 E0003@202..203 E0003@204..206 E0003@215..216
+parse/tuple_err_match_var.cx error E0003@171..174 E0003@176..177 E0003@192..193
+parse/tuple_err_member.cx error E0003@151..153
+parse/tuple_err_named_type.cx error E0003@124..125
+parse/tuple_err_named_value.cx error E0003@144..145
+parse/tuple_err_one_type.cx error E0003@126..127
+parse/tuple_err_one_value.cx error E0003@143..144
+parse/tuple_err_unit_type.cx error E0003@123..124
+parse/tuple_err_unit_value.cx error E0003@142..143
+parse/tuple_for.cx error E0204@1832..1849
+parse/tuple_match.cx success
+parse/tuple_values.cx success
+parse/tuple_variant_patterns.cx success

@@ -64,7 +64,7 @@ DUMP_MODES = ("tokens", "ast", "resolve", "types", "borrow", "summaries")  # the
 # environment makes the crux side export the C++ parse and import it back (the arena-format
 # proof: 0 ast diffs); CRUX_INTERNAL_PARSE_STATS=1 counts the files that fell back to C++.
 PARSER_HOOKED = True
-TREES = ["stdlib", "examples", "tools/fmt-cx", "compiler", "tests/frontend_diff"]
+TREES = ["stdlib", "examples", "tools/fmt-cx", "compiler", "tests/syntax_fixtures"]
 PENDING = ROOT / "tests" / "frontend_diff" / "pending.txt"
 
 

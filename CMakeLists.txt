@@ -1164,6 +1164,9 @@ if(BUILD_TESTING)
   # `crux explain` + the generated diagnostic index (src/diagnostic_index.inc) in sync with manual chapter 13 (D263).
   add_test(NAME diagnostic-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_explain.py" "$<TARGET_FILE:crux>")
   set_tests_properties(diagnostic-index PROPERTIES LABELS fast)
+  # L0.4: lexer / parser fixtures (tests/syntax_fixtures/) against their recorded diagnostics.
+  add_test(NAME syntax-fixtures COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_syntax_fixtures.py" "$<TARGET_FILE:cruxc>")
+  set_tests_properties(syntax-fixtures PROPERTIES LABELS fast)
   # AX (D-C250): docs/std-index.md (every `pub` std item) in sync with stdlib/.
   add_test(NAME std-index COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/gen_std_index.py" --check)
   set_tests_properties(std-index PROPERTIES LABELS fast)

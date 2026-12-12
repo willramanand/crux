@@ -57176,6 +57176,186 @@ fn main(): i32 {
         self.assertEqual(len(w0929), 1, lint_env)
         self.assertIn(".{&b}", w0929[0]["message"], w0929)
 
+    def test_inferred_receiver_write_set_probes(self):
+        """L0.4: the review receiver probes (the retired Clynx checker's L1.2 bug), kept as C++
+        regression tests. A `&mut self` method's inferred field write set decides whether a call
+        may pass a borrow of another field of the receiver: disjoint = accepted, overlap = E0202,
+        in one module, across modules and across packages."""
+        world = "struct World { chunks: i32; events: i32; }\n"
+        main = ("fn main(): i32 {\n    var w = World { chunks: 42, events: 0 };\n"
+                "    w.emit(&w.chunks);\n    return w.events;\n}\n")
+        self.native("module t::rx_events;\n" + world +
+                    "fn World.emit(self: &mut World, value: &i32) { self.events += *value; }\n" + main,
+                    exit_code=42)
+        self.reject("module t::rx_chunks;\n" + world +
+                    "fn World.emit(self: &mut World, value: &i32) { self.chunks += *value; }\n" + main,
+                    "E0202")
+        # Two-phase only: emit writes the very field the argument reads, by value; the autoref
+        # receiver is only reserved while the argument runs (D1123). A shared loan of that field
+        # passed across the call is still E0202 (above).
+        self.native("module t::rx_two_phase;\n" + world +
+                    "fn World.emit(self: &mut World, value: i32) { self.chunks += value; }\n"
+                    "fn main(): i32 {\n    var w = World { chunks: 21, events: 0 };\n"
+                    "    w.emit(w.chunks);\n    return w.chunks;\n}\n", exit_code=42)
+        # View only: a loan of one field lives across the call (no two-phase involved); the
+        # inferred view decides. Disjoint field = accepted, the written field = E0202.
+        live = ("fn main(): i32 {\n    var w = World { chunks: 41, events: 0 };\n"
+                "    let c = &mut w.chunks;\n    w.emit();\n    *c += 1;\n    return *c;\n}\n")
+        self.native("module t::rx_view_only;\n" + world +
+                    "fn World.emit(self: &mut World) { self.events += 1; }\n" + live, exit_code=42)
+        self.reject("module t::rx_view_overlap;\n" + world +
+                    "fn World.emit(self: &mut World) { self.chunks += 1; }\n" + live, "E0202")
+        # The std::sql::pg PgConn shape: `self.write_all(self.buf.as_slice())` where write_all
+        # writes other fields (directly and through a helper) but never `buf`.
+        conn = (
+            "import std::collection::ArrayList;\n"
+            "struct Conn { sent: usize; broken: bool; buf: ArrayList<u8>; }\n"
+            "fn Conn.mark_broken(self: &mut Conn) { self.broken = true; }\n"
+            "fn Conn.write_all(self: &mut Conn, bytes: Slice<u8>): usize fails u8 {\n"
+            "    var at: usize = 0;\n"
+            "    while (at < bytes.len()) { self.sent += 1; at += 1; }\n"
+            "    if (self.sent == 0) { self.mark_broken(); return err(1); }\n"
+            "    return ok(at);\n"
+            "}\n"
+            "fn Conn.start(self: &mut Conn): usize fails u8 {\n"
+            "    self.buf.clear();\n    self.buf.push(7);\n    self.buf.push(9);\n"
+            "    let n = try self.write_all(self.buf.as_slice());\n"
+            "    return ok(n);\n"
+            "}\n"
+            "fn main(): i32 fails u8 {\n"
+            "    var c = Conn { sent: 40, broken: false, buf: ArrayList<u8>.new() };\n"
+            "    let n = try c.start();\n"
+            "    return ok((c.sent + n - 2) as i32);\n"
+            "}\n")
+        self.native("module t::rx_pg;\n" + conn, exit_code=42)
+        self.reject("module t::rx_pg_bad;\n" + conn.replace(
+            "self.sent += 1; at += 1;", "self.sent += 1; at += 1; self.buf.clear();"), "E0202")
+        # Across modules of one package, then across packages (a source plan). The callee's body
+        # is not the caller's contract there: without a written view the receiver is the whole
+        # value (E0202 even though emit writes only `events`); a written `.{events}` view lets
+        # the call through.
+        for label, receiver, want in (("inferred", "World", None),
+                                      ("written", "World.{events}", 42),
+                                      ("written_overlap", "World.{chunks}", None)):
+            body = "self.chunks += *value;" if label == "written_overlap" else "self.events += *value;"
+            module_src = ("module world;\npub struct World { pub chunks: i32; pub events: i32; }\n"
+                          "pub fn World.emit(self: &mut " + receiver + ", value: &i32) { " + body +
+                          " }\n")
+            app_src = ("module app;\nimport world;\nfn main(): i32 {\n"
+                       "    var w = world::World { chunks: 42, events: 0 };\n"
+                       "    w.emit(&w.chunks);\n    return w.events;\n}\n")
+            app = self.fixture(app_src, f"rx_cross_module_{label}")
+            (app.parent / "world.cx").write_text(module_src, encoding="utf-8")
+            root = app.parent.parent / f"rx_cross_package_{label}"
+            (root / "p_world").mkdir(parents=True, exist_ok=True)
+            (root / "p_app").mkdir(exist_ok=True)
+            (root / "p_world" / "world.cx").write_text(module_src, encoding="utf-8")
+            (root / "p_app" / "app.cx").write_text(app_src, encoding="utf-8")
+            plan = root / "plan.toml"
+            plan.write_text(
+                'schema_version=2\nentry_package="p_app"\n'
+                f'[[packages]]\nid="p_app"\nroot={json.dumps((root / "p_app").as_posix())}\n'
+                'source_root="."\nentry="app.cx"\n[packages.dependencies]\nworld="p_world"\n'
+                f'[[packages]]\nid="p_world"\nroot={json.dumps((root / "p_world").as_posix())}\n'
+                'source_root="."\nentry="world.cx"\n', encoding="utf-8")
+            for case, entry, extra in (("module", app, ()),
+                                       ("package", root / "p_app" / "app.cx",
+                                        ("--source-plan", plan))):
+                exe = entry.parent / ("app.exe" if os.name == "nt" else "app")
+                res = self.invoke("build", entry, *extra, "-o", exe, "--format", "json")
+                data = self.envelope(res)
+                if want is None:
+                    self.assertIn("E0202", [d["code"] for d in data["diagnostics"]], (case, data))
+                    continue
+                self.assertEqual(res.returncode, 0, (case, data))
+                run = subprocess.run([str(exe)], capture_output=True, text=True, timeout=10 * SCALE)
+                self.assertEqual(run.returncode, want, (case, run.stderr))
+
+    def test_receiver_view_change_rechecks_caller_incrementally(self):
+        """L0.4 ownership review: when the callee's receiver view widens between two builds on
+        one cache (inferred: its body now writes the borrowed field; written: its `.{..}` grows),
+        the unchanged caller is checked again and gets E0202; narrowing it back builds and runs."""
+        narrow_inferred = "fn World.emit(self: &mut World, value: &i32) { self.events += *value; }\n"
+        wide_inferred = "fn World.emit(self: &mut World, value: &i32) { self.chunks += *value; }\n"
+        narrow_written = ("pub fn World.emit(self: &mut World.{events}, value: &i32) {"
+                          " self.events += *value; }\n")
+        wide_written = ("pub fn World.emit(self: &mut World.{events, chunks}, value: &i32) {"
+                        " self.events += *value; self.chunks += 0; }\n")
+        caller = ("fn main(): i32 {\n    var w = {ty} { chunks: 42, events: 0 };\n"
+                  "    w.emit(&w.chunks);\n    return w.events;\n}\n")
+        world = "struct World { chunks: i32; events: i32; }\n"
+        same = self.fixture("", "rx_incremental_same")
+        cross = self.fixture("", "rx_incremental_cross")
+        cases = {
+            # The callee sits in the caller's module: the entry file changes, only the callee.
+            "same_module": (same, same,
+                            lambda callee: "module app;\n" + world + callee +
+                            caller.replace("{ty}", "World"),
+                            narrow_inferred, wide_inferred),
+            # The callee sits in another module: only world.cx changes, main.cx stays byte-equal.
+            "cross_module": (cross, cross.parent / "world.cx",
+                             lambda callee: ("module world;\npub struct World { pub chunks: i32;"
+                                             " pub events: i32; }\n" + callee),
+                             narrow_written, wide_written),
+        }
+        cross.write_text("module app;\nimport world;\n" + caller.replace("{ty}", "world::World"),
+                         encoding="utf-8")
+        for name, (entry, edited, text, narrow, wide) in cases.items():
+            cache = entry.parent / "cache"
+            exe = entry.parent / ("app.exe" if os.name == "nt" else "app")
+            for step, callee in enumerate((narrow, wide, narrow, wide)):
+                with self.subTest(case=name, step=step):
+                    edited.write_text(text(callee), encoding="utf-8")
+                    res = self.invoke("build", entry, "-o", exe, "--cache-root", cache,
+                                      "--format", "json")
+                    data = self.envelope(res)
+                    if callee is wide:
+                        self.assertIn("E0202", [d["code"] for d in data["diagnostics"]], data)
+                        continue
+                    self.assertEqual(res.returncode, 0, data)
+                    run = subprocess.run([str(exe)], capture_output=True, text=True,
+                                         timeout=10 * SCALE)
+                    self.assertEqual(run.returncode, 42, run.stderr)
+
+    def test_nested_enum_match_coverage_and_later_unit_poison(self):
+        """L0.4: inputs that caught bugs in the retired Clynx checker, kept for the C++ one.
+        A match nested in an arm keeps the enclosing match's variant coverage (the Clynx checker
+        shared the rows: bogus E0311 on std ParseFloatError.eq). A later unit's poisoned struct /
+        template poisons an earlier unit's signature naming it: one error per bad field, none for
+        main's fns."""
+        self.native(
+            "module t::nested_match;\n"
+            "enum Shape { dot, circle { r: i32 }, rect { w: i32, h: i32 } }\n"
+            "fn nested(a: Shape, b: Shape): i32 {\n"
+            "    return match (a) {\n"
+            "        .dot => match (b) { .dot => 1, .circle { r: _ } => 2, _ => 3, },\n"
+            "        .circle { r: _ } => match (b) {\n"
+            "            .dot => 4, .circle { r: _ } => 5, .rect { w: _, h: _ } => 6,\n"
+            "        },\n"
+            "        .rect { w: _, h: _ } => 7,\n"
+            "    };\n"
+            "}\n"
+            "fn main(): i32 {\n"
+            "    return nested(.rect { w: 1, h: 2 }, .dot) * 6 + nested(.dot, .rect { w: 1, h: 2 })\n"
+            "        - 3 + nested(.circle { r: 1 }, .rect { w: 1, h: 2 }) - 6;\n"
+            "}\n", exit_code=42)
+        entry = self.fixture(
+            "module main;\nimport util;\nstruct A { x: i32; }\nref struct Rf { s: &i32; }\n"
+            "fn f(a: &util::Bad): i32 { return 0; }\n"
+            "fn g(a: &util::Bx<A>): i32 { return 0; }\n"
+            "fn h(a: &util::Rx<Rf>): i32 { return 0; }\n"
+            "fn main(): i32 { return 0; }\n", "later_unit_poison")
+        (entry.parent / "util.cx").write_text(
+            "module util;\npub interface Show { fn show(self: &Self): i32; }\n"
+            "pub struct Bad { x: Nope; }\npub struct Bx<T: Show> { x: Nope; y: T; }\n"
+            "pub struct Rx<ref T: Show> { x: T[2]; }\n", encoding="utf-8")
+        data = self.envelope(self.invoke("check", entry, "--format", "json"))
+        self.assertEqual(data["status"], "error", data)
+        files = {Path(d["primary_span"]["file"]).name for d in data["diagnostics"]}
+        self.assertEqual(files, {"util.cx"}, data)
+        self.assertTrue(any("a ref struct can only be a field of another ref struct" in d["message"]
+                            for d in data["diagnostics"]), data)
+
     def test_std_store_handle(self):
         core = self.fixture(
             "module t::store_handle;\n"
