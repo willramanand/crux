@@ -7,6 +7,7 @@ import std::hash as hash;
 import std::ops as ops;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::time::civil;
 pub import std::time::civil::Date;
 pub import std::time::civil::LocalDateTime;
@@ -648,7 +649,7 @@ pub fn DateTime.parse_rfc3339(text: StringView): DateTime fails TimeParseError {
     if (pos < len && bytes[pos] == b'.') {
         pos += 1;
         var frac_digits: usize = 0;
-        while (pos < len && bytes[pos] >= b'0' && bytes[pos] <= b'9') {
+        while (pos < len && bytes[pos].is_ascii_digit()) {
             if (frac_digits < 9) {
                 nanos = nanos * 10 + ((bytes[pos] - b'0') as u32);
             }

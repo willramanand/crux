@@ -57,6 +57,7 @@ import std::sql::wire::conn::WireRows;
 import std::sql::wire::conn::WireStmt;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::string::view::Text;
 import std::time::Duration;
@@ -983,12 +984,12 @@ pub fn Connection.insert_returning_id_args(
 
 fn is_plain_identifier(name: StringView): bool {
     let b = name.bytes();
-    if (b.is_empty() || b.len() > 128 || (b[0] >= b'0' && b[0] <= b'9')) {
+    if (b.is_empty() || b.len() > 128 || b[0].is_ascii_digit()) {
         return false;
     }
     for (var i: usize = 0; i < b.len(); i += 1) {
         let ch = b[i];
-        let ok_ch = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+        let ok_ch = ch.is_ascii_alphanumeric() || ch == b'_';
         if (!ok_ch) {
             return false;
         }
@@ -2512,14 +2513,14 @@ fn is_valid_savepoint_name(name: StringView): bool {
         return false;
     }
     let first = bytes[0];
-    let first_ok = (first >= b'A' && first <= b'Z') || (first >= b'a' && first <= b'z') || first == b'_';
+    let first_ok = first.is_ascii_alphabetic() || first == b'_';
     if (!first_ok) {
         return false;
     }
     var i: usize = 1;
     while (i < bytes.len()) {
         let ch = bytes[i];
-        let ch_ok = (ch >= b'A' && ch <= b'Z') || (ch >= b'a' && ch <= b'z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+        let ch_ok = ch.is_ascii_alphanumeric() || ch == b'_';
         if (!ch_ok) {
             return false;
         }

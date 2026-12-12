@@ -19,6 +19,7 @@ import std::random::rng::Rng;
 import std::string::Parse;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::time::system::SystemTime;
 
 const HEX_LOWER: StringView = "0123456789abcdef";
@@ -178,7 +179,7 @@ pub struct Uuid impl ops::Eq, ops::Order, Hash, Parse {
 type Uuid.Error = UuidError;
 
 fn hex_val(c: u8): u8? {
-    if (c >= b'0' && c <= b'9') {
+    if (c.is_ascii_digit()) {
         return c - b'0';
     }
     if (c >= b'a' && c <= b'f') {

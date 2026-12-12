@@ -450,7 +450,7 @@ pub(std) fn push_filename_param(out: &mut ArrayList<u8>, filename: StringView) {
         let ch = b[j];
         let attr_char = (ch >= b'A' && ch <= b'Z') ||
             (ch >= b'a' && ch <= b'z') ||
-            (ch >= b'0' && ch <= b'9') ||
+            ch.is_ascii_digit() ||
             ch == b'-' || ch == b'.' || ch == b'_' || ch == b'~';
         if (attr_char) {
             out.push(ch);

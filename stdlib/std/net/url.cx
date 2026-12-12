@@ -11,6 +11,7 @@ import std::ops::Eq;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::string::view::Text;
 
@@ -108,14 +109,6 @@ pub struct Url impl Eq, Hash, fmt::Describe {
     fragment_end: usize;
 }
 
-fn is_ascii_alpha(b: u8): bool {
-    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z');
-}
-
-fn is_ascii_digit(b: u8): bool {
-    return b >= b'0' && b <= b'9';
-}
-
 fn to_ascii_lower(b: u8): u8 {
     if (b >= b'A' && b <= b'Z') {
         return b + 32;
@@ -124,7 +117,7 @@ fn to_ascii_lower(b: u8): u8 {
 }
 
 fn hex_val(b: u8): u8? {
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         return b - b'0';
     }
     if (b >= b'a' && b <= b'f') {
@@ -137,11 +130,11 @@ fn hex_val(b: u8): u8? {
 }
 
 fn is_unreserved(b: u8): bool {
-    return is_ascii_alpha(b) || is_ascii_digit(b) || b == b'-' || b == b'.' || b == b'_' || b == b'~';
+    return b.is_ascii_alphabetic() || b.is_ascii_digit() || b == b'-' || b == b'.' || b == b'_' || b == b'~';
 }
 
 fn is_scheme_char(b: u8): bool {
-    return is_ascii_alpha(b) || is_ascii_digit(b) || b == b'+' || b == b'-' || b == b'.';
+    return b.is_ascii_alphabetic() || b.is_ascii_digit() || b == b'+' || b == b'-' || b == b'.';
 }
 
 fn is_zone_char(b: u8): bool {
@@ -231,7 +224,7 @@ fn parse_port_digits(raw: Slice<u8>): u16? fails UrlError {
     var i: usize = 0;
     while (i < raw.len()) {
         let b = raw[i];
-        if (!is_ascii_digit(b)) {
+        if (!b.is_ascii_digit()) {
             return err(UrlError.invalid_port);
         }
         acc = acc * 10 + ((b - b'0') as u32);
@@ -304,7 +297,7 @@ fn parse_view(input: StringView): Url fails UrlError {
     } else {
         return err(UrlError.relative_url_without_base);
     }
-    if (scheme_len == 0 || !is_ascii_alpha(bytes[0])) {
+    if (scheme_len == 0 || !bytes[0].is_ascii_alphabetic()) {
         return err(UrlError.invalid_scheme);
     }
     i = 1;

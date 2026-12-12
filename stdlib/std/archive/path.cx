@@ -16,15 +16,12 @@ import std::path::PathView;
 import std::path::PrefixKind;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::string::view::Text;
 
-fn is_ascii_alpha(b: u8): bool {
-    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z');
-}
-
 fn has_drive_prefix(bytes: Slice<u8>): bool {
-    return bytes.len() >= 2 && is_ascii_alpha(bytes[0]) && bytes[1] == b':';
+    return bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':';
 }
 
 fn check_drive_prefix_segments(bytes: Slice<u8>, entry_index: usize, offset: u64) fails ArchiveError {
@@ -54,9 +51,7 @@ fn path_without_verbatim(p: PathView): Path {
             return PathView.windows_bytes(out.as_slice()).to_path();
         }
         // `\\?\C:\...` -> `C:\...`
-        if (b.len() >= 7 && b[0] == b'\\' && b[1] == b'\\' && b[2] == b'?' && b[3] == b'\\' && is_ascii_alpha(
-            b[4]
-        ) && b[5] == b':' && b[6] == b'\\') {
+        if (b.len() >= 7 && b[0] == b'\\' && b[1] == b'\\' && b[2] == b'?' && b[3] == b'\\' && b[4].is_ascii_alphabetic() && b[5] == b':' && b[6] == b'\\') {
             return PathView.windows_bytes(b[4..b.len()]).to_path();
         }
     }

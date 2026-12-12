@@ -104,6 +104,7 @@ import std::sql::wire::transport::Transport;
 import std::sql::wire::transport::WireStream;
 import std::sql::wire::url;
 import std::sql::wire::url::ConnParams;
+import std::string::ascii;
 import std::string::float as str_float;
 import std::string::String;
 import std::string::StringView;
@@ -2958,7 +2959,7 @@ fn is_ddl_or_multi(wire_sql: StringView): bool {
     };
     var w: usize = 0;
     let rb = rest.bytes();
-    while (w < rb.len() && ((rb[w] >= b'A' && rb[w] <= b'Z') || (rb[w] >= b'a' && rb[w] <= b'z') || rb[w] == b'_')) {
+    while (w < rb.len() && (rb[w].is_ascii_alphabetic() || rb[w] == b'_')) {
         w += 1;
     }
     let kw = match utf8::view(rb[0..w]) {
@@ -5408,13 +5409,13 @@ pub fn PgConn.copy_out<ref S: Text>(self: &mut Self, copy_sql: S): PgCopyOut fai
 
 fn pg_is_plain_ident(name: StringView): bool {
     let b = name.bytes();
-    if (b.is_empty() || b.len() > 128 || (b[0] >= b'0' && b[0] <= b'9')) {
+    if (b.is_empty() || b.len() > 128 || b[0].is_ascii_digit()) {
         return false;
     }
     var i: usize = 0;
     while (i < b.len()) {
         let ch = b[i];
-        let ok_ch = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+        let ok_ch = ch.is_ascii_alphanumeric() || ch == b'_';
         if (!ok_ch) {
             return false;
         }

@@ -19,6 +19,7 @@ import std::io::stream::write_all;
 import std::memory::core as memory;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::float;
 
 const F64_EXP_MASK: u64 = 0x7FF0000000000000;
@@ -51,7 +52,7 @@ fn is_bare_key(s: StringView): bool {
     var i: usize = 0;
     while (i < bytes.len()) {
         let b = bytes[i];
-        let ok_ch = (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-';
+        let ok_ch = b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
         if (!ok_ch) {
             return false;
         }

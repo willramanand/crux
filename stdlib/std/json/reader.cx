@@ -11,6 +11,7 @@ import std::json::error::Options;
 import std::memory::core as memory;
 import std::ops as ops;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::float;
 import std::string::utf8;
 
@@ -78,7 +79,7 @@ pub fn Str.view(self: Self): StringView? {
 }
 
 fn hex_val(b: u8): u32? {
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         return (b - b'0');
     }
     if (b >= b'a' && b <= b'f') {
@@ -744,7 +745,7 @@ fn Reader.scan_value(self: &mut Self): Token fails Error {
         self.advance_after_scalar();
         return ok(Token.string);
     }
-    if (b == b'-' || (b >= b'0' && b <= b'9')) {
+    if (b == b'-' || b.is_ascii_digit()) {
         try self.scan_number();
         self.advance_after_scalar();
         return ok(Token.number);

@@ -20,6 +20,7 @@ import std::ops;
 import std::string::Parse;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 
 /// Maximum decimal exponent / scale supported by `Decimal` (`131072`, matching PostgreSQL NUMERIC).
 pub const MAX_SCALE: usize = 131072;
@@ -279,7 +280,7 @@ pub fn Decimal.parse(text: StringView): Decimal fails DecimalError {
     }
     let int_start = i;
     var any_nonzero = false;
-    while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
+    while (i < b.len() && b[i].is_ascii_digit()) {
         if (b[i] != b'0') {
             any_nonzero = true;
         }
@@ -293,7 +294,7 @@ pub fn Decimal.parse(text: StringView): Decimal fails DecimalError {
         has_dot = true;
         i += 1;
         frac_start = i;
-        while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
+        while (i < b.len() && b[i].is_ascii_digit()) {
             if (b[i] != b'0') {
                 any_nonzero = true;
             }
@@ -329,7 +330,7 @@ pub fn Decimal.parse(text: StringView): Decimal fails DecimalError {
             i += 1;
         }
         let start = i;
-        while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
+        while (i < b.len() && b[i].is_ascii_digit()) {
             exp = exp * 10 + ((b[i] - b'0') as i64);
             if (exp > MAX_DECIMAL_EXPONENT) {
                 return err(DecimalError.exponent_out_of_range);

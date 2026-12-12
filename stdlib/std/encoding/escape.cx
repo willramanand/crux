@@ -14,6 +14,7 @@ import std::ops::Eq;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::string::view::Text;
 
@@ -267,7 +268,7 @@ fn parse_numeric_entity(body: Slice<u8>): u32 fails EscapeError {
         while (i < digits.len()) {
             let b = digits[i];
             var d: u32 = 0;
-            if (b >= b'0' && b <= b'9') {
+            if (b.is_ascii_digit()) {
                 d = (b - b'0') as u32;
             } else if (b >= b'a' && b <= b'f') {
                 d = (b - b'a' + 10) as u32;

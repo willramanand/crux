@@ -5,6 +5,7 @@ module std::time::duration;
 
 import std::fmt;
 import std::ops as ops;
+import std::string::ascii;
 import std::string::view::StringView;
 
 const NANOS_PER_SEC: u64 = 1000000000;
@@ -263,10 +264,6 @@ pub fn DurationParseError.description(self: &Self): StringView {
     };
 }
 
-fn is_ascii_digit(c: u8): bool {
-    return c >= b'0' && c <= b'9';
-}
-
 /// True when `bytes[start..end]` equals `unit`.
 fn unit_is(bytes: Slice<u8>, start: usize, end: usize, unit: StringView): bool {
     let u = unit.bytes();
@@ -351,7 +348,7 @@ pub fn Duration.parse(text: StringView): Duration fails DurationParseError {
         var whole: u128 = 0;
         var whole_digits: usize = 0;
         var too_big = false;
-        while (i < n && is_ascii_digit(b[i])) {
+        while (i < n && b[i].is_ascii_digit()) {
             if (!too_big) {
                 whole = whole * ten + ((b[i] - b'0') as u128);
                 if (whole > max_total) {
@@ -367,7 +364,7 @@ pub fn Duration.parse(text: StringView): Duration fails DurationParseError {
         var frac_digits: usize = 0;
         if (i < n && b[i] == b'.') {
             i += 1;
-            while (i < n && is_ascii_digit(b[i])) {
+            while (i < n && b[i].is_ascii_digit()) {
                 if (frac_digits < MAX_FRACTION_DIGITS) {
                     frac = frac * ten + ((b[i] - b'0') as u128);
                     scale = scale * ten;
@@ -381,7 +378,7 @@ pub fn Duration.parse(text: StringView): Duration fails DurationParseError {
         }
         // Unit: every byte up to the next digit or '.'.
         let unit_start = i;
-        while (i < n && b[i] != b'.' && !is_ascii_digit(b[i])) {
+        while (i < n && b[i] != b'.' && !b[i].is_ascii_digit()) {
             i += 1;
         }
         if (unit_start == i) {

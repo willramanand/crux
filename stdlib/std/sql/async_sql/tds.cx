@@ -97,6 +97,7 @@ import std::sql::wire::sqltext;
 import std::sql::wire::sqltext::ParamStyle;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::sync::arc::AtomicShared;
 import std::task;
@@ -256,7 +257,7 @@ fn is_auto_abort_err(number: i32): bool {
 }
 
 fn is_word_byte(c: u8): bool {
-    return (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'_';
+    return c.is_ascii_alphanumeric() || c == b'_';
 }
 
 fn eq_ci(a: StringView, b: StringView): bool {

@@ -12,6 +12,7 @@ import std::ops::Eq;
 import std::slice;
 import std::sql::error::SqlError;
 import std::sql::error::SqlErrorKind;
+import std::string::ascii;
 import std::string;
 import std::string::String;
 import std::string::float;
@@ -394,11 +395,11 @@ pub fn NamedParam.clone_entry(self: &Self): NamedParam {
 const MAX_NAMED_PARAMS: usize = 65535;
 
 fn is_named_digit(b: u8): bool {
-    return b >= b'0' && b <= b'9';
+    return b.is_ascii_digit();
 }
 
 fn is_named_ident_start(b: u8): bool {
-    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || b == b'_';
+    return b.is_ascii_alphabetic() || b == b'_';
 }
 
 fn is_named_ident_cont(b: u8): bool {

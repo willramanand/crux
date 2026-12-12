@@ -15,6 +15,7 @@ import std::ops::Eq;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::view::Text;
 
 /// Default maximum total PEM input length in bytes (4 MiB).
@@ -145,7 +146,7 @@ pub fn PemBlock.Eq.eq(self: &Self, other: &Self): bool {
 }
 
 fn is_label_alnum(b: u8): bool {
-    return (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9');
+    return (b >= b'A' && b <= b'Z') || b.is_ascii_digit();
 }
 
 fn validate_label_bytes(label: Slice<u8>, max_len: usize): bool {

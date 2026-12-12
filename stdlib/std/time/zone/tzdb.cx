@@ -14,6 +14,7 @@ import std::path::PathLike;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 @target::os("windows")
 import std::sys::windows as sys;
@@ -92,7 +93,7 @@ pub(std) fn validate_zone_id(id: StringView): bool {
             seg_start = i + 1;
         } else {
             let b = bytes[i];
-            let ok_char = (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'+' || b == b'-';
+            let ok_char = b.is_ascii_alphanumeric() || b == b'_' || b == b'+' || b == b'-';
             if (!ok_char) {
                 return false;
             }

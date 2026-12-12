@@ -8,6 +8,7 @@ import std::memory::core as memory;
 import std::ops;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::time::civil;
 
@@ -419,11 +420,11 @@ fn parse_data_block(bytes: Slice<u8>, off: usize, h: &TzifHeader, is_64: bool,):
 // ---------------------------------------------------------------- POSIX TZ parser
 
 fn is_posix_abbr_char(b: u8): bool {
-    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z');
+    return b.is_ascii_alphabetic();
 }
 
 fn is_posix_quoted_char(b: u8): bool {
-    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'+' || b == b'-';
+    return b.is_ascii_alphanumeric() || b == b'+' || b == b'-';
 }
 
 fn parse_posix_abbr(bytes: Slice<u8>, pos: &mut usize): String fails ZonedError {

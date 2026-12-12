@@ -12,6 +12,7 @@ import std::net::addr::Ipv6Addr;
 import std::random::os as os_rand;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::sys::vendor::awslc as awslc;
 
 /// X.509 NID for Common Name.
@@ -292,7 +293,7 @@ pub(std) fn is_valid_dns_san(name: StringView): bool {
             i += 1;
             continue;
         }
-        let ok_ch = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'-' || ch == b'_';
+        let ok_ch = ch.is_ascii_alphanumeric() || ch == b'-' || ch == b'_';
         if (!ok_ch) {
             return false;
         }

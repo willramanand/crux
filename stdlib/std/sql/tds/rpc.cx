@@ -24,6 +24,7 @@ import std::sql::types::Uuid;
 import std::sql::value::IsolationLevel;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 
 /// `[MS-TDS]` 2.2.6.6 well-known Special ProcIDs.
@@ -557,7 +558,7 @@ fn parse_small_u32(sv: StringView, fallback: u32): u32 {
     var any = false;
     while (i < b.len()) {
         let ch = b[i];
-        if (ch >= b'0' && ch <= b'9') {
+        if (ch.is_ascii_digit()) {
             acc = acc * 10 + ((ch - b'0') as u32);
             any = true;
             if (acc > 100) {

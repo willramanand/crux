@@ -17,6 +17,7 @@ import std::ops::Eq;
 import std::random::os as os_rng;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::view::Text;
 import std::sync::arc::AtomicShared;
 import std::time::duration::Duration;
@@ -28,7 +29,7 @@ const HEX_LOWER: StringView = "0123456789abcdef";
 pub const TRACE_FLAG_SAMPLED: u8 = 1;
 
 fn hex_nibble_any(b: u8): u8? {
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         return b - b'0';
     }
     if (b >= b'a' && b <= b'f') {
@@ -41,7 +42,7 @@ fn hex_nibble_any(b: u8): u8? {
 }
 
 fn hex_nibble_lower(b: u8): u8? {
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         return b - b'0';
     }
     if (b >= b'a' && b <= b'f') {

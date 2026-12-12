@@ -29,6 +29,7 @@ import std::sql::wire::secret::Secret;
 import std::sql::wire::url;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::time::Duration;
 
@@ -304,7 +305,7 @@ fn parse_encrypt_param(val: StringView): TdsEncrypt fails SqlError {
 }
 
 fn hex_nibble(b: u8): u8? {
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         return b - b'0';
     }
     if (b >= b'a' && b <= b'f') {

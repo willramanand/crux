@@ -11,6 +11,7 @@ import std::io::stream::write_all;
 import std::math::big::error::BigIntError;
 import std::math::big::error::BigLimits;
 import std::ops;
+import std::string::ascii;
 import std::string;
 import std::string::String;
 import std::string::StringView;
@@ -1944,7 +1945,7 @@ pub fn BigUint.lcm(self: &Self, other: &Self): BigUint fails BigIntError {
 
 fn digit_value(b: u8, radix: u32): u32? {
     var d: u32 = 255;
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         d = (b - b'0') as u32;
     } else if (b >= b'a' && b <= b'z') {
         d = (b - b'a' + 10) as u32;

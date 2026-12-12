@@ -41,6 +41,7 @@ import std::sql::wire::boxed::BoxPtr;
 import std::sql::wire::driver::WireArgs;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::sync::arc::AtomicShared;
 import std::sync::Mutex;
 import std::task;
@@ -3940,7 +3941,7 @@ fn validate_savepoint_name(name: StringView) fails SqlError {
         );
     }
     let first = b[0];
-    let first_alpha = (first >= b'a' && first <= b'z') || (first >= b'A' && first <= b'Z');
+    let first_alpha = first.is_ascii_alphabetic();
     if (!first_alpha) {
         return err(
             SqlError.with_detail(
@@ -3953,7 +3954,7 @@ fn validate_savepoint_name(name: StringView) fails SqlError {
     var i: usize = 1;
     while (i < b.len()) {
         let ch = b[i];
-        let ok_ch = (ch >= b'a' && ch <= b'z') || (ch >= b'A' && ch <= b'Z') || (ch >= b'0' && ch <= b'9') || ch == b'_';
+        let ok_ch = ch.is_ascii_alphanumeric() || ch == b'_';
         if (!ok_ch) {
             return err(
                 SqlError.with_detail(.invalid_argument, 0, "invalid SQL savepoint identifier")

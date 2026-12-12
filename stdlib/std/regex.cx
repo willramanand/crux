@@ -227,7 +227,7 @@ fn ascii_to_lower_cp(cp: u32): u32 {
 }
 
 fn hex_val(b: u8): u32? {
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         return (b - b'0') as u32;
     }
     if (b >= b'a' && b <= b'f') {
@@ -944,7 +944,7 @@ fn Compiler.parse_brace_num(self: &mut Self): (usize, bool) fails RegexError {
     var too_large = false;
     while (!self.at_end()) {
         let b = self.peek_byte();
-        if (b >= b'0' && b <= b'9') {
+        if (b.is_ascii_digit()) {
             digits += 1;
             if (!too_large) {
                 let d = (b - b'0') as usize;

@@ -33,6 +33,7 @@ import std::sql::value::SqlParam;
 import std::sql::value::SqlValue;
 import std::sql::wire::buf::Reader;
 import std::sql::wire::buf::WriteBuf;
+import std::string::ascii;
 import std::string::float as str_float;
 import std::string::String;
 import std::string::StringView;
@@ -1396,7 +1397,7 @@ pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails Sq
             if (i < b.len() && (b[i] == b'-' || b[i] == b'+')) {
                 i += 1;
             }
-            while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
+            while (i < b.len() && b[i].is_ascii_digit()) {
                 i += 1;
             }
             if (i == lb_start || i >= b.len() || b[i] != b':') {
@@ -1418,7 +1419,7 @@ pub fn parse_pg_array_text(text: StringView): (ArrayList<String?>, i32) fails Sq
             if (i < b.len() && (b[i] == b'-' || b[i] == b'+')) {
                 i += 1;
             }
-            while (i < b.len() && b[i] >= b'0' && b[i] <= b'9') {
+            while (i < b.len() && b[i].is_ascii_digit()) {
                 i += 1;
             }
             if (i == ub_start || i >= b.len() || b[i] != b']') {

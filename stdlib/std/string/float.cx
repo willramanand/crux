@@ -8,6 +8,7 @@ module std::string::float;
 import std::memory::core as memory;
 import std::ops as ops;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::float_tables as tbl;
 
 /// Why decimal float parsing failed (`std::string::ParseFloatError`).
@@ -476,7 +477,7 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
     var kept_frac_digits: i32 = 0;
     var truncated = false;
 
-    while (i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9') {
+    while (i < bytes.len() && bytes[i].is_ascii_digit()) {
         any_digit = true;
         let d = (bytes[i] - b'0') as u64;
         if (int_nonzero_seen || d != 0) {
@@ -496,7 +497,7 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
 
     if (i < bytes.len() && bytes[i] == b'.') {
         i += 1;
-        while (i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9') {
+        while (i < bytes.len() && bytes[i].is_ascii_digit()) {
             any_digit = true;
             let d = (bytes[i] - b'0') as u64;
             if (!int_nonzero_seen && d == 0) {
@@ -535,7 +536,7 @@ fn parse_float_bits(text: StringView, is_f32: bool): u64 fails ParseFloatError {
         if (i >= bytes.len() || bytes[i] < b'0' || bytes[i] > b'9') {
             return err(ParseFloatError.invalid);
         }
-        while (i < bytes.len() && bytes[i] >= b'0' && bytes[i] <= b'9') {
+        while (i < bytes.len() && bytes[i].is_ascii_digit()) {
             if (exp_val < 100000) {
                 exp_val = exp_val * 10 + ((bytes[i] - b'0') as i32);
             }

@@ -6,6 +6,7 @@ module std::encoding::xml::chars;
 import std::encoding::xml::error::XmlError;
 import std::encoding::xml::error::XmlErrorKind;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 
 /// Returns `true` when `b` is XML 1.0 whitespace `S` (`' '`, `'\t'`, `'\n'`, `'\r'`).
@@ -68,12 +69,12 @@ pub(std) fn is_name_char(cp: u32): bool {
 
 /// Returns `true` when ASCII byte `b` (`< 0x80`) is a valid `NameStartChar`.
 pub(std) fn is_ascii_name_start(b: u8): bool {
-    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || b == b'_' || b == b':';
+    return b.is_ascii_alphabetic() || b == b'_' || b == b':';
 }
 
 /// Returns `true` when ASCII byte `b` (`< 0x80`) is a valid `NameChar`.
 pub(std) fn is_ascii_name_char(b: u8): bool {
-    return is_ascii_name_start(b) || (b >= b'0' && b <= b'9') || b == b'-' || b == b'.';
+    return is_ascii_name_start(b) || b.is_ascii_digit() || b == b'-' || b == b'.';
 }
 
 /// Validates that `bytes` is well-formed UTF-8 containing only XML 1.0 `Char` scalars.
@@ -190,13 +191,13 @@ pub(std) fn is_valid_enc_name(v: StringView): bool {
         return false;
     }
     let b0 = b[0];
-    if (!((b0 >= b'A' && b0 <= b'Z') || (b0 >= b'a' && b0 <= b'z'))) {
+    if (!b0.is_ascii_alphabetic()) {
         return false;
     }
     var i: usize = 1;
     while (i < b.len()) {
         let c = b[i];
-        let ok_c = (c >= b'A' && c <= b'Z') || (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'.' || c == b'_' || c == b'-';
+        let ok_c = c.is_ascii_alphanumeric() || c == b'.' || c == b'_' || c == b'-';
         if (!ok_c) {
             return false;
         }

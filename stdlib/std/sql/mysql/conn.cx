@@ -92,6 +92,7 @@ import std::sql::wire::transport::WireStream;
 import std::sql::wire::url;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::sync::AtomicShared;
 import std::time::Duration;
@@ -3556,7 +3557,7 @@ struct MySqlBatchState {
 }
 
 fn is_sql_ident_byte(b: u8): bool {
-    return (b >= b'a' && b <= b'z') || (b >= b'A' && b <= b'Z') || (b >= b'0' && b <= b'9') || b == b'_';
+    return b.is_ascii_alphanumeric() || b == b'_';
 }
 
 fn eq_word_ascii_ci(word: Slice<u8>, target: StringView): bool {
@@ -3601,7 +3602,7 @@ fn skip_sql_ws_and_comments(b: Slice<u8>, pos: usize): usize {
             if (i + 2 < n && b[i + 2] == b'!') {
                 // Step past `/*!` + optional version digits into the conditional body.
                 i += 3;
-                while (i < n && b[i] >= b'0' && b[i] <= b'9') {
+                while (i < n && b[i].is_ascii_digit()) {
                     i += 1;
                 }
                 continue;

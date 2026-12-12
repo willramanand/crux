@@ -20,6 +20,7 @@ import std::memory::core as memory;
 import std::slice;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::float;
 import std::string::utf8;
 import std::string::view::Text;
@@ -84,19 +85,15 @@ fn is_ws(b: u8): bool {
 }
 
 fn is_bare_key_byte(b: u8): bool {
-    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-';
+    return b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
 }
 
 fn is_value_terminator(b: u8): bool {
     return is_ws(b) || b == b',' || b == b']' || b == b'}' || b == b'#' || b == b'\r' || b == b'\n';
 }
 
-fn is_digit(b: u8): bool {
-    return b >= b'0' && b <= b'9';
-}
-
 fn hex_val(b: u8): u32? {
-    if (b >= b'0' && b <= b'9') {
+    if (b.is_ascii_digit()) {
         return (b - b'0') as u32;
     }
     if (b >= b'a' && b <= b'f') {
@@ -794,22 +791,14 @@ fn looks_like_date_prefix(bytes: Slice<u8>, pos: usize): bool {
     if (pos + 10 > bytes.len()) {
         return false;
     }
-    return is_digit(bytes[pos]) && is_digit(bytes[pos + 1]) && is_digit(bytes[pos + 2]) && is_digit(
-        bytes[pos + 3]
-    ) && bytes[pos + 4] == b'-' && is_digit(bytes[pos + 5]) && is_digit(bytes[pos + 6]) && bytes[pos + 7] == b'-' && is_digit(
-        bytes[pos + 8]
-    ) && is_digit(bytes[pos + 9]);
+    return bytes[pos].is_ascii_digit() && bytes[pos + 1].is_ascii_digit() && bytes[pos + 2].is_ascii_digit() && bytes[pos + 3].is_ascii_digit() && bytes[pos + 4] == b'-' && bytes[pos + 5].is_ascii_digit() && bytes[pos + 6].is_ascii_digit() && bytes[pos + 7] == b'-' && bytes[pos + 8].is_ascii_digit() && bytes[pos + 9].is_ascii_digit();
 }
 
 fn looks_like_time_prefix(bytes: Slice<u8>, pos: usize): bool {
     if (pos + 8 > bytes.len()) {
         return false;
     }
-    return is_digit(bytes[pos]) && is_digit(bytes[pos + 1]) && bytes[pos + 2] == b':' && is_digit(
-        bytes[pos + 3]
-    ) && is_digit(bytes[pos + 4]) && bytes[pos + 5] == b':' && is_digit(bytes[pos + 6]) && is_digit(
-        bytes[pos + 7]
-    );
+    return bytes[pos].is_ascii_digit() && bytes[pos + 1].is_ascii_digit() && bytes[pos + 2] == b':' && bytes[pos + 3].is_ascii_digit() && bytes[pos + 4].is_ascii_digit() && bytes[pos + 5] == b':' && bytes[pos + 6].is_ascii_digit() && bytes[pos + 7].is_ascii_digit();
 }
 
 fn Parser.parse_temporal(self: &mut Self): Value fails TomlError {
@@ -961,7 +950,7 @@ fn parse_dec_int(tok: Slice<u8>, bytes: Slice<u8>, tok_start: usize): i64 fails 
     if (i >= tok.len()) {
         return err(err_mod::err_at(bytes, .invalid_number, tok_start));
     }
-    if (!is_digit(tok[i])) {
+    if (!tok[i].is_ascii_digit()) {
         return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
     }
     if (tok[i] == b'0' && i + 1 < tok.len()) {
@@ -981,7 +970,7 @@ fn parse_dec_int(tok: Slice<u8>, bytes: Slice<u8>, tok_start: usize): i64 fails 
             continue;
         }
         prev_underscore = false;
-        if (!is_digit(b)) {
+        if (!b.is_ascii_digit()) {
             return err(err_mod::err_at(bytes, .invalid_number, tok_start + i));
         }
         let d = (b - b'0') as u64;
@@ -1002,26 +991,24 @@ fn parse_dec_int(tok: Slice<u8>, bytes: Slice<u8>, tok_start: usize): i64 fails 
 
 fn scan_digit_run(tok: Slice<u8>, pos: &mut usize, allow_leading_zero: bool): bool {
     let start = *pos;
-    if (start >= tok.len() || !is_digit(tok[start])) {
+    if (start >= tok.len() || !tok[start].is_ascii_digit()) {
         return false;
     }
-    if (!allow_leading_zero && tok[start] == b'0' && start + 1 < tok.len() && (is_digit(
-        tok[start + 1]
-    ) || tok[start + 1] == b'_')) {
+    if (!allow_leading_zero && tok[start] == b'0' && start + 1 < tok.len() && (tok[start + 1].is_ascii_digit() || tok[start + 1] == b'_')) {
         return false;
     }
     var prev_underscore = false;
     while (*pos < tok.len()) {
         let b = tok[*pos];
         if (b == b'_') {
-            if (prev_underscore || *pos + 1 >= tok.len() || !is_digit(tok[*pos + 1])) {
+            if (prev_underscore || *pos + 1 >= tok.len() || !tok[*pos + 1].is_ascii_digit()) {
                 return false;
             }
             prev_underscore = true;
             *pos += 1;
             continue;
         }
-        if (is_digit(b)) {
+        if (b.is_ascii_digit()) {
             prev_underscore = false;
             *pos += 1;
             continue;
@@ -1143,7 +1130,7 @@ fn Parser.parse_scalar_word(self: &mut Self): Value fails TomlError {
     }
 
     let first = tok[0];
-    if (!is_digit(first) && first != b'+' && first != b'-') {
+    if (!first.is_ascii_digit() && first != b'+' && first != b'-') {
         return err(self.error_at(.unexpected_byte, start));
     }
     if (first == b'0' && tok.len() >= 2) {

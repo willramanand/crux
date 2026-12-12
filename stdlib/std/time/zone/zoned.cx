@@ -12,6 +12,7 @@ import std::path::PathLike;
 import std::string::Parse;
 import std::string::String;
 import std::string::StringView;
+import std::string::ascii;
 import std::string::utf8;
 import std::time::civil;
 import std::time::civil::Date;
@@ -717,11 +718,11 @@ fn map_time_parse_err(e: TimeParseError): ZonedError {
 }
 
 fn is_ext_key_char(b: u8): bool {
-    return (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'_' || b == b'-';
+    return (b >= b'a' && b <= b'z') || b.is_ascii_digit() || b == b'_' || b == b'-';
 }
 
 fn is_ext_val_char(b: u8): bool {
-    return (b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z') || (b >= b'0' && b <= b'9') || b == b'-';
+    return b.is_ascii_alphanumeric() || b == b'-';
 }
 
 /// Parses an RFC 3339 or RFC 9557 date-time string into a `ZonedDateTime`.
