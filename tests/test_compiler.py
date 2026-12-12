@@ -37657,6 +37657,12 @@ fn pick(v: u32x4, c: bool): u32x4? { if (c) { return v; } return null; }"""
             ('@codegen::target_feature("avx9") fn f() { } fn main(): i32 { return 0; }', 'E0802'),
             ('@codegen::target_feature("neon") fn f() { } fn main(): i32 { return 0; }', 'E0802'),
             ('fn main(): i32 { if (arch::has_feature("avx9")) { return 1; } return 0; }', 'E0802'),
+            ('fn main(): i32 { if (arch::has_feature()) { return 1; } return 0; }', 'E0127'),
+            ('fn main(): i32 { if (arch::has_feature("avx2", "fma")) { return 1; } return 0; }',
+             'E0127'),
+            ('fn main(): i32 { if (arch::has_feature<u32>("avx2")) { return 1; } return 0; }',
+             'E0127'),
+            ('fn main(): i32 { if (arch::has_feature(1)) { return 1; } return 0; }', 'E0102'),
             ('fn main(): i32 { let n = "avx2"; if (arch::has_feature(n)) { return 1; } return 0; }',
              'E0102'),
             ('@codegen::target_feature("avx2") fn f(v: f32x8): f32x8 { return v; }'

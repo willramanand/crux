@@ -7996,9 +7996,10 @@ class Checker {
     // H7.4 (spec 15 SIMD rule 8): `arch::has_feature("name")`, a literal name the target's table
     // knows (E0802); lowering folds profile features and reads the detected word otherwise.
     void has_feature_call(E& e) {
-        if (e->type_args || e->args.size() != 1 || e->args[0]->kind != Expr::Integer ||
+        const bool wrong_count = e->type_args || e->args.size() != 1;
+        if (wrong_count || e->args[0]->kind != Expr::Integer ||
             e->args[0]->literal != Expr::Literal::Text) {
-            s.fail("E0102",
+            s.fail(wrong_count ? "E0127" : "E0102",
                    "arch::has_feature takes one feature name text literal "
                    "(`arch::has_feature(\"avx2\")`)",
                    e->span);
