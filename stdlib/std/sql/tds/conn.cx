@@ -797,10 +797,9 @@ fn contains_ddl_keyword(sql: StringView): bool {
         }
         if (i > start) {
             let word = sql.slice(start, i);
-            if (eq_ci(word, "CREATE") || eq_ci(word, "DROP") || eq_ci(word, "ALTER") || eq_ci(
-                word,
-                "TRUNCATE"
-            ) || eq_ci(word, "SP_RENAME")) {
+            if (word.eq_ignore_ascii_case("CREATE") || word.eq_ignore_ascii_case("DROP") || word.eq_ignore_ascii_case(
+                "ALTER"
+            ) || word.eq_ignore_ascii_case("TRUNCATE") || word.eq_ignore_ascii_case("SP_RENAME")) {
                 return true;
             }
         }
@@ -810,22 +809,6 @@ fn contains_ddl_keyword(sql: StringView): bool {
 
 fn is_word_byte(c: u8): bool {
     return c.is_ascii_alphanumeric() || c == b'_';
-}
-
-fn eq_ci(a: StringView, b: StringView): bool {
-    let ab = a.bytes();
-    let bb = b.bytes();
-    if (ab.len() != bb.len()) {
-        return false;
-    }
-    var i: usize = 0;
-    while (i < ab.len()) {
-        if (ab[i].to_ascii_lowercase() != bb[i].to_ascii_lowercase()) {
-            return false;
-        }
-        i += 1;
-    }
-    return true;
 }
 
 /// Native synchronous SQL Server connection (`WireDriver` + `ColReader`).
