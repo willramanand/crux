@@ -790,11 +790,15 @@ if(BUILD_TESTING)
   set_tests_properties(vendor-repro PROPERTIES LABELS "vendor;network" TIMEOUT 900
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # Same, archives only, for aws-lc (NASM asm path) + the net libs: ~2 min of cold builds -> slow.
-  # c-ares + curl have no Linux config yet (debt `c-ares + curl Linux builds missing`): Windows only.
-  set(CRUX_VENDOR_REPRO_NET aws-lc nghttp2)
-  if(WIN32)
-    list(APPEND CRUX_VENDOR_REPRO_NET c-ares curl)
+  # The curl recipe still depends on the Windows configuration.
+  set(crux_vendor_net_libs nghttp2)
+  if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    list(APPEND crux_vendor_net_libs c-ares)
   endif()
+  if(WIN32)
+    list(APPEND crux_vendor_net_libs curl)
+  endif()
+  set(CRUX_VENDOR_REPRO_NET aws-lc ${crux_vendor_net_libs})
   add_test(NAME vendor-repro-net COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_repro.py"
     "$<TARGET_FILE:cruxc>" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-repro-net" "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache"
     ${CRUX_VENDOR_REPRO_NET})
@@ -820,12 +824,6 @@ if(BUILD_TESTING)
   set_tests_properties(vendor-aws-lc-upstream PROPERTIES LABELS "vendor;network" TIMEOUT 1800
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   # Step 5: nghttp2 + c-ares + curl (build, --check-symbols, offline smoke, clash with plain API names).
-  # c-ares / curl on Linux need an ares_config.h / curl_config.h (not written yet), so their build
-  # ctests are Windows-only for now (hardening-debt.md vendor lines).
-  set(crux_vendor_net_libs nghttp2)
-  if(WIN32)
-    list(APPEND crux_vendor_net_libs c-ares curl)
-  endif()
   foreach(lib nghttp2 c-ares curl lz4 zstd blake3 argon2 ngtcp2 sqlite llhttp)
     add_test(NAME vendor-${lib}-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
       --check ${lib} --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")

@@ -20,6 +20,7 @@ static void on_addrinfo(void* arg, int status, int timeouts, struct ares_addrinf
 
 int main(int argc, char** argv) {
     if (argc != 4) return 2;
+    if (!ares_threadsafety()) return 6;
     if (ares_library_init(ARES_LIB_INIT_ALL) != ARES_SUCCESS) return 3;
     struct ares_options options;
     memset(&options, 0, sizeof options);

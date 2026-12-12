@@ -1,12 +1,11 @@
 # c-ares 1.34.5 recipe (vendored-c.md step 5): upstream src/lib/Makefile.inc CSOURCES, static
 # (CARES_STATICLIB), library-internal (CARES_BUILDING_LIBRARY). Windows: HAVE_CONFIG_H unset ->
 # ares_setup.h takes upstream's shipped config-win32.h; shipped include/ares_build.h picks the
-# socklen type per compiler. Linux needs an ares_config.h (upstream generates it from host checks):
-# not done yet (step 5 slice 2). Upstream CMake / configure never run.
+# socklen type per compiler. Linux uses explicit feature definitions below.
+# Upstream CMake and configure never run.
 std = "c11"
-# Undefined names beyond vendor_c.py ALLOWED_UNDEFINED this library imports (Windows
-# OS / CRT; measured with llvm-nm, D-C31 review carry): only this library may use them.
-allowed_undefined = [
+# Additional imports measured with llvm-nm for each target.
+allowed_undefined_coff = [
   "CancelMibChangeNotify2", "CloseHandle", "ConvertInterfaceIndexToLuid", "ConvertInterfaceLuidToNameA",
   "CreateEventA", "CreateIoCompletionPort", "CreateThread", "DeleteCriticalSection", "EnterCriticalSection",
   "ExpandEnvironmentStringsA", "FreeMibTable", "GetAdaptersAddresses", "GetBestRoute2", "GetModuleHandleA",
@@ -19,6 +18,15 @@ allowed_undefined = [
   "WakeAllConditionVariable", "WakeConditionVariable", "__WSAFDIsSet", "_stat64i32", "atoi", "bind",
   "gethostname", "getservbyname", "getservbyport", "getsockname", "htonl", "htons", "if_indextoname",
   "if_nametoindex", "ntohl", "ntohs", "rand", "srand", "stricmp", "strncat", "strnicmp",
+]
+allowed_undefined_elf = [
+  "__isoc23_strtoul", "bind", "epoll_create1", "epoll_ctl", "epoll_wait", "freeifaddrs",
+  "gethostname", "getifaddrs", "getrandom", "getservbyname_r", "getservbyport_r", "getsockname",
+  "if_indextoname", "if_nametoindex", "inotify_add_watch", "inotify_init1", "memmem", "pipe2",
+  "poll", "pthread_cond_broadcast", "pthread_cond_destroy", "pthread_cond_init", "pthread_cond_signal",
+  "pthread_cond_timedwait", "pthread_cond_wait", "pthread_create", "pthread_join",
+  "pthread_mutex_destroy", "pthread_mutex_init", "pthread_mutexattr_destroy", "pthread_mutexattr_init",
+  "pthread_mutexattr_settype", "rand", "select", "srand", "strcasecmp", "strncasecmp", "strnlen",
 ]
 sources = [
   "src/lib/ares_addrinfo2hostent.c",
@@ -116,6 +124,26 @@ sources = [
 include_dirs = ["include", "src/lib", "src/lib/include"]
 defines = ["CARES_STATICLIB", "CARES_BUILDING_LIBRARY"]
 defines_windows = ["_CRT_SECURE_NO_WARNINGS", "_CRT_NONSTDC_NO_DEPRECATE", "WIN32_LEAN_AND_MEAN"]
+# Linux x64 glibc features used in src/lib/ares_config.h.in and ares_setup.h.
+# Use the reentrant service lookups, threaded epoll and the kernel random source.
+defines_linux = [
+  "_GNU_SOURCE", "CARES_THREADS", "HAVE_PTHREAD_H", "HAVE_AF_INET6", "HAVE_PF_INET6",
+  "HAVE_ARPA_INET_H", "HAVE_ARPA_NAMESER_H", "HAVE_CLOCK_GETTIME", "HAVE_CLOCK_GETTIME_MONOTONIC",
+  "HAVE_EPOLL", "HAVE_ERRNO_H", "HAVE_FCNTL_H", "HAVE_FCNTL_O_NONBLOCK", "HAVE_GETENV",
+  "HAVE_GETHOSTNAME", "GETHOSTNAME_TYPE_ARG2=size_t", "HAVE_GETIFADDRS", "HAVE_GETRANDOM",
+  "HAVE_GETSERVBYNAME_R", "GETSERVBYNAME_R_ARGS=6", "HAVE_GETSERVBYPORT_R", "GETSERVBYPORT_R_ARGS=6",
+  "HAVE_GETTIMEOFDAY", "HAVE_IFADDRS_H", "HAVE_IF_INDEXTONAME", "HAVE_IF_NAMETOINDEX",
+  "HAVE_IOCTL_FIONBIO", "HAVE_LIMITS_H", "HAVE_MALLOC_H", "HAVE_MEMMEM", "HAVE_MSG_NOSIGNAL",
+  "HAVE_NETDB_H", "HAVE_NETINET_IN_H", "HAVE_NETINET_TCP_H", "HAVE_NET_IF_H", "HAVE_PIPE",
+  "HAVE_PIPE2", "HAVE_POLL", "HAVE_POLL_H", "HAVE_RECVFROM", "RECVFROM_TYPE_ARG3=size_t",
+  "HAVE_SENDTO", "SEND_TYPE_ARG1=int", "SEND_TYPE_ARG2=const void *", "SEND_TYPE_ARG3=size_t",
+  "SEND_TYPE_ARG4=int", "HAVE_STAT", "HAVE_STDINT_H", "HAVE_STRCASECMP", "HAVE_STRINGS_H",
+  "HAVE_STRNCASECMP", "HAVE_STRNLEN", "HAVE_STRUCT_ADDRINFO", "HAVE_STRUCT_IN6_ADDR",
+  "HAVE_STRUCT_SOCKADDR_IN6", "HAVE_STRUCT_SOCKADDR_IN6_SIN6_SCOPE_ID", "HAVE_STRUCT_TIMEVAL",
+  "HAVE_SYS_EPOLL_H", "HAVE_SYS_IOCTL_H", "HAVE_SYS_PARAM_H", "HAVE_SYS_RANDOM_H",
+  "HAVE_SYS_SELECT_H", "HAVE_SYS_SOCKET_H", "HAVE_SYS_STAT_H", "HAVE_SYS_TIME_H",
+  "HAVE_SYS_TYPES_H", "HAVE_SYS_UIO_H", "HAVE_TIME_H", "HAVE_UNISTD_H", "HAVE_WRITEV",
+]
 # Installed tree: include/*.h (relative to public_root), each led by the crux prefix header.
 public_root = "include"
 public_headers = ["include/ares.h", "include/ares_build.h", "include/ares_dns.h",

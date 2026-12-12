@@ -63,6 +63,7 @@ KNOWN_RECIPE_KEYS = frozenset({
     "asm_windows_aarch64",
     "asm_windows_x86_64",
     "defines",
+    "defines_linux",
     "defines_unix",
     "defines_windows",
     "deps",
@@ -826,6 +827,8 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None,
     generate(recipe, src, windows)
     asm_files = asm_sources(recipe, src, target, asm)
     defines = build_defines(recipe, windows, bool(asm_files))
+    if "linux" in target.split("-"):
+        defines.extend(recipe.get("defines_linux", []))
     nasm = find_nasm() if any(rel.endswith(".asm") for rel in asm_files) else None
     prefix_map = f"-ffile-prefix-map={src}=/crux-vendor/{manifest['name']}-{manifest['version']}"
     archive = out / f"{manifest['name']}-{manifest['version']}.a"
