@@ -118,9 +118,9 @@ std::string explain_text_formatted(const DiagnosticExplanation& explanation, boo
     }
     const auto p = ansi_palette(true);
     const char first = explanation.code.empty() ? '\0' : explanation.code[0];
-    const auto code_color = (first == 'E' || first == 'P') ? p.red_bold
-                            : first == 'W'                 ? p.yellow_bold
-                                                           : p.cyan_bold;
+    const auto code_color = (first == 'E' || first == 'P' || first == 'F') ? p.red_bold
+                            : first == 'W'                                 ? p.yellow_bold
+                                                                           : p.cyan_bold;
     std::string out;
     out += code_color;
     out += explanation.code;
@@ -191,11 +191,12 @@ int run_explain(int argc, char** argv) {
     const auto found = explain_diagnostic(code_arg);
     if (!found) {
         // Echo at most max_explain_code characters of the argument.
-        std::fprintf(stderr,
-                     "crux explain: unknown code '%.*s%s' (codes look like E0202, W0700, P0001; "
-                     "the index is manual chapter 13)\n",
-                     static_cast<int>(std::min(code_arg.size(), max_explain_code)),
-                     code_arg.c_str(), code_arg.size() > max_explain_code ? "..." : "");
+        std::fprintf(
+            stderr,
+            "crux explain: unknown code '%.*s%s' (codes look like E0202, W0700, P0001, F0001; "
+            "the index is manual chapter 13)\n",
+            static_cast<int>(std::min(code_arg.size(), max_explain_code)), code_arg.c_str(),
+            code_arg.size() > max_explain_code ? "..." : "");
         return 1;
     }
     const bool use_color = resolve_color(color_flag, false, true);

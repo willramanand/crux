@@ -36,6 +36,12 @@ class ExplainTests(unittest.TestCase):
             out = explain(code).stdout
             self.assertIn("14-unsafe-raw-memory.md#" + anchor, out, code)
 
+    def test_formatter_refusal(self):
+        result = explain("f0001")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("F0001: formatter", result.stdout)
+        self.assertIn("02-toolchain.md#crux-fmt", result.stdout)
+
     def test_code_without_a_chapter_points_at_the_index(self):
         result = explain("E0001")
         self.assertEqual(result.returncode, 0)
@@ -58,7 +64,7 @@ class ExplainTests(unittest.TestCase):
 
     def test_every_manual_code_explains(self):
         table = (ROOT / "docs" / "manual" / "13-diagnostics.md").read_text(encoding="utf-8")
-        codes = re.findall(r"^\| `([EWP]\d{4})` \|", table, re.M)
+        codes = re.findall(r"^\| `([EWPF]\d{4})` \|", table, re.M)
         self.assertGreater(len(codes), 40)
         for code in codes:
             with self.subTest(code=code):

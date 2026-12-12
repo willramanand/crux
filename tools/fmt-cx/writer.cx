@@ -1,7 +1,7 @@
 /// Formatter render + Writer (S1 slices 5-6, docs/architecture/crux-fmt-s1.md): the C++
 /// `Formatter` / `Writer` of `src/formatter.cpp` with its `FormatOptions` (`Options`: indent,
 /// width, tabs, braces, wrapping, trailing commas, newline auto D206) and its safety net
-/// (`format_checked`: token signature + fixpoint, refusal = C++ E0902). Items = the layout's
+/// (`format_checked`: token signature + fixpoint, refusal = C++ F0001). Items = the layout's
 /// logical tokens (lexer tokens cut at `layout.splits`) + comments, in source order, each a span
 /// into the source (no owned text). Items and output bytes grow in `ArrayList`s (S1 slice 7,
 /// D-C249): `item_count` / `len` = live length over storage reused by the next `format`.
@@ -93,7 +93,7 @@ pub struct Item {
 }
 
 /// Items + Writer state + output. `failed` != 0 = no output: 1 parse error, 3 nesting over a cap, 4 delimiter mismatch (C++ logic_error), 5 `$"` nesting over
-/// `lex::max_nesting` (layout `failed` 5), 6 safety net (C++ E0902), 7 invalid options (E0005).
+/// `lex::max_nesting` (layout `failed` 5), 6 safety net (C++ F0001), 7 invalid options (E0005).
 /// `options` is read by `format` (set it before; `empty` = `defaults`).
 pub struct Format {
     pub failed: u32;
@@ -943,7 +943,7 @@ fn format_valid(src: StringView, p: &mut layout::Layout, f: &mut Format) {
     flush_lines(f);
 }
 
-// ---- Safety net (C++ `format_source` tail: `signature` + fixpoint, E0902) ----
+// ---- Safety net (C++ `format_source` tail: `signature` + fixpoint, F0001) ----
 
 /// Safety-net scratch (growable, reused like the other tables): a copy of the first output (the
 /// reformat input) and of the source parse's splits (the source signature needs them after the
@@ -1064,7 +1064,7 @@ fn same_signature(a: StringView, a_splits: Slice<usize>, b: StringView, b_splits
     }
 }
 
-// A refusal while checking the output: depth caps keep their code, anything else = E0902.
+// A refusal while checking the output: depth caps keep their code, anything else = F0001.
 fn net_code(failed: u32): u32 {
     if (failed == 3 || failed == 5) {
         return failed;
@@ -1083,7 +1083,7 @@ fn trusted_text(bytes: Slice<u8>): StringView {
 /// The C++ safety net on a finished `format(src, p, f)` (`p` = the parse of `src`, `f.out` its
 /// output): the output must reparse, carry the same token / comment signature as `src`, and
 /// format to itself (fixpoint). Pass: `f.out` holds the output again. Else `f.failed` 6 (C++
-/// E0902, source unchanged) or a depth cap code (3 / 5) the reformat hit.
+/// F0001, source unchanged) or a depth cap code (3 / 5) the reformat hit.
 pub fn safety_net(src: StringView, p: &mut layout::Layout, f: &mut Format, c: &mut Check) {
     // Byte-identical output already parsed cleanly and trivially preserves signature + fixpoint.
     if (f.len == src.bytes().len() && slice::eq<u8>(src.bytes(), f.out.as_slice()[0..f.len])) {

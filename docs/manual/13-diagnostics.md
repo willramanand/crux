@@ -1,8 +1,7 @@
 # Reading diagnostics
 
-Every compile error has a stable code (`E` + four digits) and every runtime trap a category code (`P` + four
-digits). Codes are the contract; message text can improve between versions. Tools, tests and this manual match
-on codes only.
+Codes have a letter and four digits. Compile errors use `E`, warnings use `W`, runtime traps use `P`
+and formatter safety checks use `F`. Match on the code because message text can change between versions.
 
 ## The human format
 
@@ -518,7 +517,7 @@ A reserved code identifies a planned check. The compiler does not yet issue that
 | `E0891` | `@build::embed` file missing, not a regular file (directory, device) or unreadable | [11](11-arrays-views.md) |
 | `E0892` | `@build::embed` file over the embed bound (4 GiB - 1 bytes) | [11](11-arrays-views.md) |
 | `E0894` | `@build::embed_text` file is not valid UTF-8 | [11](11-arrays-views.md) |
-| `E0901` | unsupported feature or target route. Examples include borrowing a noncopyable reference struct in a closure, `&FnOnce` and certain nested `if` expressions. For an unsupported nested expression, bind the result with `let` first. | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md) |
+| `E0901` | unsupported feature or target route. Examples include moving a field out through an owning handle, borrowing a noncopyable reference struct in a closure, `&FnOnce` and certain nested `if` expressions. For an unsupported nested expression, bind the result with `let` first. | [12](12-targets.md), [4](04-structs-methods.md), [18](18-closures.md), [5](05-ownership.md) |
 | `E0902` | analysis cannot prove a pattern safe (conservative ownership limit) | [6](06-borrowing.md), [14](14-unsafe-raw-memory.md) |
 | `E0910` | `break label` / `continue label` names no enclosing loop | [1](01-tour.md) |
 | `E0911` | loop label shadows the label of an enclosing loop | [1](01-tour.md) |
@@ -528,6 +527,7 @@ A reserved code identifies a planned check. The compiler does not yet issue that
 | `E0921` | `await` on a value that is not an operation (an `async fn` call or a `std::task::Operation`) | [26](26-async.md) |
 | `E0922` | reserved for invalid asynchronous destructors | |
 | `E0923` | reserved for a value that cannot be held across `await` | |
+| `F0001` | formatter could not verify its output and left the source unchanged | [2](02-toolchain.md) |
 | `W0920` | lint (`--lint`, editor): counting C-style `for` that a range `for (i in a..b)` says the same way | [11](11-arrays-views.md) |
 | `W0921` | lint (`--lint`, editor): `x as T` passed to a `T` parameter or returned as `T` when `x` already is `T` or widens to it losslessly; the fix drops `as T` | [3](03-types.md) |
 | `W0922` | lint (`--lint`, editor): an `import` whose name the module never uses (not `pub import`; an import a method resolves through counts as used); the fix removes a flat import | [10](10-modules.md) |

@@ -795,7 +795,7 @@ def check_layout(cruxc, probe, work, index, path):
 
 # `--render` (slice 8): each corpus file goes through the real `fmt-cx` exe (`--stdin
 # --stdin-filepath --config`) and `crux fmt` with the same arguments, default options +
-# OPTION_SETS: bytes equal, or both refuse (a C++ E0902 refusal needs the Crux E0902 line).
+# OPTION_SETS: bytes equal, or both refuse (a C++ F0001 refusal needs the Crux F0001 line).
 # Slice 6 option matrix: each option non-default once + 2 combos. Name -> (`crux fmt` TOML,
 # Crux `Options` assignments).
 OPTION_SETS = [
@@ -836,7 +836,7 @@ fn main(): i32 {{
 """
 
 # Forced safety-net trips (slice 6): format, corrupt one output byte, then `safety_net` must
-# refuse with `failed` 6 (E0902). Name -> (source, output byte index, replacement byte).
+# refuse with `failed` 6 (F0001). Name -> (source, output byte index, replacement byte).
 NET_PROGRAM = """module fmt_cx_check;
 import lex;
 import layout;
@@ -892,7 +892,7 @@ def check_net(cruxc, work, name, at, old, new):
         n=len(data), src=", ".join(str(b) for b in data), at=at, old=old, new=new))
     if status != 0:
         return f"FAIL {name}: safety net exit {status} {detail}", False, 0
-    return f"ok {name}: refused (E0902)", True, 0
+    return f"ok {name}: refused (F0001)", True, 0
 
 
 # Out-of-range widths refuse like C++ E0005 (`failed` 7), before any parse.
@@ -940,8 +940,8 @@ def differ(fmt_cx, crux, folder, data, name, toml):
     if want is None:
         if got is not None:
             return f"C++ refuses ({why.splitlines()[0]}), Crux formats"
-        if "E0902" in why and "E0902" not in crux_why:
-            return f"C++ E0902, Crux refuses otherwise ({crux_why.splitlines()[-1]})"
+        if "F0001" in why and "F0001" not in crux_why:
+            return f"C++ F0001, Crux refuses otherwise ({crux_why.splitlines()[-1]})"
         return None
     if got is None:
         return f"Crux refuses ({crux_why.splitlines()[-1]})"

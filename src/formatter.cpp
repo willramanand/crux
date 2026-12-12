@@ -679,8 +679,8 @@ std::string format_source(Source& source, const FormatOptions& options) {
             return result;
         }
     } catch (const Stop&) {
-        source.fail("E0902", "formatter could not reparse its output; source unchanged", {0, 0});
+        source.fail("F0001", "formatter could not reparse its output; source unchanged", {0, 0});
     }
-    source.fail("E0902", "formatter cannot safely preserve this syntax; source unchanged", {0, 0});
+    source.fail("F0001", "formatter cannot safely preserve this syntax; source unchanged", {0, 0});
 }
 } // namespace crux

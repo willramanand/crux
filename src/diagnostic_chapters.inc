@@ -371,6 +371,7 @@ static constexpr DiagnosticChapter links_E0901[] = {
     {"12-targets.md", "Targets and `@target`", "`--target` and `capabilities`", "--target-and-capabilities"},
     {"04-structs-methods.md", "Structs and methods", "Generics", "generics"},
     {"18-closures.md", "Functions as values: `fn(A): R` and closures", "Closures in generic fns", "closures-in-generic-fns"},
+    {"05-ownership.md", "Ownership and moves", "Moving one field", "moving-one-field"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0902[] = {
     {"06-borrowing.md", "Borrowing and `from`", "Borrowed returns and `from`", "borrowed-returns-and-from"},
@@ -397,6 +398,9 @@ static constexpr DiagnosticChapter links_E0921[] = {
 static constexpr DiagnosticChapter links_E0922[] = {
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_E0923[] = {
+    {nullptr, nullptr, nullptr, nullptr}};
+static constexpr DiagnosticChapter links_F0001[] = {
+    {"02-toolchain.md", "The toolchain", "`crux fmt`", "crux-fmt"},
     {nullptr, nullptr, nullptr, nullptr}};
 static constexpr DiagnosticChapter links_W0920[] = {
     {"11-arrays-views.md", "Arrays and views", "Loops over ranges and views", "loops-over-ranges-and-views"},

@@ -557,11 +557,11 @@ if(BUILD_TESTING OR CRUX_FUZZ)
     set_tests_properties(fuzz-replay-lsp PROPERTIES LABELS fast TIMEOUT 300)
   endif()
   if(BUILD_TESTING AND NOT CRUX_FUZZ)
-    # Harness self-test: a formatter self-check failure (E0902) must fail the replay.
+    # Harness self-test: a formatter self-check failure (F0001) must fail the replay.
     add_executable(crux-fuzz-formatter-inject tests/fuzz/fuzz_frontend.cpp)
     target_link_libraries(crux-fuzz-formatter-inject PRIVATE crux_frontend)
     target_compile_definitions(crux-fuzz-formatter-inject PRIVATE CRUX_FUZZ_STAGE=4
-                               CRUX_FUZZ_INJECT_E0902)
+                               CRUX_FUZZ_INJECT_F0001)
     add_test(NAME fuzz-formatter-self-check COMMAND crux-fuzz-formatter-inject
              "${CMAKE_CURRENT_SOURCE_DIR}/tests/fuzz/regressions")
     set_tests_properties(fuzz-formatter-self-check PROPERTIES LABELS fast

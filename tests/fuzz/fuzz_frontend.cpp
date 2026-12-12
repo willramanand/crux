@@ -122,17 +122,17 @@ void run_stage(crux::Source& source) {
     source.validate();
     if constexpr (CRUX_FUZZ_STAGE == 4) {
         try {
-#ifdef CRUX_FUZZ_INJECT_E0902
+#ifdef CRUX_FUZZ_INJECT_F0001
             // Self-test build: proves a self-check failure fails the harness.
-            source.fail("E0902", "injected formatter self-check failure", {0, 0});
+            source.fail("F0001", "injected formatter self-check failure", {0, 0});
 #else
             (void)format_source(source);
 #endif
         } catch (const Stop&) {
-            // E0902 is the formatter's self-check failing (its output does not reparse or does
+            // F0001 is the formatter's self-check failing (its output does not reparse or does
             // not preserve the syntax): a formatter bug, not a diagnosis of the input.
             for (const auto& diagnostic : source.diagnostics) {
-                if (diagnostic.code == "E0902") {
+                if (diagnostic.code == "F0001") {
                     std::fprintf(stderr, "formatter self-check failed: %s\n",
                                  diagnostic.message.c_str());
                     crash();

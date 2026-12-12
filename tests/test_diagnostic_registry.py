@@ -1,5 +1,6 @@
 """Guard the authoritative diagnostic registry and compiler/runtime messages."""
 import importlib.util
+import json
 from pathlib import Path
 import re
 import unittest
@@ -34,6 +35,14 @@ class Registry(unittest.TestCase):
         missing = {str(path): sorted(codes) for path, source in sources()
                    if (codes := uncovered(registered, source))}
         self.assertEqual({}, missing)
+
+    def test_json_schema_accepts_registered_codes(self):
+        schema = json.loads((ROOT / "docs" / "diagnostics.schema.json").read_text(encoding="utf-8"))
+        pattern = schema["$defs"]["diagnostic"]["properties"]["code"]["pattern"]
+        entries = registry.entries((ROOT / "src" / "diagnostic_index.inc").read_text(encoding="utf-8"))
+        for code, _, _ in entries:
+            self.assertRegex(code, pattern)
+        self.assertNotRegex("F123", pattern)
 
     def test_duplicate_malformed_missing(self):
         row = 'DIAGNOSTIC(E0123, "test message", "3")\n'

@@ -576,7 +576,7 @@ class CompilerTests(unittest.TestCase):
             ("fn main(){let x=new Item{value:1};let a:own Item?=x;}", "E0205", "error"),
             ("fn main(){let x:own Item?=new Item{value:1};if let a=x{}}", "E0205", "error"),
             ("struct Wrap{item:own Item;} fn main(){let p:Wrap={item:new Item{value:1}};let copy=p;}", "E0205", "error"),
-            ("struct Wrap{item:own Item;} fn main(){let p=new Wrap{item:new Item{value:1}};let item=move p.item;}", "E0902", "unsupported"),
+            ("struct Wrap{item:own Item;} fn main(){let p=new Wrap{item:new Item{value:1}};let item=move p.item;}", "E0901", "unsupported"),
             ("struct Wrap{item:own Item;} fn main(){let item=(Wrap{item:new Item{value:1}}).item;}", "E0902", "unsupported"),
             ("fn main(){let r=&(new Item{value:1}).value;let x=*r;}", "E0902", "unsupported"),
             ("fn main(){var x=new Item{value:1};x=move x;}", "E0205", "error"),
@@ -661,14 +661,14 @@ class CompilerTests(unittest.TestCase):
             ("fn f(p:&mut Pair){take(move p.a);}", "E0206"),
             # Through an owned allocation: not implemented.
             ("fn main(){let p=new Pair{a:new Item{value:1},b:new Item{value:2}};take(move p.a);}",
-             "E0902"),
+             "E0901"),
             # The target's base is the moved value: overlapping move / reassignment.
             ("struct Outer{inner:Pair;} fn first(p:Pair):own Item{return move p.a;} fn main(){"
              "var o:Outer={inner:pair(1,2)};o.inner.a=first(move o.inner);}", "E0205"),
         ]
         for body, code in cases:
             with self.subTest(body=body):
-                data = self.reject(prefix + body, code, "unsupported" if code == "E0902" else "error")
+                data = self.reject(prefix + body, code, "unsupported" if code == "E0901" else "error")
                 self.assertEqual([d["code"] for d in data["diagnostics"]], [code], data)
 
     def test_borrowed_if_let(self):

@@ -223,7 +223,8 @@ Not yet: registry packages; dependencies are local paths today.
 ## `crux fmt`
 
 `crux fmt` formats every `.cx` file of the package in place. One style, few options; it never changes
-what a program means (it re-parses and checks its own output before writing).
+what a program means (it re-parses and checks its own output before writing). If this check
+fails, the formatter reports `F0001` and leaves the file unchanged.
 
 - `crux fmt FILE|DIR|@LIST`: format the named files instead.
 - `crux fmt --check`: report files that need formatting, exit 1, change nothing (for CI).

@@ -182,7 +182,8 @@ fn main(): i32 {
 }
 ```
 
-Not yet: moving a field out through a reference or an owning handle (`E0902`); arrays of owners (`E0901`).
+Moving a field out through an owning handle and arrays of owners are unsupported (`E0901`).
+For moves through a reference, see the [borrowing rules](06-borrowing.md).
 
 ## Destructuring a struct
 

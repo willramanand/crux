@@ -713,7 +713,7 @@ fn format_one(
     let n = shown(name);
     if (f.failed == 6) {
         try io::eprintln(
-            $"{n}:1:1: E0902: formatter cannot safely preserve this syntax; source unchanged"
+            $"{n}:1:1: F0001: formatter cannot safely preserve this syntax; source unchanged"
         );
     } else if (f.failed == 7) {
         try io::eprintln($"{n}:1:1: E0005: invalid formatter options");

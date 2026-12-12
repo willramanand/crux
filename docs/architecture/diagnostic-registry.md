@@ -59,7 +59,12 @@ Tools that match a code should update these cases. The language rules stay the s
 | E0102 | E0127 | A builtin call has the wrong number of value or type arguments |
 | E0204 | E0212 | Several inputs could supply a returned borrow and the signature needs an explicit source |
 | E0204 | E0213 | A borrowed argument needs a generic parameter that admits borrowed types |
+| E0902 | E0901 | A partial move is unimplemented, such as moving a field out through an owning handle |
+| E0902 | F0001 | The formatter cannot verify its output and leaves the source unchanged |
 
 Type mismatches, ordinary function call counts and unsatisfied Copy bounds keep E0102. An invalid explicit source,
 an escaping borrow and a borrowed closure that could outlive its frame through
 Transfer keep E0204. The editor offers a choice of sources for E0212.
+E0206 still covers using a partly moved value and moving a field out of a value
+with a destructor. E0902 still reports limits of ownership analysis. The formatter
+code is recognized by the diagnostic schema and by both formatting engines.

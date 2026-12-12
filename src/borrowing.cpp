@@ -5404,7 +5404,7 @@ class BorrowChecker {
     }
     // D110: `move x.f..` out of a local aggregate. Every aggregate on the path must be a struct
     // without a custom destructor (spec l.340). Through a reference or an owned allocation the
-    // move stays unsupported (E0902), except the DF.2b move-restore (D759): through `&mut`
+    // move stays unsupported (E0901), except the DF.2b move-restore (D759): through `&mut`
     // references only, as the one `move` of the place stored by the same statement.
     // R4-4: hidden bindings of destructuring `let`s (their destructor never runs).
     std::unordered_set<int>& destructured = tables.destructured;
@@ -5436,7 +5436,7 @@ class BorrowChecker {
             auto found = owner.form == Type::Owner ? program.structures->end()
                                                    : program.structures->find(owner.name);
             if (found == program.structures->end()) {
-                source.fail("E0902",
+                source.fail("E0901",
                             "partial moves through references or owned allocations are not "
                             "implemented",
                             e.span);
@@ -5455,7 +5455,7 @@ class BorrowChecker {
             source.fail("E0205", "a static is never moved out; borrow it with `&`", e.span);
         }
         if (at->kind != Expr::Name) {
-            source.fail("E0902", "partial moves of noncopyable places are not implemented", e.span);
+            source.fail("E0901", "partial moves of noncopyable places are not implemented", e.span);
         }
         std::reverse(path.begin(), path.end());
         if (through && restore_place != nullptr && same_place(*e.args[0], *restore_place)) {
@@ -6071,7 +6071,7 @@ class BorrowChecker {
                     source.fail("E0205", "a static is never moved out; borrow it with `&`", e.span);
                 }
                 if (e.args[0]->kind != Expr::Name) {
-                    source.fail("E0902", "partial moves of noncopyable places are not implemented",
+                    source.fail("E0901", "partial moves of noncopyable places are not implemented",
                                 e.span);
                 }
                 int id = e.args[0]->symbol;

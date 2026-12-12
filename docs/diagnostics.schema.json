@@ -237,7 +237,7 @@
       "properties": {
         "code": {
           "type": "string",
-          "pattern": "^[EWP][0-9]{4}$"
+          "pattern": "^[EWPF][0-9]{4}$"
         },
         "severity": {
           "enum": [
