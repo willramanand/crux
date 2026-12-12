@@ -44,6 +44,10 @@ bash scripts/build-linux.sh
 bash scripts/build-linux.sh Release
 ~~~
 
+Linux test builds [stage the std libraries](docs/architecture/linux-vendor-stage.md) beside `cruxc`.
+The first run downloads missing pinned sources to the build directory. Use `--skip-tests` to skip
+staging and the test run.
+
 Use `CRUX_CLANG`, `CRUX_LLVM_VERSION`, and (Linux script) `CRUX_CXX` to select an explicit installation. Existing `COVAL_*` and `CAIRN_*` toolchain settings migrate when their new names are absent; new explicit values take precedence. Existing LLVM directories need no rename. Installed Clang suffices for the subprocess backend; a full LLVM source build is optional. Cross compilation remains unsupported. <!-- rename-crux:keep -->
 
 ## Compile a source directly

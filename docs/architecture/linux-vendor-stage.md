@@ -1,20 +1,41 @@
 # Linux vendor staging
 
-An empty build directory has no vendored archives beside the compiler. On Ubuntu x64 the
-SQLite 3.54.1 build also rejects 31 Linux imports. In c-ares 1.34.5, 89 translation units
-fail without the Linux feature definitions. Both failures precede the std library tests.
+The Linux test suite needs `vendor-stage` beside `cruxc`. A normal run of
+`bash scripts/build-linux.sh Release` builds the compiler, fetches missing pinned sources,
+stages the libraries and runs CTest. Fuzz builds and `--skip-tests` skip staging.
 
-`scripts/vendor_c.py` will select additional recipe imports from the object format reported
-for each archive by the existing LLVM symbol check. The same decision applies at build time
-and in the standalone check, including cross builds. Keep the common import list unchanged.
-The c-ares recipe will supply the Linux feature definitions directly from the pinned release.
-Do not run the upstream configuration scripts.
+## Stage separately
 
-The staging command will validate the cache and build the eleven libraries used by the std
-library in dependency order. It will stage the checked archives, license notices and dependency
-files under the build directory, using a bounded number of workers. Fetching missing archives
-requires an explicit option. Linux tests need the resulting `vendor-stage` beside `cruxc`.
+To prepare a Release build for a focused test on Ubuntu x64, run
 
-Check the allow-lists with positive and negative COFF and ELF fixtures. Run SQLite and c-ares
-offline smoke and clash tests, build and stage from a clean directory, and run the std
-documentation examples. The final Linux gate runs the full suite with the staged compiler.
+```bash
+bash scripts/build-linux.sh Release --skip-tests
+CRUX_CLANG=/usr/bin/clang-23 CRUX_BUILD_JOBS=2 python3 -I scripts/stage_vendors.py build-linux-release --fetch
+ctest --test-dir build-linux-release -R '^doc-examples-std$' --output-on-failure
+```
+
+Omit `--fetch` for an offline build. The command checks every pinned archive in
+`build-linux-release/vendor-cache` before compiling. Use `--cache DIR` to select another cache.
+Set `CRUX_BUILD_JOBS` to limit concurrent compiler processes per vendor build.
+
+The command builds the ten libraries with generated std bindings plus c-ares. AWS-LC precedes
+ngtcp2 because ngtcp2 needs its headers. Curl is outside this set. The archive list, dependency
+list and license notice accompany each library. The current stage stays in place until the
+new tree is complete. The command refuses a stage with extra files or libraries. If interrupted
+during replacement, inspect `vendor-stage.previous` before retrying. Run staging with no
+concurrent readers of the same directory.
+
+## Platform checks
+
+SQLite 3.54.1 needed 31 additional imports on Ubuntu. The LLVM symbol check uses the archive
+members' object format to select the recipe's ELF or COFF imports. This applies at build time
+and in the standalone check. Mixed or unknown formats cannot use these permissions.
+The shared import list stays unchanged.
+
+In c-ares 1.34.5, 89 translation units failed without Linux feature definitions. The recipe
+supplies the glibc features for threaded lookups, epoll and kernel randomness using the pinned
+source's configuration headers. The build runs no upstream configuration scripts.
+
+`vendor-cxx-check` checks allowed and rejected imports on both platforms. `vendor-c-ares` runs
+a local hosts-file lookup, and `vendor-repro-net` compares two cold builds. `vendor-stage`
+checks offline refusal, dependency order, layout and recovery after failure.

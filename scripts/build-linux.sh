@@ -47,6 +47,9 @@ cmake -S "$repo_dir" -B "$build_dir" -G Ninja \
   "${options[@]}"
 cmake --build "$build_dir" --parallel "$jobs"
 if [[ "$variant" != "fuzz" && "$run_tests" == 1 ]]; then
+  # The std examples and integration tests link the staged libraries beside cruxc.
+  export CRUX_BUILD_JOBS="$jobs"
+  CRUX_CLANG="$clang" python3 -I "$repo_dir/scripts/stage_vendors.py" "$build_dir" --fetch
   # D292: gdb / cdb cases (label debugger-ext) run in their own gate (gates.ps1 G11), not here.
   # perf-target: a known-red perf goal (frontend-scaling until a2b), run on demand with `ctest -L perf-target`.
   if [[ "$variant" == "tsan" ]]; then

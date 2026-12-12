@@ -775,6 +775,9 @@ if(BUILD_TESTING)
   add_test(NAME vendor-zlib-ng-check COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/scripts/vendor_c.py"
     --check zlib-ng --cache "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
   set_tests_properties(vendor-zlib-ng-check PROPERTIES LABELS fast)
+  add_test(NAME vendor-stage COMMAND "${Python3_EXECUTABLE}" -I
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_stage_vendors.py")
+  set_tests_properties(vendor-stage PROPERTIES LABELS fast)
   add_test(NAME vendor-zlib-ng COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_c.py"
     "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-zlib-ng")
   set_tests_properties(vendor-zlib-ng PROPERTIES LABELS "vendor;network" TIMEOUT 600
@@ -1022,7 +1025,8 @@ if(BUILD_TESTING)
   add_test(NAME vendor-install COMMAND "${Python3_EXECUTABLE}" -I "${CMAKE_CURRENT_SOURCE_DIR}/tests/vendor/test_vendor_install.py"
     "${CMAKE_COMMAND}" "${CMAKE_CURRENT_BINARY_DIR}" "${CRUX_VENDOR_STAGE}" "${CMAKE_CURRENT_BINARY_DIR}/test-vendor-install"
     "${CMAKE_CURRENT_BINARY_DIR}/vendor-cache")
-  set_tests_properties(vendor-install PROPERTIES LABELS "vendor;network" TIMEOUT 600
+  # This test replaces the shared zlib-ng stage. No other test may link during the replacement.
+  set_tests_properties(vendor-install PROPERTIES LABELS "vendor;network" TIMEOUT 600 RUN_SERIAL ON
     ENVIRONMENT "CRUX_CLANG=${CRUX_CLANG};CRUX_LLVM_AR=${CRUX_LLVM_AR}")
   add_executable(crux-runtime-embed-tests tests/runtime_embed.cpp)
   target_link_libraries(crux-runtime-embed-tests PRIVATE crux_runtime crux_frontend)

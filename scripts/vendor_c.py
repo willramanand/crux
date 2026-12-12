@@ -139,6 +139,10 @@ def read_recipe(directory):
     unknown_keys = sorted(set(recipe) - KNOWN_RECIPE_KEYS)
     if unknown_keys:
         raise Refused(f"{path}: unknown recipe key(s): {', '.join(unknown_keys)}")
+    deps = recipe.get("deps", [])
+    if not isinstance(deps, list) or not all(isinstance(dep, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]*", dep)
+                                             for dep in deps):
+        raise Refused(f"{path}: deps must be a list of library names")
     extra = recipe.get("archive", [])
     for entry in extra:
         # Extra archives built from the same tree + rename (AWS-LC libssl, D-C24).
@@ -634,7 +638,7 @@ def strip_stl_directives(obj):
 def dep_prefixes(recipe):
     """Prefixes of the vendored libraries a recipe builds against (`deps`, curl -> aws-lc ...): the
     archive's undefined references into them are the renamed API, allowed by check_symbols."""
-    return tuple(symbol_prefix(read_manifest(lib_dir(dep))) for dep in recipe.get("deps", []))
+    return tuple(symbol_prefix(read_manifest(VENDOR / dep)) for dep in recipe.get("deps", []))
 
 
 def recipe_allowed_undefined(recipe, kind=None):
@@ -795,7 +799,20 @@ def asm_prefix_header(symbols):
     return "\n".join(lines + ["#endif", ""])
 
 
+def build_workers():
+    workers = os.cpu_count() or 4
+    if configured := os.environ.get("CRUX_BUILD_JOBS"):
+        try:
+            workers = min(workers, int(configured))
+        except ValueError:
+            raise Refused("CRUX_BUILD_JOBS must be a positive integer") from None
+        if workers < 1:
+            raise Refused("CRUX_BUILD_JOBS must be a positive integer")
+    return workers
+
+
 def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None, sanitize=False):
+    workers = build_workers()
     directory = lib_dir(name)
     manifest = read_manifest(directory)
     recipe = read_recipe(directory)
@@ -892,7 +909,7 @@ def build(name, out, cache_arg=None, target=None, clang=None, ar=None, asm=None,
 
         # Parallel compile; the archive member order stays the sorted source order (deterministic).
         jobs = [(rel, entry) for _, sources, entry in groups for rel in sources]
-        with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
             results = list(pool.map(compile_one, jobs))
         failed = [(rel, run) for rel, _, run in results if run.returncode != 0]
         if failed:
