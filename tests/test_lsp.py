@@ -1567,6 +1567,21 @@ class LspTests(unittest.TestCase):
                 self.assertEqual(errors(client.diagnostics(path, 2)), [])
                 self.assertEqual(client.stop(), 0)
 
+    def test_simd_shadowing_follows_editor_changes(self):
+        main = self.write('main.cx', 'module main; fn main() {}')
+        self.write('types.cx', 'module types; pub struct Simd<T, const N: usize> { pub lane: T; }')
+        client = self.client()
+        ordinary = ('module main; import types as simd; '
+                    'fn use_it(v: simd::Simd<bool, 4>): bool { return v.lane; } fn main() {}')
+        client.open(main, ordinary)
+        self.assertEqual(errors(client.diagnostics(main, 1)), [])
+        self.change(client, main, 2, ordinary.replace('import types as simd;', ''))
+        diagnostics = errors(client.diagnostics(main, 2))
+        self.assertIn('E0850', [d['code'] for d in diagnostics], diagnostics)
+        self.change(client, main, 3, ordinary)
+        self.assertEqual(errors(client.diagnostics(main, 3)), [])
+        self.assertEqual(client.stop(), 0)
+
     def test_vendor_intrinsic_overlay_rebinds(self):
         import platform
         if platform.machine().lower() not in ('x86_64', 'amd64'):

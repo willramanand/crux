@@ -178,3 +178,10 @@ same short name keeps its own functions. A function written into an editor
 buffer also takes precedence over a generated row. The x86 rows take their
 nominal vector types from the bound module. A missing declaration or a
 mismatched vector representation reports E0801 at the call.
+
+`Simd<T, N>` is a primitive with no source declaration. Its short form and
+aliases such as `f32x4` apply only when lookup finds no binding for that
+name. A module imported as `simd` owns the lookup of `simd::Simd`. The full
+path `std::simd::Simd` selects the primitive even in a scope with a local
+type named `Simd`. The types in generated intrinsic rows are independent
+of names in the caller.

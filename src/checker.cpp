@@ -5307,6 +5307,31 @@ std::optional<std::pair<std::string, uint64_t>> simd_alias(const std::string& na
     }
     return std::pair{lane, lanes};
 }
+// The unqualified SIMD spellings are fallbacks. Look up an existing binding
+// without resolving it, so a private or malformed type keeps its own diagnostic.
+bool shadows_simd(const Program& program, const Unit& unit, const std::string& name) {
+    if (unit.imported_symbols.contains(name) || unit.imports.contains(name) ||
+        (unit.module.alias_index && unit.module.alias_index->contains(name))) {
+        return true;
+    }
+    if (program.type_parameters) {
+        for (const auto& parameter : *program.type_parameters) {
+            if (parameter.name == name && !parameter.const_type) {
+                return true;
+            }
+        }
+    }
+    const auto key = unit.module.name + "." + name;
+    return program.structures->contains(key) || program.enumerations->contains(key) ||
+           std::any_of(unit.module.interfaces.begin(), unit.module.interfaces.end(),
+                       [&](const auto& i) { return i.name == name; });
+}
+bool simd_template(const Program& program, const Unit& unit, const std::string& name) {
+    if (name == "simd.Simd") {
+        return !exact_unit(program, unit, "simd") && !shadows_simd(program, unit, "simd");
+    }
+    return name == "std.simd.Simd" || (name == "Simd" && !shadows_simd(program, unit, name));
+}
 // `Simd<lane, lanes>` after the D-H7.1 checks (E0850).
 Type simd_type(Source& source, const Type& lane, Wide lanes, Span span) {
     if (lane.form != Type::Named || !(lane.integer() || lane.floating()) || lane.character()) {
@@ -5412,8 +5437,7 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         }
         return made;
     }
-    if (type.form == Type::Named && type.args &&
-        (type.name == "Simd" || type.name == "simd.Simd" || type.name == "std.simd.Simd")) {
+    if (type.form == Type::Named && type.args && simd_template(program, unit, type.name.str())) {
         // H7.3 (spec SIMD rule 1): compiler-known, no import (like Slice / Result; D907).
         const auto& written = *type.args;
         if (written.size() != 2 || written[0].value || !written[1].value) {
@@ -5428,7 +5452,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
         return simd_type(*unit.source, lane, lanes, written[1].span);
     }
     if (type.form == Type::Named && !type.args) {
-        if (const auto alias = simd_alias(type.name.str())) {
+        if (const auto alias = simd_alias(type.name.str());
+            alias && !shadows_simd(program, unit, type.name.str())) {
             return Type::simd_of(canonical_type(alias->first), alias->second);
         }
     }
@@ -16244,7 +16269,7 @@ class Checker {
         if (member != "splat" && member != "from_array" && member != "load") {
             return std::nullopt;
         }
-        if (const auto alias = simd_alias(root)) {
+        if (const auto alias = simd_alias(root); alias && !shadows_simd(program, unit, root)) {
             return std::pair{Type::simd_of(canonical_type(alias->first), alias->second),
                              std::move(member)};
         }

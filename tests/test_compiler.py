@@ -39459,6 +39459,56 @@ fn main(): i32 {
                 self.assertEqual(data['diagnostics'][0]['code'], code, data)
                 self.assertIn(text, data['diagnostics'][0]['message'], data)
 
+    def test_simd_shadowed_types(self):
+        program = """
+module main;
+import std::memory;
+struct Simd<T, const N: usize> { lane: T; }
+struct f32x4 { value: i32; }
+fn f32x4.splat(x: i32): Self { return { value: x }; }
+type u8x16 = i32;
+fn echo<i32x4: Copy>(x: i32x4): i32x4 { return x; }
+fn main(): i32 {
+    let ordinary: Simd<i32, 70> = { lane: 19 };
+    let local: f32x4 = f32x4.splat(20);
+    let scalar: u8x16 = echo<i32>(3);
+    let vector: std::simd::Simd<i32, 2> = [1, 2];
+    if (memory::size_of<Simd<i32, 70>>() != 4 || vector[0] != 1) { return 1; }
+    return ordinary.lane + local.value + scalar;
+}
+"""
+        root = Path(tempfile.mkdtemp(dir=RUN, prefix='snap_simd_'))
+        env = {'CLYNX_STD_CACHE': str(root / 'std_cache'), 'CLYNX_STD_SNAPSHOT': 'on',
+               'CLYNX_DAEMON': '0', 'CRUX_DAEMON': '0', 'CRUX_INTERNAL_STD_SNAPSHOT_STRICT': '1'}
+        self.snapshot_cold_warm_off(root, env, program, warm_hit=1)
+        self.reject('module main; struct Simd {} fn f(x: Simd<f32, 4>) {} fn main() {}', 'E0102')
+        self.reject('module main; struct f32x4 { x: f32; } '
+                    'fn main() { let x: f32x4 = [1.0, 2.0, 3.0, 4.0]; }', 'E0102')
+        self.accept('module main; fn f(x: simd::Simd<f32, 4>): f32x4 { return x; } fn main() {}')
+
+    def test_simd_import_shadowing(self):
+        files = {
+            'types.cx': ('module types; pub struct Box<T, const N: usize> { pub lane: T; } '
+                         'pub struct Scalar { pub x: i32; } '
+                         'pub fn Scalar.splat(x: i32): Self { return { x: x }; }'),
+            'facade.cx': ('module facade; pub import types::Box as Simd; '
+                          'pub import types::Scalar as f32x4;'),
+            'main.cx': ('module main; import facade as simd; import facade::Simd; '
+                        'import facade::f32x4; fn main(): i32 { let a: Simd<bool, 4> = { lane: true }; '
+                        'let b: simd::Simd<bool, 4> = a; let c: f32x4 = f32x4.splat(42); '
+                        'if (b.lane) { return c.x; } return 0; }'),
+        }
+        def check():
+            return self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+        self.assertEqual(check()['diagnostics'], [])
+        for declaration, code in [('', 'E0100'), ('struct Simd<T, const N: usize> { lane: T; }', 'E0111')]:
+            files['facade.cx'] = 'module facade; ' + declaration
+            files['main.cx'] = 'module main; import facade as simd; fn f(x: simd::Simd<i32, 4>) {} fn main() {}'
+            self.assertIn(code, [d['code'] for d in check()['diagnostics']])
+        files['main.cx'] = ('module main; import types::Box as Simd; import types::Scalar as Simd; '
+                            'fn main() {}')
+        self.assertIn('E0101', [d['code'] for d in check()['diagnostics']])
+
     def test_simd_type_layout(self):
         # H7.3 (D-H7.1, D-H7.2, D903): `Simd<T, N>` / `TxN` aliases, layout next_pow2(N * size)
         # aligned to it, Plain iff no tail padding (E0832), lane rules E0850.

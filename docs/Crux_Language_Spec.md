@@ -244,6 +244,9 @@ Rules:
    E0850). Primitive aliases need no import: `TxN` for every element type where N times the element bits is 64,
    128, 256 or 512 (`f32x4`, `u8x16`, `i64x8`, ...). Size and alignment follow the target C ABI layout of
    the vector type (clang `vector_size`). Non-power-of-two `N` is allowed. [T10]
+   A local or imported type named `Simd` or `f32x4` takes precedence over the primitive spelling,
+   including for static calls. If `simd` names a module, `simd::Simd` follows ordinary module lookup.
+   Use `std::simd::Simd<T, N>` to select the primitive explicitly.
 2. Construction and access:
    - Expected-type array literal (`let v: f32x4 = [1.0, 2.0, 3.0, 4.0];`), `splat(x)`, `from_array`, `to_array`.
    - Bounds-checked unaligned `Simd.load(slice, index)` and `.store(slice_mut, index)`.
