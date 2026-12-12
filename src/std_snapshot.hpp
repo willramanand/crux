@@ -38,7 +38,8 @@ inline constexpr char std_snapshot_magic[8] = {'C', 'X', 'M', 'D', '0', '1', '\0
 // 5: scoped type parameters and parametric instance names (L3.4)
 // 6: sealed enum annotations (LC2)
 // 7: literal roles on resolved type traits (LC2)
-inline constexpr uint32_t std_snapshot_version = 7;
+// 8: sealed interface annotations (LC2)
+inline constexpr uint32_t std_snapshot_version = 8;
 inline constexpr size_t std_snapshot_header_bytes = 48; // 8 magic + 4 ver + 4 flags + 32 MAC
 inline constexpr size_t std_snapshot_max_bytes = size_t{64} << 20; // 64 MiB
 inline constexpr size_t std_snapshot_max_units = 4096;

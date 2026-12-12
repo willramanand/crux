@@ -228,6 +228,7 @@ drop fn Registration(self: &mut Registration) {
 
 /// A value that finishes by being polled (a hand-written leaf, or the state machine of an
 /// `async fn` call). Not moved after its first poll (D1058: the move checker, no `Pin`).
+@runtime::lang_item("Operation")
 pub interface Operation {
     /// What the operation finishes with.
     type Output;

@@ -12,78 +12,91 @@ module std::ops;
 import std::string::view as sv;
 
 /// `a + b`.
+@runtime::lang_item("Add")
 pub interface Add<Rhs = Self> {
     type Output;
     fn add(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a - b`.
+@runtime::lang_item("Sub")
 pub interface Sub<Rhs = Self> {
     type Output;
     fn sub(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a * b`.
+@runtime::lang_item("Mul")
 pub interface Mul<Rhs = Self> {
     type Output;
     fn mul(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a / b`.
+@runtime::lang_item("Div")
 pub interface Div<Rhs = Self> {
     type Output;
     fn div(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a % b`.
+@runtime::lang_item("Rem")
 pub interface Rem<Rhs = Self> {
     type Output;
     fn rem(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// Unary `-a`.
+@runtime::lang_item("Neg")
 pub interface Neg {
     type Output;
     fn neg(self: Self): Self.Output;
 }
 
 /// `a & b`.
+@runtime::lang_item("BitAnd")
 pub interface BitAnd<Rhs = Self> {
     type Output;
     fn bitand(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a | b`.
+@runtime::lang_item("BitOr")
 pub interface BitOr<Rhs = Self> {
     type Output;
     fn bitor(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a ^ b`.
+@runtime::lang_item("BitXor")
 pub interface BitXor<Rhs = Self> {
     type Output;
     fn bitxor(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a << b`.
+@runtime::lang_item("Shl")
 pub interface Shl<Rhs = Self> {
     type Output;
     fn shl(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// `a >> b`.
+@runtime::lang_item("Shr")
 pub interface Shr<Rhs = Self> {
     type Output;
     fn shr(self: Self, rhs: Rhs): Self.Output;
 }
 
 /// Unary `~a`.
+@runtime::lang_item("BitNot")
 pub interface BitNot {
     type Output;
     fn bitnot(self: Self): Self.Output;
 }
 
 /// `a == b` and `a != b` (`!=` is `!a.eq(&b)`).
+@runtime::lang_item("Eq")
 pub interface Eq<Rhs = Self> {
     fn eq(self: &Self, other: &Rhs): bool;
 }
@@ -252,6 +265,7 @@ pub fn Ordering.then_with<F: Fn(): Ordering>(self: Ordering, f: F): Ordering {
 
 /// `a < b`, `a <= b`, `a > b`, `a >= b`. A type implementing `Order` must also implement
 /// `Eq` (spec section 11 Operators). Floating-point types never implement `Order` (NaN).
+@runtime::lang_item("Order")
 pub interface Order {
     fn compare(self: &Self, other: &Self): Ordering;
 }
@@ -362,6 +376,7 @@ pub fn clamp<T: Eq + Order>(value: T, lo: T, hi: T): T {
 
 /// `a[i]` read: `a[i]` is the place `*a.index(i)`, a shared borrow of `a` (copy out, `&a[i]`,
 /// `a[i].field`). `Idx` defaults to `usize`, so `T: ops::Index` is `Index<usize>`.
+@runtime::lang_item("Index")
 pub interface Index<Idx = usize> {
     type Output;
     fn index(self: &Self, idx: Idx): &Self.Output;
@@ -369,6 +384,7 @@ pub interface Index<Idx = usize> {
 
 /// `a[i] = v`, `a[i] += v`, `&mut a[i]`: the place `*a.index_mut(i)`, an exclusive borrow of `a`.
 /// Its `Output` must be the `Index` one (one `type T.Output = X;` meets both).
+@runtime::lang_item("IndexMut")
 pub interface IndexMut<Idx = usize> {
     type Output;
     fn index_mut(self: &mut Self, idx: Idx): &mut Self.Output;

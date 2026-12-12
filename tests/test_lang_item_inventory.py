@@ -38,7 +38,7 @@ class LangItemInventory(unittest.TestCase):
             text = path.read_text(encoding='utf-8')
             for match in re.finditer(r'^\s*@runtime::lang_item\("(\w+)"\)', text, re.M):
                 module = re.search(r'^module ([\w:]+);', text, re.M)
-                declaration = re.match(r'\s*pub (ref struct|struct|enum) (\w+)', text[match.end():])
+                declaration = re.match(r'\s*pub (ref struct|struct|enum|interface) (\w+)', text[match.end():])
                 self.assertIsNotNone(module, path)
                 self.assertIsNotNone(declaration, path)
                 kind = declaration[1].title().replace(' ', '')
@@ -69,6 +69,13 @@ class LangItemInventory(unittest.TestCase):
         resolver = re.search(r'static Type lang_item_type\(.*?\n\}', checker, re.S)
         self.assertIsNotNone(resolver)
         self.assertNotRegex(resolver[0], r'\bcanonical_type\(|\bType\s*\{')
+
+    def test_no_interface_lookup_by_module(self):
+        # Only Range still uses the ops module spelling. An interface query must
+        # start from the bound role, including in code generation.
+        module = re.compile(r'"(std\.(?:iter|task|ops|hash))"')
+        found = [(source, name) for source, text in sources() for name in module.findall(text)]
+        self.assertEqual(found, [('checker.cpp', 'std.ops')])
 
     def test_builtin_registry_matches_shipped_sources(self):
         text = (SOURCE / 'builtin_roles.hpp').read_text(encoding='utf-8')
@@ -101,10 +108,9 @@ class LangItemInventory(unittest.TestCase):
         # when migrating that family. A new use in any file fails the inventory.
         expected = {
             'checker.cpp': {
-                'std.ops': 7, 'std.flags': 1, 'std.hash': 1, 'std.test': 2,
+                'std.ops': 1, 'std.flags': 1, 'std.test': 2,
                 'std.arch.x86_64': 1, 'std.arch.aarch64': 1,
             },
-            'codegen/instances.cpp': {'std.ops': 1},
             'layout.cpp': {'std.math.linalg': 1},
         }
         pattern = re.compile(r'\bmodule_name\s*(?:==|!=)\s*"(std\.[\w.]+)"|'

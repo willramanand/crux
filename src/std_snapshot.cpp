@@ -2001,6 +2001,7 @@ struct AstWriter {
             w.b(iface.placeholder);
             w.b(iface.unsafe_interface);
             w.span(iface.doc);
+            write_builtin_anns(iface.annotations);
         }
 
         w.varu(m.functions.size());
@@ -4348,6 +4349,7 @@ struct AstReader {
                 iface.placeholder = r.b();
                 iface.unsafe_interface = r.b();
                 iface.doc = r.span();
+                read_builtin_anns(iface.annotations);
             }
         }
         {

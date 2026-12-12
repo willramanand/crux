@@ -1543,6 +1543,25 @@ class LspTests(unittest.TestCase):
                             for d in diagnostics), diagnostics)
         self.assertEqual(client.stop(), 0)
 
+    def test_interface_lang_item_checks_marker_and_arity(self):
+        stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
+        path = stdlib / 'std' / 'ops.cx'
+        client = self.client(folders=[stdlib])
+        text = 'module std::ops;\npub interface Add<Rhs = Self> {}\n'
+        client.open(path, text)
+        diagnostics = errors(client.diagnostics(path, 1))
+        self.assertTrue(any(d['code'] == 'E0801' and 'missing @runtime::lang_item' in d['message']
+                            for d in diagnostics), diagnostics)
+        marker = '@runtime::lang_item("Add")\n'
+        marked = text.replace('pub interface', marker + 'pub interface')
+        self.change(client, path, 2, marked.replace('<Rhs = Self>', ''))
+        diagnostics = errors(client.diagnostics(path, 2))
+        self.assertTrue(any(d['code'] == 'E0801' and "lang item 'Add'" in d['message']
+                            for d in diagnostics), diagnostics)
+        self.change(client, path, 3, path.read_text(encoding='utf-8'))
+        self.assertEqual(errors(client.diagnostics(path, 3)), [])
+        self.assertEqual(client.stop(), 0)
+
     def test_enum_lang_item_disallows_struct_role(self):
         stdlib = Path(__file__).resolve().parents[1] / 'stdlib'
         path = stdlib / 'std' / 'atomic.cx'

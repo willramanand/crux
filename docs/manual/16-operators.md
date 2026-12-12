@@ -75,8 +75,10 @@ fn main(): i32 {
 }
 ```
 
-The second example imports the interfaces as symbols (`import std::ops::Order;`), so they are named
-without the `ops::` prefix; `import std::ops::Mul as Times;` works too.
+The second example imports the interfaces as symbols (`import std::ops::Order;`) so it can omit the
+`ops::` prefix. Imports and re-exports preserve the operator even under a different name. After
+`import std::ops::Mul as Times;`, a statement such as `f32 impl Times<Vec2>;` can provide
+`f32 * Vec2`. A locally declared interface named `Mul` gives you ordinary methods only.
 
 ## Generic code
 

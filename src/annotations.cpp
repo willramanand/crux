@@ -94,8 +94,8 @@ constexpr std::array<Entry, 25> table = {{
     {"build", "embed", Expression, Argument::EmbedPath, {}, "expressions", Expression},
     {"build", "embed_text", Expression, Argument::EmbedPath, {}, "expressions", Expression},
     {"build", "embed_dir", Expression, Argument::EmbedPath, {}, "expressions", Expression},
-    {"runtime", "lang_item", Struct | Enum, Argument::Choice, lang_items,
-     "struct and enum declarations in shipped std", Struct | Enum},
+    {"runtime", "lang_item", Struct | Enum | Interface, Argument::Choice, lang_items,
+     "struct, enum and interface declarations in shipped std", Struct | Enum | Interface},
     // SA.6 slice 3 (D-C296): a bodiless shipped-std `fn` whose semantics the compiler provides
     // (`std::memory` intrinsics); the checker binds calls by this marker, not by a name list.
     {"runtime",

@@ -22,9 +22,29 @@ enum class LangItem {
     MemoryOrder,
     AllocError,
     Poll,
+    // Add through IndexMut form the operator family.
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Rem,
+    Neg,
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
+    BitNot,
+    Eq,
+    Order,
+    Index,
+    IndexMut,
+    Iterator,
+    Operation,
+    Hash,
     Count
 };
-enum class LangItemKind { Struct, RefStruct, Enum };
+enum class LangItemKind { Struct, RefStruct, Enum, Interface };
 // Stable tags in the verified std snapshot. Ordinary declarations have no role.
 enum class LiteralRole : uint8_t { None, Text, CText, WText };
 
@@ -59,6 +79,25 @@ inline constexpr std::array<LangItemSpec, static_cast<size_t>(LangItem::Count)> 
     {LangItem::MemoryOrder, "std.atomic.MemoryOrder", LangItemKind::Enum, 0},
     {LangItem::AllocError, "std.memory.core.AllocError", LangItemKind::Enum, 0},
     {LangItem::Poll, "std.task.Poll", LangItemKind::Enum, 1},
+    {LangItem::Add, "std.ops.Add", LangItemKind::Interface, 1},
+    {LangItem::Sub, "std.ops.Sub", LangItemKind::Interface, 1},
+    {LangItem::Mul, "std.ops.Mul", LangItemKind::Interface, 1},
+    {LangItem::Div, "std.ops.Div", LangItemKind::Interface, 1},
+    {LangItem::Rem, "std.ops.Rem", LangItemKind::Interface, 1},
+    {LangItem::Neg, "std.ops.Neg", LangItemKind::Interface, 0},
+    {LangItem::BitAnd, "std.ops.BitAnd", LangItemKind::Interface, 1},
+    {LangItem::BitOr, "std.ops.BitOr", LangItemKind::Interface, 1},
+    {LangItem::BitXor, "std.ops.BitXor", LangItemKind::Interface, 1},
+    {LangItem::Shl, "std.ops.Shl", LangItemKind::Interface, 1},
+    {LangItem::Shr, "std.ops.Shr", LangItemKind::Interface, 1},
+    {LangItem::BitNot, "std.ops.BitNot", LangItemKind::Interface, 0},
+    {LangItem::Eq, "std.ops.Eq", LangItemKind::Interface, 1},
+    {LangItem::Order, "std.ops.Order", LangItemKind::Interface, 0},
+    {LangItem::Index, "std.ops.Index", LangItemKind::Interface, 1},
+    {LangItem::IndexMut, "std.ops.IndexMut", LangItemKind::Interface, 1},
+    {LangItem::Iterator, "std.iter.Iterator", LangItemKind::Interface, 0},
+    {LangItem::Operation, "std.task.Operation", LangItemKind::Interface, 0},
+    {LangItem::Hash, "std.hash.Hash", LangItemKind::Interface, 0},
 }};
 
 constexpr const LangItemSpec& lang_item_spec(LangItem id) {

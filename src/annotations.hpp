@@ -35,6 +35,7 @@ enum Target : unsigned {
     Variant = 1U << 12,
     // Test declarations (`@test::tag(...)`, `@test::serial`).
     Test = 1U << 13,
+    Interface = 1U << 14,
 };
 
 enum class Argument {

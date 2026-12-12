@@ -1588,8 +1588,9 @@ class Parser {
             return true;
         }
         // H4.3: `[pub] static NAME: T = init;` takes the Static directives.
-        return word == "struct" || word == "enum" || word == "let" || word == "var" ||
-               word == "static" || word == "thread_local" || c_record || ref_record || function;
+        return word == "struct" || word == "enum" || word == "interface" || word == "let" ||
+               word == "var" || word == "static" || word == "thread_local" || c_record ||
+               ref_record || function;
     }
     // A struct field's `@` stack: `@target` stays top-level only (E0122). H3.4a: a field of a
     // `@layout::gpu` record also takes `@layout::vec` (GpuField); elsewhere it is E0801.
@@ -4830,6 +4831,7 @@ class Parser {
                 }
                 if (eat("interface")) {
                     Interface interface;
+                    attach_builtins(interface.annotations, annotations::Interface);
                     interface.unsafe_interface = unsafe_interface;
                     interface.span.start = f.span.start;
                     interface.name = identifier().text;

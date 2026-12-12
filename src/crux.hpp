@@ -2518,6 +2518,7 @@ struct Interface {
     // conformance writes `impl unsafe I` (E0422 without), calls stay safe.
     bool unsafe_interface = false;
     Span doc = {};
+    std::vector<BuiltinAnnotation> annotations = {};
 };
 // A module-level `static_assert(cond, "msg");` item: expr = the Call; span = annotations through
 // `;`. `@target::..` conditions gate it like any item (c-static-assert-ed4: were dropped).
@@ -2896,6 +2897,24 @@ struct Program {
     // Rebound from declarations on each check, including hydrated std units.
     std::array<const Structure*, lang_item_specs.size()> lang_structs{};
     std::array<const Enumeration*, lang_item_specs.size()> lang_enums{};
+    std::array<const Interface*, lang_item_specs.size()> lang_interfaces{};
+    const Interface* lang_interface(LangItem id) const {
+        return lang_interfaces[static_cast<size_t>(id)];
+    }
+    bool is_lang_item(LangItem id, const Interface* declaration) const {
+        return declaration && lang_interface(id) == declaration;
+    }
+    LangItem operator_role(const Interface* declaration) const {
+        if (declaration) {
+            for (size_t i = static_cast<size_t>(LangItem::Add);
+                 i <= static_cast<size_t>(LangItem::IndexMut); ++i) {
+                if (lang_interfaces[i] == declaration) {
+                    return static_cast<LangItem>(i);
+                }
+            }
+        }
+        return LangItem::Count;
+    }
     std::array<const Function*, builtin_roles.size()> builtin_declarations{};
     BuiltinFamily builtin_family(const Function& function) const {
         return function.builtin_slot < builtin_declarations.size() &&

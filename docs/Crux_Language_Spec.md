@@ -1014,10 +1014,12 @@ for async functions. All other paths outside the reserved namespaces follow user
 attachment targets and typed compile-time arguments. `@runtime::lang_item("StringView")` marks the shipped
 declaration used for text literals (section 10). The compiler also identifies `CStr`, `WStr`, `Uninit`,
 `InteriorMut`, `Atomic`, `Caller`, `PanicInfo` and the task `Context` by their annotated declarations.
-The same rule applies to the enums `MemoryOrder`, `AllocError` and `Poll`. Generic instances use the
-identity of their template. Using a marker outside shipped std, placing it on another declaration
-or omitting it from the designated declaration gives E0801. A local struct or enum with the same
-name follows ordinary rules.
+The same rule applies to the enums `MemoryOrder`, `AllocError` and `Poll`, the operator interfaces in
+`std::ops`, and the interfaces `std::iter::Iterator`, `std::task::Operation` and `std::hash::Hash`.
+Generic instances use the identity of their template. Imports and re-exports preserve declaration
+identity even when renamed. Using a marker outside shipped std, placing it on another declaration
+or omitting it from the designated declaration gives E0801. A local struct, enum or interface with
+the same name follows ordinary rules.
 Order within a stack never matters. Unknown name or wrong
 attachment -> E0801, bad argument -> E0802, repeated or conflicting directive -> E0803. Directives that affect
 ABI or layout enter the module interface hash. `capabilities` lists all built-ins.

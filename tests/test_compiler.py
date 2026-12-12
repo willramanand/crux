@@ -13844,6 +13844,29 @@ fn main(): i32 {
         data = self.envelope(self.invoke("check", self.module_fixture(public), "--format", "json"))
         self.assertEqual(data["diagnostics"], [], data)
 
+    def test_operator_statement_requires_resolved_interface(self):
+        # The scalar-left statement must implement the shipped Mul, even if
+        # that interface is in scope and the local twin is an exact match.
+        statement = ('struct V { x: f32; }\n'
+                     'f32 impl Mul<V>; type f32.Mul<V>.Output = V;\n'
+                     'pub fn f32.Mul<V>.mul(self: f32, rhs: V): V { return V { x: self * rhs.x }; }\n'
+                     'fn main(): i32 { let k: f32 = 2.0; let a = k * V { x: 21.0 };\n'
+                     'if (a.x != 42.0) { return 1; } return 42; }\n')
+        twin = 'module main; import std::ops;\n' + self.LANG_ITEM_TWINS['Mul'] + '\n' + statement
+        self.accept(twin.replace('k * V', 'k.mul(V').replace('21.0 };', '21.0 });'))
+        self.reject(twin, 'E0102')
+        files = {'facade.cx': 'module facade; pub import std::ops::Mul as Times;\n',
+                 'main.cx': 'module main; import facade;\n' + statement.replace('Mul', 'facade::Times')}
+        data = self.envelope(self.invoke('check', self.module_fixture(files), '--format', 'json'))
+        self.assertEqual(data['diagnostics'], [], data)
+        # One method can also satisfy a second statement. The first statement
+        # alone does not determine whether this method implements an operator.
+        self.accept('module main; import std::ops::Mul as Times; struct V { x: f32; }\n'
+                    'interface Scale { fn mul(self: Self, rhs: V): V; }\n'
+                    'f32 impl Scale; f32 impl Times<V>; type f32.Times<V>.Output = V;\n'
+                    'pub fn f32.mul(self: f32, rhs: V): V { return V { x: self * rhs.x }; }\n'
+                    'fn main() { let k: f32 = 2.0; let v = k * V { x: 21.0 }; }')
+
     def test_operator_interface_symbol_imports(self):
         # D733: `import std::ops::Add;` (and `as` aliases) name interfaces unqualified in
         # conformances, qualified methods, associated types and bounds.
@@ -31966,6 +31989,27 @@ fn main(): i32 {
         'MemoryOrder': 'pub enum MemoryOrder { relaxed, acquire, release, acq_rel, seq_cst }',
         'AllocError': 'pub enum AllocError { out_of_memory, invalid_layout }',
         'Poll': 'pub enum Poll<T> { ready { pub value: T }, pending }',
+        'Add': 'pub interface Add<Rhs = Self> { type Output; fn add(self: Self, rhs: Rhs): Self.Output; }',
+        'Sub': 'pub interface Sub<Rhs = Self> { type Output; fn sub(self: Self, rhs: Rhs): Self.Output; }',
+        'Mul': 'pub interface Mul<Rhs = Self> { type Output; fn mul(self: Self, rhs: Rhs): Self.Output; }',
+        'Div': 'pub interface Div<Rhs = Self> { type Output; fn div(self: Self, rhs: Rhs): Self.Output; }',
+        'Rem': 'pub interface Rem<Rhs = Self> { type Output; fn rem(self: Self, rhs: Rhs): Self.Output; }',
+        'Neg': 'pub interface Neg { type Output; fn neg(self: Self): Self.Output; }',
+        'BitAnd': 'pub interface BitAnd<Rhs = Self> { type Output; fn bitand(self: Self, rhs: Rhs): Self.Output; }',
+        'BitOr': 'pub interface BitOr<Rhs = Self> { type Output; fn bitor(self: Self, rhs: Rhs): Self.Output; }',
+        'BitXor': 'pub interface BitXor<Rhs = Self> { type Output; fn bitxor(self: Self, rhs: Rhs): Self.Output; }',
+        'Shl': 'pub interface Shl<Rhs = Self> { type Output; fn shl(self: Self, rhs: Rhs): Self.Output; }',
+        'Shr': 'pub interface Shr<Rhs = Self> { type Output; fn shr(self: Self, rhs: Rhs): Self.Output; }',
+        'BitNot': 'pub interface BitNot { type Output; fn bitnot(self: Self): Self.Output; }',
+        'Eq': 'pub interface Eq<Rhs = Self> { fn eq(self: &Self, other: &Rhs): bool; }',
+        'Order': 'pub interface Order { fn compare(self: &Self, other: &Self): Ordering; }'
+                      ' pub enum Ordering { less, equal, greater }',
+        'Index': 'pub interface Index<Idx = usize> { type Output; fn index(self: &Self, idx: Idx): &Self.Output; }',
+        'IndexMut': 'pub interface IndexMut<Idx = usize> { type Output; fn index_mut(self: &mut Self, idx: Idx): &mut Self.Output; }',
+        'Iterator': 'pub interface Iterator { ref type Item; fn next(self: &mut Self): Self.Item?; }',
+        'Operation': 'pub interface Operation { type Output; fn poll(self: &mut Self, cx: &mut Context): Poll<Self.Output>; }'
+                      ' pub struct Context {} pub enum Poll<T> { ready { pub value: T }, pending }',
+        'Hash': 'pub interface Hash { fn hash(self: &Self, state: &mut SipHash13); } pub struct SipHash13 {}',
     }
 
     def test_lang_items_require_shipped_declaration(self):
@@ -31994,6 +32038,13 @@ module main;
 import std::memory;
 import std::atomic;
 import std::source;
+import std::ops::Add as Plus;
+import std::ops::Mul as Times;
+fn sum<T: Plus + Copy>(a: T, b: T): T.Output { return a + b; }
+struct V { x: i32; }
+i32 impl Times<V>;
+type i32.Times<V>.Output = V;
+pub fn i32.Times<V>.mul(self: i32, rhs: V): V { return V { x: self * rhs.x }; }
 fn at(caller: source::Caller): u32 { return caller.line(); }
 struct Guard { count: i32*; }
 drop fn Guard(self: &mut Guard) { unsafe { *self.count = *self.count + 1; } }
@@ -32016,6 +32067,9 @@ fn main(): i32 {
     if ("abc".byte_len() != 3 || c"ab".len() != 2 || w"a".len() != 1) { return 3; }
     var slot = memory::Uninit<i32>.new();
     if (at() == 0) { return 2; }
+    let factor: i32 = sum(1, 1);
+    let twice = factor * V { x: 21 };
+    if (twice.x != 42) { return 5; }
     slot.write(real.load_explicit(.relaxed));
     unsafe { return fake.load() + slot.assume_init(); }
 }

@@ -434,6 +434,27 @@ const Interface* interface_of(const Program& program, const Type& referent) {
     }
     return nullptr;
 }
+// Resolve a statement's interface in its declaring unit. Both method
+// registration and operator lookup need the same declaration through aliases.
+const Interface* written_interface(Program& program, Unit& unit, const Type& written) {
+    const std::string path = written.name;
+    Module* home = &unit.module;
+    std::string name = path;
+    if (auto dot = path.rfind('.'); dot != std::string::npos) {
+        std::tie(home, name) =
+            exact_member(program, unit, path.substr(0, dot), path.substr(dot + 1));
+    } else if (Module* imported = imported_interface(program, unit, name)) {
+        home = imported;
+    }
+    if (home) {
+        for (const auto& candidate : home->interfaces) {
+            if (candidate.name == name) {
+                return &candidate;
+            }
+        }
+    }
+    return nullptr;
+}
 Unit* unit_of(Program& program, const Module& module) {
     if (program.check_index) {
         auto it = program.check_index->module_to_unit.find(&module);
@@ -585,10 +606,10 @@ static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind
     }
     if (!unit.shipped_std) {
         if (marker) {
-            unit.source->fail(
-                "E0801",
-                "@runtime::lang_item attaches to struct and enum declarations in shipped std",
-                marker->span);
+            unit.source->fail("E0801",
+                              "@runtime::lang_item attaches to struct, enum and interface "
+                              "declarations in shipped std",
+                              marker->span);
         }
         return;
     }
@@ -608,7 +629,8 @@ static void bind_lang_item(const Unit& unit, const Decl& decl, LangItemKind kind
             for (auto dot = module.find('.'); dot != std::string::npos; dot = module.find('.')) {
                 module.replace(dot, 1, "::");
             }
-            const auto* label = spec.kind == LangItemKind::Enum        ? "enum "
+            const auto* label = spec.kind == LangItemKind::Interface   ? "interface "
+                                : spec.kind == LangItemKind::Enum      ? "enum "
                                 : spec.kind == LangItemKind::RefStruct ? "ref struct "
                                                                        : "struct ";
             std::string message = "lang item '";
@@ -4349,9 +4371,9 @@ std::string conformance_key(const Program& program, const Type& type) {
 // `Output` (Add Sub Mul Div Rem Neg, bit ops, shifts; not Index / IndexMut) implies
 // `Output = T` in the generic body, so `a + b + c` chains on T; an instance whose conformance
 // has another Output is E0420 at the instantiation site.
-bool output_is_self(const Interface* interface) {
-    if (!interface || interface->module_name != "std.ops" || interface->name == "Index" ||
-        interface->name == "IndexMut") {
+bool output_is_self(const Program& program, const Interface* interface) {
+    const auto role = program.operator_role(interface);
+    if (role == LangItem::Count || role == LangItem::Index || role == LangItem::IndexMut) {
         return false;
     }
     return std::ranges::any_of(interface->types, [](const auto& a) { return a.name == "Output"; });
@@ -4361,29 +4383,31 @@ bool output_is_self(const Interface* interface) {
 // floats: Eq + `+ - * /` + Neg, never Order (NaN, spec 11) or Rem (no float `%`); bool: Eq.
 bool builtin_operator_conformance(const Program& program, const Type& type,
                                   const Interface* interface) {
-    if (!interface || type.form != Type::Named || interface->module_name != "std.ops") {
+    const auto role = program.operator_role(interface);
+    if (type.form != Type::Named || role == LangItem::Count) {
         return false;
     }
-    const std::string_view name = interface->name;
-    if (name == "Eq") {
+    if (role == LangItem::Eq) {
         return type.numeric() || type.name == "bool" || type.character() ||
                backed_enumeration(program, type) != nullptr;
     }
     if (type.character()) {
-        return name == "Order";
+        return role == LangItem::Order;
     }
     if (type.floating()) {
-        return name == "Add" || name == "Sub" || name == "Mul" || name == "Div" || name == "Neg";
+        return role == LangItem::Add || role == LangItem::Sub || role == LangItem::Mul ||
+               role == LangItem::Div || role == LangItem::Neg;
     }
     if (!type.integer()) {
         return false;
     }
-    if (name == "Neg") {
+    if (role == LangItem::Neg) {
         return type.signed_int();
     }
-    return name == "Order" || name == "Add" || name == "Sub" || name == "Mul" || name == "Div" ||
-           name == "Rem" || name == "BitAnd" || name == "BitOr" || name == "BitXor" ||
-           name == "Shl" || name == "Shr" || name == "BitNot";
+    return role == LangItem::Order || role == LangItem::Add || role == LangItem::Sub ||
+           role == LangItem::Mul || role == LangItem::Div || role == LangItem::Rem ||
+           role == LangItem::BitAnd || role == LangItem::BitOr || role == LangItem::BitXor ||
+           role == LangItem::Shl || role == LangItem::Shr || role == LangItem::BitNot;
 }
 // Whether `type` names `Self` anywhere (element, error, generic arguments).
 bool mentions_self_type(const Type& type) {
@@ -4537,7 +4561,7 @@ void check_output_is_self(const Program& program, const GenericParam& p, size_t 
                           const Type& argument, const std::string& where, Source& source,
                           Span span) {
     const auto* interface = p.interfaces[j].second;
-    if (!output_is_self(interface) || argument.form == Type::Parameter) {
+    if (!output_is_self(program, interface) || argument.form == Type::Parameter) {
         return;
     }
     GenericParam one = p;
@@ -5575,8 +5599,8 @@ Type resolve_type_shape(Program& program, Unit& unit, const Type& type, Span spa
                 message += ";`";
                 unit.source->fail("E0100", message, span);
             }
-            if (name == "Output" && std::ranges::any_of(parameter.interfaces, [](const auto& i) {
-                    return output_is_self(i.second);
+            if (name == "Output" && std::ranges::any_of(parameter.interfaces, [&](const auto& i) {
+                    return output_is_self(program, i.second);
                 })) {
                 return parameter.type; // D740: `T.Output` of an operator bound is T
             }
@@ -7336,7 +7360,7 @@ std::string const_for_bound_miss(const Program& program, const GenericParam& par
             return "type " + shown + " does not implement " +
                    bound_display(program, interface, written);
         }
-        if (output_is_self(interface)) {
+        if (output_is_self(program, interface)) {
             GenericParam one = param;
             one.interfaces = {param.interfaces[j]};
             one.interface_args.clear();
@@ -10967,7 +10991,7 @@ class Checker {
             // D475: `Self.Name` on a parameter `T` is the projection `T.Name` (the interface
             // check already proved Name is one of its associated types).
             const auto name = want.name.str().substr(5);
-            if (name == "Output" && output_is_self(bound)) {
+            if (name == "Output" && output_is_self(program, bound)) {
                 return self; // D740: an operator bound's Output is T
             }
             const bool borrows = bound && std::ranges::any_of(bound->types, [&](const auto& a) {
@@ -14493,8 +14517,9 @@ class Checker {
         return f->result.form == Type::Parameter &&
                std::ranges::any_of(f->generics, [&](const GenericParam& p) {
                    return p.name == f->result.name &&
-                          std::ranges::any_of(
-                              p.interfaces, [](const auto& i) { return output_is_self(i.second); });
+                          std::ranges::any_of(p.interfaces, [&](const auto& i) {
+                              return output_is_self(program, i.second);
+                          });
                });
     }
     bool floating_literal(const E& e) {
@@ -18032,7 +18057,7 @@ class Checker {
             generator_next_method(f, op);
             return;
         }
-        const auto* operation = task_interface("Operation");
+        const auto* operation = program.lang_interface(LangItem::Operation);
         const auto* poll = program.lang_enum(LangItem::Poll);
         const auto* context = program.lang_struct(LangItem::Context);
         if (!operation || !poll || !context) {
@@ -18087,16 +18112,7 @@ class Checker {
     // poll (Function::async_body), and the std::iter::Iterator conformance with `Item = T`, so
     // `for (x in f())` and every iterator consumer drive it.
     void generator_next_method(Function& f, Structure& op) {
-        const Interface* iterator = nullptr;
-        for (const auto& u : program.units) {
-            if (u->module.name == "std.iter") {
-                for (const auto& i : u->module.interfaces) {
-                    if (i.name == "Iterator") {
-                        iterator = &i;
-                    }
-                }
-            }
-        }
+        const Interface* iterator = program.lang_interface(LangItem::Iterator);
         if (!iterator) {
             s.fail("E0901",
                    "a `gen fn` needs std::iter in the program (`import std::iter;`): its "
@@ -18189,7 +18205,7 @@ class Checker {
                 }
                 return;
             }
-            if (const auto* operation = task_interface("Operation");
+            if (const auto* operation = program.lang_interface(LangItem::Operation);
                 operation && satisfies_interface(program, op, operation)) {
                 if (auto leaf = program.structures->find(op.name);
                     leaf != program.structures->end()) {
@@ -18250,39 +18266,6 @@ class Checker {
                    display(op),
                e->args[0]->span);
     }
-    // The units of one std module, found once per unit count (P2 a2: ops_interface ran per
-    // operator expression and scanned every unit, so 1M one-body checks grew quadratic).
-    struct ModuleUnits {
-        size_t scanned = SIZE_MAX;
-        std::vector<const Unit*> units;
-    };
-    const Interface* std_interface(const char* module_name, ModuleUnits& found,
-                                   std::string_view name) const {
-        if (found.scanned != program.units.size()) {
-            found.units.clear();
-            for (const auto& u : program.units) {
-                if (u->module.name == module_name) {
-                    found.units.push_back(u.get());
-                }
-            }
-            found.scanned = program.units.size();
-        }
-        for (const Unit* u : found.units) {
-            for (const auto& i : u->module.interfaces) {
-                if (i.name == name) {
-                    return &i;
-                }
-            }
-        }
-        return nullptr;
-    }
-    mutable ModuleUnits task_units, ops_units;
-    const Interface* task_interface(std::string_view name) const {
-        return std_interface("std.task", task_units, name);
-    }
-    const Interface* ops_interface(std::string_view name) const {
-        return std_interface("std.ops", ops_units, name);
-    }
     bool user_operand(const Type& t) const {
         // D780: the StringView lang item keeps its built-in text operators (`+` fold, slicing).
         // A scalar name is reserved (E0101), so it skips the two program-wide map lookups (P2 a2:
@@ -18294,14 +18277,15 @@ class Checker {
     // std::ops conformance method (`a * b` -> `Vec3.Mul<f32>.mul(a, b)`): the left type selects
     // the conformances, the right operand's type picks among them. Returns false when the
     // operator stays built in. `!=` = `!a.eq(&b)`.
-    // c7 slice 3 (D735): the `fn f32.ops::Mul<V>.mul` members of statements `f32 impl
-    // ops::Mul<V>;` visible here (this module, its imports, as impl_method searches): statement
-    // methods are not in Program::conformance_methods. The statement's written interface names
-    // `interface_name` (qualified or a symbol import; an `as` alias is not followed).
-    std::vector<Function*> statement_operator_methods(const Type& left,
-                                                      std::string_view interface_name,
+    // Search visible statement methods even when a private implementation was
+    // rejected before registration, so the call retains its E0111 diagnostic.
+    // Compare the resolved interface, including aliases and re-exports.
+    std::vector<Function*> statement_operator_methods(const Type& left, const Interface* interface,
                                                       std::string_view method, const E& operand,
                                                       Span span) {
+        if (!interface) {
+            return {};
+        }
         const bool floating = floating_literal(operand);
         const bool integral = !floating && operand->kind == Expr::Integer &&
                               operand->literal == Expr::Literal::Number;
@@ -18316,15 +18300,19 @@ class Checker {
                 const bool fits = g.method_type && (*g.method_type == left ||
                                                     (floating && g.method_type->floating()) ||
                                                     (integral && g.method_type->integer()));
-                if (!g.conformance_statement || !fits || g.parameters.size() != 2 ||
-                    *g.conformance_statement >= home->statement_records.size()) {
+                if (!g.conformance_statement || !fits || g.parameters.size() != 2) {
                     return;
                 }
-                const std::string& written =
-                    home->statement_records[*g.conformance_statement].interface_type.name;
-                const auto dot = written.rfind('.');
-                if (std::string_view(written).substr(dot == std::string::npos ? 0 : dot + 1) ==
-                        interface_name &&
+                auto* owner = unit_of(program, *home);
+                const auto implements = [&](size_t index) {
+                    if (!owner || index >= home->statement_records.size()) {
+                        return false;
+                    }
+                    const auto& written = home->statement_records[index].interface_type;
+                    return written_interface(program, *owner, written) == interface;
+                };
+                if ((implements(*g.conformance_statement) ||
+                     std::ranges::any_of(g.also_implements, implements)) &&
                     std::ranges::find(found, &g) == found.end()) {
                     // As impl_method: a private statement method of another module is E0111,
                     // a poisoned one silences the call (D201).
@@ -18433,35 +18421,35 @@ class Checker {
         expression(e, expected);
         return true;
     }
-    static std::optional<std::pair<std::string_view, std::string_view>>
+    static std::optional<std::pair<LangItem, std::string_view>>
     operator_interface_method(std::string_view op, bool is_unary, bool allow_comparison) {
         if (is_unary) {
             if (op == "-") {
-                return std::pair<std::string_view, std::string_view>{"Neg", "neg"};
+                return std::pair<LangItem, std::string_view>{LangItem::Neg, "neg"};
             }
             if (op == "~") {
-                return std::pair<std::string_view, std::string_view>{"BitNot", "bitnot"};
+                return std::pair<LangItem, std::string_view>{LangItem::BitNot, "bitnot"};
             }
             return std::nullopt;
         }
         static constexpr std::array<
-            std::pair<std::string_view, std::pair<std::string_view, std::string_view>>, 16>
-            table{{{"+", {"Add", "add"}},
-                   {"-", {"Sub", "sub"}},
-                   {"*", {"Mul", "mul"}},
-                   {"/", {"Div", "div"}},
-                   {"%", {"Rem", "rem"}},
-                   {"&", {"BitAnd", "bitand"}},
-                   {"|", {"BitOr", "bitor"}},
-                   {"^", {"BitXor", "bitxor"}},
-                   {"<<", {"Shl", "shl"}},
-                   {">>", {"Shr", "shr"}},
-                   {"==", {"Eq", "eq"}},
-                   {"!=", {"Eq", "eq"}},
-                   {"<", {"Order", "compare"}},
-                   {"<=", {"Order", "compare"}},
-                   {">", {"Order", "compare"}},
-                   {">=", {"Order", "compare"}}}};
+            std::pair<std::string_view, std::pair<LangItem, std::string_view>>, 16>
+            table{{{"+", {LangItem::Add, "add"}},
+                   {"-", {LangItem::Sub, "sub"}},
+                   {"*", {LangItem::Mul, "mul"}},
+                   {"/", {LangItem::Div, "div"}},
+                   {"%", {LangItem::Rem, "rem"}},
+                   {"&", {LangItem::BitAnd, "bitand"}},
+                   {"|", {LangItem::BitOr, "bitor"}},
+                   {"^", {LangItem::BitXor, "bitxor"}},
+                   {"<<", {LangItem::Shl, "shl"}},
+                   {">>", {LangItem::Shr, "shr"}},
+                   {"==", {LangItem::Eq, "eq"}},
+                   {"!=", {LangItem::Eq, "eq"}},
+                   {"<", {LangItem::Order, "compare"}},
+                   {"<=", {LangItem::Order, "compare"}},
+                   {">", {LangItem::Order, "compare"}},
+                   {">=", {LangItem::Order, "compare"}}}};
         const size_t limit = allow_comparison ? table.size() : 10;
         for (size_t i = 0; i < limit; ++i) {
             if (table[i].first == op) {
@@ -18519,7 +18507,7 @@ class Checker {
                 return right && user_operand(*right) && !distinct_structure(program, *right);
             }();
         const bool sv_eq = !is_unary && (text == "==" || text == "!=") && left &&
-                           left->string_view() && ops_interface("Eq") != nullptr;
+                           left->string_view() && program.lang_interface(LangItem::Eq) != nullptr;
         if (!left || (!parameter && !scalar_left && !sv_eq && !user_operand(*left)) ||
             distinct_structure(program, *left) ||
             ((text == "==" || text == "!=") && backed_enumeration(program, *left))) {
@@ -18533,8 +18521,9 @@ class Checker {
                        display_type(*left) + " has no built-in '" + op + "'",
                    e->span);
         }
-        const auto [interface_name, method] = *entry;
-        const Interface* interface = ops_interface(interface_name);
+        const auto [role, method] = *entry;
+        const auto interface_name = lang_item_spec(role).name();
+        const Interface* interface = program.lang_interface(role);
         const auto key = conformance_key(program, *left);
         std::vector<Function*> candidates;
         if (parameter) {
@@ -18542,8 +18531,7 @@ class Checker {
                 candidates.push_back(bound_method(*left, std::string(method), e->span));
             }
         } else if (scalar_left) {
-            candidates =
-                statement_operator_methods(*left, interface_name, method, e->args[0], e->span);
+            candidates = statement_operator_methods(*left, interface, method, e->args[0], e->span);
         } else if (interface) {
             for (auto it = program.conformance_methods.lower_bound({interface, key, "", ""});
                  it != program.conformance_methods.end() && std::get<0>(it->first) == interface &&
@@ -18576,8 +18564,8 @@ class Checker {
         }
         // Spec 11: `Order` requires `Eq` (no interface inheritance, so the pair is checked here,
         // where the comparison needs it; D732).
-        const bool ordering = interface_name == "Order";
-        if (const Interface* eq = ops_interface("Eq");
+        const bool ordering = role == LangItem::Order;
+        if (const Interface* eq = program.lang_interface(LangItem::Eq);
             ordering && eq && !satisfies_interface(program, *left, eq)) {
             s.fail("E0102",
                    display_type(*left) + " implements ops::Order but not ops::Eq; Order requires Eq"
@@ -18661,9 +18649,9 @@ class Checker {
     // (assignment, compound assignment, `&mut`, a `&mut self` receiver) switches the node to
     // `*a.index_mut(i)` through `mutable_index`. The value is the IndexMut function or null.
     std::unordered_map<const Expr*, Function*> index_places;
-    Function* index_method(const Type& base, std::string_view interface_name,
-                           std::string_view method, const E& index) {
-        const Interface* interface = ops_interface(interface_name);
+    Function* index_method(const Type& base, LangItem role, std::string_view method,
+                           const E& index) {
+        const Interface* interface = program.lang_interface(role);
         if (!interface) {
             return nullptr;
         }
@@ -18717,7 +18705,7 @@ class Checker {
         }
         if (!chosen) {
             s.fail("E0102",
-                   "indexing: no ops::" + std::string(interface_name) + " conformance of " +
+                   "indexing: no ops::" + interface->name + " conformance of " +
                        display_type(base) + " takes this index" +
                        (given ? " (" + display_type(*given) + ")" : std::string()),
                    index->span);
@@ -18733,14 +18721,14 @@ class Checker {
                       (!user_operand(*base) || distinct_structure(program, *base)))) {
             return false;
         }
-        Function* read = index_method(*base, "Index", "index", e->args[1]);
+        Function* read = index_method(*base, LangItem::Index, "index", e->args[1]);
         if (!read) {
             s.fail("E0102",
                    "indexing needs " + display_type(*base) +
                        " to implement ops::Index (spec 11 Operators)",
                    e->span);
         }
-        Function* write = index_method(*base, "IndexMut", "index_mut", e->args[1]);
+        Function* write = index_method(*base, LangItem::IndexMut, "index_mut", e->args[1]);
         if (write && base->form != Type::Parameter && read->result.element &&
             write->result.element && *read->result.element != *write->result.element) {
             s.fail("E0102",
@@ -19264,7 +19252,7 @@ class Checker {
                 !distinct_structure(program, *base)) {
                 // c7 slice 4: `a[i]` on a user type is its ops::Index Output.
                 // A generic owner's index (`ArrayList<T>.index`) binds T from the receiver.
-                if (Function* read = index_method(*base, "Index", "index", e->args[1])) {
+                if (Function* read = index_method(*base, LangItem::Index, "index", e->args[1])) {
                     if (auto output = method_hint(read, *base); output && output->element) {
                         return *output->element;
                     }
@@ -19328,14 +19316,13 @@ class Checker {
         if (!entry || !left || distinct_structure(program, *left)) {
             return {};
         }
-        const auto [interface_name, method] = *entry;
+        const auto [role, method] = *entry;
+        const Interface* interface = program.lang_interface(role);
         if (rhs && right && user_operand(*right) && !distinct_structure(program, *right) &&
             left->form == Type::Named && (left->numeric() || left->name == "bool")) {
-            auto found =
-                statement_operator_methods(*left, interface_name, method, *rhs, (*rhs)->span);
+            auto found = statement_operator_methods(*left, interface, method, *rhs, (*rhs)->span);
             return found.size() == 1 ? std::optional<Type>{found[0]->result} : std::nullopt;
         }
-        const Interface* interface = ops_interface(interface_name);
         if (!interface || !user_operand(*left)) {
             return {};
         }
@@ -26322,6 +26309,7 @@ class Phases {
         size_t struct_count = 0, enum_count = 0;
         program.lang_structs.fill(nullptr);
         program.lang_enums.fill(nullptr);
+        program.lang_interfaces.fill(nullptr);
         program.builtin_declarations.fill(nullptr);
         for (const auto& unit : program.units) {
             struct_count += unit->module.structures.size();
@@ -26342,6 +26330,14 @@ class Phases {
                 if (unit->shipped_std || !enumeration.annotations.empty()) {
                     each(*unit->source, enumeration, [&] {
                         bind_lang_item(*unit, enumeration, LangItemKind::Enum, program.lang_enums);
+                    });
+                }
+            }
+            for (auto& interface : unit->module.interfaces) {
+                if (unit->shipped_std || !interface.annotations.empty()) {
+                    each(*unit->source, interface, [&] {
+                        bind_lang_item(*unit, interface, LangItemKind::Interface,
+                                       program.lang_interfaces);
                     });
                 }
             }
@@ -26536,7 +26532,7 @@ class Phases {
                     // IS1 A6 (D701): `fn Vec3.Mul<f32>.mul` on a local type declares under
                     // name + qualifier; check_conformances links it to the conformance.
                     enter(source, f, [&] {
-                        if (!written_interface(*unit, *f.conformance_qualifier)) {
+                        if (!written_interface(program, *unit, *f.conformance_qualifier)) {
                             source.fail("E0003",
                                         "'" + display_type(*f.conformance_qualifier) +
                                             "' is not an interface; a member is 'fn Type.member' "
@@ -28812,30 +28808,6 @@ class Phases {
         same = same && r.borrow_from_fields == f.borrow_from_fields;
         return same;
     }
-    // IS1 A3 (spec 11, D700): a statement `T impl I<..>;` is checked like an impl: it becomes
-    // one StatementRecord (statement = true) and the module's `fn T.m` / `fn q::Sq.m` /
-    // `type T.Name` naming T join the statement whose interface declares that name (the first
-    // statement for T when none does; check_statements then reports E0413). The decl
-    // keeps its statement record index, so a recheck does not add it again.
-    const Interface* written_interface(Unit& unit, const Type& written) {
-        const std::string path = written.name;
-        Module* home = &unit.module;
-        std::string name = path;
-        if (auto dot = path.rfind('.'); dot != std::string::npos) {
-            std::tie(home, name) =
-                exact_member(program, unit, path.substr(0, dot), path.substr(dot + 1));
-        } else if (Module* imported = imported_interface(program, unit, name)) {
-            home = imported;
-        }
-        if (home) {
-            for (const auto& candidate : home->interfaces) {
-                if (candidate.name == name) {
-                    return &candidate;
-                }
-            }
-        }
-        return nullptr;
-    }
     // E0418 across modules: at most one (I, args, T) conformance in the whole program.
     void claim_conformance(Source& source, const Interface* interface, const std::string& key,
                            const std::vector<Type>& arguments, const Module& module, Span span,
@@ -29196,7 +29168,7 @@ class Phases {
                 if (marker_override(unit, decl)) {
                     return; // H4.1: a marker override (register_marker_overrides)
                 }
-                if (path == "Plain" && !written_interface(unit, decl.interface_type)) {
+                if (path == "Plain" && !written_interface(program, unit, decl.interface_type)) {
                     // D575: the same refusal as the list form, before placement rules.
                     source.fail("E0832",
                                 "'Plain' is inferred from the type's layout and cannot be "
@@ -29311,8 +29283,8 @@ class Phases {
                     continue;
                 }
                 first = first ? first : index;
-                const auto* interface =
-                    written_interface(unit, module.statement_records[index].interface_type);
+                const auto* interface = written_interface(
+                    program, unit, module.statement_records[index].interface_type);
                 if (interface &&
                     (type ? std::ranges::any_of(interface->types,
                                                 [&](const auto& a) { return a.name == name; })
@@ -29345,7 +29317,7 @@ class Phases {
                 f.poisoned = true;
                 continue;
             }
-            const auto* wanted = written_interface(unit, *f.conformance_qualifier);
+            const auto* wanted = written_interface(program, unit, *f.conformance_qualifier);
             const auto text = qualifier_text(*f.conformance_qualifier);
             // D726: else the same type + interface + args read through any alias / path.
             const auto canonical_target = spelling_key(program, unit, Type{target});
@@ -29357,7 +29329,7 @@ class Phases {
                     (canonical_target &&
                      spelling_key(program, unit, Type{spelled}) == canonical_target);
                 const bool same_qualifier =
-                    (wanted && written_interface(unit, written) == wanted &&
+                    (wanted && written_interface(program, unit, written) == wanted &&
                      qualifier_text(written) == text) ||
                     (canonical_qualifier &&
                      spelling_key(program, unit, written) == canonical_qualifier);
@@ -29952,9 +29924,8 @@ class Phases {
     // c7 slice 5 (spec 11 Operators, D737): an operator method cannot declare `fails` (it may
     // trap like built-in arithmetic); E0413 with that reason instead of the bare signature
     // mismatch. `async` fns are not parsed yet (E0901 at the declaration).
-    static void operator_method_fails(Source& source, const Interface& interface,
-                                      const Function& f) {
-        if (interface.module_name == "std.ops" && f.result.form == Type::Result) {
+    void operator_method_fails(Source& source, const Interface& interface, const Function& f) {
+        if (f.result.form == Type::Result && program.operator_role(&interface) != LangItem::Count) {
             source.fail("E0413",
                         "operator method '" + f.name.substr(f.name.rfind('.') + 1) +
                             "' cannot declare `fails` (spec 11 Operators: operator methods "
@@ -30258,13 +30229,14 @@ class Phases {
                     }
                     const Interface* a = found[0]->interface.interface;
                     const Interface* b = found[1]->interface.interface;
-                    if (a->module_name != "std.ops" || b->module_name != "std.ops" ||
-                        found[0]->interface.instance_arguments !=
-                            found[1]->interface.instance_arguments) {
+                    if (found[0]->interface.instance_arguments !=
+                        found[1]->interface.instance_arguments) {
                         return false;
                     }
-                    return (a->name == "Index" && b->name == "IndexMut") ||
-                           (a->name == "IndexMut" && b->name == "Index");
+                    return (program.is_lang_item(LangItem::Index, a) &&
+                            program.is_lang_item(LangItem::IndexMut, b)) ||
+                           (program.is_lang_item(LangItem::IndexMut, a) &&
+                            program.is_lang_item(LangItem::Index, b));
                 };
                 ListConformance* partner = index_pair() ? found[1] : nullptr;
                 if (partner) {
@@ -30453,20 +30425,14 @@ class Phases {
                     }
                     if (!f) {
                         if (const auto* backed = backed_enumeration(program, target);
-                            backed && interface.module_name == "std.hash" &&
-                            interface.name == "Hash" && r.name == "hash" &&
-                            r.parameters.size() == 2) {
+                            backed && program.is_lang_item(LangItem::Hash, &interface) &&
+                            r.name == "hash" && r.parameters.size() == 2) {
                             const Type& repr = *backed->repr_type;
                             const Function* int_hash = nullptr;
-                            for (const auto& u : program.units) {
-                                if (u->module.name == interface.module_name) {
-                                    const std::string want = repr.name.str() + ".hash";
-                                    for (const auto& fn : u->module.functions) {
-                                        if (fn.name == want) {
-                                            int_hash = &fn;
-                                            break;
-                                        }
-                                    }
+                            const std::string want = repr.name.str() + ".hash";
+                            for (const auto& fn : entry.interface.home->functions) {
+                                if (fn.name == want) {
+                                    int_hash = &fn;
                                     break;
                                 }
                             }
@@ -30562,8 +30528,8 @@ class Phases {
                             }
                         }
                         if (const auto* backed = backed_enumeration(program, target);
-                            backed && interface.module_name == "std.ops" &&
-                            interface.name == "Eq" && r.name == "eq" && r.parameters.size() == 2) {
+                            backed && program.is_lang_item(LangItem::Eq, &interface) &&
+                            r.name == "eq" && r.parameters.size() == 2) {
                             const Type& repr = *backed->repr_type;
                             auto made = std::make_unique<Function>();
                             made->name = decl.target.name.str() + ".eq";
@@ -34125,6 +34091,7 @@ std::string interface_text(const Module& module) {
         out += "interface ";
         out += interface.name;
         append_generic_names(out, interface.generics);
+        directives(interface.annotations);
         out += " {";
         for (const auto& a : interface.types) {
             out += a.ref ? "ref type " : "type "; // DF.3b, crux-deep-9

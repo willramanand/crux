@@ -19,6 +19,7 @@ pub import std::hash::crc32::crc32;
 
 /// A value that feeds its identity into a hasher: equal values (`ops::Eq`) must feed equal
 /// bytes. Structs implement it field by field (no derive).
+@runtime::lang_item("Hash")
 pub interface Hash {
     fn hash(self: &Self, state: &mut SipHash13);
 }

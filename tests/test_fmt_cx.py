@@ -336,6 +336,9 @@ LAYOUT_SNIPPETS = {
     "reject-lang-item-name": b'module m;\n@runtime::lang_item("AtomicX") struct AtomicX {}\n',
     "reject-lang-item-target": b'module m;\n@runtime::lang_item("Atomic") fn atomic() {}\n',
     "reject-enum-struct-directive": b'module m;\n@layout::align(8) enum E { a, b }\n',
+    "ok-lang-item-interface": (b'module m;\n@runtime::lang_item("Add") pub interface Add<Rhs = Self> {\n'
+                               b'    type Output;\n    fn add(self: Self, rhs: Rhs): Self.Output;\n}\n'),
+    "reject-interface-struct-directive": b'module m;\n@layout::align(8) interface Add {}\n',
     # D1104 grouped imports: nested groups, aliases, trailing commas, `pub`; empty / glob refused.
     "ok-import-groups": b'module m;\nimport a::{b::{X, Y as Z}, c, d::e::F,};\npub import a::{G};\n',
     "reject-import-group-empty": b'module m;\nimport a::{};\n',

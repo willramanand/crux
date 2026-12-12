@@ -88,6 +88,21 @@ entries as those families migrate. The compiler tests require a local twin for
 each advertised role and exercise real and local declarations in one program
 with a cold cache, a warm snapshot and snapshots disabled.
 
+## Interface roles
+
+The compiler binds the sixteen operator interfaces in `std::ops` and the
+`Iterator`, `Operation` and `Hash` interfaces to their declarations. It uses
+these bindings for operator selection, scalar conformance, generator and async
+methods, and the equality and hash methods of integer-backed enums. User
+interfaces with the same names remain available for ordinary calls.
+
+For example, `f32 impl Times<V>` can implement multiplication when `Times`
+re-exports `std::ops::Mul`. The checker resolves each statement in the
+declaring module. A local `Mul` with the same method signature leaves
+`k * v` unavailable. Snapshot format 8 stores interface annotations. The
+checker binds each role again after reading the snapshot. The public interface
+hash includes the annotation.
+
 ## Builtin functions
 
 The parser records `@runtime::builtin` on a bodiless function. The checker

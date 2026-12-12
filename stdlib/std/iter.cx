@@ -9,6 +9,7 @@ import std::memory;
 import std::ops;
 
 /// A source of items, one per `next` call until it returns `null`.
+@runtime::lang_item("Iterator")
 pub interface Iterator {
     ref type Item;
     fn next(self: &mut Self): Self.Item?;

@@ -1152,11 +1152,11 @@ class Instantiator {
     // c7 slice 3 (D735): an operator on a type parameter became a bound std::ops call
     // (`a + b` -> `T.add(a, b)`, `a == b` -> `T.eq(&a, &b)`, `a < b` -> `is_lt(T.compare(&a,
     // &b))`); with a builtin scalar for T it turns back into the built-in operator.
-    static bool std_ops_call(const Expr& e) {
+    bool std_ops_call(const Expr& e) const {
         // The checker resolves the method call to a Call node.
         return (e.kind == Expr::Call || e.kind == Expr::MethodCall) &&
-               e.link_name.starts_with("crux_bound$") && e.bound_interface &&
-               e.bound_interface->module_name == "std.ops";
+               e.link_name.starts_with("crux_bound$") &&
+               program.operator_role(e.bound_interface) != LangItem::Count;
     }
     static bool scalar_receiver(const Expr& c) {
         if (c.args.empty()) {
@@ -1895,7 +1895,7 @@ class Instantiator {
         }
         if (std_ops_call(e) && !statement_conformance(e, *c)) {
             const bool is_eq =
-                e.bound_interface && e.bound_interface->name == "Eq" && e.text == "eq";
+                program.is_lang_item(LangItem::Eq, e.bound_interface) && e.text == "eq";
             const bool backed_eq = [&] {
                 if (!is_eq || c->args.empty() || !program.enumerations) {
                     return false;
@@ -1930,7 +1930,9 @@ class Instantiator {
                         }
                         const std::string target_name = self.name.str() + ".compare";
                         for (const auto& u : program.units) {
-                            if (u->module.name != "std.ops") {
+                            if (std::ranges::none_of(u->module.interfaces, [&](const Interface& i) {
+                                    return &i == e.bound_interface;
+                                })) {
                                 continue;
                             }
                             for (const auto& fn : u->module.functions) {
