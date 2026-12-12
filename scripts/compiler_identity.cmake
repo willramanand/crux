@@ -9,7 +9,8 @@ endfunction()
 function(crux_identity_inputs)
   set(context "crux-build-id-2\n")
   foreach(setting IN ITEMS CMAKE_SYSTEM_NAME CMAKE_SYSTEM_PROCESSOR CMAKE_VERSION CMAKE_GENERATOR
-          CMAKE_SYSROOT CMAKE_LINKER CMAKE_AR CMAKE_RANLIB CMAKE_MSVC_RUNTIME_LIBRARY
+          CMAKE_SYSROOT CMAKE_SYSROOT_COMPILE CMAKE_SYSROOT_LINK CMAKE_LINKER CMAKE_LINKER_TYPE
+          CMAKE_AR CMAKE_RANLIB CMAKE_MSVC_RUNTIME_LIBRARY
           CRUX_CLANG CRUX_LLVM_VERSION CRUX_LINKER CRUX_SELECTED_LLD CRUX_ARCHIVER CRUX_LLVM_AR
           CRUX_RUNTIME_TRIPLE CRUX_RUNTIME_VARIANTS CRUX_RUNTIME_INCLUDES CRUX_HOST_INCLUDE
           CRUX_HOST_LIB CRUX_SANITIZE CRUX_SANITIZE_THREAD CRUX_FUZZ)
@@ -17,7 +18,8 @@ function(crux_identity_inputs)
   endforeach()
   foreach(lang IN ITEMS C CXX)
     foreach(prop IN ITEMS COMPILER COMPILER_ARG1 COMPILER_ID COMPILER_VERSION COMPILER_TARGET
-            COMPILER_EXTERNAL_TOOLCHAIN COMPILER_FRONTEND_VARIANT IMPLICIT_INCLUDE_DIRECTORIES
+            COMPILER_EXTERNAL_TOOLCHAIN COMPILER_FRONTEND_VARIANT STANDARD_INCLUDE_DIRECTORIES
+            COMPILER_LINKER COMPILER_LINKER_ID COMPILER_LINKER_VERSION IMPLICIT_INCLUDE_DIRECTORIES
             IMPLICIT_LINK_DIRECTORIES IMPLICIT_LINK_LIBRARIES STANDARD_LIBRARIES)
       crux_identity_field("${lang}_${prop}" "${CMAKE_${lang}_${prop}}")
     endforeach()
@@ -39,11 +41,26 @@ function(crux_identity_inputs)
             LINK_OPTIONS LINK_FLAGS LINK_DIRECTORIES LINK_LIBRARIES INTERFACE_LINK_OPTIONS
             INTERFACE_COMPILE_DEFINITIONS INTERFACE_COMPILE_OPTIONS INTERFACE_INCLUDE_DIRECTORIES
             C_STANDARD CXX_STANDARD C_EXTENSIONS CXX_EXTENSIONS POSITION_INDEPENDENT_CODE
+            C_VISIBILITY_PRESET CXX_VISIBILITY_PRESET VISIBILITY_INLINES_HIDDEN LINKER_LANGUAGE
             INTERPROCEDURAL_OPTIMIZATION MSVC_RUNTIME_LIBRARY)
       get_property(value TARGET "${target}" PROPERTY "${prop}")
       if(NOT "${value}" STREQUAL "")
         crux_identity_field("${target}.${prop}" "${value}")
       endif()
+    endforeach()
+    # CMake 3.29+ can select a linker separately from CMAKE_LINKER. Custom
+    # selections map to driver options or an executable through per-language variables.
+    get_property(linker TARGET "${target}" PROPERTY LINKER_TYPE)
+    if(linker MATCHES "\\$<")
+      message(FATAL_ERROR "Unsupported build identity expression in ${target}.LINKER_TYPE: ${linker}")
+    endif()
+    if(NOT linker)
+      set(linker SYSTEM)
+    endif()
+    crux_identity_field("${target}.LINKER_TYPE" "${linker}")
+    foreach(lang IN ITEMS C CXX)
+      set(mapping "CMAKE_${lang}_USING_LINKER_${linker}")
+      crux_identity_field("${target}.${mapping}" "${${mapping}}")
     endforeach()
     foreach(prop IN ITEMS SOURCES LINK_DEPENDS LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
       get_property(entries TARGET "${target}" PROPERTY "${prop}")
@@ -112,34 +129,29 @@ function(crux_identity_inputs)
   file(CONFIGURE OUTPUT "${generated}/identity-inputs.txt" CONTENT "@manifest@\n" @ONLY NEWLINE_STYLE UNIX)
   list(TRANSFORM paths PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 
+  # clang-tidy reads every configuration in compile_commands.json. Keep a
+  # concrete rule for each header so one build can prepare all of them.
+  set(headers "")
   if(CMAKE_CONFIGURATION_TYPES)
     foreach(config IN LISTS CMAKE_CONFIGURATION_TYPES)
-      crux_identity_context("${config}" "${generated}/${config}")
+      crux_identity_rule("${config}" "${generated}/${config}")
+      list(APPEND headers "${generated}/${config}/build_id.hpp")
     endforeach()
     string(APPEND generated "/$<CONFIG>")
   else()
-    crux_identity_context("${CMAKE_BUILD_TYPE}" "${generated}")
+    crux_identity_rule("${CMAKE_BUILD_TYPE}" "${generated}")
+    list(APPEND headers "${generated}/build_id.hpp")
   endif()
-  set(header "${generated}/build_id.hpp")
-  set(controls "${CMAKE_CURRENT_BINARY_DIR}/generated")
-  add_custom_command(
-    OUTPUT "${header}"
-    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-            "-DINPUT_LIST=${controls}/identity-inputs.txt" "-DCONTEXT_FILE=${generated}/identity-context.txt"
-            "-DCONFIG_HEADER=${controls}/config.hpp" "-DASAN_HEADER=${CRUX_ASAN_OPTIONS_H}"
-            "-DOUTPUT=${header}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
-    DEPENDS ${paths} "${controls}/identity-inputs.txt" "${generated}/identity-context.txt"
-            "${controls}/config.hpp" ${CRUX_ASAN_OPTIONS_H}
-    COMMENT "Computing compiler build identity"
-    VERBATIM)
   foreach(target IN ITEMS cruxc crux)
-    target_sources(${target} PRIVATE "${header}")
-    target_include_directories(${target} BEFORE PRIVATE "${generated}")
+    target_sources(${target} PRIVATE "${generated}/build_id.hpp")
+    if(CMAKE_CONFIGURATION_TYPES)
+      target_include_directories(${target} BEFORE PRIVATE "${generated}")
+    endif()
   endforeach()
-  set(CRUX_BUILD_ID_HEADER "${header}" PARENT_SCOPE)
+  set(CRUX_BUILD_ID_HEADERS "${headers}" PARENT_SCOPE)
 endfunction()
 
-function(crux_identity_context config directory)
+function(crux_identity_rule config directory)
   string(TOUPPER "${config}" upper)
   crux_identity_field(config "${config}")
   foreach(flag IN ITEMS C_FLAGS CXX_FLAGS EXE_LINKER_FLAGS STATIC_LINKER_FLAGS)
@@ -155,6 +167,18 @@ function(crux_identity_context config directory)
     endforeach()
   endforeach()
   file(CONFIGURE OUTPUT "${directory}/identity-context.txt" CONTENT "@context@" @ONLY NEWLINE_STYLE UNIX)
+  set(controls "${CMAKE_CURRENT_BINARY_DIR}/generated")
+  set(header "${directory}/build_id.hpp")
+  add_custom_command(
+    OUTPUT "${header}"
+    COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DINPUT_LIST=${controls}/identity-inputs.txt" "-DCONTEXT_FILE=${directory}/identity-context.txt"
+            "-DCONFIG_HEADER=${controls}/config.hpp" "-DASAN_HEADER=${CRUX_ASAN_OPTIONS_H}"
+            "-DOUTPUT=${header}" -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
+    DEPENDS ${paths} "${controls}/identity-inputs.txt" "${directory}/identity-context.txt"
+            "${controls}/config.hpp" ${CRUX_ASAN_OPTIONS_H}
+    COMMENT "Computing compiler build identity (${config})"
+    VERBATIM)
 endfunction()
 
 crux_identity_inputs()

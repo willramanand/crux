@@ -151,7 +151,9 @@ user builds is independent.
 to either executable. Runtime commands share their inputs with the collector. The generator rejects
 unsupported expressions in source and link dependencies. It records ordered settings, then passes
 the two configured headers to the hash script as direct dependencies. Multi-configuration builds
-use separate context files and headers. A new or removed header under one of the listed roots
+use separate context files and headers. The tidy and quality targets prepare headers for every
+configuration in the compilation database. Running `scripts/check_cpp.py` directly generates
+any missing headers. A new or removed header under one of the listed roots
 reconfigures the build. Editing an unused header, a vendor pin or a build rule can invalidate
 both tools. The configured include paths also distinguish build directories.
 
@@ -166,6 +168,8 @@ build did no work. Both executables contained the same ID. The hash and graph te
 on Linux x64 Debug with CMake 3.28.3. Independent edits to an LSP source, a nested include,
 a BLAKE3 header, a runtime source and the C flags each changed the ID. Restoring each input
 recovered the original ID. Adding and removing a previously unseen header had the same effect.
+Changing the C++ visibility preset from default to hidden on Linux also changed the ID, and
+restoring the preset recovered the original ID.
 Editing a std comment left the ID unchanged. With the same compiler and cache, changing the
 body of `i32.max` changed a probe's exit code from 17 to 13 and restoring it returned 17.
 One Windows run with concurrent work took 116 seconds for a clean pair at five jobs, 7.9 seconds

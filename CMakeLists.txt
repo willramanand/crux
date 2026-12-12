@@ -1047,9 +1047,9 @@ if(BUILD_TESTING)
   # tidy/quality need the generated build_id.hpp: build it first rather than letting check_cpp.py
   # start a nested build inside this one.
   add_custom_target(tidy COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --tidy-only
-    DEPENDS "${CRUX_BUILD_ID_HEADER}" VERBATIM)
+    DEPENDS ${CRUX_BUILD_ID_HEADERS} VERBATIM)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS "${CRUX_BUILD_ID_HEADER}" VERBATIM)
+    DEPENDS ${CRUX_BUILD_ID_HEADERS} VERBATIM)
   # T2 (gate-speed-t1.md `### T2`, D-T2.2): the suite runs as ctest shards (CRUX_TEST_SHARD=i/n, every test
   # exactly once), each with CRUX_SUITE_SHARD_JOBS workers and PROCESSORS to match, so `ctest -j` packs them
   # beside the other tests instead of one 8-worker test that holds every slot (G3 was 576 s + 951 s serial).

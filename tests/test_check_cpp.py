@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import sys
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 WORK = Path(sys.argv[1]).resolve()
@@ -95,6 +96,30 @@ class TidyFiles(unittest.TestCase):
         for name in names:
             at = lines.index(f"Checking {Path('src') / name}")
             self.assertEqual(lines[at + 1], f"diag for {name}")
+
+    def test_generates_missing_configurations(self):
+        build = WORK / "build"
+        (build / "CMakeCache.txt").write_text(
+            "CMAKE_CONFIGURATION_TYPES:STRING=Debug;Release;RelWithDebInfo\n", encoding="utf-8")
+        existing = build / "generated/Debug/build_id.hpp"
+        existing.parent.mkdir(parents=True)
+        existing.touch()
+
+        def generate(command, cwd):
+            self.assertEqual(command, ["cmake", "--build", str(build), "--target",
+                                       "generated/Release/build_id.hpp", "generated/RelWithDebInfo/build_id.hpp"])
+            for name in command[4:]:
+                (build / name).parent.mkdir(parents=True)
+                (build / name).touch()
+            return check_cpp.subprocess.CompletedProcess(command, 0)
+
+        with mock.patch.object(check_cpp.shutil, "which", return_value="cmake"), \
+                mock.patch.object(check_cpp.subprocess, "run", side_effect=generate) as run:
+            check_cpp.ensure_generated(build)
+            # The CMake tidy and quality targets prepare every header. A nested
+            # invocation would run a second build inside the first one.
+            check_cpp.ensure_generated(build)
+            run.assert_called_once()
 
     def test_default_jobs_env(self):
         old = check_cpp.os.environ.get("CRUX_TIDY_JOBS")
