@@ -63,3 +63,10 @@ interrupts the reactor. A separate reactor waker is necessary for local tasks.
 See [migration](../migration/language.md#l1011a--add-timers-and-wake-support-to-custom-reactors)
 for the two methods a custom reactor must implement. The OS handle ceiling
 still applies to raw Windows wait handles.
+
+On Windows, a wake signals the reactor event and posts a completion packet.
+When both sockets and raw handles are present, the initial socket poll can
+consume a packet posted after the initial handle poll. The reactor checks
+the event again before blocking. The Windows `mixed_wake` fixture places
+cancellation and foreign timer removal in this interval using a test-only
+wrapper around the nonblocking handle wait.

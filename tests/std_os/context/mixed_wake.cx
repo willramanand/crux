@@ -1,0 +1,119 @@
+// Windows only. Inject a wake after the mixed wait's nonblocking handle check and
+// before the socket preflight. No scheduler timing is needed to hit this window.
+module test_mixed_wake;
+
+import std::atomic::Atomic;
+import std::context::CancelSource;
+import std::context::Canceller;
+import std::context::Reason;
+import std::io;
+import std::net::addr::SocketAddr;
+import std::net::udp;
+import std::os::wait::WaitHandle;
+import std::sync::Mutex;
+import std::sync::Once;
+import std::task;
+import std::task::local::LocalExecutor;
+import std::task::local::Task;
+import std::task::reactor::OsReactor;
+import std::thread;
+import std::time::Duration;
+import std::time::Instant;
+
+static CANCEL: Once<Canceller> = Once.new();
+static TIMER: Once<Mutex<task::Registration?>> = Once.new();
+static FIRED: Atomic<bool> = Atomic.new(false);
+
+extern C fn CreateEventW(attributes: c_size, manual: c_int, initial: c_int, name: c_size): c_size;
+
+export C fn inject_wake() {
+    if (TIMER.is_completed()) {
+        let worker = thread::start(
+            fn(): bool {
+                if let cell = TIMER.get() {
+                    var guard = cell.lock();
+                    *guard.get_mut() = null;
+                    FIRED.store(true);
+                }
+                return true;
+            }
+        );
+        discard (move worker).join();
+    } else if let c = CANCEL.get() {
+        c.cancel();
+        FIRED.store(true);
+    }
+}
+
+// The timeout only bounds a lost wake. The shim triggers the exact interleaving.
+fn wait_once(reactor: &mut OsReactor): bool fails io::Error {
+    FIRED.store(false);
+    let start = Instant.now();
+    try reactor.wait(Duration.from_secs(5));
+    return ok(FIRED.load() && start.elapsed() < Duration.from_secs(3));
+}
+
+fn run(): i32 fails io::Error {
+    var reactor = try OsReactor.new();
+    let socket = try udp::UdpSocket.bind(
+        SocketAddr.v4(127, 0, 0, 1, 0),
+        udp::UdpOptions.default()
+    );
+    let socket_watch = try reactor.register_socket(
+        socket.raw_socket(),
+        task::SOCKET_READABLE,
+        task::Waker.noop()
+    );
+    var raw: usize = 0;
+    unsafe {
+        raw = CreateEventW(0, 0, 0, 0);
+    }
+    if (raw == 0) {
+        return ok(1);
+    }
+    var event: WaitHandle? = null;
+    // SAFETY: transfer ownership of the fresh unsignalled event to the handle.
+    unsafe {
+        event = WaitHandle.from_raw(raw);
+    }
+    if let handle = &event {
+        let watch = try reactor.register(handle, task::Waker.noop());
+        let src = CancelSource.new();
+        discard CANCEL.set(src.canceller());
+        var ex = LocalExecutor.new(1);
+        var job = Task.new(src.context().done());
+        // SAFETY: the job and executor stay in place until the job drops.
+        unsafe {
+            if (!ex.spawn_in(&mut job)) {
+                return ok(2);
+            }
+        }
+        discard ex.run_until_stalled_with(&mut reactor);
+        if (!(try wait_once(&mut reactor))) {
+            return ok(3);
+        }
+        if (ex.run_until_stalled_with(&mut reactor) != 1 || (job.take() ?? Reason.deadline_exceeded) != Reason.cancelled) {
+            return ok(4);
+        }
+        // The same lost-wake window applies to removal of a timer on another thread.
+        let now = Instant.now();
+        let far = now.checked_add(Duration.from_secs(60)) ?? now;
+        let reg = try reactor.register_timer(far, task::Waker.noop());
+        discard TIMER.set(Mutex<task::Registration?>.new(move reg));
+        if (!(try wait_once(&mut reactor)) || reactor.len() != 2) {
+            return ok(5);
+        }
+    }
+    return ok(0);
+}
+
+fn main(): i32 {
+    match run() {
+        ok(code) => {
+            return code;
+        },
+        err(_) => {
+            return 99;
+        },
+    }
+}

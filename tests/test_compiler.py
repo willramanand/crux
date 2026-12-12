@@ -66781,12 +66781,12 @@ fn main(): i32 {
         of failed cases (see the program's comments)."""
         self.run_std_os_program("http", rel, Path(rel).stem, timeout)
 
-    def run_std_os_program(self, subdir, rel, exe_stem, timeout=60):
+    def run_std_os_program(self, subdir, rel, exe_stem, timeout=60, build_flags=()):
         """Builds tests/std_os/<subdir>/<rel> (debug) as <exe_stem> and asserts it exits 0 (the exit
         code is a bitmask of failed cases)."""
         fixture = self.fixture((ROOT / "tests/std_os" / subdir / rel).read_text(encoding="utf-8"))
         exe = RUN / (exe_stem + (".exe" if os.name == "nt" else ""))
-        r = self.invoke("build", fixture, "--debug=full", "-o", exe, "--format", "json", timeout=90)
+        r = self.invoke("build", fixture, "--debug=full", *build_flags, "-o", exe, "--format", "json", timeout=90)
         self.assertEqual(r.returncode, 0, self.envelope(r))
         # Latency bounds inside the program scale with host load like the hang guards (D337).
         env = dict(os.environ, CRUX_TEST_SCALE_PCT=str(round(SCALE * 100)))
@@ -66861,6 +66861,19 @@ fn main(): i32 {
     def test_std_reactor_timers(self):
         """Timer cancellation, reuse, callback re-entry, shutdown, IO fairness and 10,000 sleeps."""
         self.run_std_os_program("context", "timers.cx", "reactor_timers")
+
+    @unittest.skipUnless(os.name == "nt", "Windows mixed WaitHandle and IOCP backend")
+    def test_std_reactor_mixed_wake(self):
+        """A cancellation or foreign timer drop between the two initial polls must end a mixed wait."""
+        sys.path.insert(0, str(ROOT / "scripts"))
+        import benchmark_compile
+        clang = benchmark_compile.cache_values(COMPILER.parent).get("CRUX_CLANG")
+        if not clang:
+            self.skipTest("compiler build has no CMakeCache.txt naming CRUX_CLANG")
+        shim = RUN / "mixed_wake.obj"
+        source = ROOT / "tests/std_os/context/mixed_wake.c"
+        subprocess.run([clang, "-c", str(source), "-o", str(shim)], check=True)
+        self.run_std_os_program("context", "mixed_wake.cx", "mixed_wake", build_flags=(f"--link-archive={shim}",))
 
     def test_std_context_signal_cancel(self):
         """os::signal::cancel_on: a signal from the set cancels the scope < 50 ms x 20 (POSIX SIGTERM-to-self, Windows Ctrl-C to its own console), empty set rejected, one slot shared with SignalListener, drop restores the previous disposition (ignored SIGHUP stays ignored) and the default action (process ends) (std-context 1.4)."""

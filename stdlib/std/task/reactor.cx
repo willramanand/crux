@@ -845,6 +845,20 @@ fn wait_backend(reactor: &mut ReactorCore, timeout: Duration?, millis: u64) fail
         return ok();
     }
 
+    // A wake between the two polls sets the event and posts an IOCP packet. The
+    // socket preflight can consume that packet without reporting a socket. Check
+    // the paired event before blocking. Later packets reach the blocking wait.
+    match sys::handles_wait(reactor.handles.as_slice()[0..1], 0) {
+        ok(index) => {
+            if (index != null) {
+                return ok();
+            }
+        },
+        err(code) => {
+            return err(io::Error.from_os(code));
+        },
+    }
+
     ensure_mixed_slots(reactor);
     let count = reactor.ids.len();
     let port = reactor.sock_poller.wake_handle();
