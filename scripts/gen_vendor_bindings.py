@@ -194,7 +194,16 @@ def render_lib(name, built_dir, crux):
         f"module {module_name};\n"
     )
     rendered = header + "\n" + "\n\n".join(kept) + "\n"
-    return REPO / out_rel, rendered
+    # The selected declarations gain documentation and can contain long
+    # callback signatures. Use the same formatter as the committed std tree.
+    target = REPO / out_rel
+    formatted = subprocess.run(
+        [crux, "fmt", "--stdin", "--stdin-filepath", str(target)],
+        input=rendered.encode("utf-8"), capture_output=True,
+    )
+    if formatted.returncode != 0:
+        raise SystemExit(f"gen_vendor_bindings: crux fmt failed for {name}: {formatted.stderr.decode('utf-8', 'replace')}")
+    return target, formatted.stdout.decode("utf-8")
 
 
 def main(argv):
