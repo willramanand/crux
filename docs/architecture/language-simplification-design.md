@@ -25,12 +25,12 @@ Every change below is checked against these. Short codes are used in the per-cha
 
 ### 0.2 Complexity and Inference Principle (proposed normative text)
 
-> A Clynx program states every fact that crosses a package boundary or changes what the program does at run time
-> (ownership transfer, allocation, synchronization, suspension, failure). The compiler infers every fact that is
-> local to a body or a package and that the written program already determines. An inferred fact that a consumer
+> A Clynx program states ownership, external contracts and actions with observable costs, including allocation,
+> synchronization, suspension and failure. The compiler may infer facts that follow predictably and safely from
+> local code or declared contracts, without adding hidden runtime work or weakening diagnostics. An inferred fact that a consumer
 > outside its body reads is published in the defining item's interface fingerprint; inference never reads another
-> unit's body. One fact has one spelling: semantic facts are keywords or bounds; build, codegen, link and layout
-> hints are `@ns::name` annotations.
+> unit's body. Prefer a general rule, structural capability or library operation to a new special case. Give each fact one
+> spelling. Reserve sealed annotations for compiler contracts and named annotations for explicit policy and hints.
 
 Evaluation of the principle against the evidence:
 
@@ -38,18 +38,23 @@ Evaluation of the principle against the evidence:
 |---|---|---|---|---|
 | State boundary facts | API stability; separate compilation | A1 §5 (alternative B leaks private edits into API); A6 §3 | some writing at pub items | adopt |
 | State run-time-visible facts | N3, N4, N5 hold by construction | A8 §6 rejects last-use implicit move; A2 §6 rejects implicit boxing | — | adopt |
-| Infer local facts | removes ~590 `<ref T>`, 528 `from`, 504 closure return types, 774 `&*` | audit §3, §5.5 | inference order bugs | adopt with per-feature acceptance tests |
+| Infer local facts | targets ~590 `<ref T>`, 528 `from`, 504 closure return types, 774 `&*` | audit §3, §5.5 | inference order bugs | adopt with per-feature acceptance tests |
 | Inference-Publication Rule | incremental builds stay per-unit | A6 §3; vortex taint 1,500/1,512 units shows what unscoped effects cost | fingerprint churn if facts flap | adopt; `--explain-cache` names the flipped fact |
 | One spelling per fact | concept count drops | five capability spellings (A7 §2.2) | migration churn | adopt; fix-its for every move |
 
 ### 0.3 Feature-evaluation criteria (for spec adoption)
 
-A proposed language feature is adopted into the spec only when all hold:
+Recommendation for L6.7. Make the principle normative after user review. Put the evaluation criteria in the
+specification's design guidance. They govern feature proposals, while measured budgets belong to the roadmap.
+For each proposal, compare keeping the current rule, composing existing rules, a library solution and the proposed
+compiler change. Record allocation, copying, reference counting, synchronization, dispatch, runtime dependencies,
+generic instantiation, incremental invalidation, diagnostics and freestanding behavior. Explain how to teach the
+result. Evaluate each feature against all eight criteria.
 
 | # | Criterion | Measure |
 |---|---|---|
 | F1 | Passes N1–N15 | checklist in the design row |
-| F2 | Removes more user-written tokens or concepts than it adds | counted on std + packages + vortex (excluding generated `out/`) |
+| F2 | Justifies its concept and token cost through measured simplification or a necessary safety repair | counted on std + packages + vortex (excluding generated `out/`) |
 | F3 | Local reasoning: a reader can predict behavior from the body and the signatures it calls | no body-to-caller inference edges outside the package |
 | F4 | Build cost measured | A/B on the L4.1 harness; budget stated in the row (default ≤ 1% vortex edit, ≤ 5% for borrow-heavy work) |
 | F5 | Diagnostics exist before the feature: every new rejection has a code, a rule name and, if mechanical, a fix-it | registry entry (L1.3) |
@@ -63,7 +68,7 @@ Everything else in this document is inference, sugar, or library over these.
 
 | Concept | Rule | Kept from today? |
 |---|---|---|
-| `T` | value, owned by its binding; moves on `move`, `return`, scope end | yes |
+| `T` | value, owned by its binding; moves on explicit transfer and the proposed D2.5 exits, otherwise drops at scope end | return elision new |
 | `own T` | unique heap owner; transfer always visible at the call site | yes |
 | `&T` | shared loan | yes |
 | `&mut T` | exclusive loan; coerces to `&T` where a non-generic `&T` is expected (D2.4) | coercion new |
@@ -72,7 +77,7 @@ Everything else in this document is inference, sugar, or library over these.
 | Provenance | a returned loan comes from the receiver; without a receiver, from every borrowed input; `from` narrows (D2.3) | default widened |
 | `linear T` | must be consumed on every success exit; destructor runs on error-class exits (§8) | yes |
 | Capabilities | Copy, Plain, Zeroable, Transfer, Share, ReloadSafe, Owned, NoDrop: structural, memoized, one spelling family | consolidated (structural-capabilities.md) |
-| Cleanup | reverse-order drop + lazy `defer` at every exit; panic terminates | `defer` redesigned (D4.2) |
+| Cleanup | reverse-order drop + lazy `defer` on ordinary exits and cancellation, panic terminates | `defer` redesigned (D4.2) |
 | Errors | `Result` + `try` + `fails`; no exceptions | yes |
 | Trust | `unsafe {}` and `impl unsafe X` only; std privilege only via sealed lang items | sealing new |
 
@@ -82,6 +87,13 @@ Large changes carry the full field table. Smaller ones use the compact table in 
 fields condensed. Field names: Existing, Root cause, Rule (syntax + semantics), Alternatives, Safety model,
 NN check, Compiler, Std, Runtime, Build cost (incl. incremental), Diagnostics, Tooling, Migration, Acceptance.
 
+For compact entries, use the linked audit finding for the current behavior and cause, the matrix for alternatives
+and rationale, and the roadmap row for the file map, compatibility and test gate. Apply these defaults unless the
+entry overrides them. A checker-only rule changes neither runtime representation nor std APIs. Retain the explicit
+spelling as the comparison case, verify equivalent lowered behavior and compare warm and clean checks. Each
+rejection reports the violated rule and source location through D7.2. A changed public fact must be recorded
+according to D3.1. A breaking change requires a migration entry and any mechanical repair under D7.8.
+
 ## D0. Correctness first
 
 ### D0.1 Async operation Transfer/Share from the frame (L10.0)
@@ -90,8 +102,8 @@ NN check, Compiler, Std, Runtime, Build cost (incl. incremental), Diagnostics, T
 |---|---|
 | Existing | Op struct markers checked at checker.cpp:17583–17595 with only borrowed params as fields; `async_transform.cpp:822–830` refills fields later. Probe `async/p14b`: op holding a non-Transfer `Shared<u32>` across await is accepted by `thread::start`. |
 | Root cause | marker check runs before the frame exists |
-| Rule | Op is Transfer iff every param type is Transfer (signature-determined). The transform then checks every frame slot (locals live across an await, child ops): a non-Transfer slot in a Transfer op = **E0865** "`s: Shared<u32>` is kept across `await` in a Transfer operation; mark `@task::local async fn`". `@task::local` makes the op never Transfer. Same for Share. |
-| Alternatives | (a) derive markers from the frame (Rust auto-trait leakage): body → caller edge, breaks N13/incremental; (b) ops never Transfer: kills MT executors and `blocking::Pool` handoff. Both rejected (A4 C4). |
+| Rule | Unless explicitly local, an operation promises Transfer only when all parameters do. Compute this guarantee before checking caller bounds. The transform then checks every frame slot (locals live across an await, child ops): a non-Transfer slot in a Transfer op = **E0865** "`s: Shared<u32>` is kept across `await` in a Transfer operation; mark `@task::local async fn`". `@task::local` makes the op never Transfer. Check Share independently by the same rule and suppress both guarantees on local-only operations. |
+| Alternatives | (a) derive markers from the frame (Rust auto-trait leakage): body → caller edge, destabilizes the public contract; (b) ops never Transfer: kills MT executors and `blocking::Pool` handoff. Both rejected (A4 C4). |
 | Safety model | closes a data race (non-atomic refcount on two threads) |
 | NN check | N11 fixed; N13 kept (no body leak); N5/N6 unaffected |
 | Compiler | `async_transform.cpp` slot check; checker signature marker; parser `@task::local` |
@@ -101,7 +113,7 @@ NN check, Compiler, Std, Runtime, Build cost (incl. incremental), Diagnostics, T
 | Diagnostics | E0865 with slot name + await line; note naming `@task::local` |
 | Tooling | LSP hover on async fn shows live-across-await set (D7.4) |
 | Migration | `@task::local` on flagged std/package ops; migration entry yes |
-| Acceptance | p14b → E0865; `@task::local` variant → E0863 at `thread::start`; Transfer-only frames pass; generic instance with non-Transfer `T` rejected per instance; std + rhift build |
+| Acceptance | p14b has a non-Transfer **parameter**, so handoff fails with E0863. A separate operation with transferable parameters and a non-Transfer **local** across suspension must fail with E0865. Its `@task::local` variant fails at handoff with E0863; Transfer-only frames pass; generic instance with non-Transfer `T` rejected per instance; std + rhift build |
 
 ### D0.2 Instance identity (L3.4 = L-OWN.1)
 
@@ -110,7 +122,7 @@ NN check, Compiler, Std, Runtime, Build cost (incl. incremental), Diagnostics, T
 | Existing | `make_instance` (checker.cpp:4530) keys by `"Box2<" + spelled arg name + ">"` (4559–4567); a parameter `V` from two scopes with different bounds shares one instance. Probes `ownership/p07` min_m (false E0205), min_n (false accept), min_o (E9000 ICE at lowering/statements.cpp:235). |
 | Root cause | parametric args keyed by spelling, not identity |
 | Rule | instance key = spelling + declaring-scope id + capability bits (`same_param_traits` fields, 4577) |
-| Alternatives | none sound |
+| Alternatives | Rechecking every lookup avoids stale reuse but duplicates work. A scope key preserves reuse within one declaration |
 | Safety model | generic body check becomes sound; lowering backstop stays as an assert |
 | NN check | N11 fixed |
 | Compiler | `make_instance`, `scope_type_parameter`, std_snapshot instance keys, LSP |
@@ -134,11 +146,11 @@ bans module-name compares outside the lang-item table builder. Closes probes `ca
 | Root cause | no rule was written for the third exit kind |
 | Rule | **cancellation is an error-class exit**: exactly like a failing `try`, linear values run their destructor (rollback) and the success obligation does not apply. Written in manual 07 + 26 and the cleanup matrix (§8). |
 | Alternatives | forbid linear values live across await (too strict: DB transactions over async connections are the main use); require `defer await` for linear values (depends on D6.7) — both in the matrix |
-| Safety model | memory + resource safe: destructor = rollback by contract of `linear` types with destructors; linear types without a destructor live across await = compile error (no safe cancel path) |
+| Safety model | Require a synchronous rollback destructor for each live linear slot at any cancellable state, including by-value parameters before first poll. Reject a slot without one |
 | NN check | N11 kept; N10 kept (no unwinding) |
 | Compiler | E-code for "linear type without destructor live across await" (reuse E0208 family with a cancellation note) |
 | Runtime | unchanged (current lowering is already this) |
-| Build cost | none |
+| Build cost | Inspect initialized slots per suspension state |
 | Acceptance | trace tests: cancel at each state with a live linear Txn → rollback once; linear without destructor across await → compile error |
 
 ### D0.5 Other phase-0 defects
@@ -146,7 +158,7 @@ bans module-name compares outside the lang-item table builder. Closes probes `ca
 | Defect | Evidence | Fix | Row |
 |---|---|---|---|
 | Marker check 2^n | probe `capabilities/p06`: n=24 → 12.8 s; marker_rule 1552–1748 has no memo | memo per type id now; full Caps model later (SC §5) | LC1a |
-| `own Fn` as `&Fn` ICE | A8 B1, lowering/types.cpp:261 | lower via borrowed vtable view | L-DX.5 |
+| `own Fn` as `&Fn` ICE | A8 B1, lowering/types.cpp:261 | lower via borrowed vtable view | L3.7 (L-DX.5) |
 | False E0301 through `&mut FnMut(..): Result` / `&mut Task<fallible>` | A2 B1 (probe p26f), A8 B2 (borrowing.cpp:6594) — likely one family | narrow obligation evaluation to the called value | L3.7 bug sweep |
 | Guard across await accepted | probe `async/p13` | `@task::not_across_await` (D6.6) | L10.9 |
 | Windows reactor 63-handle cap: 64th deadline never wakes | context.cx:728–733, reactor.cx:511–516 | timer heap | L10.11a |
@@ -163,7 +175,8 @@ bans module-name compares outside the lang-item table builder. Closes probes `ca
 | Capability a type has or lacks | conformance statement | `P impl Copy;`, `P impl not Share;`, `P impl unsafe Transfer;`, `Pair<T: Copy> impl Copy;` |
 | Requirement on a type parameter | bound | `T: Owned + Transfer`, `T: NoDrop` |
 | Widening what `T` admits | one prefix | `<linear T>` (only remaining parameter prefix) |
-| Build / codegen / link / layout hint | `@ns::name` annotation | `@codegen::inline`, `@link::library("ws2_32")`, `@task::local` |
+| Build / codegen / link / layout hint | `@ns::name` annotation | `@codegen::inline`, `@link::library("ws2_32")` |
+| Explicit task policy | module-qualified annotation on a declaration | `@task::local`, `@task::not_across_await` |
 | Trust | `unsafe` | `unsafe {}`, `impl unsafe X` |
 
 Contested: conformance statement vs prefix (`pub copy struct`, A3 C1). Picked statement form so one family covers
@@ -172,7 +185,7 @@ add, remove and unsafe add (LD-012, matrix M-03).
 ### D1.2 Capabilities
 
 See [structural-capabilities.md](structural-capabilities.md). The design doc depends on: Caps bitset with SCC fixpoint
-and per-generic formula (LC1/LC5); `impl not X` (LC3); sealed provenance (LC2); `Owned` and `NoDrop` bounds; `Unique<T>`;
+and per-generic formula (LC1); `impl not X` (LC3); sealed provenance (LC2); `Owned` and `NoDrop` bounds; `Unique<T>`;
 `Region` sealed unsafe interface; pub Copy/Plain assertions (LC6).
 
 ### D1.3 Derived Eq / Hash / Order (L-DX.3)
@@ -194,7 +207,7 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 | Change | Count | Rule | Migration |
 |---|---|---|---|
 | delete `pub(std)` | 816 sites | `pub(pkg)` covers it; std is a package | fix-it rewrite |
-| unreserve `public`, `spawn`, `tasks` | — | `async let` replaces `tasks{spawn}` (D6.4); `public` never used | none |
+| unreserve `public`, `spawn`, `tasks` | — | unreserve `public` first. Keep contextual parsing for `tasks{spawn}` until the D6.4 migration | none |
 | `inline` / `noinline` → `@codegen::inline` / `@codegen::noinline` | — | hint → annotation (D1.1) | fix-it |
 | lang constructs resolve lang items without an import | `gen fn` → `std::iter`, `size_of` → `memory` (A7 §7 #8) | lang items are found by id | none |
 | redundant `ref` on Fn bounds | 57 (A2 §4) | lint, then gone with D2.2 | fix-it |
@@ -216,7 +229,7 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 | Alternatives | keep marker (K); full structural inference without the pub keyword (I2, needs api-diff) — matrix M-05 |
 | Safety model | unchanged mechanism: E0207 + loan propagation key off `contains_borrow` of the instance |
 | NN check | N11 kept; N13 kept (field types + args are already in the fingerprint; no new edge, A1 §1) |
-| Compiler | `contains_borrow` for Named instances = OR over args; E0207 sites; ref-struct param paths in borrowing.cpp |
+| Compiler | `contains_borrow` for Named instances includes arguments and actual loan-bearing fields; E0207 sites; ref-struct param paths in borrowing.cpp |
 | Std | merge twins; iterator adaptors storable over owned inputs |
 | Runtime | none |
 | Build cost | one OR per instance, cached |
@@ -235,7 +248,7 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 | Safety model | generic bodies are checked with today's `<ref T>` rules (SA.12, D1031, D1000), already implemented; `Owned` checked at instantiation like Copy. Template borrow-checked once parametrically; instances never re-run borrow analysis (A6 §3). |
 | NN check | N11 kept if std unsafe containers are audited; N15: gate below |
 | Compiler | instantiate_type E0204 path, bound `Owned`, borrowing.cpp generic-body rules |
-| Std | audit every unsafe generic container for "stores `T` beyond the instance value" → `Owned` (joins LC4 audit); `ArrayList<StringView>` becomes a borrowed local instance; `ArenaList` stops being sealed |
+| Std | audit every unsafe generic container for "stores `T` beyond the instance value" → `Owned` (LC4a before the flip); `ArrayList<StringView>` becomes a borrowed local instance; `ArenaList` stops being sealed |
 | Runtime | none |
 | Build cost | borrow work A/B on synthetic vortex via L4.1 counters: **≤ +5%** or the flip does not land |
 | Diagnostics | error moves to the library body: "`T` needs `Owned` because it is stored by `new` (line …)"; the one-scope limit names which push added the loan |
@@ -275,10 +288,10 @@ requires no live loans, so no `&InteriorMut` can survive a move. Class: **after 
 
 | Field | Content |
 |---|---|
-| Existing | `return move x` required: vortex 1,294, weft 411, std 482 (~3.4k with other consumers) |
+| Existing | `return move x` required: vortex 1,294, weft 411, std 482 (audit §3 counts 3,110 direct return candidates including `ok`) |
 | Rule | the operand of `return`, `return ok(..)`/`err(..)`, and a tail expression moves implicitly when it is a **whole local or by-value param**. `discard x` of an owned local drops it. Fields stay explicit (`return move self.f`). Open: by-value `self` fields (A8 §7) → LD-031. |
 | Alternatives | last-use implicit move everywhere (Swift): hidden transfer mid-scope — rejected (N4) |
-| Safety | the binding dies at that point anyway; drop timing identical |
+| Safety | allow elision only if the binding ends at this exit and the explicit move would pass every loan and deferred-use check. Preserve drop timing |
 | NN | N4: no hidden transfer — the scope ends at that token |
 | Compiler | checker move rule for return operands |
 | Migration | sweep `return move local` → `return local` (optional) |
@@ -318,7 +331,7 @@ on default bodies (exist) and D2.2. Acceptance: s08/s18/s22 fail_* pass.
 
 | Item | Rule | Row | Class |
 |---|---|---|---|
-| `own I` + `std::any` | owned interface object (fat ptr, drop slot); `new T as own I`; then `Any` downcast. Removes weft di.cx unsafe. | L-DX.6 | after prereqs (L9.2 audit; layout + Transfer risk high) |
+| `own I` + `std::any` | owned interface object (fat ptr, drop slot); `new T as own I`; then `Any` downcast. Removes weft di.cx unsafe. | L-DX.6 | after prereqs (LC4a audit, layout and Transfer risk high) |
 | Deref | `.get()` hop via a Deref interface; never auto-`.lock()` (N5) | L7.2 | implement |
 | Receiver-driven method lookup | search the defining module of the receiver type without an import | L-DX.8 | after D1.5 |
 | Needless `discard` | measure share of vortex's ~9.3k `discard` that are needless before any syntax change | L8.2 | investigate |
@@ -335,7 +348,7 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 | generic param admits borrows (D2.2) | anywhere | bounds are signature |
 | `from` default (D2.3) | anywhere | signature-only |
 | receiver view (D2.8) | same package | package-internal summary section |
-| closure types/captures (D4.1, D4.7) | enclosing body | body-local; escaping closure types need a nameable env |
+| closure types/captures (D4.1, D4.3) | enclosing body | body-local; escaping closure types need a nameable env |
 | async frame size | anywhere holding the op by value | published (layout) |
 | op Transfer (D0.1) | anywhere | signature-determined |
 | Caps (SC) | anywhere | Caps + per-param formula in `interface_text` and snapshot |
@@ -346,7 +359,7 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 |---|---|
 | Existing | every `make_instance` and similar bumps `body_effects` (checker.cpp:140–160, 4532, 11816) → the whole unit is "tainted" and never summarized. Vortex: 1,500/1,512 units tainted, borrow work 98.1% of cold; classic: 0.5% |
 | Rule (compiler-internal) | each `++body_effects` site becomes `record_effect(Effect{kind, canonical key})`; summary v4 stores per-fn effect lists; on skip, replay through the same idempotent APIs in recorded order. Keys are content-keyed, never per-module ordinals across units. `body_effect_mark` stays as an assertion under `--verify-incremental`. |
-| Alternatives | per-fn taint (subsumed), generic-slice cache first (attacks ~6.5%), full salsa (whole-program, N13) — matrix M-10 |
+| Alternatives | per-fn taint (subsumed), generic-slice cache first (attacks ~6.5%), full query-engine rewrite (unmeasured, N15) — matrix M-10 |
 | Safety | sound iff every effect kind is recorded; verify mode compares replayed vs fresh registry deltas |
 | NN | N13 kept; N15: this is the measured justification for everything in D2/D4 |
 | Build cost | target: vortex edit `units_summarized` ≥ 1,400, borrow work ≤ 30% of cold |
@@ -363,7 +376,7 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 | L4.4 | split surface hash: decl / layout / borrow-export / inline | flipping a replace bit re-keys callers only |
 | L4.9 | per-package checked snapshots (generalise std snapshot) | edit checks only the edited package |
 | L4.10 | parallel body checking via `BodyResult` | byte-identical outputs at 1/N workers |
-| L1.1 (amend) | final build ID = H(bootstrap ID, built artifacts); never stdlib sources; after L0.4 the cxfront term disappears | std comment edit keeps ID |
+| L1.1 (amend) | one compiler ID over target sources, include closure, embedded runtime, output-shaping scripts, toolchain and settings. Track std sources separately | std comment edit keeps ID |
 | L1.4 | `--emit-deps` depfile from the no-op input manifest | depfile ⊇ opened files |
 
 ## D4. Callables and resource management
@@ -372,9 +385,9 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 
 | Field | Content |
 |---|---|
-| Existing | params 100% typed, return types written on 504 of 681 literals; >85% have an expected type (A2 §1.2); `=>` closure with no return type is silently void (B3) |
+| Existing | params 100% typed, return types written on 504 of 681 package literals; >85% have an expected type (A2 §1.2); `=>` closure with no return type is silently void (B3) |
 | Rule | closure param and return types fill from the expected type: Fn bound, `&Fn`, `own Fn`, fn pointer, field, typed `let`. Generic `U` inferred from the `=>` body (`Iter.map`). No expected type → error (incl. B3). Untyped `let f = fn(x) => ..` → error, annotation required (recommended; LD-032 open). Fn kinds stay explicit in signatures. Sugar: bare `f: FnMut(A): R` param = anonymous bound. |
-| Alternatives | `|x|` syntax (second spelling, rejected); infer callee Fn kind from body (API instability, rejected) |
+| Alternatives | `\|x\|` syntax (second spelling, rejected); infer callee Fn kind from body (API instability, rejected) |
 | NN | N3/N4: no boxing, no hidden capture change |
 | Build | ≤ 1% vortex edit bench |
 | Migration | optional sweep |
@@ -391,9 +404,9 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 | Safety | same as inlining the code at each exit |
 | NN | N10 (no unwinding), N3 (no closure storage) |
 | Compiler | parser block form; borrow check per exit edge; lowering emits per exit (as today) |
-| Runtime | zero; code size = N exits (same as today's lowering) |
+| Runtime | No extra closure storage. Measure generated code size as exit count increases |
 | Diagnostics | fix "shared loan" wording for `&mut` receivers |
-| Migration | 23 thoth sites, behavior equal (shared `&pool` args) |
+| Migration | Review all 23 thoth sites. Bind an argument to a local before registration where eager evaluation matters |
 | Acceptance | `defer b.flush(); b.push(4);` accepted; value seen at exit; control transfer out rejected |
 
 `defer await expr;` (D6.7) is the only await-bearing form, async fns only.
@@ -419,8 +432,11 @@ The Inference-Publication Rule (A6 §3) is the gate for every inference feature 
 
 ### D4.5 `consume self` (L7.11)
 
-A `consume self;` statement, legal only in the type's module, ends `self` without running its destructor (spells
-exception X2 explicitly; today `let T { .. } = move self`). Main use: linear Txn `commit`. NN: N4 kept (explicit).
+A `consume self;` statement would end an owned by-value receiver inside its defining module. Lower it through the
+same checked destructuring path as `let T { .. } = move self` (X2). Skip only the outer destructor. Drop remaining
+initialized fields once and reject a live loan or outstanding linear field. This gives a transaction's commit path
+an explicit endpoint without introducing a general escape from cleanup. Test the successful commit, rollback on
+error before consumption, a borrowed receiver and a later use of the consumed receiver.
 
 ### D4.6 BufWriter
 
@@ -437,21 +453,21 @@ Open (LD-035): linear (forces `finish`) vs drop-flush-ignoring-error. Today `pro
 | export index | full-closure loader (modules.cpp ~1668) | facade pub import → index rows; symbol import loads defining module + signature deps | L5.2 | sqluuid ≤ uuid + 2 modules |
 | declaration-only std loading | — | bodies from snapshot on reach | L5.3 | — |
 | contract card | prose 139 panic mentions, 0 tags | derived card (alloc / panics / blocks / thread) in doc JSON, HTML, hover | L5.4 | derived, never hand tags |
-| naming sweep | A5 §3 | `try_` = fails only; allocator `_in` suffix; Duration everywhere; iterator/error names; `_to` encoders | L5.5 | migration rows in std-migration.md |
+| naming sweep | A5 §3 | `try_` = fails only; allocator `_in` suffix; Duration everywhere; iterator/error names; `_to` encoders | L5.5 | migration entries in `docs/migration/language.md` |
 | duplicates | two Contexts, stream interfaces, SqlCancel, hex/base64, `same_sv` ×5 | one of each; `task::Context` → `task::Cx` (D6.8, LD-015; 05's `PollCx` not taken) | L5.6, L7.1 | — |
 | std boundary | sqlite/odbc, QUIC/h3, smtp, validate/jobs in std | **open, user decision** (touches sql-split) | L5.7 | — |
 | HTTP stays in std | user decision | keep | — | — |
 
 ## D6. Async and concurrency
 
-Order fix (A4): pinning before borrowing children. Sequence: L10.0 → L10.1 → (L10.2 ∥ L10.3 ∥ L10.11a) → L10.4 →
+Order fix (A4): pinning before borrowing children. Sequence after phase 0 (L10.0, L10.0b, L10.11a): L10.1 → (L10.2 ∥ L10.3) → L10.4 →
 L10.5 → L10.6 → L10.7 → L10.8 → L10.9 → L10.10 → L10.11b–d.
 
 | # | Change | Existing / evidence | Rule | NN | Row |
 |---|---|---|---|---|---|
 | D6.1 | op Transfer | D0.1 | — | — | L10.0 |
 | D6.2 | parking `block_on` | busy-spins, >1M polls in 500 ms (probe `async/p11`) | per-thread parker; `block_on_spin`, `block_on_with(park)` for freestanding; leaves return `unsupported` instead of blocking | N6: no hidden reactor; N14 | L10.2 |
-| D6.3 | flow-based pinning, then lift E0209 | E0209 blocks ordinary code (p02/p09/p18); async_sql: 92 `AtomicShared` + 90 `.lock()` | D1127 + rules P1–P5 (tracked places only; no move out of `own` box; pin-ref inherits through `from`; pin-refs not storable; Fixed ⇒ not Copy/Plain) + frame drop-order guarantee; error **E0211**; one shared post-check pass. Then lift E0209 for `async fn`; remove the async_sql dodge. | N11: ≥25-case adversarial matrix, reviewer high + verifier; N5: removes hidden sync from std | L10.4, L10.5 |
+| D6.3 | flow-based pinning, then lift E0209 | E0209 blocks ordinary code (p02/p09/p18); async_sql: 92 `AtomicShared` + 90 `.lock()` | D1127 + rules P1–P5 (tracked places only; no move out of `own` box; pin-ref inherits through `from`; pin-refs not storable; Fixed ⇒ not Copy/Plain) + frame drop-order guarantee; error **E0211**; one shared post-check pass. Then lift E0209 for `async fn`; remove the async_sql dodge. | N11: ≥25-case adversarial matrix, proof and adversarial traces; N5: removes hidden sync from std | L10.4, L10.5 |
 | D6.4 | structured concurrency | no spawn/join in std; p15 library join works | `join/select` library (after L10.0); `async let` in-frame children (after L10.5); `Group` for dynamic counts. No global spawn. | N3, N6 | L10.6 |
 | D6.5 | cancellation | drop = abort; Windows 63 cap | ambient `Cx.scope`, leaf rule (≤ 1% bench), `timeout/shield/cancel_scope/checkpoint`; cancel × linear per D0.4 | N5 | L10.7 |
 | D6.6 | guards across await | p13 accepted | `@task::not_across_await` type attribute → **E0923**; on MutexGuard, RwLock guards, cell guards, MainThread tokens | — | L10.9 |
@@ -466,7 +482,7 @@ Open: P4 bans the `select(&mut a, &mut b)` loop idiom (LD-036); lending Fn vs `A
 
 | # | Change | Evidence | Rule | Row |
 |---|---|---|---|---|
-| D7.1 | registry + message lint | ≥50 messages cite deleted D-ids; E0102 overloaded (679 sites incl. compiler/src) | registry incl. E0001–4; reserve E0211/E0865/E0922/E0923; lint bans `(D…)`, milestone ids, mangled names; split E0102/E0204/E0902 families | L1.3 (+8.2) |
+| D7.1 | registry + message lint | ≥50 messages cite deleted D-ids; E0102 overloaded (679 quoted occurrences including compiler/src at the audit revision) | registry incl. E0001–4; reserve E0211/E0865/E0922/E0923; lint bans `(D…)`, milestone ids, mangled names; split E0102/E0204/E0902 families | L1.3 (+8.2) |
 | D7.2 | structured diagnostics | 0 notes / 0 fixes on all probes; LSP parses text at 43 sites | `kind`, `rule`, `origin[]`, `fixes[]`; first for E0202/3/4/7/8/9, E0302, E0863, E0902; LSP consumes `fixes[]`; footer `clynx explain` | L3.3 (+8.3), after L0.4 |
 | D7.3 | feature inventory | hand-written capabilities string main.cpp:242–333 (≥11 false) | `features.toml` → capabilities JSON, README table, spec status appendix | L2.3 = L6.1 (8.4) |
 | D7.4 | LSP ownership hovers | — | effective view, result origin, Caps + failing path, captures, live-across-await set, allocation marker | L7.6 (+8.5) |
@@ -487,11 +503,11 @@ order, 4 move transfers duty, 5 error = ordinary cleanup, 6 linear obligations, 
 | owned with `drop fn` | ✓ (2,3) | ✓ (2,3) | ✓ (5) | ✓ (2) | ✗ process terminates (7) | ✓ (8) | ✓ joined/scoped; detached at process end ✗ (7) |
 | moved-out value | none here; duty moved (4) | same | same | same | — | same | same |
 | partially moved | remaining fields ✓ (2,4) | ✓ | ✓ | ✓ | ✗ | ✓ per-slot flags | ✓ |
-| partially constructed | — | — | initialized fields ✓ (5) | — | ✗ | — | — |
+| partially constructed | initialized fields ✓ | ✓ | ✓ (5) | ✓ | ✗ | ✓ | ✓ |
 | lazy `defer` | ✓ body at exit (3) | ✓ | ✓ | ✓ | ✗ (7) | ✓ sync body (8); `defer await` only in async fns, shielded | ✓ |
 | linear with destructor | E unless consumed (6) | success: E unless consumed; literal `return err`: destructor (5,6) | destructor = rollback (5,6) | E unless consumed (6) | ✗ (7) | destructor = rollback, error-class exit (6,8) | `JoinHandle<linear R>` must be joined (6) |
-| linear without destructor | E unless consumed | E unless consumed | E unless consumed | E | ✗ | **E if live across await** (8) | must be joined |
-| borrowed value | loans end (R1) | loans end | loans end | loans end | — | op's loans end | scoped loans end at scope end |
+| linear without destructor | E unless consumed | E unless consumed | E unless consumed | E unless consumed | ✗ | **E if live at any cancellable state** (8) | must be joined |
+| borrowed value | local loans end at last use | returned loans follow result origin | surviving error loans follow the result contract | exiting local loans end | — | frame loans end after cleanup | scoped loans end after join |
 | `own FnOnce` not called | captures dropped once | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ |
 | `&mut FnOnce` not called | caller drops captures | ✓ | ✓ | ✓ | ✗ | ✓ | ✓ |
 | guard (`@task::not_across_await`) | ✓ unlock | ✓ | ✓ | ✓ | ✗ | E if live across await (D6.6) | ✓ |
@@ -500,6 +516,18 @@ order, 4 move transfers duty, 5 error = ordinary cleanup, 6 linear obligations, 
 Documented exceptions kept: `memory::forget` (non-linear only), destructuring / `consume self` in the type's module
 (X2), `process::exit` + panic + detached threads at process end (X3), `Uninit` (X4), `return sub()` with a live linear
 is a success exit (X5).
+
+A branch, loop back edge, early return or propagated error cleans only the scopes it exits. Evaluate the outgoing
+value first and transfer its cleanup duty before running the remaining actions. A returned loan must still have a
+live source permitted by the result contract. For partially initialized values, clean initialized, unmoved fields
+on every ordinary exit and cancellation. Before first poll the frame owns its arguments. At suspension, destroy
+borrowers before their owners. After completion, dropping the frame must not repeat a cleanup or drop the result
+already transferred to the caller.
+
+Synchronous destruction cannot poll an asynchronous cleanup. On cooperative cancellation the executor may poll
+shielded cleanup within its grace period. Abrupt frame destruction or exhausted grace must still run synchronous
+fallbacks and release every resource safely, without promising that a network close or flush completed. Reject a
+linear obligation whose only cancellation path would require another poll. Test both paths independently.
 
 ## 9. Open items (decision ledger ids)
 

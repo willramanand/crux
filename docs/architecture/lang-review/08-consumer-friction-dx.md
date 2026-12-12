@@ -209,7 +209,7 @@ Classification: move to std (adapters) + simplify syntax (let-else).
 
 ### C8. `.get()` on Shared / guards — rank 8 (L7.2)
 
-`.get()` counts: p-rhift 2086 (shared 307, arc 118), weft 372, vortex 313 (59 guard), std 608. s17: 
+`.get()` counts: p-rhift 2086 (shared 307, arc 118), weft 372, vortex 313 (59 guard), std 608. s17:
 `my_rx.get().lock().get().recv()`. Spec SH13 "no auto-deref" (std/shared.cx:99, std/sync/mutex.cx:177).
 L7.2 Deref design covers it; evidence confirms demand. Keep `.lock()` explicit (sync visible); only deref hops.
 

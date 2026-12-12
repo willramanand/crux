@@ -267,7 +267,7 @@ Sweep: 308 std files, 239,662 lines, 6323 `pub fn`. Conventions measured: receiv
 | abstraction | naming | construction | ownership/borrow | alloc | errors | cleanup | iteration | thread | async |
 |---|---|---|---|---|---|---|---|---|---|
 | Read/Write/Seek/Flush (`io/stream.cx:14-44`) | ok | n/a | `&mut self`, caller buf | none | `fails IoError` (alias in 35 files) | n/a | — | per impl | separate AsyncRead/AsyncWrite (`net/async_tcp.cx:35,44`) |
-| File (`fs.cx:76`) | ok | `open` | owns handle | none | IoError | `drop fn` | — | Transfer | — | **no Flush impl** |
+| File (`fs.cx:76`) | ok | `open` | owns handle | none | IoError | `drop fn`, no Flush impl | — | Transfer | — |
 | BufReader/BufWriter | ok | no allocator param | owns inner | hidden global | IoError | drop | no BufRead iface | — | — |
 | Allocator | 4 spellings: `using` 14, `with_capacity_in` 9, `empty_in` 3, `new_in` 1; `sort_in(&AllocRef)` | | | | AllocError | | | | |
 | Iterator | `ArrayListIntoIter` vs `MapIter`/`Keys` vs `FrozenKeys` | | borrow-from | none | — | — | ok | — | — |
@@ -334,7 +334,7 @@ Adherence today: 1 of 9 contract facets structured (`@fails`), and that one is r
 |---|---|---|---|---|---|---|
 | A keep prose | = | = | = | = | readers guess | 0 |
 | B doc tags `@alloc @blocks @panics @thread` hand-written | drift (prose already 139 vs 0 tags) | = | = | = | = | 6323 fns manual |
-| C **generated contract card** in `clynxc doc --format json` + HTML: derived fields `fails`, `may_panic`, `allocates`, `blocks`, `consumes`, `borrows_from`, `invalidates`, `thread`; human tags only `@on_fail unchanged|partial` + `@complexity` | derived = cannot drift; checker-backed | = | doc pass cost (call graph exists for panic check) | doc only | LSP hover shows card | no source edits for derived; human tags incremental |
+| C **generated contract card** in `clynxc doc --format json` + HTML: derived fields `fails`, `may_panic`, `allocates`, `blocks`, `consumes`, `borrows_from`, `invalidates`, `thread`; human tags only `@on_fail unchanged\|partial` + `@complexity` | derived = cannot drift; checker-backed | = | doc pass cost (call graph exists for panic check) | doc only | LSP hover shows card | no source edits for derived; human tags incremental |
 | D naming suffixes encode it (`_alloc`, `_blocking`) | partial | = | = | = | = | huge rename, noisy |
 
 Recommend **C** + small naming rules. Class: **generalize** (doc tooling). Doc JSON already has `tags`, `signature`,

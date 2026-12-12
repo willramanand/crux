@@ -383,7 +383,7 @@ E0704 (37) categories:
 | 1 Normative | language rules only (no ids, no stages, no perf) | `docs/spec/` split per chapter, "Clynx Language Specification" | change = language decision |
 | 2 Implemented status | per-feature status / targets / evidence tests | generated from inventory (§5.4) → spec appendix + `capabilities` + README table | never hand-written |
 | 3 Teaching | manual chapters; every "not yet" = `expect-error` block (L6.2) | `docs/manual/` | doc-tested |
-| 4 Proposed / experimental | design docs with `Status: proposed|accepted|implemented|superseded` + analyzed commit | `docs/architecture/` | header mandatory (lint) |
+| 4 Proposed / experimental | design docs with `Status: proposed\|accepted\|implemented\|superseded` + analyzed commit | `docs/architecture/` | header mandatory (lint) |
 | 5 Rationale / ledger | D-ids → one line each + link | restore `docs/ledger.md` from git history (pre-`76cfb9886`) or strip ids | ids in code must resolve (lint) |
 | 6 Perf targets vs measured | targets in spec §17; measured in bench output | bench JSON + generated table | — |
 | 7 Limitations | from inventory rows with `status: limited` + diag code | generated | paired negative test |

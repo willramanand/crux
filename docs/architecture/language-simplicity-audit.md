@@ -1,6 +1,6 @@
 # Clynx language simplicity audit (current state)
 
-Status: review, 2026-12-11. Not normative: no spec or manual text changes here. Final-report digest:
+This audit describes cairn `16a3fbaf5` on 2026-12-11. All source line numbers and frontend counts refer to that revision. Not normative: no spec or manual text changes here. Final-report digest:
 [language-review-summary.md](language-review-summary.md). Target design:
 [language-simplification-design.md](language-simplification-design.md). Capability model:
 [structural-capabilities.md](structural-capabilities.md). Plan: [language-simplification-roadmap.md](language-simplification-roadmap.md).
@@ -24,21 +24,21 @@ inventory, consumers). Paths below are relative to the cairn root unless they st
 
 ## 1. Executive summary
 
-Clynx's safety core is sound in design and small: four ownership forms (`T`, `own T`, `&T`, `&mut T`) and two loan
+Clynx has a small ownership model with four ownership forms (`T`, `own T`, `&T`, `&mut T`) and two loan
 rules (a loan lives until its last transitive use; a value holding a borrow is a borrowed value) (A1 §0). The
 complexity users pay comes from the layers around that core, not from the core:
 
 1. **Five spellings for one kind of fact.** Capability facts are written as prefix keywords, `impl` statements,
    `impl unsafe`, annotations, and hidden module-name privilege (A7 §2.2, A3 §1).
 2. **Annotation burden that the compiler could carry.** ~590 `<ref T>` parameters in std, 527 bare `from self`
-   clauses, ~3.4k `return move` sites across consumers, 774 `&*` reborrows in vortex, 9,279 `discard`s in vortex
+   clauses, 3,110 direct return candidates in A8, 774 `&*` reborrows in vortex, 9,279 `discard`s in vortex
    (§3, re-counted).
-3. **Soundness holes.** Four confirmed: async op Transfer (L10.0), instance cache keyed by spelled name (L3.4),
+3. **Correctness risks.** Four require action: async op Transfer (L10.0), instance cache keyed by spelled name (L3.4),
    std privilege granted by module *name* (any user file declaring `module std::memory::core;` gets it), and
-   cancellation silently destroying linear values. Plus one compile-time DoS (marker check 2^n) and one ICE.
-4. **Per-unit taint defeats incremental builds on generic code.** 1,500 of 1,512 vortex units are tainted. Borrow
-   work is 98.1% of cold build time there, and 0.5% in classic code (A6 §1).
-5. **Diagnostics without structure.** No notes and no fix-its are emitted anywhere. The LSP parses message text at
+   cancellation dropping linear values without a documented completion rule. Plus one compile-time DoS (marker check 2^n) and one ICE.
+4. **Per-unit taint defeats incremental builds on generic code.** The source scan flags 1,500 of 1,512 generated Vortex units as likely tainted. The private edit repeats
+   98.1% of cold borrow work there and 0.5% on classic 100k (A6 §1).
+5. **Diagnostics without structure.** The A7 probes produced no structured notes or fix-its. The LSP parses message text at
    43 sites. ≥50 messages cite ledger ids from a ledger that was deleted (A7 §3).
 
 Much of the language already works and should stay: explicit `own`, no lifetime parameters, `linear`, Result plus
@@ -63,7 +63,7 @@ Counts are from A7 §1 unless marked. "Spellings" = distinct surface forms that 
 | Copy | `copy struct`, `impl Copy`, implicit for scalars, tuple settle | ≥8 implementations (A3 §2) | — | drift risk |
 | Transfer/Share/ReloadSafe | `impl unsafe Transfer` etc., auto-derivation, module privilege | `is_memory_module` 13, `is_atomic_module` 9 sites | code `impl unsafe` 173 (Transfer 100, Share 58, ReloadSafe 15) | trust spread thin |
 | Linear | `linear struct`, `<linear T>`, `consume` | none | — | keep |
-| Callables | `Fn/FnMut/FnOnce`, `own Fn`, `&mut FnMut`, `fails`, `move [..]` | `erase_borrowed_once` (service.cx:576) | 681 closure literals, 504 with written return type, captures 100% `move` (A2 §1) | inference gap |
+| Callables | `Fn/FnMut/FnOnce`, `own Fn`, `&mut FnMut`, `fails`, `move [..]` | `erase_borrowed_once` (service.cx:576) | 681 package closure literals, 504 with written return type, captures 100% `move` (A2 §1) | inference gap |
 | Cleanup | drop, `defer`, linear consume, partial move | `defer` banned in async (E0901) | `defer` statements: 0 in std/packages/vortex, 23 in thoth | eager `defer` unusable (X6) |
 | Errors | `Result`, `try`, `fails`, `ok/err`, `.map_error` vs `map_err` | Result methods via sealed owner (parser.cpp:5556) | 49% of mapping arms drop the cause (A2 §3) | lossy by default |
 | Async | `async fn`, op markers, `tasks{spawn}`, `block_on`, E0209 | hand-written reactor rules | async_sql: 92 `AtomicShared` + 90 `.lock()` to dodge E0209 (A4) | blocked ordinary code |
@@ -95,6 +95,30 @@ counts exclude `out/` (2,391 generated files), `reference/`, `.claude/`, `.crux/
 | vortex `&*` | 774 | 774 | 774 |
 | vortex size | "4.1 MLOC" (A2) | 651,890 hand-written lines | 652k |
 
+### Reproduction checks
+
+The six A8 trees are vortex, thoth, packaged rhift and veyl, weft and std. The A8 table sums to **2,460**
+`return move` and **977** `ok(move …)` matches. The prose total of 2,474 adds syn to the first column.
+The second pattern includes non-return calls. Restricting both to an explicit return with a single identifier gives
+**2,302 + 808 = 3,110** potential rewrites. These are textual candidates, subject to type checking. Use A8's
+`moves.py` exclusions and skip full-line comments. Count `\breturn\s+move\s+\w+\s*;` and
+`\breturn\s+ok\s*\(\s*move\s+\w+\s*\)` per line. Fields remain explicit in D2.5.
+
+| Check | Result | Scope |
+|---|---|---|
+| `rg -o '"E0102"'` in each source tree | 390 in `src`, 289 in `compiler/src` | Quoted occurrences include registrations. The 679 total predates L0.4 |
+| A3 p03 `python -I scan_unsafe.py stdlib/std` | 356 of 1,798 (19.8%) | Looks for SAFETY nearby or within the first 200 characters of the block. No judgment of the comment's correctness |
+| A3 p05 `python -I classify.py sites.tsv` | 268 / 352 / 44 / 61 | Heuristic A–D token sites across both implementations |
+| A3 p06 `Measure-Command` over `clynxc.exe check g_Share_<n>.cx --no-daemon` | Rerun n=16/20/22/24 took 0.077/0.540/2.063/8.053 s. Control `g_none_24.cx` took 0.096 s. A3 originally saw 12.83 s at n=24 | Single samples. Growth and the control motivate memoization. Host load changes absolute times |
+| A6 `buildperf/v1/nodaemon-body{2,3,4}.json` | 0, 1, 1 units reused. The last two edits repeated 20,520,836 of 20,921,897 cold borrow units | Windows wall times ranged from 86 to 155 s on a busy host. Use work counters for comparisons |
+| External Linux `rss/vortexdev/sample1.json` | Total 4,941 ms, partition 835 ms, artifact validation 218 ms and summary verification 21 ms | The roughly 1.1 s figure combines three stages. Partition memoization alone cannot recover all of it |
+
+The retirement lane found zero differences in its initial 550-item comparison. A separate package and Vortex
+scan covered 841 tracked source files, excluding generated output and the C3 archive. Of 52,211 blocks, the
+comparison found 18 differing runs. Removing only `closure_outer` lines eliminated the differences. The C++
+frontend carried earlier function parameters into test closure names. L0.4 needs a regression test for this case.
+This comparison does not establish identical ASTs for all programs.
+
 ## 4. Strengths
 
 | Strength | Evidence |
@@ -107,7 +131,7 @@ counts exclude `out/` (2,391 generated files), `reference/`, `.claude/`, `.crux/
 | Async ops are plain state machines; no mandatory runtime | A4 C1 |
 | C ABI + freestanding are first-class | A5, A7 |
 | All semantic verdicts already live in C++ (`--frontend=crux` only swaps lexer/parser) | A6 §4.2, main.cpp:612–624 |
-| Borrow-checking is cheap on classic code (0.5% of cold build) | A6 §1 |
+| A classic 100k edit repeats 0.5% of the cold borrow work | A6 §1 |
 
 ## 5. Weaknesses
 
@@ -115,10 +139,10 @@ counts exclude `out/` (2,391 generated files), `reference/`, `.claude/`, `.crux/
 
 | Id | Hole | Evidence | Effect |
 |---|---|---|---|
-| S1 (L10.0) | Async op Transfer is derived from the signature at checker.cpp:17583–17595, but the frame stores body locals (async_transform.cpp:822). A non-Transfer local held across await makes a Transfer op. | probe `async/p14b` | data race through `spawn` on another thread |
+| S1 (L10.0) | Async op Transfer is derived from the signature at checker.cpp:17583–17595, but the frame stores body locals (async_transform.cpp:822). A non-Transfer by-value argument held across await can appear transferable. | probe `async/p14b` | possible data race after `thread::start` handoff |
 | S2 (L3.4) | `make_instance` caches instances by spelled name (checker.cpp:4530, key 4559–4567). Two different `T`s with the same spelling share one verdict. | probes `ownership/p07` min_m, min_n, min_o | false accept; caught only by E9000 at lowering/statements.cpp:235 (an ICE, not a diagnostic) |
 | S3 | Std privileges (InteriorMut, Uninit never-drop) are granted by module name. A user file declaring `module std::memory::core;` gets them. | probes `capabilities/p01`, `p02` (exit 0 vs 7) | user code bypasses capability checks |
-| S4 | Cancel drops linear locals through their destructor (lowering/async.cpp:282). The linear "must consume" obligation is silently waived. | A2 §2.1 X7 | broken invariant; undocumented |
+| S4 | Cancel drops linear locals through their destructor (lowering/async.cpp:282). The linear "must consume" obligation is silently waived. | A2 §2.1 X7 | missing policy for cancellation and for values lacking a rollback destructor |
 | S5 | Marker rule derivation has no memo (marker_rule 1552–1748); check time doubles per nesting level. | probe `capabilities/p06`: n=24 → 12.8 s | compile-time DoS on generic-heavy code |
 | S6 | `own Fn` passed as `&Fn` ICEs in lowering (lowering/types.cpp:261). | A8 C4 B1 | crash |
 | S7 | A guard held across await is accepted. | probe `async/p13` | deadlock risk; no diagnostic |
@@ -167,8 +191,8 @@ counts exclude `out/` (2,391 generated files), `reference/`, `.claude/`, `.crux/
 | Rank | Friction | Count | Fix (design ref) |
 |---|---|---|---|
 | 1 | `&mut T` does not coerce to `&T` | vortex `&*` 774 | D2.4 |
-| 2 | `return move local` required | ~3.4k across consumers | D2.5 |
-| 3 | Closure return type must be written | 504 of 681 literals | D4.1 |
+| 2 | `return move local` required | 3,110 candidate returns (§3) | D2.5 |
+| 3 | Closure return type must be written | 504 of 681 package literals | D4.1 |
 | 4 | E0902 on `&mut` field through `&mut` | 38 workarounds | D2.6 (bug) |
 | 5 | Generic params reject borrows by default | ~590 `<ref T>` | D2.2 |
 | 6 | Redundant `from` | 528 elidable | D2.3 |
@@ -186,17 +210,17 @@ Scenario corpus: only 5 of 27 scenarios compiled first-try (A8 §1).
 | Rationale lost: decision ledger (787 D-ids) deleted in 76cfb9886; ≥50 messages still cite D-ids | A7 §3 |
 | LSP parses message text (43 sites) because diagnostics carry no structure | A7 §3 |
 | Std doc test fails: Windows E0611 posix/winsock symbol collision; Linux 943 E0700 + 37 E0704 (11 from a checker bug at src/doc/check.cpp:86–101) | A7 §4 |
-| Build ID misses inputs (compiler binary, flags) | A6 §5 |
+| Build ID omits source inputs including runtime and included files | A6 §5 |
 | `test_compiler.py` and `checker.cpp` are monoliths | A6 §4 |
 | `block_on` busy-spins (>1M polls in 500 ms) | probe `async/p11` |
 | Windows reactor caps at 63 handles (no timer heap) | A4 |
-| 1,798 unsafe blocks, 20% with a `SAFETY` comment | A3 §8 |
+| 1,798 unsafe blocks, 20% with nearby `SAFETY` text | A3 §8 |
 
 ### 5.7 Compiler implementation complexity
 
 | Area | Cost | Evidence |
 |---|---|---|
-| Per-unit taint | every `make_instance` bumps `body_effects` (checker.cpp:4532, 11816, …) → 1,500/1,512 vortex units re-checked | A6 §1 taint probe table (7 cases) |
+| Per-unit taint | every `make_instance` bumps `body_effects` (checker.cpp:4532, 11816, …) → 1,500/1,512 synthetic units likely tainted | A6 §1 taint probe table (7 cases) |
 | Surface hash | one hash for the whole interface → no early cutoff on body-only edits that leak inferred facts | A6 §2 |
 | Two frontends | `--frontend=crux` (default when linked) runs the Clynx lexer/parser via `lex_hook`/`parse_hook`; `frontend_cx/program_import.cpp` rehydrates tables for standalone builds (main.cpp:2306) | A6 §4.2, verified |
 | Loader | takes the full import closure (modules.cpp ~1668); facades are pure re-exports; 37% of std internal imports go through facades | A5 §1 |
@@ -210,9 +234,9 @@ Full per-change specs live in the design doc; ordering in the roadmap.
 
 | # | Change | Class | Design | Roadmap |
 |---|---|---|---|---|
-| 1 | Fix S1–S8 | fix | D0 | phase 0 |
+| 1 | Resolve S1–S8 | fix | D0, D6.6, SC §9 | phase 0, L10.9, LC4a, LC8 |
 | 2 | One spelling family for capabilities; seal std trust by lang-item provenance | consolidate | D1, SC | LC1–LC3 |
-| 3 | Memoized capability derivation (Caps bitset, SCC fixpoint) | redesign | SC §5 | LC5 |
+| 3 | Memoized capability derivation (Caps bitset, SCC fixpoint) | redesign | SC §5 | LC1a, LC1 |
 | 4 | `&mut → &` coercion at non-generic expected types | improve inference | D2.4 | L-DX.1 |
 | 5 | Implicit move on `return local` / `ok(local)` / tail | simplify syntax | D2.5 | L-DX.2 |
 | 6 | Generic params admit borrows by default; `Owned` bound | generalize | D2.2 | L-OWN.5, L-OWN.6 |
@@ -221,7 +245,7 @@ Full per-change specs live in the design doc; ordering in the roadmap.
 | 9 | Contextual closure typing; move-capture inference | improve inference | D4.1 | L7.3, L7.8 |
 | 10 | Lazy `defer` | redesign | D4.2 | L7.7 |
 | 11 | Effect log + replay; instance verdict cache | redesign | D3 | L4.2, L4.3 |
-| 12 | Structured diagnostics (notes, fix-its, registry) | redesign | D7 | L1.3, 8.2, 8.3 |
+| 12 | Structured diagnostics (notes, fix-its, registry) | redesign | D7 | L1.3, L3.3 |
 | 13 | Op Transfer from body + pinning audit, then lift E0209 | redesign | D6 | L10.x |
 | 14 | Declaration-only loading, export index, COMDAT, `@link::library` | redesign | D5 | L5.x |
 | 15 | Surface consolidation: drop `pub(std)`, `inline` → `@codegen::inline`, unreserve `spawn`/`tasks`/`public` | remove | D1.5 | L7.12 |

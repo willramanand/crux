@@ -2,7 +2,7 @@
 
 Status: proposed design, 2026-12-11. Not normative. Part of the language simplification set:
 [audit](language-simplicity-audit.md), [design](language-simplification-design.md) (D1.2), [roadmap](language-simplification-roadmap.md)
-(LC1–LC7), [matrix](language-decision-matrix.md), [ledger](language-decision-ledger.md). Evidence appendix:
+(LC1–LC8), [matrix](language-decision-matrix.md), [ledger](language-decision-ledger.md). Evidence appendix:
 [A3 capabilities note](lang-review/03-capabilities-trusted-contracts.md); probes `C:/repos/tmp/lang-review/capabilities/p01..p07`.
 
 ## 1. Problem
@@ -21,7 +21,7 @@ Status: proposed design, 2026-12-11. Not normative. Part of the language simplif
 | Pub Copy is implicit: adding a private `String` field silently breaks downstream copies | A3 C1 |
 
 Verified std counts (this worktree): code `impl unsafe` lines **173** (Transfer 100, Share 58, ReloadSafe 15);
-A3 counted 175, roadmap L9.2 says 161. `unsafe {` blocks 1,798, 20% with a SAFETY comment (A3 §8, not re-counted).
+A3 counted 175, roadmap L9.2 says 161. `unsafe {` blocks 1,798, 356 (19.8%) with nearby SAFETY text (A3 §8, rerun in audit §3).
 
 ## 2. The capability set
 
@@ -85,14 +85,14 @@ caps(type_id) -> Caps        // type_id = interned canonical instance id
 | Part | Rule |
 |---|---|
 | Leaf table | one row per type form (int, float, ptr, `&T`, `&mut T`, fn ptr, slice, array, optional, tuple, interface object, closure, async frame) in `src/capabilities.def` |
-| Nominal | `caps(S<args>) = meet(caps(fields)) ⊕ declared(S)`; declared = `impl unsafe X` (adds, with param-bit needs), `impl not X` (removes), assertions (checked), sealed lang-item roots (InteriorMut, Uninit, Atomic, `Unique`) by identity |
-| Recursion | greatest fixpoint per SCC of the type graph (Tarjan over field edges; start all-true, iterate down); each SCC once → O(V+E) |
-| Generics | `caps(S<T>)` computed once as a monotone bit formula over `caps(T)`; an instance evaluates the formula, no walk; formula size ≤ bits × params |
+| Nominal | Combine field bits by their own rules (all for Copy, any for cleanup or loans), then apply `declared(S)`; declared = `impl unsafe X` (adds, with param-bit needs), `impl not X` (removes), assertions (checked), sealed lang-item roots (InteriorMut, Uninit, Atomic, `Unique`) by identity |
+| Recursion | Use strongly connected components of the type graph. Start universal properties true and existential properties false. Propagate changes through reverse edges until stable. Reject cycles requiring infinite layout first |
+| Generics | `caps(S<T>)` computed once as a monotone bit formula over `caps(T)`; an instance evaluates the formula, no walk; measure formula size and cap expansion by sharing repeated subexpressions |
 | No trait solver | markers come only from declared adds with param-bit needs; a bound check is a bit test |
-| Interface | Caps + per-param formula in `interface_text` and the std snapshot; private fields leave the fingerprint once pub Copy/Plain are explicit (feeds L4.4) |
-| Closures / async | closure caps = meet(capture caps); async frame caps per D0.1 (signature-determined, body-checked) |
+| Interface | Caps + per-param formula in `interface_text` and the std snapshot; retain layout and every observed field dependency even when assertions replace private spelling in the public contract (L4.4) |
+| Closures / async | closure caps follow the same per-bit rules over captures; async frame caps per D0.1 (signature-determined, body-checked) |
 
-LC1a (phase 0) adds only the per-type memo to `marker_rule` so p06 is linear before the full rewrite. LC1 (phase 1)
+LC1a (phase 0) adds only the per-type memo to `marker_rule` so p06 visits each completed subproblem once. Key by canonical type, marker and relevant bounds in the checking context. Never publish provisional results from a recursion cycle. LC1 (phase 1)
 replaces marker_rule / plain_rule / zero_valid / `traits()` copy loops / type_facts with `caps()`; the frontend-only
 tuple settle (`src/frontend_cx/program_import.cpp:1389–1410`) disappears with L0.4. Gates: zero verdict diffs over
 std + tests; p06 n=24 < 0.3 s. Build cost: O(types) instead of O(2^n); snapshot load with no marker walk.
@@ -107,7 +107,7 @@ The compiler knows one lang item per **contract shape**, never per std type name
 | StableList | elements never move while borrowed | impl | ArenaList.get carried_view by name |
 | Scope | join-before-return | `@runtime::lang_item("scope")` on Scope.start / Pool.scope | scoped_spawn / scope_entry name tables |
 | Foreign symbol | symbol valid while Library alive | `@runtime::lang_item("foreign_symbol")` | Library.symbol / load_table names |
-| Unique owner | `Unique<T>`: caps = caps(T) | one compiler rule | 28 M1 opt-ins (ArrayList/Box-like) become structural |
+| Unique owner | `Unique<T>`: propagate Transfer and Share subject to the owner contract. Preserve unique ownership, cleanup, and non-Copy and non-Plain status | one compiler rule | 28 M1 opt-ins (ArrayList/Box-like) become structural |
 
 Packages may implement `Region` with `impl unsafe Region` (same trust level as `impl unsafe Share`), with no compiler
 edit. Rejected: region types in the type system (Cyclone; too big), keeping name tables (spoofable, blocks package
@@ -115,7 +115,7 @@ allocators).
 
 ## 7. Std knowledge buckets
 
-Token sites from A3 §6 (`p05-std-knowledge/scan.py`; both frontends, so the counts halve roughly after L0.4).
+Token sites from A3 §6 (`p05-std-knowledge/scan.py`; both frontends at `16a3fbaf5`, classified again in audit §3. Recount the C++ tree after L0.4).
 
 | Bucket | Meaning | Sites today | Target | How |
 |---|---|---|---|---|
@@ -133,15 +133,16 @@ Token sites from A3 §6 (`p05-std-knowledge/scan.py`; both frontends, so the cou
 ## 9. Trust audit (LC4 = L9.2 + L9.4)
 
 Every `impl unsafe` and `unsafe {}` carries `/// SAFETY(<class>): …` (lint; error in std). Classes: owner, immutable,
-sync, handle, confined, carried, ffi, init, pun, raw-rw, parts, alloc. Current std opt-in classes (A3 §8, heuristic):
+sync, handle, confined, carried, ffi, init, pun, raw-rw, parts, alloc. Current std opt-in classes (A3 §8, heuristic over 176 raw matches including documentation, before filtering to 173 code lines):
 M1 owner 28 (→ `Unique<T>` → 0), M2 immutable 31, M3 sync 41, M4 handle 24, M5 confined 1, M6 carried 2, M7 unclear 49
 (human audit first). Block classes: FFI 63% (1,139) → candidate `extern "C" safe fn` for pure-value C functions. Add the
 `Owned` audit of unsafe generic containers (D2.2) to the same pass.
 
 ## 10. Order, cost, open questions
 
-Order: LC2 seal + LC1a memo (phase 0) → LC1 Caps + LC3 `impl not` (phase 1) → LC5 contract shapes + LC6 pub
-assertions (phase 1–2) → D1.4 InteriorMut rule (after LC3 + audit) → LC4 audit + LC7 D-bucket removal (phase 7).
+Seal provenance and memoize existing queries in phase 0. Phase 1 introduces LC1, LC3 and the LC4a audit of
+unsafe storage, erased owners and thread handoff. That audit precedes L-OWN.5, L-OWN.6 and L-DX.6. LC6 waits for
+LD-041. Add LC5 contract shapes in phase 5. Complete LC4 and LC7 in phase 7 before changing InteriorMut in LC8.
 
 | Open | Question | Lean |
 |---|---|---|
