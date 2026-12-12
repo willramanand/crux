@@ -1,6 +1,7 @@
 #include "borrow_cfg.hpp"
 #include "borrow_facts.hpp"
 #include "borrow_place.hpp"
+#include "borrow_results.hpp"
 #include "borrow_sparse.hpp"
 #include "borrow_ssa.hpp"
 #include "borrow_view.hpp"
@@ -2406,6 +2407,7 @@ class BorrowChecker {
     Program& program;
     const ReceiverViewLookup* receiver_views = nullptr;
     size_t current_unit = SIZE_MAX;
+    borrow_results::Body generic_results;
     bool cancellation = false;
     // The body's interned tables (sp2), freed with the checker: pools first, so every set below
     // refers into them.
@@ -2562,10 +2564,10 @@ class BorrowChecker {
         // Unbounded by count: every result path is a distinct Result inside one value, so the
         // paths are bounded by the value's storage (storage_limit), and the recursion depth by
         // the type nesting and aggregate nesting guards.
-        if (!type.contains_obligation()) {
+        if (!generic_results.tracks(type)) {
             return;
         }
-        // An opaque linear parameter has one duty and no visible fields.
+        // An opaque parameter has one position for both kinds of duty.
         if (type.form == Type::Parameter) {
             paths.insert(prefix);
             return;
@@ -2627,7 +2629,7 @@ class BorrowChecker {
     std::vector<const Type*>& summary_types = tables.summary_types;
     std::unordered_map<const Type*, size_t>& summary_index = tables.summary_index;
     void summarize(const Type& type, Projection prefix, Facts<Projection>& paths) const {
-        if (!type.contains_obligation()) {
+        if (!generic_results.tracks(type)) {
             return;
         }
         auto [found, inserted] = summary_index.emplace(&type, summary_types.size());
@@ -2690,6 +2692,28 @@ class BorrowChecker {
             }
         }
         return false;
+    }
+    // A latent result imposes a condition on its parameter at a loss site.
+    // A linear root is its own position. Its fields have separate paths.
+    bool abandon_path(const Type& type, const Projection& path) {
+        const auto* at = summary(path) ? summary_types[path.back()] : type_at(type, path, 0);
+        if (!at) {
+            return true;
+        }
+        if (summary(path) || at->form == Type::Parameter) {
+            generic_results.abandon(*at);
+        }
+        return at->contains_linear();
+    }
+    bool abandon_paths(const Type& type, const Facts<Projection>& paths) {
+        if (function.generics.empty()) {
+            return !paths.empty();
+        }
+        bool linear = false;
+        for (const auto& path : paths) {
+            linear |= abandon_path(type, path);
+        }
+        return linear;
     }
     // Is the element represented in the projection tree? A visible field
     // already has precise facts (e.g. a known-empty optional). A raw pointer
@@ -3895,12 +3919,12 @@ class BorrowChecker {
     // or in any other field, even if a future Task layout adds more storage.
     bool fresh_task(const Type& type, const Expr& init) const {
         if (!receiver_views || receiver_views->task_effect(init) != TaskEffect::Create ||
-            !type.contains_result() || type.contains_linear() ||
+            !generic_results.may_store_result(type) || type.contains_linear() ||
             !program.is_lang_item(LangItem::Task, type)) {
             return false;
         }
         for (const auto& field : program.structures->at(type.name)->fields) {
-            if (field.type.contains_result() &&
+            if (generic_results.may_store_result(field.type) &&
                 (field.name != "output" || field.type.form != Type::Optional)) {
                 return false;
             }
@@ -5016,8 +5040,10 @@ class BorrowChecker {
                         "a result leaves its scope without being handled or explicitly discarded",
                         function.span);
                 }
-                fail_linear(*local, "a linear value leaves its scope without being consumed",
-                            function.span);
+                if (abandon_paths(local->type, local->pending_results)) {
+                    fail_linear(*local, "a linear value leaves its scope without being consumed",
+                                function.span);
+                }
             }
             drop_access(*local, state, std::nullopt);
             loaned = loaned || place_index.loaned(local_root(id));
@@ -5213,7 +5239,7 @@ class BorrowChecker {
         SiteScope site_scope(Site::version);
         value.moves.clear();
         // Mutable callees can change scalar optional storage. Do not retain stale tag facts.
-        if (!type.contains_borrow() && !type.contains_obligation()) {
+        if (!type.contains_borrow() && !generic_results.tracks(type)) {
             value = unknown(type);
         }
         auto pending = value.results;
@@ -5861,7 +5887,7 @@ class BorrowChecker {
                 check_holes(branch, st->span);
                 verify_return(value, st->span);
             }
-            branch.set_held_results(0);
+            branch.set_held_results({});
             check_results(branch, st->span,
                           st->expr && st->expr->result_constructor && st->expr->text == ".err");
             branch.set_reachable(false);
@@ -5920,20 +5946,38 @@ class BorrowChecker {
         if (!state.reachable()) {
             return unknown(e.type);
         }
+        if (e.instance_call) {
+            generic_results.call(e);
+        }
+        if (e.type.form == Type::Array) {
+            generic_results.storage(e.type);
+        }
         size_t held = state.held().size();
-        size_t held_results = state.held_results();
+        auto held_results = state.held_results();
         auto value = evaluate(e, state, inspect);
         if (!state.reachable()) {
             state.clear_held();
-            state.set_held_results(0);
+            state.set_held_results({});
             return value;
         }
         if (state.held().size() < held) {
             throw std::logic_error("internal error: borrowing temporary stack imbalance");
         }
         state.truncate_held(held);
-        state.set_held_results(held_results +
-                               (any_result(e.type, value.results) && !inspect ? 1 : 0));
+        if (!inspect && !value.results.empty()) {
+            if (any_result(e.type, value.results)) {
+                held_results.definite = true;
+            } else if (!function.generics.empty()) {
+                for (const auto& path : value.results) {
+                    const auto* at =
+                        summary(path) ? summary_types[path.back()] : type_at(e.type, path, 0);
+                    if (at && (summary(path) || at->form == Type::Parameter)) {
+                        generic_results.hold(*at, held_results.slots);
+                    }
+                }
+            }
+        }
+        state.set_held_results(held_results);
         if (e.type.contains_borrow()) {
             retain(state, value);
         }
@@ -5998,12 +6042,13 @@ class BorrowChecker {
             return result;
         }
         case Expr::Try: {
+            const auto outer = state.held_results();
             auto value = expression(*e.args[0], state);
             if (!state.reachable()) {
                 return unknown(e.type);
             }
             if (!value.results.empty()) {
-                state.release_held_result();
+                state.set_held_results(outer);
                 if (may_tag(value, {}, 1)) {
                     auto error = projection(value, {1, 0}, *e.args[0]->type.error);
                     verify_return(error, e.span);
@@ -6020,13 +6065,12 @@ class BorrowChecker {
         }
         case Expr::Match: {
             const size_t outer_held = state.held().size();
+            const auto held_results = state.held_results();
             auto scrutinee = match_scrutinee(e, state);
             if (!state.reachable()) {
                 return unknown(e.type);
             }
-            if (any_result(e.args[0]->type, scrutinee.results)) {
-                state.release_held_result();
-            }
+            state.set_held_results(held_results);
             if (const auto& type = e.args[0]->type;
                 type.reference() && type.element->form == Type::Result) {
                 discharge(scrutinee, state, e.args[0]->span);
@@ -6035,7 +6079,6 @@ class BorrowChecker {
             freeze_guards(e, scrutinee);
             state.truncate_held(outer_held);
             auto held = state.held();
-            auto held_results = state.held_results();
             std::optional<State> joined;
             std::optional<Value> value;
             const bool has_struct_pattern = std::any_of(
@@ -6163,7 +6206,7 @@ class BorrowChecker {
                 source.fail("E0205", "an existing noncopyable value requires explicit move",
                             e.span);
             }
-            if (!inspect && e.type.contains_obligation() && !found->pending_results.empty()) {
+            if (!inspect && generic_results.tracks(e.type) && !found->pending_results.empty()) {
                 state.local_mut(e.symbol).pending_results.clear();
                 found = state.local(e.symbol);
             }
@@ -6258,12 +6301,12 @@ class BorrowChecker {
         case Expr::Move: {
             const auto& operand = *e.args[0];
             const bool projected =
-                e.type.contains_obligation() && operand.is_place &&
+                generic_results.tracks(e.type) && operand.is_place &&
                 (operand.kind == Expr::Dereference || operand.kind == Expr::Member);
             consume_next = projected;
             auto value = expression(operand, state, true);
             consume_next = false;
-            if (e.type.contains_obligation() && !projected) {
+            if (generic_results.tracks(e.type) && !projected) {
                 consume(places(operand, state), state);
             }
             if (!e.type.copyable()) {
@@ -6352,7 +6395,7 @@ class BorrowChecker {
                 std::optional<Value> result;
                 for (const auto& place : accessed) {
                     access(place, false, state, e.span);
-                    if (e.type.contains_obligation() || e.type.contains_borrow()) {
+                    if (generic_results.tracks(e.type) || e.type.contains_borrow()) {
                         // A copy out of a reference parameter's referent starts fresh
                         // obligations; the referent's stay with the caller (D148).
                         // R4b b6: a borrowed field of a ref struct local copies its loans.
@@ -6404,7 +6447,7 @@ class BorrowChecker {
                     }
                 }
                 if (result) {
-                    if (take && e.type.contains_obligation()) {
+                    if (take && generic_results.tracks(e.type)) {
                         consume(accessed, state);
                     }
                     return std::move(*result);
@@ -6425,7 +6468,7 @@ class BorrowChecker {
                     }
                 }
                 for (const auto& path : base.results) {
-                    if (!within(path, prefix)) {
+                    if (!within(path, prefix) && abandon_path(e.args[0]->type, path)) {
                         std::string what = "field selection would drop a linear value in another "
                                            "field or the value itself";
                         what += linear_consume_hint(program, e.args[0]->type);
@@ -6805,7 +6848,7 @@ class BorrowChecker {
                                              Local::unknown_executor);
                     }
                     if (argument_type.form == Type::MutableReference &&
-                        argument_type.element->contains_result()) {
+                        generic_results.may_store_result(*argument_type.element)) {
                         // The callee may overwrite the referent: a result still pending under it
                         // would be lost, as with a direct store through the reference (D149).
                         const auto* owner = local_find(state, place.path);
@@ -6825,14 +6868,21 @@ class BorrowChecker {
                                 spawned_task = place.path.root.symbol();
                             }
                         }
-                        if (owner &&
-                            any_result(*argument_type.element,
-                                       project_results(owner->pending_results,
-                                                       obligation_prefix(place.path.fields)))) {
-                            source.fail("E0301",
-                                        "a result may be overwritten by the callee before it is "
-                                        "handled or discarded",
-                                        arg->span);
+                        if (owner) {
+                            const auto pending = project_results(
+                                owner->pending_results, obligation_prefix(place.path.fields));
+                            if (any_result(*argument_type.element, pending)) {
+                                source.fail(
+                                    "E0301",
+                                    "a result may be overwritten by the callee before it is "
+                                    "handled or discarded",
+                                    arg->span);
+                            }
+                            abandon_paths(*argument_type.element, pending);
+                        }
+                        if (capture && !argument_type.element->contains_result()) {
+                            generic_results.abandon(*argument_type.element);
+                            continue;
                         }
                         replaced.emplace_back(place.path, argument_type.element.get());
                     }
@@ -7212,7 +7262,7 @@ class BorrowChecker {
         case Expr::Binary:
             if (e.text == "??" || e.text == "&&" || e.text == "||") {
                 size_t held = state.held().size();
-                size_t held_results = state.held_results();
+                auto held_results = state.held_results();
                 auto left = expression(*e.args[0], state);
                 if (!state.reachable()) {
                     return unknown(e.type);
@@ -7501,6 +7551,7 @@ class BorrowChecker {
     void simple(const Stmt& st, State& state) {
         switch (st.kind) {
         case Stmt::Binding: {
+            generic_results.storage(st.type);
             if (st.name.starts_with("$s")) {
                 for_heads.push_back(st.span); // L1 slice 2: a `for` loop's view / iterator
             }
@@ -7662,8 +7713,11 @@ class BorrowChecker {
                             "a result cannot be overwritten before it is handled or discarded",
                             st.span);
                     }
-                    fail_linear(old, "a linear value cannot be overwritten before it is consumed",
-                                st.span);
+                    if (abandon_paths(old.type, old.pending_results)) {
+                        fail_linear(old,
+                                    "a linear value cannot be overwritten before it is consumed",
+                                    st.span);
+                    }
                 }
                 if (value.moves.contains(id)) {
                     source.fail("E0205",
@@ -7723,7 +7777,7 @@ class BorrowChecker {
                     // there may replace any of its results (D149).
                     const auto prefix = obligation_prefix(target.path.fields);
                     const bool widened = prefix.size() != target.path.fields.size() &&
-                                         st.place->type.contains_obligation();
+                                         generic_results.tracks(st.place->type);
                     if (const auto old = project_results(local->pending_results,
                                                          widened ? prefix : target.path.fields);
                         !old.empty()) {
@@ -7735,9 +7789,12 @@ class BorrowChecker {
                                         "handled or discarded",
                                         st.span);
                         }
-                        fail_linear(*local,
-                                    "a linear field cannot be overwritten before it is consumed",
-                                    st.span);
+                        if (abandon_paths(*at, old)) {
+                            fail_linear(
+                                *local,
+                                "a linear field cannot be overwritten before it is consumed",
+                                st.span);
+                        }
                     }
                     if (widened) {
                         reinstate(target.path, st.place->type, state);
@@ -7778,17 +7835,20 @@ class BorrowChecker {
                 // R4-4: every obligation-bearing field moved out (checker: `..` hides none),
                 // so the destructured value ends here, root obligation included.
                 auto& local = state.local_mut(st.expr->symbol);
+                abandon_paths(local.type, local.pending_results);
                 local.pending_results = {};
                 local.status = Local::Moved;
                 local.move_site = {st.span};
                 local.value.references.clear();
                 break;
             }
-            expression(*st.expr, state);
+            if (auto value = expression(*st.expr, state); st.kind == Stmt::Expression) {
+                abandon_paths(st.expr->type, value.results);
+            }
             break;
         case Stmt::Defer:
             registering_defer = &st;
-            expression(*st.expr, state);
+            abandon_paths(st.expr->type, expression(*st.expr, state).results);
             registering_defer = nullptr;
             break;
         default:
@@ -7798,7 +7858,7 @@ class BorrowChecker {
             return;
         }
         state.clear_held();
-        state.set_held_results(0);
+        state.set_held_results({});
         prune(state, liveness->after(&st));
     }
 
@@ -7912,7 +7972,7 @@ class BorrowChecker {
                     check_holes(state, st.span); // K16a: before the result's loans are read
                     verify_return(value, st.span);
                 }
-                state.set_held_results(0);
+                state.set_held_results({});
                 // DF.4a: `return err(..)` is an error exit (linear values clean up).
                 check_results(state, st.span,
                               st.expr && st.expr->result_constructor && st.expr->text == ".err");
@@ -7983,7 +8043,7 @@ class BorrowChecker {
             return;
         }
         state.clear_held();
-        state.set_held_results(0);
+        state.set_held_results({});
         if (borrowed) {
             // The referent's presence is not tracked: both edges stay possible.
             auto branch = state;
@@ -8013,13 +8073,12 @@ class BorrowChecker {
     }
     void branch_match(const Stmt& st, State state, std::vector<std::optional<State>>& outs) {
         const auto& e = *st.expr;
+        const auto outer = state.held_results();
         auto scrutinee = match_scrutinee(e, state);
         if (!state.reachable()) {
             return;
         }
-        if (any_result(e.args[0]->type, scrutinee.results)) {
-            state.release_held_result();
-        }
+        state.set_held_results(outer);
         state.clear_held();
         freeze_guards(e, scrutinee);
         const bool has_struct_pattern = std::any_of(
@@ -8463,9 +8522,10 @@ class BorrowChecker {
     // starts there, so the two runs share one budget.
     BorrowChecker(Source& source, Function& function, Program& program, Engine engine,
                   uint64_t spent = 0, const ReceiverViewLookup* receiver_views = nullptr,
-                  size_t current_unit = SIZE_MAX)
+                  size_t current_unit = SIZE_MAX, borrow_results::Edges* result_calls = nullptr)
         : source(source), function(function), program(program), receiver_views(receiver_views),
-          current_unit(current_unit), engine(engine), body_engine(engine), spent(spent) {}
+          current_unit(current_unit), generic_results(program, function, result_calls, charge),
+          engine(engine), body_engine(engine), spent(spent) {}
     // forward-work `addressed_misses=1`: this dense run is the D188 rerun after an A miss.
     void after_addressed_miss() {
         addressed_misses = 1;
@@ -8482,6 +8542,11 @@ class BorrowChecker {
         }
         const auto& fields = program.structures->at(local.type.name)->fields;
         return std::ranges::all_of(local.pending_results, [&](const Projection& path) {
+            if (const auto* at =
+                    summary(path) ? summary_types[path.back()] : type_at(local.type, path, 0);
+                at && !at->contains_linear()) {
+                return true;
+            }
             if (path.empty() || path.front() >= fields.size()) {
                 return false;
             }
@@ -8494,10 +8559,13 @@ class BorrowChecker {
     // normally (spec 9 Linear); a success exit must have consumed it (E0208).
     void check_results(const State& state, Span span, bool error_exit) {
         check_holes(state, span);
-        if (state.held_results()) {
+        if (state.held_results().definite) {
             source.fail("E0301",
                         "error propagation would discard an earlier unhandled result argument",
                         span);
+        }
+        for (const int slot : state.held_results().slots) {
+            generic_results.abandon(static_cast<size_t>(slot));
         }
         // The pending index, not every local (one unit each). The diagnostic names no local, so
         // which pending one is found first does not matter.
@@ -8513,8 +8581,8 @@ class BorrowChecker {
                         "a result must be handled or explicitly discarded on every exit path",
                         span);
                 }
-                if (!error_exit && (!linear || id < linear_id) &&
-                    !released_by_self_drop(id, *local)) {
+                if (abandon_paths(local->type, local->pending_results) && !error_exit &&
+                    (!linear || id < linear_id) && !released_by_self_drop(id, *local)) {
                     linear = local; // the lowest id: deterministic across engines
                     linear_id = id;
                 }
@@ -8587,6 +8655,7 @@ class BorrowChecker {
         } scope_mask(engine == Engine::sparse);
         try {
             analyse();
+            generic_results.publish();
         } catch (const WorkBudgetExceeded&) {
             source.fail("E0002",
                         "borrow analysis of '" + function.name + "' exceeds its work budget (" +
@@ -8687,8 +8756,10 @@ class BorrowChecker {
         value_loan_parameter.clear();
         borrowed_carried.clear();
         returned_input_of.clear();
+        generic_results.storage(function.result);
         for (size_t index = 0; index < function.parameters.size(); ++index) {
             const auto& parameter = function.parameters[index];
+            generic_results.storage(parameter.type);
             parameter_roots[Root::parameter(parameter.symbol)] = index;
             auto value = unknown(parameter.type);
             if (cancellation) {
@@ -8853,7 +8924,7 @@ uint64_t elapsed_micros(std::chrono::steady_clock::time_point start) {
 }
 void check_body(Source& source, Function& function, Program& program, Replay& replay,
                 const ReceiverViewLookup* receiver_views = nullptr, size_t current_unit = SIZE_MAX,
-                bool cancellation = false) {
+                bool cancellation = false, borrow_results::Edges* result_calls = nullptr) {
     const TypeFlagsScope flags_scope(program);
     const Engine engine = borrow_engine();
     const size_t first = source.diagnostics.size();
@@ -8875,7 +8946,8 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
     } const mark;
     if (small_dense(function)) {
         try {
-            BorrowChecker(source, function, program, Engine::dense, 0, receiver_views, current_unit)
+            BorrowChecker(source, function, program, Engine::dense, 0, receiver_views, current_unit,
+                          result_calls)
                 .run(cancellation);
             replay.small = true;
             return;
@@ -8893,7 +8965,8 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         mark.cut();
     }
     try {
-        BorrowChecker(source, function, program, engine, 0, receiver_views, current_unit)
+        BorrowChecker(source, function, program, engine, 0, receiver_views, current_unit,
+                      result_calls)
             .run(cancellation);
         return;
     } catch (const AddressedMiss&) {
@@ -8918,7 +8991,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
         } const carry;
         replay.miss_partial = carry.partial;
         BorrowChecker rerun(source, function, program, Engine::dense, 0, receiver_views,
-                            current_unit);
+                            current_unit, result_calls);
         rerun.after_addressed_miss();
         rerun.run(cancellation);
         return;
@@ -8948,7 +9021,7 @@ void check_body(Source& source, Function& function, Program& program, Replay& re
             throw Stop{};
         }
         BorrowChecker(source, function, program, Engine::dense, replay.sparse_units, receiver_views,
-                      current_unit)
+                      current_unit, result_calls)
             .run(cancellation);
     } catch (const Stop&) {
         if (source.diagnostics.size() <= first || last_failure().source != &source ||
@@ -9672,7 +9745,9 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
     const size_t rv_workers = frontend_workers(order.size());
     infer_receiver_views(program, rv_lookup, order, rv_workers);
     // One unit's bodies in order; `spent` sums their meter readings (saturating).
+    std::vector<borrow_results::Edges> result_calls(program.units.size());
     const auto check_unit = [&](size_t index, uint64_t& spent) {
+        result_calls[index].clear();
         const auto add_work = [&] {
             spent = borrow_work() > UINT64_MAX - spent ? UINT64_MAX : spent + borrow_work();
         };
@@ -9702,7 +9777,8 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
             Replay replay;
             try {
                 recover(*unit.source, [&] {
-                    check_body(*unit.source, function, program, replay, &rv_lookup, index);
+                    check_body(*unit.source, function, program, replay, &rv_lookup, index, false,
+                               &result_calls[index]);
                 });
             } catch (const Stop&) {
                 taint();
@@ -9805,6 +9881,7 @@ void check_borrow_functions(Program& program, uint64_t& work, bool root_only,
             check_unit(index, spent);
         }
     }
+    borrow_results::validate(program, result_calls);
     struct Caller {
         Function* function;
         size_t parameter;

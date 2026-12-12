@@ -127,14 +127,18 @@ template <class Traits> class Dense {
     void set_held(std::vector<Held> held) {
         held_ = std::move(held);
     }
-    size_t held_results() const {
+    // Earlier arguments must survive a later `try`. The interned slot set
+    // keeps checkpoints constant-size, like the pending-local index.
+    struct HeldResults {
+        bool definite = false;
+        Ids slots;
+        bool operator==(const HeldResults&) const = default;
+    };
+    HeldResults held_results() const {
         return held_results_;
     }
-    void set_held_results(size_t count) {
-        held_results_ = count;
-    }
-    void release_held_result() {
-        --held_results_;
+    void set_held_results(HeldResults results) {
+        held_results_ = results;
     }
 
     // Registered defers (site-unique).
@@ -189,7 +193,10 @@ template <class Traits> class Dense {
             return a;
         }
         Traits::charge(1 + b.held_.size() + a.held_.size() + b.deferred_.size());
-        a.held_results_ = std::max(a.held_results_, b.held_results_);
+        a.held_results_.definite |= b.held_results_.definite;
+        if (!b.held_results_.slots.empty()) {
+            a.held_results_.slots.merge(b.held_results_.slots);
+        }
         if (!a.deferred_.empty() || !b.deferred_.empty()) {
             Traits::join_deferred(a.deferred_, b.deferred_);
         }
@@ -252,7 +259,7 @@ template <class Traits> class Dense {
     // prune, as a holder can die at its last read or hold references it is never live with. A
     // prune checks and clears them; operator== ignores it.
     std::vector<int> touched_;
-    size_t held_results_ = 0;
+    HeldResults held_results_;
     bool reachable_ = true;
 };
 
