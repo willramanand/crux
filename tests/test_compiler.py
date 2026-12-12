@@ -24996,8 +24996,10 @@ fn main(): i32 {
             folder_of,name=os.path.split(os.path.normcase(path))
             if folder_of==store:
                 self.assertRegex(name,r"^[0-9a-f]{64}\.o$")
+            elif folder_of==runtime:
+                self.assertRegex(name,r"^rt-[0-9a-f]{64}\.o$")
             else:
-                self.assertIn(folder_of,(staging,runtime),path)
+                self.assertEqual(folder_of,staging,path)
         self.assertEqual(sum(os.path.split(os.path.normcase(p))[0]==store for p in inputs),2,inputs)
         # dep's new object is in the store but not in the old manifest: rebuilt, main reused.
         self.assertEqual(built(),(False,1,1)); self.assertEqual(run(),21)
