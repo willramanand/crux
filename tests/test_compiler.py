@@ -23953,6 +23953,8 @@ fn main(): i32 {
                 "if (flag) { ex.run(); } discard b.take();",
                 "let alias = &mut ex; alias.run(); discard b.take();",
                 "ex = LocalExecutor.new(1); ex.run(); discard b.take();",
+                "let slot = &mut ex; *slot = LocalExecutor.new(1); ex.run(); discard b.take();",
+                "let old = move ex; ex = LocalExecutor.new(1); ex.run(); discard b.take();",
                 "ex.run(); if (flag) { discard b.take(); }",
                 "ex.run(); let result = b.take();",
                 "ex.run(); if let result = b.take() {}",
@@ -23962,10 +23964,15 @@ fn main(): i32 {
                 "other.run(); discard b.take();",
                 "ex.run(); let alias = &mut b; discard alias.take();"):
             with self.subTest(body=body):
-                data = self.reject(start + body + finish, "E0301")
+                data = self.reject(start + body + finish, "E0301",
+                                   env={"CRUX_INTERNAL_SPARSE_CROSSCHECK": "1"})
                 self.assertNotEqual(data["diagnostics"][0]["primary_span"]["start_line"],
                                     start.count("\n"), data)
         self.accept(start + "if (flag) { ex.run(); } else { ex.run(); } discard b.take();" + finish)
+        generic = start.replace("work(flag: bool)", "work<T>(flag: T)")
+        self.accept(generic + "ex.run(); discard b.take();" +
+                    finish.replace("main() {}", "main() { work(1); }"),
+                    env={"CRUX_INTERNAL_RECHECK_INSTANCES": "1"})
         self.reject(self.TASK_RESULT + """
 struct Saved impl task::Operation { prior: Result<i32, E>; }
 type Saved.Output = i32;

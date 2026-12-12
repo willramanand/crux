@@ -1314,7 +1314,7 @@ using State = borrow_view::Dense<StateTraits>;
 // log to stay inside them (a missed may-def = an unsound sparse accept).
 class MayDefs {
   public:
-    explicit MayDefs(const Function& function) {
+    MayDefs(const Function& function, const Program& program) : program(program) {
         for (const auto& parameter : function.parameters) {
             node(parameter.symbol);
             if (parameter.symbol >= 0 && parameter.type.contains_borrow()) {
@@ -1408,6 +1408,7 @@ class MayDefs {
     }
 
   private:
+    const Program& program;
     std::vector<uint32_t> parent, size;
     std::vector<int32_t> pointee;
     std::unordered_map<int, uint32_t> nodes;
@@ -1628,7 +1629,10 @@ class MayDefs {
             const int32_t v = st.expr ? value(*st.expr) : -1;
             const int32_t slot = address(*st.place);
             unify(deref(slot), v);
-            if (indirect(*st.place)) {
+            // Replacing an executor also invalidates the registrations of its
+            // tasks. spawn_in has unified their storage classes with its own.
+            if (indirect(*st.place) ||
+                program.is_lang_item(LangItem::LocalExecutor, st.place->type)) {
                 slots[&st] = slot;
             }
             break;
@@ -7631,6 +7635,10 @@ class BorrowChecker {
                     }
                 }
                 access(place, true, state, st.span);
+                if (!state.pending().empty() && place.path.root.is_local() &&
+                    program.is_lang_item(LangItem::LocalExecutor, st.place->type)) {
+                    update_registrations(state, place.path.root.symbol(), Local::unknown_executor);
+                }
                 if (auto parameter = whole_parameter(place.path, st.place->type);
                     !cancellation && parameter) {
                     function.replaces_parameters[*parameter] = true;
@@ -7662,10 +7670,6 @@ class BorrowChecker {
                     drop_carried(overwritten, state, st.span);
                 }
                 const int level = state.local_at(id).scope;
-                if (!state.pending().empty() &&
-                    program.is_lang_item(LangItem::LocalExecutor, st.type)) {
-                    update_registrations(state, id, Local::unknown_executor);
-                }
                 store_local(state, id, st.type, std::move(value), level, st.span, right);
             } else if (st.place->kind == Expr::Index) {
                 // PF1.b (D1036): an element write is a weak update of the array's loans (the
@@ -8073,7 +8077,7 @@ class BorrowChecker {
         std::optional<StaticDefs> defs;
         if (sparse_crosscheck()) {
             MeterPause pause;
-            def_classes.emplace(function);
+            def_classes.emplace(function, program);
             defs.emplace(*def_classes, graph, sparse_fault() == Fault::static_m);
             static_def_count = defs->size();
         }
@@ -8140,7 +8144,7 @@ class BorrowChecker {
         if (ref_regions() && !share_disabled() && heads >= 2) { // sharing needs a nest
             {
                 MeterPause pause;
-                MayDefs classes(function);
+                MayDefs classes(function, program);
                 const StaticDefs rows(classes, graph, false);
                 share.emplace(graph, rows);
             }
