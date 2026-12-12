@@ -3953,7 +3953,10 @@ class BorrowChecker {
     // A callee given `&mut` to result-bearing storage may store a new result there (D149): the
     // referent's obligations are pending again and its variant facts are unknown.
     void reinstate(const Path& path, const Type& referent, State& state) {
-        if (!local_find(state, path)) {
+        // CX-688 anchors a raw reborrow to its pointer for loan conflicts.
+        // Its pointee is separate storage. A callee can change that storage
+        // without putting a result in the pointer or its enclosing local.
+        if (!local_find(state, path) || std::ranges::any_of(path.fields, pointee_field)) {
             return;
         }
         auto* local = local_at(state, path);

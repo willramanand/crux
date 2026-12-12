@@ -26236,6 +26236,47 @@ fn main(): i32 {
         self.reject("module main; fn f(p:u32*):&mut u32{unsafe{let s=&mut *p;let t=&mut *s;"
                     "return t;}} fn main(){}", "E0204")
 
+    def test_raw_pointer_reborrow_result_ownership(self):
+        # A raw reborrow anchors the loan to the pointer. The owner of
+        # the pointee still has to handle its result after the call.
+        head = """module main;
+struct Holder<T> { item: T; }
+fn touch<T>(v: &mut T) {}
+fn visit<T>(p: Holder<T>*) {
+    unsafe {
+        let r = &mut (*p).item;
+        touch(r);
+        touch(r);
+    }
+}
+fn direct(p: Result<i32, i32>*) { unsafe { touch(&mut *p); } }
+"""
+        init = """fn main() {
+    var x = Holder<Result<i32, i32>> { item: ok(42) };
+    let p = &raw mut x;
+    visit(p);
+    unsafe { direct(&raw mut (*p).item); }
+"""
+        self.native(head + init + """
+    let value = match move x.item { ok(n) => n, err(_) => 0, };
+    assert(value == 42);
+}
+""", 0)
+        self.reject(head + init + "}", "E0301")
+        self.reject(head + """
+fn lose<T>(p: T*) { unsafe { let value = p.read(); } }
+fn main() { var x: Result<i32, i32> = ok(1); lose(&raw mut x); discard move x; }
+""", "E0301")
+        # Ordinary mutable loans still check pending values and restore
+        # possible new obligations in previously empty storage (D149).
+        self.reject(head + """
+fn main() { var x: Result<i32, i32> = ok(1); touch(&mut x); discard move x; }
+""", "E0301")
+        self.reject(head + """
+fn use<T>(x: T) { var y: T? = null; touch(&mut y); discard move x; }
+fn main() { let r: Result<i32, i32> = ok(1); use(move r); }
+""", "E0301")
+
     def test_raw_pointer_reborrow_through_anchor_stays_exclusive(self):
         # CX-688 review: a reborrow of `s = &mut *p` takes an exclusive loan on the anchor's
         # pointee place (below the shared anchor loan on `p`), so two live reborrows of one
