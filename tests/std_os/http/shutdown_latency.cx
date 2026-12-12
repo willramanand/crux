@@ -138,8 +138,33 @@ fn new_noop_server(): sync::AtomicShared<http::Server> {
 
 const PLAIN_DRAIN_SECS: u64 = 2;
 
-fn report_plain_bind_failure(run: usize, e: io::Error): i32 {
-    discard io::println($"plaintext shutdown run {run} bind failed with {e} (OS code {e.code})");
+// A response confirms the accept loop has started. Read through EOF and drop the probe
+// before settling into the same idle wait on every run.
+fn probe_plain_listener(target: addr::SocketAddr): bool fails io::Error {
+    let timeout = Duration.from_millis(scaled_ms(2000));
+    var conn = try tcp::TcpStream.connect(&Context.timeout(timeout), target);
+    try conn.set_read_timeout(timeout);
+    try conn.set_write_timeout(timeout);
+    try io::write_all(
+        &mut conn,
+        "GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".bytes()
+    );
+    var status: u8[12] = [0; 12];
+    try io::read_exact(&mut conn, &mut status[..]);
+    var buf: u8[256] = [0; 256];
+    while (true) {
+        let n = try conn.read(&mut buf[..]);
+        if (n == 0) {
+            break;
+        }
+    }
+    return ok(String.from_utf8_lossy(&status[..]) == "HTTP/1.1 200");
+}
+
+fn report_plain_io_failure(run: usize, operation: StringView, e: io::Error): i32 {
+    discard io::println(
+        $"plaintext shutdown run {run} {operation} failed with {e} (OS code {e.code})"
+    );
     return 1;
 }
 
@@ -152,7 +177,13 @@ fn check_plain_shutdown_latency(): i32 {
         let listener = match tcp::TcpListener.bind(addr::SocketAddr.v4(127, 0, 0, 1, 0)) {
             ok(l) => move l,
             err(e) => {
-                return report_plain_bind_failure(run, e);
+                return report_plain_io_failure(run, "bind", e);
+            },
+        };
+        let target = match listener.local_addr() {
+            ok(a) => a,
+            err(e) => {
+                return report_plain_io_failure(run, "local_addr", e);
             },
         };
         let shared = new_noop_server();
@@ -169,6 +200,23 @@ fn check_plain_shutdown_latency(): i32 {
                 );
             }
         );
+        match probe_plain_listener(target) {
+            ok(ready) => {
+                if (!ready) {
+                    src.cancel();
+                    discard (move h_srv).join();
+                    discard io::println(
+                        $"plaintext shutdown run {run} readiness expected HTTP 200"
+                    );
+                    return 1;
+                }
+            },
+            err(e) => {
+                src.cancel();
+                discard (move h_srv).join();
+                return report_plain_io_failure(run, "readiness", e);
+            },
+        }
         // Let the accept loop and all shard/monitor threads settle into idle waits.
         thread::sleep(Duration.from_millis(20));
         let t0 = Instant.now();
