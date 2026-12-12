@@ -1,13 +1,28 @@
 # Computes the compiler build identity from the exact sources and build settings.
 # Invoked at build time (not configure time) so an edited source always changes the identity
 # before the compiler links; the header is rewritten only when the identity changes.
-# Inputs: SOURCE_ROOT, INPUT_LIST (file of source paths), CONTEXT_FILE, OUTPUT.
+# Inputs: SOURCE_ROOT, INPUT_LIST (source-relative paths), CONTEXT_FILE, OUTPUT,
+# CONFIG_HEADER and ASAN_HEADER (when present).
 cmake_minimum_required(VERSION 3.25)
-file(STRINGS "${INPUT_LIST}" inputs)
+file(STRINGS "${INPUT_LIST}" inputs ENCODING UTF-8)
+if(NOT inputs)
+  message(FATAL_ERROR "Empty compiler identity input list")
+endif()
+list(REMOVE_DUPLICATES inputs)
+list(SORT inputs)
 file(READ "${CONTEXT_FILE}" record)
-foreach(input IN LISTS inputs)
-  file(SHA256 "${input}" digest)
-  file(RELATIVE_PATH relative "${SOURCE_ROOT}" "${input}")
+foreach(header IN ITEMS CONFIG_HEADER ASAN_HEADER)
+  if(${header})
+    file(SHA256 "${${header}}" digest)
+    string(APPEND record "\n${header}:${digest}")
+  endif()
+endforeach()
+foreach(relative IN LISTS inputs)
+  cmake_path(NORMAL_PATH relative OUTPUT_VARIABLE normalized)
+  if(IS_ABSOLUTE "${relative}" OR NOT normalized STREQUAL relative OR relative MATCHES "^\\.\\./|[;\r\n]")
+    message(FATAL_ERROR "Invalid compiler identity input: ${relative}")
+  endif()
+  file(SHA256 "${SOURCE_ROOT}/${relative}" digest)
   string(LENGTH "${relative}" length)
   string(APPEND record "\n${length}:${relative}:${digest}")
 endforeach()

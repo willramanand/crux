@@ -1,6 +1,7 @@
 # L1.1 — One build identity for the compiler and project tool
 
-**Status** — Proposed implementation plan for cairn `8747b17a8`, after L0.4. No language changes.
+**Status** — The input collector, versioned hash and Ninja audit are implemented. Executable
+verification, no-op cache checks and daemon protocol changes remain open. No language changes.
 This replaces the two-stage proposal in [the performance audit, §5](lang-review/06-build-perf-architecture.md).
 See [the L roadmap](language-simplification-roadmap.md) for dependencies.
 
@@ -143,3 +144,30 @@ user builds is independent.
    then hits on an unchanged repeat. Run `--verify-incremental` and the existing no-op and daemon
    tests. Record clean, one-source edit and unchanged build times on a quiet host. Document any
    conservative invalidation and measured cost with the implementation.
+
+## Implementation notes for the input collector
+
+`scripts/compiler_identity.cmake` walks the linked targets before attaching the generated header
+to either executable. Runtime commands share their inputs with the collector. The generator rejects
+unsupported expressions in source and link dependencies. It records ordered settings, then passes
+the two configured headers to the hash script as direct dependencies. Multi-configuration builds
+use separate context files and headers. A new or removed header under one of the listed roots
+reconfigures the build. Editing an unused header, a vendor pin or a build rule can invalidate
+both tools. The configured include paths also distinguish build directories.
+
+Run `ctest --test-dir <build> -R '^build-id' --output-on-failure` after building both tools with
+Ninja. On CMake before 3.29 the audit also reads Clang's original runtime depfiles because the
+Ninja dependency log omits those custom commands. The audit checks configure-time producers
+separately because Ninja can omit their paths from the input query.
+
+On Windows x64 Release, the new manifest covered the observed inputs for 198 reachable objects
+and included 543 files. Clean builds of each tool alone and the pair succeeded. Repeating each
+build did no work. Both executables contained the same ID. The hash and graph tests also passed
+on Linux x64 Debug with CMake 3.28.3. Independent edits to an LSP source, a nested include,
+a BLAKE3 header, a runtime source and the C flags each changed the ID. Restoring each input
+recovered the original ID. Adding and removing a previously unseen header had the same effect.
+Editing a std comment left the ID unchanged. With the same compiler and cache, changing the
+body of `i32.max` changed a probe's exit code from 17 to 13 and restoring it returned 17.
+One Windows run with concurrent work took 116 seconds for a clean pair at five jobs, 7.9 seconds
+for the LSP edit at four jobs and 0.12 seconds unchanged. Remeasure on a quiet host at final
+acceptance.

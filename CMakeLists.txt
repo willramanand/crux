@@ -121,52 +121,13 @@ find_program(CRUX_LLVM_SYMBOLIZER NAMES llvm-symbolizer-23 llvm-symbolizer HINTS
 # R2 step 4 (D549): the compiler-shipped Crux std package (stdlib/std/...).
 set(CRUX_STDLIB_DIR "${CMAKE_CURRENT_SOURCE_DIR}/stdlib")
 configure_file(src/config.hpp.in generated/config.hpp @ONLY)
-# Compiler identity for cache keys: a build-time hash of every compiler source plus the build
-# settings, so cache validation never needs to hash the compiler executable itself.
-file(GLOB CRUX_IDENTITY_INPUTS CONFIGURE_DEPENDS
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h" "${CMAKE_CURRENT_SOURCE_DIR}/src/*.in"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/lowering/*.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen/*.hpp"
-  "${CMAKE_CURRENT_SOURCE_DIR}/src/codegen/*.def"
-  "${CMAKE_CURRENT_SOURCE_DIR}/third_party/tomlplusplus/*.hpp")
-list(APPEND CRUX_IDENTITY_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt"
-  "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/args.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/runtime/stdout.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/crash.c"
-  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_runtime.cmake"
-  "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
-  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/link_command.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/third_party/llvm/MANIFEST")
-list(SORT CRUX_IDENTITY_INPUTS)
-string(REPLACE ";" "\n" CRUX_IDENTITY_LIST "${CRUX_IDENTITY_INPUTS}")
-file(CONFIGURE OUTPUT generated/identity-inputs.txt CONTENT "${CRUX_IDENTITY_LIST}\n" @ONLY)
-string(TOUPPER "${CMAKE_BUILD_TYPE}" CRUX_CONFIG_UPPER)
-file(READ "${CMAKE_CURRENT_BINARY_DIR}/generated/config.hpp" CRUX_CONFIG_TEXT)
-set(CRUX_IDENTITY_CONTEXT "crux-build-id-1
-build_type=${CMAKE_BUILD_TYPE}
-cxx=${CMAKE_CXX_COMPILER} ${CMAKE_CXX_COMPILER_VERSION}
-cxx_flags=${CMAKE_CXX_FLAGS} ${CMAKE_CXX_FLAGS_${CRUX_CONFIG_UPPER}}
-link_flags=${CMAKE_EXE_LINKER_FLAGS} ${CMAKE_EXE_LINKER_FLAGS_${CRUX_CONFIG_UPPER}}
-sanitize=${CRUX_SANITIZERS_ENABLED} fuzz=${CRUX_FUZZ}
-${CRUX_CONFIG_TEXT}")
-file(CONFIGURE OUTPUT generated/identity-context.txt CONTENT "${CRUX_IDENTITY_CONTEXT}" @ONLY)
-add_custom_command(
-  OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp"
-  COMMAND "${CMAKE_COMMAND}" "-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
-          "-DINPUT_LIST=${CMAKE_CURRENT_BINARY_DIR}/generated/identity-inputs.txt"
-          "-DCONTEXT_FILE=${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
-          "-DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp"
-          -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
-  DEPENDS ${CRUX_IDENTITY_INPUTS} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
-          "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-inputs.txt"
-          "${CMAKE_CURRENT_BINARY_DIR}/generated/identity-context.txt"
-  COMMENT "Computing compiler build identity"
-  VERBATIM)
 # The panic runtime (runtime/panic.c), precompiled per optimization x resource tracing for the
 # host target and embedded in cruxc, so builds need neither a runtime compile nor C headers.
 # Built with the pinned clang and exactly the flags the runtime always had; never the
 # compiler's own (sanitizer / fuzz) flags.
 set(CRUX_RUNTIME_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime")
 set(CRUX_RUNTIME_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/runtime_objects.inc")
+set(CRUX_RUNTIME_INPUTS "")
 if(CRUX_RUNTIME_TRIPLE)
   set(CRUX_RUNTIME_INCLUDES "")
   if(WIN32)
@@ -200,6 +161,8 @@ if(CRUX_RUNTIME_TRIPLE)
     list(APPEND CRUX_RUNTIME_VARIANTS O0_TSAN O0_TRACE_TSAN O2_TSAN O2_TRACE_TSAN)
     list(APPEND CRUX_RUNTIME_OBJECTS "-DTSAN=1")
   endif()
+  set(panic_inputs runtime/panic.c runtime/args.c runtime/stdout.c runtime/cpu.c runtime/crash.c)
+  list(APPEND CRUX_RUNTIME_INPUTS ${panic_inputs})
   foreach(variant IN LISTS CRUX_RUNTIME_VARIANTS)
     string(REGEX MATCH "^O[02]" level "${variant}")
     set(trace 0)
@@ -218,9 +181,7 @@ if(CRUX_RUNTIME_TRIPLE)
       COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" "-${level}" -ffunction-sections
               -fdata-sections -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" ${CRUX_RUNTIME_INCLUDES}
               "-DCRUX_TRACE_RESOURCES=${trace}" ${sanitize} -MD -MF "${object}.d" -o "${object}"
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/panic.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/args.c"
-              "${CMAKE_CURRENT_SOURCE_DIR}/runtime/stdout.c" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/cpu.c"
-              "${CMAKE_CURRENT_SOURCE_DIR}/runtime/crash.c" "${CRUX_ASAN_OPTIONS_H}"
+      DEPENDS ${panic_inputs} "${CRUX_ASAN_OPTIONS_H}"
       DEPFILE "${object}.d"
       COMMENT "Precompiling the panic runtime (${variant})"
       VERBATIM)
@@ -243,14 +204,16 @@ if(CRUX_RUNTIME_TRIPLE)
   set(CRUX_INT128_MEMBERS "")
   foreach(helper IN LISTS CRUX_INT128_SOURCES)
     set(member "${CRUX_RUNTIME_DIR}/int128/${helper}.o")
+    set(builtin "${CRUX_BUILTINS_DIR}/${helper}.c")
+    list(APPEND CRUX_RUNTIME_INPUTS "${builtin}")
     add_custom_command(
       OUTPUT "${member}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRUX_RUNTIME_DIR}/int128"
       COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" -O2 -ffreestanding -fno-builtin
               -DCOMPILER_RT_HAS_FLOAT16 -DCOMPILER_RT_HAS_BFLOAT16
-              -ffunction-sections -fdata-sections -c "${CRUX_BUILTINS_DIR}/${helper}.c"
+              -ffunction-sections -fdata-sections -c "${builtin}"
               ${CRUX_RUNTIME_INCLUDES} -MD -MF "${member}.d" -o "${member}"
-      DEPENDS "${CRUX_BUILTINS_DIR}/${helper}.c"
+      DEPENDS "${builtin}"
       DEPFILE "${member}.d"
       COMMENT "Precompiling the int128 helper ${helper}"
       VERBATIM)
@@ -288,6 +251,8 @@ if(CRUX_RUNTIME_TRIPLE)
       set(header_file "${CRUX_LIBC_DIR}/src/__support/FPUtil/generic/FMA.h")
     endif()
     set(member "${CRUX_RUNTIME_DIR}/math/crux_math_${name}.o")
+    set(math_inputs "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" "${header_file}")
+    list(APPEND CRUX_RUNTIME_INPUTS ${math_inputs})
     add_custom_command(
       OUTPUT "${member}"
       COMMAND "${CMAKE_COMMAND}" -E make_directory "${CRUX_RUNTIME_DIR}/math"
@@ -298,7 +263,7 @@ if(CRUX_RUNTIME_TRIPLE)
               "-I${CRUX_LIBC_DIR}" "-I${CRUX_LIBC_DIR}/include" ${header}
               "-DCRUX_MATH_NAME=${name}" "-DCRUX_MATH_KIND=${kind}" -ffunction-sections -fdata-sections
               -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" -MD -MF "${member}.d" -o "${member}"
-      DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/math.cpp" ${header_file}
+      DEPENDS ${math_inputs}
       DEPFILE "${member}.d"
       COMMENT "Precompiling crux_math_${name}"
       VERBATIM)
@@ -307,12 +272,14 @@ if(CRUX_RUNTIME_TRIPLE)
   # VG5 (pay for what you use): the OS CSPRNG (runtime/os_random.c) as its own lazy member, so
   # only programs referencing crux_rt_os_random pull it and (Windows) its bcrypt directive.
   set(member "${CRUX_RUNTIME_DIR}/os_random.o")
+  set(random_input "${CMAKE_CURRENT_SOURCE_DIR}/runtime/os_random.c")
+  list(APPEND CRUX_RUNTIME_INPUTS "${random_input}")
   add_custom_command(
     OUTPUT "${member}"
     COMMAND "${CRUX_CLANG}" -target "${CRUX_RUNTIME_TRIPLE}" -O2 -ffreestanding -fno-builtin
-            -ffunction-sections -fdata-sections -c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/os_random.c"
+            -ffunction-sections -fdata-sections -c "${random_input}"
             ${CRUX_RUNTIME_INCLUDES} -MD -MF "${member}.d" -o "${member}"
-    DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/os_random.c"
+    DEPENDS "${random_input}"
     DEPFILE "${member}.d"
     COMMENT "Precompiling the OS random source"
     VERBATIM)
@@ -340,11 +307,13 @@ else()
 endif()
 # H1.3b: the natvis views every Windows debug link embeds in its PDB (D500).
 set(CRUX_NATVIS_INC "${CMAKE_CURRENT_BINARY_DIR}/generated/natvis.inc")
+set(CRUX_NATVIS_INPUT "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis")
+list(APPEND CRUX_RUNTIME_INPUTS "${CRUX_NATVIS_INPUT}")
 add_custom_command(
   OUTPUT "${CRUX_NATVIS_INC}"
-  COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis"
+  COMMAND "${CMAKE_COMMAND}" "-DINPUT=${CRUX_NATVIS_INPUT}"
           "-DOUTPUT=${CRUX_NATVIS_INC}" -DNAME=natvis_text -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
-  DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/runtime/debug/crux.natvis" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
+  DEPENDS "${CRUX_NATVIS_INPUT}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/embed_text.cmake"
   COMMENT "Embedding crux.natvis"
   VERBATIM)
 add_library(crux_runtime STATIC src/runtime_embed.cpp "${CRUX_RUNTIME_INC}" "${CRUX_NATVIS_INC}")
@@ -402,7 +371,7 @@ target_include_directories(crux_codegen PUBLIC src "${CMAKE_CURRENT_BINARY_DIR}/
 target_include_directories(crux_codegen SYSTEM PUBLIC third_party/llvm/include)
 target_link_libraries(crux_codegen PUBLIC crux_frontend crux_noop ${CMAKE_DL_LIBS})
 target_compile_options(crux_codegen PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(cruxc src/main.cpp src/verify_incremental.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
+add_executable(cruxc src/main.cpp src/verify_incremental.cpp)
 target_link_libraries(cruxc PRIVATE crux_frontend crux_codegen crux_runtime)
 target_compile_options(cruxc PRIVATE -Wall -Wextra -Wconversion -Wshadow)
 # The crux tool minus its main(): the project driver, formatter and language server, shared
@@ -416,7 +385,7 @@ add_library(crux_tool STATIC src/project.cpp src/c_source.cpp src/git_source.cpp
 target_link_libraries(crux_tool PUBLIC crux_frontend crux_noop)
 target_include_directories(crux_tool SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux_tool PRIVATE -Wall -Wextra -Wconversion -Wshadow)
-add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp src/bind_c/manifest.cpp src/bind_c/overlay.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp")
+add_executable(crux src/project_main.cpp src/project_symbolize.cpp src/bind_c/bind_c.cpp src/bind_c/libclang.cpp src/bind_c/manifest.cpp src/bind_c/overlay.cpp)
 target_link_libraries(crux PRIVATE crux_tool)
 target_include_directories(crux SYSTEM PRIVATE third_party/tomlplusplus)
 target_compile_options(crux PRIVATE -Wall -Wextra -Wconversion -Wshadow)
@@ -481,6 +450,7 @@ if(WIN32)
   find_library(CRUX_BUILTINS NAMES clang_rt.builtins-x86_64 HINTS "${CLANG_RUNTIME_DIR}" "${CLANG_RUNTIME_DIR}/../windows" REQUIRED NO_DEFAULT_PATH)
   target_link_libraries(crux_frontend PUBLIC "${CRUX_BUILTINS}")
 endif()
+include(scripts/compiler_identity.cmake)
 include(CTest)
 if(BUILD_TESTING OR CRUX_FUZZ)
   # One harness per frontend stage. With CRUX_FUZZ these are libFuzzer binaries; otherwise a
@@ -1063,6 +1033,12 @@ if(BUILD_TESTING)
            "-DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_id.cmake"
            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-build-id"
            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/build_id_test.cmake")
+  if(CMAKE_GENERATOR STREQUAL "Ninja")
+    add_test(NAME build-id-inputs COMMAND "${Python3_EXECUTABLE}" -I
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_build_identity.py" "${CMAKE_MAKE_PROGRAM}"
+      "${CMAKE_CURRENT_BINARY_DIR}" "$<IF:$<VERSION_LESS:${CMAKE_VERSION},3.29>,legacy,modern>")
+    set_tests_properties(build-id-inputs PROPERTIES LABELS fast)
+  endif()
   add_test(NAME find-libclang COMMAND "${CMAKE_COMMAND}"
            "-DSCRIPT=${CMAKE_CURRENT_SOURCE_DIR}/scripts/find_libclang.cmake"
            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/test-find-libclang"
@@ -1071,9 +1047,9 @@ if(BUILD_TESTING)
   # tidy/quality need the generated build_id.hpp: build it first rather than letting check_cpp.py
   # start a nested build inside this one.
   add_custom_target(tidy COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}" --tidy-only
-    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
+    DEPENDS "${CRUX_BUILD_ID_HEADER}" VERBATIM)
   add_custom_target(quality COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_cpp.py" --build-dir "${CMAKE_CURRENT_BINARY_DIR}"
-    DEPENDS "${CMAKE_CURRENT_BINARY_DIR}/generated/build_id.hpp" VERBATIM)
+    DEPENDS "${CRUX_BUILD_ID_HEADER}" VERBATIM)
   # T2 (gate-speed-t1.md `### T2`, D-T2.2): the suite runs as ctest shards (CRUX_TEST_SHARD=i/n, every test
   # exactly once), each with CRUX_SUITE_SHARD_JOBS workers and PROCESSORS to match, so `ctest -j` packs them
   # beside the other tests instead of one 8-worker test that holds every slot (G3 was 576 s + 951 s serial).
