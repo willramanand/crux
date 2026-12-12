@@ -49,10 +49,17 @@ function Enter-HeavyGateLock {
     if (!$Say) { $Say = { param($text) [Console]::Out.WriteLine($text) } }
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $said = $false
+    # On Unix .NET maps every non-None share to a shared lock. An exclusive
+    # holder also blocks owner reads, so Get-HeavyGateOwner reports '?' there.
+    $share = if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
+        [IO.FileShare]::Read
+    } else {
+        [IO.FileShare]::None
+    }
     while ($true) {
         for ($i = 0; $i -lt $count; $i++) {
             $stream = $null
-            try { $stream = [IO.File]::Open((Join-Path $dir "heavy-$i.lock"), 'OpenOrCreate', 'ReadWrite', 'Read') }
+            try { $stream = [IO.File]::Open((Join-Path $dir "heavy-$i.lock"), 'OpenOrCreate', 'ReadWrite', $share) }
             catch [IO.IOException] { continue }   # held by another gate
             $stream.SetLength(0)
             $owner = [Text.Encoding]::UTF8.GetBytes("pid=$PID gate=$Gate label=$Label since=$([DateTime]::Now.ToString('s'))")

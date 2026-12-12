@@ -31,7 +31,9 @@ function Start-Holder([string]$Name, [string]$Dir, [int]$HoldMs, [int]$Slots, [d
     $env:CRUX_GATE_LOCK_DIR = $Dir
     $log = Join-Path $Work "$Name.log"
     $arguments = @('-NoProfile', '-File', $holderFile, $lockScript, $log, "$HoldMs", "$Slots", ([string]$WaitMin))
-    $process = Start-Process -FilePath $pwsh -ArgumentList $arguments -PassThru -WindowStyle Hidden
+    $options = @{}
+    if ($IsWindows) { $options.WindowStyle = 'Hidden' }
+    $process = Start-Process -FilePath $pwsh -ArgumentList $arguments -PassThru @options
     return @{ Process = $process; Log = $log }
 }
 function Read-Holder($Holder) {
@@ -67,6 +69,8 @@ $b = Start-Holder 'wait-b' $dir3 100 1 0.05
 $rb = Read-Holder $b; $ra = Read-Holder $a
 Assert-True $rb.Contended 'timeout: waiter runs CONTENDED'
 Assert-True ($rb.Enter -lt $ra.Leave) 'timeout: waiter did not wait for the holder'
+$owner = if ($IsWindows) { 'pid=\d+ gate=GT label=test' } else { '\?' }
+Assert-True ((Get-Content -Raw -LiteralPath "$($b.Log).say") -match "held: $owner") 'timeout: owner or unavailable marker'
 
 # Stale lock: a killed holder (lock file left behind) frees its slot.
 $dir4 = Join-Path $Work 'locks4'
