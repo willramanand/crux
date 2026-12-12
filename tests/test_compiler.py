@@ -18751,8 +18751,10 @@ fn main(): i32 {
             with self.subTest(body=body):
                 self.reject(prelude + "fn main(){" + body + "}", code)
         # `uninit_value` is std::memory-internal (Uninit.new's body): unknown elsewhere.
-        self.reject(prelude + "fn main(){let v = memory::uninit_value<u32>();}", "E0901",
-                    status="unsupported")
+        unknown = prelude + "fn main(){let v = memory::uninit_value<u32>();}"
+        diagnostic = self.reject(unknown, "E0100")["diagnostics"][0]
+        span = diagnostic["primary_span"]
+        self.assertEqual(unknown[span["start_byte"]:span["end_byte"]], "uninit_value")
         # D589: Uninit<Linear> is not Linear, but its safe write is unsafe; forget is fine.
         self.reject(prelude + "fn f<linear T>(v: T){ var u = memory::Uninit<T>.new();"
                     " u.write(move v); } fn main(){}", "E0830")
