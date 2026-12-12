@@ -50,8 +50,14 @@ Rename the first component of a local declaration, for example from
 match the new path and change their local imports. Leave imports of the
 shipped library alone. A hand-written source plan that uses `std` as a
 package ID or dependency alias reports `E0005`. Update the ID and its
-references or choose a different alias. Check the entry file with
-`cruxc check` and rerun the package tests.
+references or choose a different alias.
+
+Look for `std` keys under `[dependencies]` in `clynx.toml` or `crux.toml`.
+The package manager reports `PKG0004` for that alias. Rename it to a project
+name such as `widgets`, change the matching imports and run `clynx fetch` to
+refresh the lockfile. A package named `std` can still run tests. Rename the
+package if its `tests/*.cx` programs need to import it by name. Check the
+entry file with `cruxc check` and rerun the package tests.
 
 ## L10.0 — Check async operation handoffs
 

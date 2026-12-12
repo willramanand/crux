@@ -3381,6 +3381,45 @@ class ProjectTests(unittest.TestCase):
         self.invoke('build','--manifest-path',app/'crux.toml','--locked','--offline',expected=1)
         self.assertEqual(self.snapshot(app),before)
 
+    def test_std_dependency_alias_reserved(self):
+        app = self.new('app')
+        library = self.new('common', True)
+        manifest = app / 'crux.toml'
+        before = self.snapshot(app)
+        rejected = self.invoke('add', 'std', '--path', library, '--manifest-path', manifest,
+                               '--offline', expected=1)
+        self.assertEqual(rejected['diagnostics'][0]['code'], 'PKG0004', rejected)
+        self.assertIn("'std' is reserved", rejected['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app), before)
+        # The reserved component is exact. A valid alias still resolves the package.
+        self.invoke('add', 'stdlib', '--path', library, '--manifest-path', manifest, '--offline')
+        (app / 'src/main.cx').write_text(
+            'module main; import stdlib; fn main(): i32 { return stdlib::value(); }')
+        self.invoke('check', '--manifest-path', manifest, '--offline')
+
+    def test_std_manifest_alias_reserved(self):
+        app = self.new('app')
+        self.new('common', True)
+        manifest = app / 'crux.toml'
+        manifest.write_text('[package]\nname = "app"\nversion = "0.1.0"\n'
+                            '[dependencies]\nstd = { path = "../common" }\n')
+        before = self.snapshot(app)
+        rejected = self.invoke('fetch', '--manifest-path', manifest, '--offline', expected=1)
+        self.assertEqual(rejected['diagnostics'][0]['code'], 'PKG0004', rejected)
+        self.assertIn("'std' is reserved", rejected['diagnostics'][0]['message'])
+        self.assertEqual(self.snapshot(app), before)
+
+    def test_std_package_does_not_create_reserved_test_alias(self):
+        package = self.library_fixture()
+        manifest = package / 'crux.toml'
+        manifest.write_text(manifest.read_text().replace('name = "shapes"', 'name = "std"'))
+        # Tests must still compile with the real std and no synthetic std dependency.
+        (package / 'tests/smoke.cx').write_text(
+            'module smoke; import std::memory; fn main(): i32 {'
+            ' if (memory::size_of<i32>() == 4) { return 0; } return 1; }')
+        report = self.invoke('test', '--manifest-path', manifest, '--offline')
+        self.assertEqual([(t['path'], t['exit_code']) for t in report['tests']], [('tests/smoke.cx', 0)])
+
     def test_lock_entries_validated_before_loading(self):
         # Audit #13 (2026-11-16 project audit, D-C1): every lock entry is checked and reached
         # from the root before any package loads; a package opens only at a path its declaring

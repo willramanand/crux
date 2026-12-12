@@ -41,9 +41,12 @@ warm and snapshot results. Check the compiler source for name-only shortcuts.
 The first change reserves the module root. A parsed module keeps the location
 of a written `std` root even when target selection empties the module or a
 package prefix changes its name. A loader request carries a separate origin
-flag set only by resolution under the configured library. Package identifiers
-and dependency aliases cannot claim `std`. Documentation checks have their
-own root and never set that flag.
+flag set only by resolution under the configured library. Source plan IDs
+and dependency aliases cannot claim `std`. The package manager checks aliases
+when adding and reading dependencies, before the editor builds its in-memory
+plan. Test programs use the same rule to decide whether to expose the package
+under its own name. Documentation checks have their own root and never set
+that flag.
 
 Both ownership probes now stop with E0116. The ordinary control still reports
 E0208 for its unconsumed linear value. Tests cover imported and entry modules,

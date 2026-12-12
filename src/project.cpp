@@ -30,6 +30,15 @@ std::string shown_key(std::string_view key) {
     }
     return std::string(key);
 }
+void require_dependency_alias(const std::string& alias) {
+    if (!valid_alias(alias)) {
+        if (alias == "std") {
+            fail("PKG0004", "dependency alias 'std' is reserved for the standard library");
+        }
+        fail("PKG0004",
+             "dependency alias must be an explicit source identifier: " + shown_key(alias));
+    }
+}
 // CI.2: a `library-dirs` entry (untrusted): `/`-separated segments of `[A-Za-z0-9_.+-]`, none
 // empty, `.` / `..` or starting with `-`, at most max_library_dir_bytes in all. So never
 // absolute, a drive (`C:`), UNC / `\` form, an alternate data stream or an escape by `..`.
@@ -1143,7 +1152,8 @@ Package package_at(const fs::path& root, const fs::path& workspace,
         for (const auto& [key, node] : *dependencies) {
             std::string alias{key.str()};
             const auto* requirement = node.as_table();
-            if (!valid_alias(alias) || !requirement) {
+            require_dependency_alias(alias);
+            if (!requirement) {
                 fail("PKG0004", "dependency keys must be explicit source identifiers with a local "
                                 "path table: " +
                                     shown_key(alias));
@@ -3216,7 +3226,7 @@ bool valid_alias(const std::string& value) {
         "var",      "return", "if",        "else", "while",  "for",   "break",
         "continue", "move",   "own",       "new",  "drop",   "defer", "discard",
         "try",      "fails",  "match",     "pub",  "public", "true",  "false",
-        "null",     "unsafe", "interface", "impl", "const"};
+        "null",     "unsafe", "interface", "impl", "const",  "std"};
     return !reserved.contains(value) && std::all_of(value.begin(), value.end(), [](char c) {
         return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
                c == '_';
@@ -5792,9 +5802,7 @@ std::string update_manifest_dependency(const fs::path& manifest_path, const std:
 }
 void add_dependency(const fs::path& root, const std::string& alias, const AddSource& source,
                     bool locked, bool offline, const fs::path& logical_root) {
-    if (!valid_alias(alias)) {
-        fail("PKG0004", "dependency alias must be an explicit source identifier: " + alias);
-    }
+    require_dependency_alias(alias);
     const fs::path eff_logical_root =
         logical_root.empty() ? normalize_logical(root) : normalize_logical(logical_root);
     const auto scope = lock_scope(root, eff_logical_root);

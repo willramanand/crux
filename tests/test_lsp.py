@@ -1258,6 +1258,27 @@ class LspTests(unittest.TestCase):
         self.assertTrue(errors(client.diagnostics(path)))
         self.assertEqual(client.stop(),0)
 
+    def test_std_alias_cannot_enter_editor_package_plan(self):
+        self.write('common/crux.toml', '[package]\nname = "common"\nversion = "0.1.0"\n'
+                                       'entry = "src/lib.cx"\n')
+        self.write('common/src/lib.cx', 'module lib; pub fn from_package(): i32 { return 1; }')
+        self.write('app/crux.toml', '[package]\nname = "app"\nversion = "0.1.0"\n'
+                                    '[dependencies]\nstd = { path = "../common" }\n')
+        text = 'module app; import std; fn main(): i32 { return std::from_package(); }'
+        path = self.write('app/src/main.cx', text)
+        # A permissive tool would prepare a lock and make the shadowing alias
+        # available to the editor. Exercise that path before opening the file.
+        fetched = subprocess.run([str(TOOL), 'fetch', '--manifest-path', str(self.root/'app/crux.toml'),
+                                  '--offline'], capture_output=True, timeout=60*SCALE)
+        client = self.client(folders=[self.root])
+        client.open(path, text)
+        diagnostics = client.diagnostics(path)['diagnostics']
+        self.assertTrue(any(d['code'] == 'project-context' and 'PKG0004' in d['message']
+                            for d in diagnostics), diagnostics)
+        self.assertTrue(any(d['severity'] == 1 for d in diagnostics), diagnostics)
+        self.assertEqual(fetched.returncode, 1, fetched.stderr)
+        self.assertEqual(client.stop(), 0)
+
     def test_project_path_dependency_definition(self):
         app=self.root/'app'; library=self.root/'shared'
         for path,kind in ((app,[]),(library,['--lib'])):

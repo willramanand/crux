@@ -74,6 +74,9 @@ of `module std;` or `module std::...;` outside that library is E0116, including 
 the entry file and before package qualification. The compiler resolves the
 canonical source path against its configured standard library directory.
 Documentation options do not change this directory.
+Dependency aliases and internal source plan package IDs cannot equal `std`.
+A package may have the display name `std`, but its test programs receive no
+implicit import alias for that name.
 
 Module paths and qualification use `::`: `module vortex::assets;`, `import std::io as console;`, `console::print(...)` and `std::io::print(...)`. A fully qualified path requires an available declared import and grants no extra visibility or package fetching. The last path component is the default import alias. `.` remains member access: `texture.width`, `texture.resize(...)`, `Texture.create(...)` and `graphics::Texture.create(...)`. Receiver-qualified definitions retain `pub fn Texture.resize(self: &mut Texture, ...)` inside their defining module. Old dotted module declarations/imports/access require explicit migration; `Type::create` is not type-member syntax. Any temporary compatibility acceptance must be explicitly documented; do not leave two undocumented source dialects enabled indefinitely. Sharing a module-path prefix does not share private access. Crux visibility is independent of `export C` and foreign symbol names.
 

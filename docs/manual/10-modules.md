@@ -257,6 +257,8 @@ standalone entry file. Use a project root such as `module app::tools;` and keep
 imports aligned with the file layout. A path such as `app::std` is valid.
 The `--std-root` option chooses documentation checks only. Explicit source plans
 must also avoid `std` as a package ID or dependency alias (`E0005`).
+Package manifests and `clynx add` reject the dependency alias `std` with
+`PKG0004`. Other aliases such as `stdlib` remain valid.
 
 The compiler reports `E0113` for a dependency alias that clashes with a local
 module and `E0114` when a module resolves outside the declared root. See chapter 13
