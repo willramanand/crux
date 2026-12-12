@@ -5496,6 +5496,8 @@ pub fn take<I: Get>(x: &I) { discard x.get(); }
         client = self.client()
         client.open(main, text)
         self.assertEqual(errors(client.diagnostics(main)), [])
+        moves = [h['tooltip'] for h in self.raw_hints(client, main, text) if h['label'] == 'moved']
+        self.assertEqual([m.split('`')[1] for m in moves], ['x', 'self.a'])
         call = text.replace('return self.a;', 'return pass(self.a);')
         self.assertEqual([d['code'] for d in self.recheck(client, main, call, 2)], ['E0205'])
         self.assertEqual(self.recheck(client, main, text, 3), [])

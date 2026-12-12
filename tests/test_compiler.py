@@ -743,6 +743,17 @@ class CompilerTests(unittest.TestCase):
         for mode in ("debug", "release"):
             with self.subTest(mode=mode):
                 self.resources(self.PARTIAL + body, frees=[1, 2], mode=mode)
+                self.native("""module main;
+                    interface I { fn set(self: &mut Self); }
+                    struct D impl I { v: i32; }
+                    fn D.set(self: &mut D) { self.v = 42; }
+                    fn upcast(d: &mut D): &mut I => d;
+                    fn main(): i32 {
+                        var d = D { v: 0 };
+                        let r = upcast(&mut d);
+                        r.set();
+                        return d.v;
+                    }""", 42, mode=mode)
 
     def test_return_moves_instantiated(self):
         body = """

@@ -18307,7 +18307,12 @@ class Checker {
             }
             return;
         }
-        if (e->kind == Expr::Present || (e->kind == Expr::Variant && e->result_constructor)) {
+        // Forming a fat interface handle changes the representation. Its data
+        // still comes from the returned handle, including an exclusive reference.
+        const bool interface_cast =
+            e->kind == Expr::Cast && (e->type.interface_reference() || e->type.owned_closure());
+        if (e->kind == Expr::Present || interface_cast ||
+            (e->kind == Expr::Variant && e->result_constructor)) {
             if (!e->args.empty()) {
                 move_return_value(e->args[0]);
             }
